@@ -3,14 +3,14 @@
 <h1 align="center">Scarlet</h1>
 
 <p align="center">
-  <b>A small, native code editor with an AI agent that asks before it changes anything.</b><br>
-  Written in <a href="https://github.com/anomalyco/blood">Blood</a>. About 8 MB. No Electron, no web views.
+  <b>The small, fast code editor where AI works with you, and you have the last word.</b><br>
+  Fully native, about 8 MB, and written in <a href="https://github.com/anomalyco/blood">Blood</a>.
 </p>
 
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#install">Install</a> ·
-  <a href="#connect-an-ai-model">AI model</a> ·
+  <a href="#bring-your-own-ai">Your own AI</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#how-it-is-built">How it is built</a> ·
   <a href="#size-and-speed">Size and speed</a>
@@ -19,12 +19,16 @@
 <!-- video -->
 
 > [!NOTE]
-> Scarlet is an early version, 0.1, and Blood itself is pre-alpha. Use it on code that you keep in Git.
+> **Scarlet is at an early stage.** This is version 0.1, and it grows together with Blood, the young, pre-alpha language it is written in.
+> Ideas and feedback are very welcome in the [issues](https://github.com/parthchilwerwar/Scarlet/issues).
 
 ## Why Scarlet
 
-AI is most useful when you stay in charge of your code. In Scarlet the agent only proposes: you see every change in the code itself, line by line,
-and nothing happens until you press **Accept**. Around it is a fast editor that is one small program and starts in a moment.
+**You stay in charge.** The agent reads your project and proposes its changes right in your code, line by line. You press **Accept** on what you like.
+
+**It is quick.** Scarlet starts in about a quarter of a second and opens a file of a million lines in an instant.
+
+**It is one small program.** Editor, AI agent, terminals, Git and support for language servers, in about 8 MB.
 
 ## Features
 
@@ -37,8 +41,8 @@ Accept or reject them one by one, by file, or all together.
 
 ### Your own agents
 
-Give an agent a name, instructions and a model: one that reviews, one that explains, one that tidies up.
-Each has the same limits as the built-in one and needs your Accept too.
+Make agents that fit your work: one that reviews, one that explains, one that tidies up. Each gets a name, instructions and
+a model of its own, and every change it proposes comes to you for your Accept.
 
 ![The form for an agent, with its name, model and instructions](docs/agent.png)
 
@@ -48,10 +52,10 @@ See what changed since the last commit, in the list and in the file. Stage, writ
 
 ![Staged and changed files beside the code](docs/git.png)
 
-### And a proper editor
+### A fast editor at heart
 
-- Files with a million lines open and scroll without waiting
-- Go to file, run any command by name, search the whole project
+- Files with a million lines open in an instant
+- Go to any file, run any command by name, search the whole project
 - Errors, completion, go to definition and formatting for Rust, Python, TypeScript and JavaScript, through language servers
 - Undo by words, find in the file, colours for the usual languages
 - A keyboard shortcut for almost everything
@@ -60,14 +64,14 @@ See what changed since the last commit, in the list and in the file. Stage, writ
 
 ### Windows
 
-Windows 10 or 11, 64-bit. There is nothing to install.
+For Windows 10 and 11, 64-bit. Download, unpack, start.
 
 1. Open the newest successful run of the [Windows build](https://github.com/parthchilwerwar/Scarlet/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess)
-   and download `scarlet-windows-x86_64` under **Artifacts**. You have to be signed in to GitHub.
+   and download `scarlet-windows-x86_64` under **Artifacts**, signed in to GitHub.
 2. Unpack the whole zip into a folder of its own, and keep its files together.
 3. Start `scarlet.exe` and press **Ctrl+O** to open a folder.
 
-The program isn't signed yet, so Windows may show "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
+On the first start Windows asks you to confirm a program that is new to it: choose **More info**, then **Run anyway**.
 `SHA256SUMS.txt` in the zip has the checksum of every file.
 
 ### Linux
@@ -87,23 +91,23 @@ blood build --release -o scarlet scarlet.main
 ./scarlet path/to/your/project
 ```
 
-## Connect an AI model
+## Bring your own AI
 
-Scarlet talks to any service with an OpenAI-compatible chat API. Without settings it looks for [Ollama](https://ollama.com) on your own computer.
+Scarlet is made for any service with an OpenAI-compatible chat API. Out of the box it looks for [Ollama](https://ollama.com) on your own computer.
 
-| Variable | Meaning | Without it |
+| Variable | Meaning | Default |
 |---|---|---|
 | `SCARLET_AI_URL` | Address of the service, such as `https://api.example.com/v1` | `http://localhost:11434/v1` |
 | `SCARLET_AI_MODEL` | Name of the model | The first one the service offers |
 
-If the service needs a key, press **Ctrl+Shift+P** and choose **Set the key**.
+For a service with a key, press **Ctrl+Shift+P** and choose **Set the key**.
 
-### What leaves your computer
+### Private by design
 
-- The line under the message box always says how much is sent, and where. Press it to see all of it.
-- `.env`, key files and everything Git ignores are left out unless you add them yourself with `@`.
-- The agent reads the open project only. It can't use your terminals or Git.
-- On Windows the key is kept in the Credential Manager. On Linux it is forgotten when you close Scarlet.
+- **You see what is sent.** The line under the message box shows how much goes out, and where. Press it to read all of it.
+- **Secrets stay with you.** `.env`, key files and everything Git ignores stay on your computer, unless you attach them yourself with `@`.
+- **The agent has one place to look:** the project you opened. Terminals and Git stay in your hands.
+- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager. On Linux it lives in memory until you close Scarlet.
 
 ## Keyboard shortcuts
 
@@ -131,7 +135,7 @@ If the service needs a key, press **Ctrl+Shift+P** and choose **Set the key**.
 | Ctrl+B, Ctrl+Alt+B | Show or hide the files, the agent |
 | Ctrl+F, F3, Shift+F3 | Find in the file, next, previous |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
-| Ctrl+/ | Make the lines a comment, or not |
+| Ctrl+/ | Turn lines into a comment and back |
 | Ctrl+Space | Completion |
 | F12, or Ctrl and a click | Go to definition |
 | Ctrl+Alt+H, or rest the pointer | What this is |
@@ -145,7 +149,7 @@ If the service needs a key, press **Ctrl+Shift+P** and choose **Set the key**.
 
 ## Language servers
 
-Scarlet uses the ones that are installed on your computer:
+Scarlet works with the ones you already have, and finds them by itself:
 
 | Language | Install |
 |---|---|
@@ -153,7 +157,7 @@ Scarlet uses the ones that are installed on your computer:
 | TypeScript, JavaScript | `npm install -g typescript` (version 7 or later) |
 | Python | `npm install -g pyright`, and `pip install ruff` for formatting |
 
-A language server can run code from the folder it works in, so Scarlet asks before it starts one there for the first time.
+A language server can run code from the folder it works in, so the first start in each folder is your decision: Scarlet asks you.
 
 ## How it is built
 
@@ -173,20 +177,20 @@ The code is in layers, and each may only use the ones above it:
 
 | Folder | What is in it |
 |---|---|
-| [`text/`](text) | The text itself: edits, undo, cursors, finding. No files and no window |
+| [`text/`](text) | The text itself: edits, undo, cursors, finding |
 | [`project/`](project) | Folders, files, saving, search, Git, language servers |
 | [`agent/`](agent) | The chat, what is sent, proposed changes, agents of your own |
 | [`app/`](app) | What the program knows, and what each key and click does |
 | [`draw/`](draw) | One file for each part of the screen |
 
-The window never waits: files, Git, language servers and the network run on threads of their own. Every edit goes through one function,
-whether you typed it, undid it or accepted it from the agent. That is what makes this path reliable:
+The window stays free for you: files, Git, language servers and the network run on threads of their own. Every edit takes the same path,
+whether you typed it, undid it or accepted it from the agent:
 
 ```mermaid
 flowchart LR
     A[You ask] --> B[The agent reads<br>the project]
     B --> C[It proposes<br>changes]
-    C -->|Reject| D[Nothing happens]
+    C -->|Reject| D[Your code stays<br>as it is]
     C -->|Accept| E[Your open text]
     E -->|Ctrl+S| F[The file on disk]
 ```
@@ -202,8 +206,8 @@ blood test
 ```
 
 Every push to `main` is checked, tested and built on Windows, and a script then opens the real window there and uses it.
-[`AGENTS.md`](AGENTS.md) has the rules of the code, [`STATUS.md`](STATUS.md) what is done and what isn't tested yet.
-`python3 tools/fake-ai.py` starts a small stand-in for an AI service, for trying the agent without one.
+[`AGENTS.md`](AGENTS.md) has the rules of the code, [`STATUS.md`](STATUS.md) the state of the work.
+`python3 tools/fake-ai.py` starts a small practice service on your computer, for trying the agent right away.
 
 ## Size and speed
 
@@ -215,6 +219,6 @@ Every push to `main` is checked, tested and built on Windows, and a script then 
 | Memory with one small file open | **156 MB** | 1,282 MB |
 | Processes | **1** | 11 |
 
-Both were measured on the same Linux computer in the cloud, without a graphics card; the middle of seven rounds.
-On Linux 9.3 MB of Scarlet's size is a graphics library that Windows doesn't need.
-VS Code does far more: extensions, a debugger, work on other computers. [How this was measured, and what it doesn't say](docs/compare-vscode.md).
+Both were measured on the same Linux computer in the cloud, drawing with the processor; the middle of seven rounds. On Linux, 9.3 MB of
+Scarlet's size is a graphics library; Windows brings its own. The two have different goals: VS Code offers extensions, a debugger and remote work,
+Scarlet is about being small and quick. [All numbers and how they were measured](docs/compare-vscode.md).
