@@ -40,3 +40,41 @@ pub fn bench_frame_open_comment(mut b: std.perf.Bencher) -> u64 {
     }
     r.s.tabs[2].doc.rev()
 }
+
+priv fn many_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..10_000 { out.push("crates/part_${i % 40}/src/${if i % 3 == 0 { "window" } else { "buffer" }}_${i % 97}/module_$i.rs") }
+    out
+}
+/// A letter typed into the picker over 10,000 files.
+pub fn bench_frame_pick_files(mut b: std.perf.Bencher) -> u64 {
+    let s = pretend("bare")
+    s.root = "/p"
+    s.names = many_names()
+    let r = rig(move s)
+    frame(mut r, .Pick(.Open(.Files)))
+    let n: u64 = 0
+    while b.step() {
+        n += 1
+        frame(mut r, .Pick(.Text(if n % 2 == 0 { "winmod12" } else { "winmod1" })))
+        r.s.asks.clear()
+    }
+    n
+}
+/// A batch of results comes in while the most that is ever shown is there already.
+pub fn bench_frame_pick_heard(mut b: std.perf.Bencher) -> u64 {
+    let s = pretend("bare")
+    s.root = "/p"
+    let r = rig(move s)
+    let places: Vec<project.Place> = []
+    for i in 0u64..5 { places.push(project.Place { line: i, from: 0, to: 3, part: "let abc = window(1);", at: 4, len: 3 }) }
+    let found: Vec<project.Found> = []
+    for i in 0u64..400 { found.push(project.Found { rel: "src/f$i.rs", places: places.clone() }) }
+    frame(mut r, .Pick(.Open(.Words)))
+    while b.step() {
+        frame(mut r, .Pick(.Text("a")))
+        r.s.asks.clear()
+        frame(mut r, .Pick(.Heard(.Words { no: r.s.seek_no, found: found.clone(), files: 400, done: false, full: false })))
+    }
+    r.s.seek_no
+}

@@ -35,6 +35,25 @@ pub fn pretend(name: str) -> State {
         }
         "menu" => on(mut s, .MenuOpen { x: 120.0, y: 90.0, of: .Row { rel: "src", dir: true } }, mut c)
         "naming" => on(mut s, .Files(.New { dir: "src", folder: false }), mut c)
+        "pick" => {
+            s.root = "/made-up"
+            s.names = ["Cargo.toml", "README.md", "src/main.rs", "src/scan.rs", "src/report/mod.rs", "tests/sizes.rs"]
+            on(mut s, .Pick(.Open(.Files)), mut c)
+        }
+        "commands" => {
+            on(mut s, .Pick(.Open(.Commands)), mut c)
+            on(mut s, .Pick(.Text("s")), mut c)
+        }
+        "search" => {
+            s.root = "/made-up"
+            on(mut s, .Pick(.Open(.Words)), mut c)
+            on(mut s, .Pick(.Text("files")), mut c)
+            let q = text.Query { text: "files" }
+            on(mut s, .Pick(.Heard(.Words { no: s.seek_no, files: 9, done: true, full: false, found: [
+                project.Found { rel: "src/main.rs", places: project.places_in(SCAN, q, 9) }
+                project.Found { rel: "src/scan.rs", places: project.places_in("pub fn list(dir: &str) {\n    // All files, also 漢字, below it.\n\tlet files = vec![];\n}", q, 9) }
+            ] })), mut c)
+        }
         "many" => for i in 0u64..14 {
             let t = Tab.new("module_$i.rs", "")
             t.id = 10 + i

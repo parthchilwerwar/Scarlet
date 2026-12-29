@@ -69,16 +69,18 @@ pub struct Disk {
 }
 
 /// What Git leaves out. The rules of a folder are read when it is listed.
-pub struct Ignores { priv core: watch.Core, priv dirs: Vec<(str, u32)> = [] }
+pub struct Ignores { priv core: watch.Core, priv dirs: Vec<(str, u32)> = [], priv known: std.Map<str, bool> = std.Map.new() }
 
 pub fn Ignores.new() -> Ignores { Ignores { core: watch.Core.new(watch.Config { ignore: [".git"], coalesce_ms: 50, gitignore: true }) } }
 
 /// Reads the rules in the folder `rel`, unless they are known.
 pub fn Ignores.learn(mut g: Ignores, root: str, rel: str) needs { std.sys.Fs } {
-    for (d, _) in g.dirs { if d == rel { return } }
+    if g.known.contains_str(rel) { return }
+    g.known.insert(rel.clone(), true)
     let dir = join(root, rel)
+    if !rel.is_empty() && !(std.sys.Fs.exists(join(dir, ".gitignore")) ?? false) { return }
     let id = g.core.alloc_root_id()
-    if rel.is_empty() || (std.sys.Fs.exists(join(dir, ".gitignore")) ?? false) { g.core.add_root_ignore(id, dir) }
+    g.core.add_root_ignore(id, dir)
     g.dirs.push((rel.clone(), id))
 }
 

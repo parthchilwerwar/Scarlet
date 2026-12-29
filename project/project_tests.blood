@@ -185,3 +185,54 @@ test "ways inside the folder" {
     assert is_within("src/a", "src") && is_within("src", "src") && !is_within("srcs/a", "src")
     assert folder_of("a/b/c") == "a/b" && folder_of("a") == "" && name_of("a/b") == "b"
 }
+
+priv fn words(q: str) -> Ask { .Words { no: 3, root: "/p", query: scarlet.text.Query { text: q.clone() }, open: [] } }
+
+test "searching leaves out what Git leaves out and what isn't text" {
+    provide { std.sys.MemFs } {
+        a_project()?
+        std.sys.Fs.write("/p/bin", ['f', 'n', 0, 1])?
+        std.sys.Fs.write("/p/src/deep/z.rs", std.bytes.of_str("// a\n    fn z() {} // fn\n"))?
+        let rels: Vec<str> = []
+        seek(.Names { no: 3, root: "/p" }, { => true }) { move a => if a is .Names { rels: r, .. } { rels = r.clone() } }
+        assert rels == ["src/deep/z.rs", "src/.gitignore", "src/Lib.rs", "src/main.rs", ".gitignore", "bin", "README.md"]
+        let got: Vec<Found> = []
+        let ended = false
+        seek(words("FN"), { => true }) { move a => if a is .Words { found, done, .. } {
+            for f in found { got.push(f.clone()) }
+            ended = done
+        } }
+        assert ended && got.len() == 2 && got[0].rel == "src/deep/z.rs" && got[1].rel == "src/main.rs"
+        assert got[0].places.len() == 2 && got[0].places[0] == Place { line: 1, from: 9, to: 11, part: "fn z() {} // fn", at: 0, len: 2 }
+        // Text that isn't saved is looked through as it is.
+        let open: Vec<(str, str)> = [("src/main.rs", "nothing"), ("README.md", "a fn")]
+        got = []
+        seek(.Words { no: 3, root: "/p", query: scarlet.text.Query { text: "fn" }, open }, { => true }) { move a => if a is .Words { found, .. } { for f in found { got.push(f.clone()) } } }
+        assert got.len() == 2 && got[1].rel == "README.md"
+    }
+}
+
+test "a search that is no longer wanted stops, and says nothing more" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for i in 0u64..900 { std.sys.Fs.write("/p/f$i", std.bytes.of_str("fn"))? }
+        let batches: u64 = 0
+        let asked: u64 = 0
+        seek(words("fn"), { =>
+            asked += 1
+            asked < 500
+        }) { move a =>
+            batches += 1
+            assert a is .Words { done: false, .. }
+        }
+        assert batches == 1
+    }
+}
+
+test "a long line shows the part around the words" {
+    let long = "${"é".repeat(300)}fn${"é".repeat(300)}"
+    let p = places_in(long, scarlet.text.Query { text: "fn" }, 9)
+    assert p.len() == 1 && p[0].part.len() <= 230 && p[0].part[p[0].at..p[0].at + p[0].len] == "fn"
+    let two = places_in("  a\nb", scarlet.text.Query { text: "a\nb" }, 9)
+    assert two[0].part == "a" && two[0].at == 0 && two[0].len == 1 && two[0].to == 5
+}

@@ -1,0 +1,124 @@
+/// Looking through all files of the folder: their names, and words in them. What Git leaves out is left out.
+namespace scarlet.project
+
+/// What is looked for. `no` comes back with every answer, so that those to an older question can be told apart.
+pub enum Ask {
+    Names { no: u64, root: str }
+    /// `open` holds the texts that are not saved, which are looked through instead of their files.
+    Words { no: u64, root: str, query: scarlet.text.Query, open: Vec<(str, str)> }
+    Nothing
+}
+
+/// A line where the words stand: the line's part that is worth showing, and where in it they are.
+@derive(Eq, Show)
+pub struct Place { pub line: u64, pub from: u64, pub to: u64, pub part: str, pub at: u64, pub len: u64 }
+@derive(Eq, Show)
+pub struct Found { pub rel: str, pub places: Vec<Place> }
+
+pub enum Answer {
+    Names { no: u64, rels: Vec<str> }
+    /// Some more; with `done` the last ones. `full`: there are more than anybody reads.
+    Words { no: u64, found: Vec<Found>, files: u64, done: bool, full: bool }
+}
+
+pub const PLACES_MOST: u64 = 2000
+/// Larger files are seldom written by people.
+pub const SOUGHT_LARGEST: u64 = 4_000_000
+/// Files are told in batches: often enough to look quick, seldom enough not to keep the window busy.
+const BATCH_FILES: u64 = 400
+const NAMES_MOST: u64 = 200_000
+
+/// Answers `ask`. `on` says whether it is still wanted; when it isn't, there is no last answer.
+pub fn seek(ask: Ask, on: () -> bool, tell: (move Answer) -> ()) needs { std.sys.Fs } {
+    match ask {
+        .Nothing => {}
+        .Names { no, root } => {
+            let rels: Vec<str> = []
+            let whole = walk(root, on) { rel, _path =>
+                rels.push(rel.clone())
+                rels.len() < NAMES_MOST
+            }
+            if whole { tell(.Names { no, rels: std.mem.replace(mut rels, []) }) }
+        }
+        .Words { no, root, query, open } => {
+            let found: Vec<Found> = []
+            let files: u64 = 0
+            let places: u64 = 0
+            let whole = walk(root, on) { rel, path =>
+                files += 1
+                let more = sought(rel, path, query, open, PLACES_MOST - places)
+                if !more.places.is_empty() {
+                    places += more.places.len()
+                    found.push(move more)
+                }
+                if files % BATCH_FILES == 0 && !found.is_empty() { tell(.Words { no, found: std.mem.replace(mut found, []), files, done: false, full: false }) }
+                places < PLACES_MOST
+            }
+            if whole { tell(.Words { no, found: std.mem.replace(mut found, []), files, done: true, full: places >= PLACES_MOST }) }
+        }
+    }
+}
+
+/// Calls `see` with every file, in the order of the tree, until it says no. False when it was no longer wanted.
+priv fn walk(root: str, on: () -> bool, see: (str, str) -> bool) -> bool needs { std.sys.Fs } {
+    let g = Ignores.new()
+    let todo: Vec<(str, bool)> = [("", true)]
+    loop {
+        let .Some((rel, dir)) = todo.try_pop() else { break }
+        if !on() { return false }
+        if !dir {
+            if !see(rel, join(root, rel)) { return true }
+            continue
+        }
+        // A folder that can't be read has nothing to find.
+        let all = std.Result.ok(try std.sys.Fs.list(join(root, rel))) ?? continue
+        g.learn(root, rel)
+        let here: Vec<Entry> = []
+        for e in all {
+            let at = under(rel, e.name)
+            // Links are not followed: they may lead out of the folder, or round in a circle.
+            if e.kind is .Symlink || g.hides(at, e.kind is .Dir) { continue }
+            here.push(Entry { name: e.name.clone(), dir: e.kind is .Dir })
+        }
+        here.sort_by { a, b => order(a, b) }
+        for i in 0..here.len() {
+            let e = here[here.len() - 1 - i]
+            todo.push((under(rel, e.name), e.dir))
+        }
+    }
+    true
+}
+
+priv fn sought(rel: str, path: str, q: scarlet.text.Query, open: Vec<(str, str)>, most: u64) -> Found needs { std.sys.Fs } {
+    for (r, words) in open { if r == rel { return Found { rel: rel.clone(), places: places_in(words, q, most) } } }
+    let none = Found { rel: rel.clone(), places: [] }
+    let st = std.Result.ok(try std.sys.Fs.stat(path)) ?? return none
+    if st.len == 0 || st.len > SOUGHT_LARGEST { return none }
+    let bytes = std.Result.ok(try std.sys.Fs.read(path)) ?? return none
+    let words = std.Result.ok(try std.bytes.to_str(bytes)) ?? return none
+    if words.contains("\0") { return none }
+    Found { rel: rel.clone(), places: places_in(words, q, most) }
+}
+
+/// So much of a line is shown before the words, and in all.
+const SHOWN_BEFORE: u64 = 40
+const SHOWN: u64 = 220
+
+pub fn places_in(words: str, q: scarlet.text.Query, most: u64) -> Vec<Place> {
+    let b = scarlet.text.Buffer.new(words)
+    let out: Vec<Place> = []
+    for h in b.find_all(q, most) {
+        let line = b.line_of(h.from)
+        let (start, end) = (b.line_start(line), b.line_start(line) + b.line(line).len())
+        let from = start
+        // Without the indent, and not from too far away.
+        let head = b.slice(start, h.from)
+        from += head.len() - head.trim_start().len()
+        if h.from - from > SHOWN_BEFORE { from = b.snap(h.from - SHOWN_BEFORE) }
+        let to = b.snap(std.num.min(end, from + SHOWN))
+        // Words over several lines are shown as far as the first one goes.
+        let stop = std.num.max(std.num.min(h.to, to), h.from)
+        out.push(Place { line, from: h.from, to: h.to, part: b.slice(from, std.num.max(to, stop)), at: h.from - from, len: stop - h.from })
+    }
+    out
+}

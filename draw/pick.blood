@@ -1,0 +1,121 @@
+/// The picker, after Bloodify's palette: a field, and under it a list of which only the lines in sight are drawn.
+namespace scarlet
+
+const PICK_W: f32 = 660.0
+const PICK_ASK: f32 = 54.0
+const PICK_FOOT: f32 = 30.0
+
+fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
+    behind(mut v, 0.5)
+    let w = std.f32.min(PICK_W, s.w - 24.0)
+    let y0 = std.f32.max(std.f32.round(s.h * 0.1), 24.0)
+    let told = foot_of(p)
+    let foot = if told.is_empty() { 0.0 } else { PICK_FOOT }
+    // A low window shows fewer lines.
+    let fit = std.num.max(((s.h - y0 - PICK_ASK - PICK_FOOT - 24.0) / PICK_ROW).to_u64(), 2)
+    let rows = std.num.min(std.num.min(p.items.len(), PICK_ROWS), fit)
+    let room = rows.to_f32() * PICK_ROW
+    let h = PICK_ASK + (if rows > 0 { room + 13.0 } else { 0.0 }) + foot
+    float(mut v, "pick", std.f32.round((s.w - w) * 0.5), y0, w, h) { v =>
+        v.col("in", ui.Box { h: .Fill }) { v =>
+            v.row("ask", ui.Box { h: px(PICK_ASK), gap: 6.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+                let (what, hint) = match p.kind { .Files => (Sign.File, "Go to file"), .Commands => (Sign.Command, "Run a command"), .Words => (Sign.Search, "Search in project") }
+                sign(mut v, look, "i", what, 20.0, 17.0, BLOOD)
+                v.field("f", hint, p.text, ui.FieldSpec { h: px(40.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if p.text.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 40.0, 16.0), font: ui.Font.sized(16.0, REGULAR) }) }) { move t => .Pick(.Text(t)) }
+                v.on_key(.Down, ui.Mods {}, .Pick(.Move(1)))
+                v.on_key(.Up, ui.Mods {}, .Pick(.Move(-1)))
+                v.on_key(.PageDown, ui.Mods {}, .Pick(.Move(PICK_ROWS.to_i64())))
+                v.on_key(.PageUp, ui.Mods {}, .Pick(.Move(0 - PICK_ROWS.to_i64())))
+                v.on_key(.Enter, ui.Mods {}, .Pick(.Take))
+                v.on_key(.Escape, ui.Mods {}, .Close)
+                if p.kind is .Words {
+                    letters(mut v, "case", "Aa", "Match case", p.case, .Pick(.Case))
+                    letters(mut v, "word", "ab", "Whole word", p.word, .Pick(.Word))
+                }
+            }
+            if rows > 0 {
+                divider(mut v, "l")
+                // A field gives its list more lines than fit when the window is low: the chosen one stays in sight.
+                let top = seen_from(p, rows)
+                let first = std.num.min((top / PICK_ROW).to_u64(), p.items.len())
+                let end = std.num.min(first + rows + 1, p.items.len())
+                v.list("list", ui.Box { h: px(room + 12.0), pad: ui.Insets.all(6.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * PICK_ROW, sticky: .None, count: p.items.len() }) { v =>
+                    for i in first..end { draw_item(mut v, look, p, i, w - 12.0) }
+                }
+                v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Pick(.Roll(dy))) } else { .Pass } }
+            }
+            if !told.is_empty() {
+                v.row("foot", ui.Box { h: px(PICK_FOOT), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { v => line(mut v, "t", told, .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy { AMBER } else { FAINT })) }
+            }
+        }
+    }
+}
+
+priv fn seen_from(p: Picker, rows: u64) -> f32 {
+    let room = rows.to_f32() * PICK_ROW
+    let y = p.at.to_f32() * PICK_ROW
+    let most = std.f32.max(p.items.len().to_f32() * PICK_ROW - room, 0.0)
+    if rows < PICK_ROWS && y + PICK_ROW > p.top + room { std.f32.min(y + PICK_ROW - room, most) } else { std.f32.min(p.top, most) }
+}
+
+/// What the list doesn't say itself.
+priv fn foot_of(p: Picker) -> str {
+    if p.text.trim().is_empty() { return "" }
+    match p.kind {
+        .Files => if p.items.is_empty() { "No file has a name like that." } else { "" }
+        .Commands => if p.items.is_empty() { "No command has a name like that." } else { "" }
+        .Words => if p.old { "Searching" } else if p.items.is_empty() && !p.busy { "Not found in this project." } else {
+            "${if p.full { "2,000 or more" } else { "${p.places}" }} ${if p.places == 1 { "place" } else { "places" }} in ${p.found.len()} ${if p.found.len() == 1 { "file" } else { "files" }}${if p.busy { ", still searching" } else { "" }}"
+        }
+    }
+}
+
+priv fn draw_item(mut v: ui.View<Msg>, look: Look, p: Picker, i: u64, w: f32) {
+    let on = i == p.at
+    let x = p.items[i]
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) })
+    let fg = if on { 0xffffffu32 } else { TEXT }
+    let faint = if on { 0xffd9de } else { FAINT }
+    v.row_ix(i, ui.Box { h: px(PICK_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
+        v.on_click(.Pick(.TakeAt(i)))
+        match x {
+            .File(rel) => {
+                sign(mut v, look, "i", .File, 16.0, 14.0, faint)
+                place(mut v, rel, w - 60.0, fg, faint)
+            }
+            .Command(name) => {
+                line(mut v, "n", name, .Fill, type_of(13.5, REGULAR, fg))
+                let k = key_of(name)
+                if !k.is_empty() { word(mut v, "k", k, type_of(12.0, MEDIUM, faint)) }
+            }
+            .Head(n) => {
+                sign(mut v, look, "i", .File, 16.0, 14.0, faint)
+                place(mut v, p.found[n].rel, w - 100.0, fg, faint)
+                v.space()
+                word(mut v, "c", "${p.found[n].places.len()}", type_of(12.0, MEDIUM, faint))
+            }
+            .Hit(n, k) => {
+                let h = p.found[n].places[k]
+                v.text_box("l", "${h.line + 1}", px(44.0), px(18.0), v.style(ui.Style { color: .Some(ink(faint)), font: ui.Font.aligned(12.0, MONO, .Right) }))
+                v.stack("p", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                    v.decorative()
+                    let font = ui.Font.sized(13.0, MONO)
+                    let a = v.measure_text(h.part[0..h.at], font)
+                    let z = v.measure_text(h.part[0..h.at + h.len], font)
+                    box(mut v, a - 1.0, 6.0, z - a + 2.0, PICK_ROW - 12.0, if on { white(0.4) } else { ink(AMBER, 0.2) })
+                    let at = ui.Rect { x: 0.0, y: 7.0, w: std.f32.max(w - 96.0, 1.0), h: 18.0 }
+                    let _ = v.paint_text(h.part.replace("\t", " "), ui.PaintText { at, color: ink(if on { 0xffffff } else { DIM }), font })
+                }
+            }
+        }
+    }
+}
+
+/// A file: its name, and where it is.
+priv fn place(mut v: ui.View<Msg>, rel: str, room: f32, fg: u32, faint: u32) {
+    let name = type_of(13.5, MEDIUM, fg)
+    let w = std.f32.min(wide(mut v, project.name_of(rel), name), room)
+    line(mut v, "n", project.name_of(rel), px(w), name)
+    let dir = project.folder_of(rel)
+    if !dir.is_empty() && room - w > 40.0 { line(mut v, "d", dir, px(std.f32.min(wide(mut v, dir, type_of(12.5, REGULAR, faint)), room - w)), type_of(12.5, REGULAR, faint)) }
+}

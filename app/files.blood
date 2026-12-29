@@ -25,7 +25,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub caret: u64 = 0, pub top: f64 = 0.0 }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0 }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -219,6 +219,9 @@ priv fn State.unfold(mut s: State) {
 pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place: Place = Place {}) {
     if s.tab_at(path) is .Some(i) {
         s.show(i, mut c)
+        if place.from is .Some(from) {
+            if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.choose(i, from, place.caret) }
+        }
         return
     }
     s.next_id += 1
@@ -364,6 +367,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tree.put("", entries)
             s.tree_top = 0.0
             s.naming = .None
+            s.names = []
+            s.pick = .None
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
             s.at = 0
@@ -447,6 +452,7 @@ priv fn State.fill(mut s: State, i: u64, move content: project.Content) {
         .Text { text, stamp } => {
             s.tabs[i].take(text)
             s.tabs[i].page = .Text
+            if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
@@ -459,6 +465,13 @@ priv fn State.fill(mut s: State, i: u64, move content: project.Content) {
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
         .Failed(why) => s.tabs[i].page = .Failed(why)
     }
+}
+/// Chooses a part of the text and scrolls to it.
+priv fn State.choose(mut s: State, i: u64, from: u64, to: u64) {
+    let b = s.tabs[i].doc.buf
+    let (a, z) = (b.snap(std.num.min(from, b.len())), b.snap(std.num.min(to, b.len())))
+    s.tabs[i].doc.select(text.Sel { anchor: a, caret: z })
+    if i == s.at { s.reveal() }
 }
 priv fn Tab.take(mut t: Tab, words: str) {
     t.doc = text.Doc.new(words)

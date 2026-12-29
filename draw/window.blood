@@ -20,6 +20,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
         if s.has_tab() { draw_state(mut v, look, s, s.tabs[s.at]) }
         if s.note is .Some(n) { draw_note(mut v, look, s, n) }
+        if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
         if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of)) }
         if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
         draw_tip(mut v, look, s)
@@ -53,12 +54,15 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
-    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
     if s.ask.is_some() {
         v.key(.Enter, ui.Mods {}, .Files(.Yes))
         return
     }
     let both = ui.Mods { cmd: true, shift: true }
+    v.key(ch('p'), ctrl, .Pick(.Open(.Files)))
+    v.key(ch('p'), both, .Pick(.Open(.Commands)))
+    v.key(ch('f'), both, .Pick(.Open(.Words)))
     v.key(ch('o'), ctrl, .Files(.Choose))
     v.key(ch('s'), ctrl, .Files(.Save))
     v.key(ch('s'), both, .Files(.SaveAll))

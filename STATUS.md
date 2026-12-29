@@ -12,9 +12,10 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
 | 6. Folders, tabs, saving | done on Linux | 25 more tests with files in memory, from the keys to the disk and back: a full disk, a held file, a file deleted while open, changed on the disk before and after typing, closing and leaving; real window on a real folder driven: open, type, save, changes from outside, closing with unsaved text, coming back at the next start |
+| 7. Picker: files, commands, search | done on Linux | 9 more tests, one of them with late answers in random order: old results never replace new ones; on a real project of 10,000 files (68 MB) a whole search takes 67 ms on its worker, a letter typed costs the window 0.15 ms and a batch of results 0.07 ms; real window driven there with keys only |
 
 ## Next
-7 palette and search · 8 chat · 9 AI edits ·
+8 chat · 9 AI edits ·
 10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -24,6 +25,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 3 | 2.18 MB | 0.42 MB |
 | 5 | 2.32 MB | 0.42 MB |
 | 6 | 3.06 MB | 0.42 MB |
+| 7 | 3.30 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -68,7 +70,14 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - The last folder and tabs are kept in `%APPDATA%\Scarlet\last`, on Linux in `$XDG_STATE_HOME/scarlet/last`.
 - `package.blood` has a grant for `walk`, which is Blood's own and which `watch` uses to read ignore rules.
 
+## The picker
+- `app/pick.blood` has the list of commands and the table of keys (`key_of`), which tooltips and menus read too.
+- `project/seek.blood` looks through files on a worker of its own. Every question has a number; `State.heard_answer` drops what belongs to an
+  older one. A newer question makes the worker give up between two files. Text that isn't saved is sent along and searched as it is.
+- Search stops at 2,000 places, skips files over 4 MB and doesn't follow links.
+
 ## Traps
+- A `Vec` that a closure changes can't be moved out by name afterwards ("already-moved slot"): `std.mem.replace(mut v, [])`.
 - `ui.WindowHost` may not be used from another thread. The one call that may, `blood_ui_post_event`, is bound again as `Bell`, as Blood's own
   terminal does it. Without it a worker's news waits until the next key.
 - The folder window (`ui.desktop.open_files`) must be opened on the window's thread, and only exists on Windows and the Mac.

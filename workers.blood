@@ -25,6 +25,18 @@ fn disk_on(jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.N
     }
 }
 
+/// Looks through all files. A newer question ends the one before it.
+fn seek_on(asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs } {
+    loop {
+        let .Some(a) = (try asks.recv()).ok() else { return }
+        if asks.len() > 0 && !(a is .Names { .. }) { continue }
+        project.seek(a, { => asks.len() == 0 && !asks.is_closed() }) { move x =>
+            let _ = answers.try_send(move x)
+            wake(window)
+        }
+    }
+}
+
 /// How long a burst of changes may last, as when Git changes the branch, and how often the inbox is looked at.
 const BURST_MS: u64 = 120
 const ROUND_MS: u64 = 250

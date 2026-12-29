@@ -95,24 +95,31 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
     defer std.sync.Channel.release(move news)
     let watched: std.sync.Channel<(u64, str)> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move watched)
+    let asks: std.sync.Channel<project.Ask> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let answers: std.sync.Channel<project.Answer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move answers)
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
     let out: u8 = 0
     scope {
         let disk = fork { disk_on(jobs, news, watched, window) }
         let eyes = fork { watch_on(watched, news, window) }
-        out = window_loop(how, jobs, news, window)
+        let seeker = fork { seek_on(asks, answers, window) }
+        out = window_loop(how, jobs, news, asks, answers, window)
         window.with { mut w => w = 0 }
         // What was sent is still done: the last thing is to keep what was open.
         std.sync.Channel.close(jobs)
         let _ = disk.join()
         std.sync.Channel.close(watched)
+        std.sync.Channel.close(asks)
+        let _ = seeker.join()
         let _ = eyes.join()
     }
     out
 }
 
-fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -176,6 +183,11 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
                 let .Some(n) = (try_recv(news)) else { break }
                 let _ = r.send(mut s, ui.app.MAIN, .Files(.Got(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
             }
+            loop {
+                let .Some(a) = try_recv(answers) else { break }
+                let _ = r.send(mut s, ui.app.MAIN, .Pick(.Heard(a))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            }
+            for a in std.mem.replace(mut s.asks, []) { let _ = asks.try_send(a.clone()) }
             if s.choosing {
                 s.choosing = false
                 let m = choose_folder(s.root)

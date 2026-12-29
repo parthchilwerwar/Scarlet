@@ -1,0 +1,157 @@
+/// The picker: files, commands and words in all files, with the worker called by hand.
+namespace scarlet
+
+priv fn made() -> State {
+    let s = pretend_state()
+    s.root = "/p"
+    s.no = 1
+    s.names = ["Cargo.toml", "README.md", "src/main.rs", "src/scan.rs", "src/domain.rs"]
+    s
+}
+priv fn say(mut r: Rig, move m: PickMsg) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Pick(m), mut c)
+    r.show()
+    while c.pop() is .Some(e) { if e is .Focus { key } { if !key.is_none() { r.turn(.Focus { id: key }) } } }
+}
+priv fn picked(r: Rig) -> Picker { if r.s.pick is .Some(p) { p.clone() } else { Picker { kind: .Files } } }
+priv fn in_file(rel: str, n: u64) -> project.Found {
+    let ps: Vec<project.Place> = []
+    for i in 0..n { ps.push(project.Place { line: i, from: i * 4, to: i * 4 + 3, part: "abc", at: 0, len: 3 }) }
+    project.Found { rel: rel.clone(), places: ps }
+}
+/// What the worker says about search `no`.
+priv fn answer(mut r: Rig, no: u64, files: [str], done: bool) {
+    let found: Vec<project.Found> = []
+    for f in files { found.push(in_file(f, 2)) }
+    say(mut r, .Heard(.Words { no, found, files: 1, done, full: false }))
+}
+
+test "Ctrl+P finds a file by a few of its letters, all with the keyboard" {
+    let r = rig(made())
+    r.ctrl('p')
+    assert picked(r).items.len() == 5
+    r.turn(.Commit { text: "main" })
+    assert picked(r).items[0] == .File("src/main.rs") && picked(r).items[1] == .File("src/domain.rs")
+    r.hit(.Down)
+    r.hit(.Enter)
+    assert r.s.pick.is_none() && r.s.tabs[r.s.at].name == "domain.rs" && r.s.jobs.len() == 1
+    // Escape gives the keyboard back to the text.
+    let r = rig(made())
+    r.ctrl('p')
+    r.hit(.Escape)
+    assert r.s.pick.is_none()
+    r.turn(.Commit { text: "x" })
+    assert r.s.tabs[0].doc.is_changed()
+}
+
+test "Ctrl+Shift+P runs a command and shows its keys" {
+    let r = rig(made())
+    r.ctrl_shift('p')
+    assert picked(r).kind is .Commands
+    r.turn(.Commit { text: "hidefil" })
+    assert picked(r).items[0] == .Command("Hide the files")
+    r.hit(.Enter)
+    assert r.s.pick.is_none() && !r.s.files.shown
+    // Every command does something without a complaint, and keys are never told for two of them.
+    let seen: Vec<str> = []
+    for x in commands(r.s) {
+        let k = key_of(x.name)
+        assert k.is_empty() || !seen.contains(k)
+        seen.push(k)
+        if x.name == "Quit" { continue }
+        let one = rig(made())
+        let c = ui.Cmds.new<Msg>()
+        on(mut one.s, x.msg.clone(), mut c)
+        one.show()
+    }
+}
+
+test "old results never replace new ones" {
+    let r = rig(made())
+    r.ctrl_shift('f')
+    r.turn(.Commit { text: "a" })
+    let one = r.s.seek_no
+    answer(mut r, one, ["old/1", "old/2"], false)
+    assert picked(r).found.len() == 2 && picked(r).busy
+    r.turn(.Commit { text: "b" })
+    let two = r.s.seek_no
+    assert two > one
+    // The rest of the first search comes late, before and after the first of the second.
+    answer(mut r, one, ["old/3"], false)
+    assert picked(r).found.len() == 2 && picked(r).old
+    answer(mut r, two, ["new/1"], false)
+    answer(mut r, one, ["old/4"], true)
+    assert picked(r).found.len() == 1 && picked(r).found[0].rel == "new/1" && picked(r).busy
+    answer(mut r, two, ["new/2"], true)
+    assert picked(r).found.len() == 2 && picked(r).found[1].rel == "new/2" && !picked(r).busy && picked(r).places == 4
+    // Closed and opened again: the words are still there, and looked for anew.
+    r.hit(.Escape)
+    answer(mut r, two, ["new/3"], true)
+    assert r.s.pick.is_none()
+    r.ctrl_shift('f')
+    assert picked(r).text == "ab" && r.s.seek_no > two
+}
+
+test "old results never replace new ones, in any order" (seed: u64, mut t: std.Tape) {
+    let r = rig(made())
+    r.ctrl_shift('f')
+    let waiting: Vec<(u64, str)> = []
+    for step in 0u64..30 {
+        if t.pick(3) == 0 {
+            r.turn(.Commit { text: "x" })
+            for k in 0u64..3 { waiting.push((r.s.seek_no, "${r.s.seek_no}/$step$k")) }
+        } else if !waiting.is_empty() {
+            let (no, f) = waiting.swap_remove(t.pick(waiting.len())) ?? continue
+            answer(mut r, no, [f], t.pick(2) == 0)
+        }
+        let p = picked(r)
+        if !p.old { for f in p.found { assert f.rel.starts_with("${r.s.seek_no}/") } }
+    }
+}
+
+test "the chosen line goes past the names of files, and a page stops at the end" {
+    let r = rig(made())
+    r.ctrl_shift('f')
+    r.turn(.Commit { text: "a" })
+    let no = r.s.seek_no
+    answer(mut r, no, ["a", "b", "c", "d", "e", "f"], true)
+    assert picked(r).at == 1
+    r.hit(.Down)
+    r.hit(.Down)
+    assert picked(r).items[picked(r).at] == .Hit(1, 0)
+    r.hit(.Up)
+    assert picked(r).items[picked(r).at] == .Hit(0, 1)
+    r.hit(.PageDown)
+    r.hit(.PageDown)
+    assert picked(r).at == 17 && picked(r).top == 6.0 * PICK_ROW
+    r.hit(.Down)
+    assert picked(r).at == 1 && picked(r).top == 0.0
+    r.hit(.Up)
+    assert picked(r).at == 17
+}
+
+test "Enter opens the file at the place that was found" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/src")?
+        std.sys.Fs.write("/p/src/x.rs", std.bytes.of_str("one\n\ttwo Größe three\n"))?
+        let r = rig(State { root: "/p", folder: "p", no: 1 })
+        r.ctrl_shift('f')
+        r.turn(.Commit { text: "GRÖSSE" })
+        say(mut r, .Text("größe"))
+        let told: Vec<project.Answer> = []
+        for a in std.mem.replace(mut r.s.asks, []) { project.seek(a, { => true }) { move x => told.push(move x) } }
+        for a in told { say(mut r, .Heard(a.clone())) }
+        assert picked(r).items == [.Head(0), .Hit(0, 0)]
+        r.hit(.Enter)
+        let d = project.Disk {}
+        for j in std.mem.replace(mut r.s.jobs, []) {
+            for n in d.work(j.clone()) {
+                let c = ui.Cmds.new<Msg>()
+                on(mut r.s, .Files(.Got(n.clone())), mut c)
+            }
+        }
+        let doc = r.s.tabs[0].doc
+        assert doc.buf.slice(doc.sel.from(), doc.sel.to()) == "Größe"
+    }
+}

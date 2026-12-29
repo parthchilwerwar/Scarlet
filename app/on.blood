@@ -9,6 +9,7 @@ fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in"
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     match move m {
         .Files(f) => s.on_files(move f, mut c)
+        .Pick(p) => s.on_pick(move p, mut c)
         other => s.on_rest(other, mut c)
     }
     if s.has_tab() { s.settle(mut c) }
@@ -49,7 +50,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             if s.ask.is_some() {
                 s.ask = .None
                 s.then = .None
-            } else if s.menu.is_some() { s.menu = .None } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
+            } else if s.menu.is_some() { s.menu = .None } else if s.pick.is_some() {
+                s.pick = .None
+                s.asks.push(.Nothing)
+            } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
             c.focus(code_id())
         }
         .Typing(on) => {

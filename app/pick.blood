@@ -1,0 +1,312 @@
+/// The picker: one window for going to a file, for running a command and for searching the project.
+namespace scarlet
+
+@derive(Copy, Eq, Show)
+pub enum Pick { Files, Commands, Words }
+
+/// A line of its list.
+@derive(Eq, Show)
+pub enum Item {
+    File(str)
+    /// The command with this name.
+    Command(str)
+    /// The file `n` of what was found, and in it the place `i`.
+    Head(u64)
+    Hit(u64, u64)
+}
+
+pub struct Picker {
+    pub kind: Pick
+    pub text: str = ""
+    pub case: bool = false
+    pub word: bool = false
+    pub items: Vec<Item> = []
+    /// The chosen one, and how far the list is scrolled.
+    pub at: u64 = 0
+    pub top: f32 = 0.0
+    /// The number of the search whose results may still come.
+    pub no: u64 = 0
+    pub found: Vec<project.Found> = []
+    pub places: u64 = 0
+    pub busy: bool = false
+    pub full: bool = false
+    /// What is shown belongs to the words before; it goes when the first new results or the end come.
+    pub old: bool = false
+}
+
+pub enum PickMsg {
+    Open(Pick)
+    Text(str)
+    Case
+    Word
+    /// So many lines down, or up.
+    Move(i64)
+    Roll(f32)
+    /// The chosen one, or the one that was pressed.
+    Take
+    TakeAt(u64)
+    Heard(project.Answer)
+}
+
+/// Something that can be done, by its name.
+pub struct Command { pub name: str, pub msg: Msg }
+
+pub fn commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = [
+        Command { name: "Go to file", msg: .Pick(.Open(.Files)) }
+        Command { name: "Search in project", msg: .Pick(.Open(.Words)) }
+        Command { name: "Open folder", msg: .Files(.Choose) }
+        Command { name: "New file", msg: .Files(.New { dir: s.here(), folder: false }) }
+        Command { name: "New folder", msg: .Files(.New { dir: s.here(), folder: true }) }
+        Command { name: if s.files.shown { "Hide the files" } else { "Show the files" }, msg: .Toggle(.Files) }
+        Command { name: if s.agent.shown { "Hide the agent" } else { "Show the agent" }, msg: .Toggle(.Agent) }
+        Command { name: "Quit", msg: .Files(.Leave) }
+    ]
+    if s.has_tab() {
+        for (name, msg) in [
+            ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
+            ("Find in file", Msg.FindOpen), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
+        ] { out.push(Command { name: name.clone(), msg: msg.clone() }) }
+        if project.rel_of(s.root, s.tabs[s.at].path) is .Some(rel) {
+            out.push(Command { name: "Rename this file", msg: .Files(.Rename(rel.clone())) })
+            out.push(Command { name: "Delete this file", msg: .Files(.Delete(rel)) })
+        }
+    }
+    out
+}
+
+/// The keys that do the same, for tooltips, menus and the picker.
+pub fn key_of(name: str) -> str {
+    match name {
+        "Hide the files" | "Show the files" => "Ctrl+B"
+        "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
+        "Go to file" => "Ctrl+P"
+        "Commands" => "Ctrl+Shift+P"
+        "Search in project" => "Ctrl+Shift+F"
+        "Open folder" => "Ctrl+O"
+        "New file" => "Ctrl+N"
+        "Save" => "Ctrl+S"
+        "Save all" => "Ctrl+Shift+S"
+        "Close tab" => "Ctrl+W"
+        "Next tab" => "Ctrl+Tab"
+        "Previous tab" => "Ctrl+Shift+Tab"
+        "Find in file" => "Ctrl+F"
+        "Undo" => "Ctrl+Z"
+        "Redo" => "Ctrl+Y"
+        "Cut" => "Ctrl+X"
+        "Copy" => "Ctrl+C"
+        "Paste" => "Ctrl+V"
+        "Choose all" => "Ctrl+A"
+        "Comment lines" => "Ctrl+/"
+        "Send" => "Enter"
+        "Next" => "F3"
+        "Previous" => "Shift+F3"
+        _ => ""
+    }
+}
+
+pub fn pick_id() -> ui.Id { ui.key("window").child("pick").child("panel").child("in").child("ask").child("f") }
+
+pub const PICK_ROW: f32 = 32.0
+/// So many lines are in sight at most.
+pub const PICK_ROWS: u64 = 12
+const FILES_MOST: u64 = 200
+
+fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Open(kind) => {
+            if s.ask.is_some() || (s.root.is_empty() && !(kind is .Commands)) { return }
+            s.menu = .None
+            s.hush()
+            // Once more goes on to the next one, as long as Ctrl is held.
+            if s.pick is .Some(p) { if p.kind == kind && kind is .Files {
+                s.move_pick(1)
+                return
+            } }
+            let p = Picker { kind }
+            if kind is .Words {
+                p.text = s.sought.text.clone()
+                p.case = s.sought.case
+                p.word = s.sought.word
+                if s.has_tab() {
+                    let d = s.tabs[s.at].doc
+                    let chosen = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 200))
+                    if !chosen.is_empty() && !chosen.contains("\n") { p.text = chosen }
+                }
+            }
+            s.pick = .Some(p)
+            // Files may have come and gone. Until the new list is here the last one does.
+            if kind is .Files { s.ask_for(.Names { no: s.no, root: s.root.clone() }) }
+            s.ranked()
+            c.focus(pick_id())
+        }
+        .Text(t) => s.change_pick { mut p => p.text = t.clone() }
+        .Case => {
+            s.change_pick { mut p => p.case = !p.case }
+            c.focus(pick_id())
+        }
+        .Word => {
+            s.change_pick { mut p => p.word = !p.word }
+            c.focus(pick_id())
+        }
+        .Move(by) => s.move_pick(by)
+        .Roll(dy) => if s.pick is .Some(p) {
+            let most = std.f32.max((p.items.len() - std.num.min(p.items.len(), PICK_ROWS)).to_f32() * PICK_ROW, 0.0)
+            s.roll_pick(std.f32.clamp(p.top + dy, 0.0, most))
+        }
+        .Take => if s.pick is .Some(p) { s.take(p.at, mut c) }
+        .TakeAt(i) => s.take(i, mut c)
+        .Heard(a) => s.heard_answer(move a)
+    }
+}
+
+priv fn State.change_pick(mut s: State, how: |mut Picker| -> ()) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    how(mut p)
+    p.at = 0
+    p.top = 0.0
+    s.pick = .Some(p)
+    s.ranked()
+}
+priv fn State.roll_pick(mut s: State, top: f32) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    p.top = top
+    s.pick = .Some(p)
+}
+priv fn State.ask_for(mut s: State, move a: project.Ask) { s.asks.push(a) }
+
+/// Makes the list for what is written: at once for files and commands, by asking the worker for words.
+priv fn State.ranked(mut s: State) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    match p.kind {
+        .Files => {
+            p.items = []
+            if p.text.trim().is_empty() {
+                // What is open comes first, the last one before this one at the top.
+                for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { if t.id != s.tabs[s.at].id { p.items.push(.File(rel)) } } }
+                for r in s.names { if p.items.len() >= FILES_MOST { break } else if !p.items.contains(Item.File(r.clone())) { p.items.push(.File(r.clone())) } }
+            } else {
+                let m = fuzzy.Matcher.new(.Smart)
+                for x in m.rank_lines(p.text, s.names, FILES_MOST, .Fuzzy) { p.items.push(.File(s.names[x.index].clone())) }
+            }
+        }
+        .Commands => {
+            p.items = []
+            let names: Vec<str> = []
+            for x in commands(s) { names.push(x.name.clone()) }
+            if p.text.trim().is_empty() { for n in names { p.items.push(.Command(n.clone())) } } else {
+                let m = fuzzy.Matcher.new(.Smart)
+                for x in m.rank_lines(p.text, names, 0, .Fuzzy) { p.items.push(.Command(names[x.index].clone())) }
+            }
+        }
+        .Words => {
+            s.seek_no += 1
+            p.no = s.seek_no
+            s.sought = text.Query { text: p.text.clone(), case: p.case, word: p.word }
+            if p.text.is_empty() {
+                p.items = []
+                p.found = []
+                p.places = 0
+                p.busy = false
+                p.old = false
+                p.full = false
+                s.ask_for(.Nothing)
+            } else {
+                p.busy = true
+                p.old = true
+                let open: Vec<(str, str)> = []
+                for t in s.tabs { if t.is_unsaved() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
+                s.ask_for(.Words { no: p.no, root: s.root.clone(), query: s.sought.clone(), open })
+            }
+        }
+    }
+    s.pick = .Some(p)
+}
+
+/// From the worker. Only the answers to the last question count.
+priv fn State.heard_answer(mut s: State, move a: project.Answer) {
+    match move a {
+        .Names { no, rels } => if no == s.no {
+            s.names = rels
+            if s.pick is .Some(p) { if p.kind is .Files {
+                let (at, top) = (p.at, p.top)
+                s.ranked()
+                let .Some(p) = std.mem.take(mut s.pick) else { return }
+                p.at = std.num.min(at, std.num.max(p.items.len(), 1) - 1)
+                p.top = top
+                s.pick = .Some(p)
+            } }
+        }
+        .Words { no, found, done, full, .. } => {
+            let .Some(p) = std.mem.take(mut s.pick) else { return }
+            if p.kind is .Words && p.no == no {
+                if p.old {
+                    p.old = false
+                    p.items = []
+                    p.found = []
+                    p.places = 0
+                    p.at = 0
+                    p.top = 0.0
+                }
+                for f in found {
+                    let n = p.found.len()
+                    p.items.push(.Head(n))
+                    for i in 0..f.places.len() { p.items.push(.Hit(n, i)) }
+                    p.places += f.places.len()
+                    p.found.push(f.clone())
+                }
+                // The first place, not the name over it.
+                if p.at == 0 && !p.items.is_empty() { p.at = 1 }
+                p.busy = !done
+                p.full = full
+            }
+            s.pick = .Some(p)
+        }
+    }
+}
+
+priv fn State.move_pick(mut s: State, by: i64) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    let n = p.items.len().to_i64()
+    if n > 0 {
+        let at = p.at.to_i64() + by
+        // One step past an end comes in at the other; a page stops there.
+        if by == 1 || by == -1 { at = (at + n) % n } else { at = std.num.max(std.num.min(at, n - 1), 0) }
+        // A file's name is no place to be.
+        if p.items[at.to_u64()] is .Head(_) { at = if by < 0 { if at == 0 { n - 1 } else { at - 1 } } else { at + 1 } }
+        p.at = std.num.max(std.num.min(at, n - 1), 0).to_u64()
+        let y = p.at.to_f32() * PICK_ROW
+        let room = PICK_ROWS.to_f32() * PICK_ROW
+        // With the name over the first place.
+        let above = if p.at == 1 { 0.0 } else { y }
+        if above < p.top { p.top = above } else if y + PICK_ROW > p.top + room { p.top = y + PICK_ROW - room }
+    }
+    s.pick = .Some(p)
+}
+
+priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    if i >= p.items.len() {
+        s.pick = .Some(p)
+        return
+    }
+    // Whatever is still being looked for.
+    if p.kind is .Words { s.asks.push(.Nothing) }
+    match p.items[i] {
+        .File(rel) => s.open_file(project.join(s.root, rel), mut c)
+        .Command(name) => {
+            c.focus(code_id())
+            for x in commands(s) {
+                if x.name == name {
+                    on(mut s, x.msg.clone(), mut c)
+                    return
+                }
+            }
+        }
+        .Head(n) => s.open_file(project.join(s.root, p.found[n].rel), mut c)
+        .Hit(n, k) => {
+            let h = p.found[n].places[k]
+            s.open_file(project.join(s.root, p.found[n].rel), mut c, Place { from: .Some(h.from), caret: h.to })
+        }
+    }
+}
