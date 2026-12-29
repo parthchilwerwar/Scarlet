@@ -1,0 +1,180 @@
+/// The terminals: what a key does in them, who may use the clipboard, and that every program ends with the window.
+namespace scarlet
+
+priv fn shell_rig() -> Rig {
+    let r = rig(pretend_state())
+    r.turn(.Focus { id: code_id() })
+    r.ctrl('`')
+    r.turn(.Tick { now_ns: 1 })
+    r
+}
+/// What was sent to the shells since the last time, as text; other wishes in brackets.
+priv fn Rig.sent(mut r: Rig) -> str {
+    let out = ""
+    for a in std.mem.replace(mut r.s.shells.asks, []) {
+        match a {
+            .Start { id, dir, rows, cols } => out.push("[start $id $dir $rows $cols]")
+            .Keys { bytes, .. } => out.push(std.text.from_utf8_lossy(bytes))
+            .Size { id, rows, cols } => out.push("[size $id $rows $cols]")
+            .End(id) => out.push("[end $id]")
+        }
+    }
+    out
+}
+priv fn Rig.prints(mut r: Rig, id: u64, words: str) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Shell(.Heard(.Out { id, bytes: std.bytes.of_str(words) })), mut c)
+    r.s.show_shells()
+    r.show()
+}
+priv fn Rig.row(r: Rig, n: u64) -> str { std.text.trim(r.s.shells.all[r.s.shells.at].pane.term.row_text(n)) }
+
+test "Ctrl+` opens a terminal in the project, keys go to its shell, and Ctrl+` gives the editor its keyboard back" {
+    let r = shell_rig()
+    assert r.s.shells.shown && r.s.shells.typing && !r.s.typing
+    let first = r.sent()
+    assert first.starts_with("[start 1 ${r.s.root} ")
+    let was = r.s.tabs[r.s.at].doc.text()
+    r.turn(.Commit { text: "ls é" })
+    r.hit(.Enter)
+    assert r.sent() == "ls é\r"
+    r.ctrl('c')
+    r.ctrl('d')
+    r.hit(.Up)
+    r.hit(.Tab)
+    r.hit(.Backspace)
+    r.hit(.Escape)
+    assert r.sent() == "\u{3}\u{4}\u{1b}[A\t\u{7f}\u{1b}"
+    // Ctrl+W, Ctrl+P and Ctrl+S are the shell's as well.
+    let tabs = r.s.tabs.len()
+    r.ctrl('w')
+    r.ctrl('p')
+    assert r.s.tabs.len() == tabs && r.s.pick.is_none() && r.sent() == "\u{17}\u{10}"
+    r.ctrl('`')
+    assert !r.s.shells.shown && r.s.typing && r.sent().is_empty()
+    r.turn(.Commit { text: "x" })
+    assert r.s.tabs[r.s.at].doc.text() != was && r.sent().is_empty()
+    // It is still there when it is shown again.
+    r.ctrl('`')
+    assert r.s.shells.all.len() == 1 && r.s.shells.typing && r.sent().is_empty()
+}
+
+test "a double click chooses a word, copying takes it, and a menu gives the keyboard back" {
+    let r = shell_rig()
+    r.prints(1, "one two three\r\n")
+    assert r.row(0) == "one two three"
+    let assert .Some(at) = r.w.rect_of(shell_id())
+    let (x, y) = (at.x + 14.0 + 5.5 * SHELL_PT * 0.6, at.y + 4.0 + 9.0)
+    r.press(x, y)
+    r.press(x, y)
+    r.ctrl_shift('c')
+    assert r.clip == "two"
+    let _ = r.sent()
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .MenuOpen { x, y, of: .Shell }, mut c)
+    r.show()
+    r.hit(.Escape)
+    assert r.s.menu.is_none()
+    r.turn(.Commit { text: "a" })
+    assert r.sent() == "a" && r.s.shells.typing
+}
+
+test "a program can't write the clipboard, nor read it" {
+    let r = shell_rig()
+    r.clip = "mine"
+    let _ = r.sent()
+    r.prints(1, "\u{1b}]52;c;c3RvbGVu\u{7}\u{1b}]52;c;?\u{7}done")
+    r.turn(.Tick { now_ns: 9_000_000_000 })
+    assert r.clip == "mine" && r.row(0) == "done" && r.sent().is_empty()
+}
+
+test "several terminals, each with its own words; one that was left goes, one that failed says so" {
+    let r = shell_rig()
+    r.ctrl_shift('`')
+    r.ctrl_shift('`')
+    assert r.s.shells.all.len() == 3 && r.s.shells.at == 2
+    r.prints(1, "first")
+    r.prints(3, "third")
+    assert r.row(0) == "third"
+    let _ = r.sent()
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Shell(.Show(1)), mut c)
+    assert r.row(0) == "first"
+    on(mut r.s, .Shell(.End(1)), mut c)
+    assert r.s.shells.all.len() == 2 && r.sent() == "[end 1]"
+    on(mut r.s, .Shell(.Heard(.Over { id: 3, how: "" })), mut c)
+    assert r.s.shells.all.len() == 1 && r.s.shells.shown && r.s.shells.all[0].id == 2
+    // What comes late for one that is gone is dropped.
+    r.prints(3, "ghost")
+    on(mut r.s, .Shell(.Heard(.Over { id: 2, how: "It broke." })), mut c)
+    r.s.show_shells()
+    r.show()
+    assert r.s.shells.all[0].over && r.row(1).starts_with("It broke.")
+    let _ = r.sent()
+    r.turn(.Focus { id: shell_id() })
+    r.turn(.Commit { text: "x" })
+    assert r.sent().is_empty()
+    r.hit(.Enter)
+    assert r.s.shells.all.is_empty() && !r.s.shells.shown && r.s.typing
+}
+
+test "the terminals are pulled higher and lower, the program is told, and the editor keeps its room" {
+    let r = shell_rig()
+    let h = r.s.code_h()
+    let _ = r.sent()
+    let y = r.s.floor()
+    r.turn(.Move { x: 600.0, y })
+    r.turn(.Down { x: 600.0, y })
+    r.turn(.Move { x: 600.0, y: y - 90.0 })
+    assert r.s.foot_h() == 350.0 && r.s.code_h() == h - 90.0
+    r.turn(.Move { x: 600.0, y: 20.0 })
+    assert r.s.code_h() >= FOOT_FREE
+    r.turn(.Up { x: 600.0, y: 20.0 })
+    assert r.s.held.is_none() && r.s.shells.typing
+    r.s.clock += 1_000_000_000
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Shell(.Tick), mut c)
+    let rows = ((r.s.foot_h() - SHELL_HEAD - 8.0) / SHELL_ROW).to_u64()
+    assert r.sent().starts_with("[size 1 $rows ")
+}
+
+test "a real shell runs in the folder, sees no key, and ends with the window, and what it started too" {
+    if std.os.windows() { return }
+    provide { pty.PtySys, std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let asks: std.sync.Channel<ShellAsk> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asks)
+        let news: std.sync.Channel<ShellNews> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let window = std.sync.Mutex.new(0u64)
+        defer { let _ = std.sync.Mutex.into_inner(move window) }
+        let all = ""
+        let shells: Vec<(str, Vec<str>)> = [("/no/such/shell", []), ("/bin/sh", [])]
+        scope {
+            let runner = fork { shells_on(asks, news, shells, "/", ["HOME"], window) }
+            let _ = asks.try_send(.Start { id: 1, dir: "/usr", rows: 24, cols: 80 })
+            let _ = asks.try_send(.Keys { id: 1, bytes: std.bytes.of_str("sleep 987 & echo \"at $$(pwd) [$$HOME] pids $$$$ $$! end\"\n") })
+            for _ in 0u64..400 {
+                match news.recv_timeout(25_000_000) {
+                    .Ok(n) => if n is .Out { bytes, .. } { all.push(std.text.from_utf8_lossy(bytes)) }
+                    .Err(_) => {}
+                }
+                if all.contains(" end\r") { break }
+            }
+            std.sync.Channel.close(asks)
+            let _ = runner.join()
+        }
+        assert all.contains("at /usr [] pids ")
+        let pids = all.split(" pids ")
+        let ws = pids[pids.len() - 1].split(" ")
+        assert ws.len() >= 2 && ws[0].len() > 1
+        // The one that the shell started is swept up by the system, a moment later.
+        let left = true
+        for _ in 0u64..100 {
+            left = false
+            for p in ws[0..2] { if std.sys.Fs.exists("/proc/$p/stat") ?? false { left = true } }
+            if !left { break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        assert !left
+    }
+}

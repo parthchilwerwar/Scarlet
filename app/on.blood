@@ -13,6 +13,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Chat(x) => s.on_chat(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
+        .Shell(x) => s.on_shell(move x, mut c)
         other => s.on_rest(other, mut c)
     }
     for i in 0..s.tabs.len() {
@@ -23,6 +24,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
     }
     if s.has_tab() { s.settle(mut c) }
+    s.fit_shell()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -36,14 +38,21 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.focused = focused
         }
         .Toggle(side) => {
-            if side is .Files { s.files.shown = !s.files.shown } else { s.agent.shown = !s.agent.shown }
+            match side {
+                .Files => s.files.shown = !s.files.shown
+                .Agent => s.agent.shown = !s.agent.shown
+                .Foot => s.shells.shown = !s.shells.shown
+            }
             s.edge = .None
             s.held = .None
             s.hush()
         }
         .EdgeOver(side) => s.edge = side
-        .EdgeHold(side) => s.held = side
-        .EdgeTo(x) => s.pull(x)
+        .EdgeHold(side) => {
+            s.held = side
+            if side.is_none() { s.go_home(mut c) }
+        }
+        .EdgeTo { x, y } => s.pull(x, y)
         .TipOver { label, x, top, bottom } => {
             if s.tip.label == label { return }
             let n = s.tip.n + 1
@@ -64,10 +73,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.pick = .None
                 s.asks.push(.Nothing)
             } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
-            c.focus(if s.chat.writing { ask_id() } else { code_id() })
+            s.go_home(mut c)
         }
         .Typing(on) => {
             s.typing = on
+            if on { s.home = .Code }
             s.wake()
         }
         .Blink => if s.fresh { s.fresh = false } else { s.lit = !s.lit }
@@ -85,6 +95,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.write(m)
         }
     }
+}
+
+/// Gives the keyboard back.
+fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
+    if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat.
@@ -270,9 +285,13 @@ priv fn State.pull_bar(mut s: State, y: f32, grip: f32) {
 fn State.hush(mut s: State) { s.tip = Tip { label: "", n: s.tip.n + 1 } }
 
 /// The held edge goes to `x`. Pulled far below its least width a panel hides, as in other editors; pulled back it returns.
-priv fn State.pull(mut s: State, x: f32) {
+priv fn State.pull(mut s: State, x: f32, y: f32) {
     let .Some(side) = s.held else { return }
-    if side is .Files {
+    if side is .Foot {
+        let h = s.h - STATUS_H - y
+        s.shells.shown = h > SHELL_MIN * 0.5
+        s.shells.h = std.f32.clamp(h, SHELL_MIN, std.f32.max(s.h - TABS_H - STATUS_H - FOOT_FREE, SHELL_MIN))
+    } else if side is .Files {
         s.files.shown = x > FILES_MIN * 0.5
         s.files.w = std.f32.clamp(x, FILES_MIN, std.f32.max(std.f32.min(FILES_MAX, s.w - s.width_of(.Agent) - MID_MIN), FILES_MIN))
     } else {

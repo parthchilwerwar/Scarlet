@@ -13,6 +13,9 @@ Package {
         Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
         Dep { name: "svg", source: .Blood }
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
     ]
     // The toolkit's own call for waking a window, bound again in `workers.blood` as one that other threads may use.
     ffi: Ffi {
@@ -21,5 +24,12 @@ Package {
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     // `watch` reads ignore rules with Blood's own `walk`.
-    grants: [Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }]
+    // `ui.terminal` can also show terminals of other computers, with Blood's own web and TLS. We only use local ones: nothing here calls those.
+    grants: [
+        Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }
+        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

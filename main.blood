@@ -85,6 +85,7 @@ fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost }
                 }
                 on(mut s, .Chat(if word { .PutWord(at) } else { .Put(at, keep) }), mut c)
             }
+            .PasteShell => if ui.engine.host_clipboard_read(window) is .Some(x) { on(mut s, .Shell(.Pasted(x)), mut c) }
             .Paste => if ui.engine.host_clipboard_read(window) is .Some(x) { on(mut s, .Pasted(x), mut c) }
         }
     }
@@ -108,7 +109,7 @@ priv fn service() -> (agent.Service, str) needs { std.sys.Env } {
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
     let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
     let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
@@ -123,11 +124,17 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
     defer std.sync.Channel.release(move questions)
     let replies: std.sync.Channel<agent.News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move replies)
+    let shell_asks: std.sync.Channel<ShellAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move shell_asks)
+    let shell_news: std.sync.Channel<ShellNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move shell_news)
     // The number of the reply that is still wanted; 0 for none.
     let wanted = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move wanted) }
     let (to, key) = service()
     let env = agent.env_without_key()
+    let hide = agent.key_names()
+    let (shells, home) = (shells_here(), home_dir())
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
     let out: u8 = 0
@@ -136,10 +143,12 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let eyes = fork { watch_on(watched, news, window) }
         let seeker = fork { seek_on(asks, answers, window) }
         let speaker = fork { provide { agent.Curl(env.clone()) } { talk_on(questions, replies, to.url, agent.Key.new(key), wanted, window) } }
-        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, wanted, window)
+        let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
+        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, shell_asks, shell_news, wanted, window)
         window.with { mut w => w = 0 }
         wanted.with { mut w => w = 0 }
         std.sync.Channel.close(questions)
+        std.sync.Channel.close(shell_asks)
         // What was sent is still done: the last thing is to keep what was open.
         std.sync.Channel.close(jobs)
         let _ = disk.join()
@@ -148,11 +157,12 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let _ = seeker.join()
         let _ = eyes.join()
         let _ = speaker.join()
+        let _ = runner.join()
     }
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, wanted: std.sync.Mutex<u64>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, wanted: std.sync.Mutex<u64>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -198,6 +208,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
                 if s.focused && ((s.typing && s.has_tab()) || s.chat.writing) { sh.every("blink", std.time.millis(530), .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
+                if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
             { _id, s, mut v =>
@@ -206,6 +217,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 spent.with { mut n => n += mine.elapsed_ns() }
             },
             { mut s, move m, mut c =>
+                s.clock = ui.WindowHost.now_ns()
                 on(mut s, move m, mut c)
                 grant(mut s, window, mut c)
             },
@@ -249,6 +261,19 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 } } }
                 if std.mem.replace(mut more, n) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, .Chat(.Heard(m))) { mut s, move m, mut c => on(mut s, move m, mut c) } } else if more.is_none() { break }
             }
+            // What programs print is read for a while in every frame, so that a loud one can't stop the window.
+            let since = std.time.Timer.start()
+            loop {
+                let .Some(n) = try_recv(shell_news) else { break }
+                s.clock = ui.WindowHost.now_ns()
+                let _ = r.send(mut s, ui.app.MAIN, .Shell(.Heard(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+                if since.elapsed_ns() > 8_000_000 {
+                    r.wake_now()
+                    break
+                }
+            }
+            s.show_shells()
+            for a in std.mem.replace(mut s.shells.asks, []) { let _ = shell_asks.try_send(a.clone()) }
             wanted.with { mut w => w = s.wanted() }
             for a in std.mem.replace(mut s.chat.asks, []) { let _ = questions.try_send(a.clone()) }
             for a in std.mem.replace(mut s.asks, []) { let _ = asks.try_send(a.clone()) }
@@ -302,5 +327,5 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.os.Libc, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
 }

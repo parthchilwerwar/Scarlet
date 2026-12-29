@@ -9,7 +9,7 @@ pub enum Msg {
     Toggle(Side)
     EdgeOver(Option<Side>)
     EdgeHold(Option<Side>)
-    EdgeTo(f32)
+    EdgeTo { x: f32, y: f32 }
     /// The pointer rests on something that has a name.
     TipOver { label: str, x: f32, top: f32, bottom: f32 }
     TipOut(str)
@@ -20,6 +20,7 @@ pub enum Msg {
     Chat(ChatMsg)
     Review(ReviewMsg)
     Quick(QuickMsg)
+    Shell(ShellMsg)
     Close
     /// A tab, by its place in the strip.
     Tab(u64)
@@ -68,6 +69,7 @@ pub enum Way { Ahead, Back }
 pub enum Wish {
     Copy(str)
     Paste
+    PasteShell
     Measure(Vec<str>)
     /// Which letter of this row of the box is nearest to `x`? The row begins at byte `from`.
     Place { row: str, from: u64, x: f32, keep: bool, word: bool }
@@ -75,7 +77,7 @@ pub enum Wish {
 
 /// What a menu is about: the text, or something in the tree. "" is the open folder.
 @derive(Eq, Show)
-pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs, Models, Talks }
+pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs, Models, Talks, Shell }
 pub struct Menu { pub x: f32, pub y: f32, pub of: MenuOf }
 
 /// Something that went wrong, in words.
@@ -83,7 +85,11 @@ pub struct Menu { pub x: f32, pub y: f32, pub of: MenuOf }
 pub struct Note { pub what: str, pub why: str }
 
 @derive(Copy, Eq, Show)
-pub enum Side { Files, Agent }
+pub enum Side { Files, Agent, Foot }
+
+/// What had the keyboard last, of the things that take text for long. Menus and edges give it back there.
+@derive(Copy, Eq, Show)
+pub enum Home { Code, Ask, Shell }
 
 /// A panel beside the editor.
 @derive(Copy, Eq, Show)
@@ -210,6 +216,7 @@ pub struct State {
     /// Where the pointer was seen last while it held something, in points of the code.
     pub hand: Spot = Spot {}
     pub typing: bool = false
+    pub home: Home = .Code
     pub composing: str = ""
     /// The caret shows, and was moved since the last blink.
     pub lit: bool = true
@@ -222,6 +229,9 @@ pub struct State {
     pub shelf: str = ""
     /// The time, in milliseconds.
     pub now: u64 = 0
+    /// A clock that never goes back, in nanoseconds.
+    pub clock: u64 = 1
+    pub shells: Shells = Shells {}
 }
 
 // The code's measures
@@ -237,7 +247,9 @@ pub const STATUS_H: f32 = 26.0
 /// The strip at the right where the scrollbar can be taken.
 pub const BAR_W: f32 = 14.0
 
-pub fn State.code_h(s: State) -> f32 { std.f32.max(s.h - TABS_H - STATUS_H, CODE_ROW) }
+/// Where the editor ends: under it are the terminals and the status bar.
+pub fn State.floor(s: State) -> f32 { s.h - STATUS_H - s.foot_h() }
+pub fn State.code_h(s: State) -> f32 { std.f32.max(s.h - TABS_H - STATUS_H - s.foot_h(), CODE_ROW) }
 
 /// The room for the line numbers: at least three digits.
 pub fn Tab.gutter(t: Tab) -> f32 {

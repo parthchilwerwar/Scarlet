@@ -28,7 +28,14 @@ pub shareable service Net {
 /// What a program that Scarlet starts gets to see of the environment: everything but the key.
 pub fn env_without_key() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.upper().starts_with("SCARLET_AI_KEY") { out.push("$k=$v") } }
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !holds_key(k) { out.push("$k=$v") } }
+    out
+}
+priv fn holds_key(name: str) -> bool { name.upper().starts_with("SCARLET_AI_KEY") }
+/// What has to be taken out of it for a program that gets the rest by itself, as a shell does.
+pub fn key_names() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (k, _) in std.sys.Env.vars() { if holds_key(k) { out.push(k.clone()) } }
     out
 }
 

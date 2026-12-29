@@ -60,18 +60,24 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "New folder", msg: .Files(.New { dir: s.here(), folder: true }) }
         Command { name: if s.files.shown { "Hide the files" } else { "Show the files" }, msg: .Toggle(.Files) }
         Command { name: if s.agent.shown { "Hide the agent" } else { "Show the agent" }, msg: .Toggle(.Agent) }
+        Command { name: if s.shells.shown { "Hide the terminals" } else { "Show the terminals" }, msg: .Shell(.Turn) }
+        Command { name: "New terminal", msg: .Shell(.New) }
         Command { name: "Ask the agent", msg: .Chat(.Go) }
         Command { name: "New chat", msg: .Chat(.New) }
         Command { name: "See what is sent", msg: .Chat(.Show) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
+    if s.shells.shown && s.has_shell() {
+        out.push(Command { name: "Clear the terminal", msg: .Shell(.Clear) })
+        out.push(Command { name: "End this terminal", msg: .Shell(.EndHere) })
+    }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     let (changed, _, _) = s.changes()
     if changed > 0 {
-        for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg.clone()) }) }
+        for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
             let id = s.tabs[s.at].id
-            for (name, msg) in [("Accept this change", ReviewMsg.Here(true)), ("Reject this change", ReviewMsg.Here(false)), ("Accept all in this file", ReviewMsg.File { id, yes: true }), ("Reject all in this file", ReviewMsg.File { id, yes: false })] { out.push(Command { name: name.clone(), msg: .Review(msg.clone()) }) }
+            for (name, msg) in [("Accept this change", ReviewMsg.Here(true)), ("Reject this change", ReviewMsg.Here(false)), ("Accept all in this file", ReviewMsg.File { id, yes: true }), ("Reject all in this file", ReviewMsg.File { id, yes: false })] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         } }
     }
     if s.has_tab() {
@@ -94,6 +100,8 @@ pub fn key_of(name: str) -> str {
         "Hide the files" | "Show the files" => "Ctrl+B"
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
         "Ask the agent" => "Ctrl+L"
+        "Hide the terminals" | "Show the terminals" => "Ctrl+`"
+        "New terminal" => "Ctrl+Shift+`"
         "Change these lines" => "Ctrl+K"
         "Next change" => "F7"
         "Previous change" => "Shift+F7"

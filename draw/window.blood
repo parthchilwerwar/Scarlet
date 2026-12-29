@@ -11,12 +11,14 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             v.col("mid", ui.Box { h: .Fill }) { v =>
                 draw_tabs(mut v, look, s)
                 if s.has_tab() { draw_page(mut v, look, s, s.tabs[s.at]) } else { draw_nothing(mut v, look, s) }
+                draw_shells(mut v, look, s)
                 draw_status(mut v, s)
             }
             if right > 0.0 { draw_agent(mut v, look, s, right) }
         }
         if left > 0.0 { draw_edge(mut v, s, .Files, left) }
         if right > 0.0 { draw_edge(mut v, s, .Agent, s.w - right) }
+        if s.foot_h() > 0.0 { draw_foot_edge(mut v, s, left) }
         if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
         if s.has_tab() {
             draw_state(mut v, look, s, s.tabs[s.at])
@@ -44,7 +46,26 @@ priv fn draw_edge(mut v: ui.View<Msg>, s: State, side: Side, x: f32) {
         }
         v.on_input { move e => match e.kind {
             .Down { button: .Left, .. } => .Send(.EdgeHold(.Some(side)))
-            .Move => if s.held == .Some(side) { .Send(.EdgeTo(e.rect.x + e.x)) } else if s.edge == .Some(side) { .Pass } else { .Send(.EdgeOver(.Some(side))) }
+            .Move => if s.held == .Some(side) { .Send(.EdgeTo { x: e.rect.x + e.x, y: 0.0 }) } else if s.edge == .Some(side) { .Pass } else { .Send(.EdgeOver(.Some(side))) }
+            .Up { button: .Left } | .Cancel => .Send(.EdgeHold(.None))
+            .Leave => .Send(.EdgeOver(.None))
+            _ => .Pass
+        } }
+    }
+}
+
+/// The same over the terminals: they are pulled higher.
+priv fn draw_foot_edge(mut v: ui.View<Msg>, s: State, left: f32) {
+    let hot = s.edge == .Some(.Foot) || s.held == .Some(.Foot)
+    let y = s.floor()
+    v.col("edge-foot", ui.Box { w: px(left + s.mid_w()), h: px(y + 4.0), pad: ui.Insets { left: left + 5.0, top: y - 4.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+        v.col("grip", ui.Box { h: px(8.0), justify: .Center, style: v.style(ui.Style { bg: .Some(clear()), blocks_input: true }) }) { v =>
+            v.decorative()
+            v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { bg: .Some(if hot { ink(BLOOD, 0.8) } else { clear() }) }) })
+        }
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, .. } => .Send(.EdgeHold(.Some(.Foot)))
+            .Move => if s.held == .Some(.Foot) { .Send(.EdgeTo { x: 0.0, y: e.rect.y + e.y }) } else if s.edge == .Some(.Foot) { .Pass } else { .Send(.EdgeOver(.Some(.Foot))) }
             .Up { button: .Left } | .Cancel => .Send(.EdgeHold(.None))
             .Leave => .Send(.EdgeOver(.None))
             _ => .Pass
@@ -83,6 +104,8 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('n'), ctrl, .Files(.New { dir: s.here(), folder: false }))
     v.key(.Tab, ctrl, .Files(.Turn(.Ahead)))
     v.key(.Tab, both, .Files(.Turn(.Back)))
+    v.key(ch('`'), ctrl, .Shell(.Turn))
+    v.key(ch('`'), both, .Shell(.New))
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
 }

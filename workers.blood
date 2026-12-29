@@ -91,3 +91,121 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         }
     }
 }
+
+/// What a shell prints is read in pieces of about this many bytes. With so many still unread by the window nothing more is taken
+/// from it: the program waits, and Ctrl+C is not behind a mountain of old words.
+const PIECE: u64 = 65_536
+const UNREAD: u64 = 6
+/// How often the shells are looked at: while something goes on, and else.
+const BRISK_NS: u64 = 2_000_000
+const CALM_NS: u64 = 20_000_000
+
+/// A program in a terminal.
+struct Slot { id: u64, session: ui.terminal.LocalSession, since: std.time.Timer, ended: bool = false }
+
+/// The shell to start, with what it is told: the first of these that is there.
+fn shells_here() -> Vec<(str, Vec<str>)> needs { std.sys.Env } {
+    if std.os.windows() { return [("pwsh.exe", ["-NoLogo"]), ("powershell.exe", ["-NoLogo"]), ("cmd.exe", [])] }
+    let out: Vec<(str, Vec<str>)> = []
+    if std.sys.Env.var_non_empty("SHELL") is .Some(x) { out.push((x, [])) }
+    out.push(("/bin/bash", []))
+    out.push(("/bin/sh", []))
+    out
+}
+/// The folder of whoever works here, for a terminal without a project.
+fn home_dir() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "." }
+
+/// Has the programs of all terminals. They end with it, and all that they started in their terminals.
+fn shells_on(asks: std.sync.Channel<ShellAsk>, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let slots: Vec<Slot> = []
+    let calm: u64 = 0
+    loop {
+        // With nothing to look after it sleeps until it is asked.
+        let ask: Option<ShellAsk> = if slots.is_empty() { (try asks.recv()).ok() } else {
+            match asks.recv_timeout(if calm < 100 { BRISK_NS } else { CALM_NS }) {
+                .Ok(a) => .Some(a)
+                .Err(_) => .None
+            }
+        }
+        if asks.is_closed() { break }
+        calm += 1
+        if ask is .Some(a) {
+            calm = 0
+            shell_does(mut slots, move a, news, shells, home, hide)
+        }
+        let told = false
+        for i in 0..slots.len() {
+            if news.len() >= UNREAD { break }
+            if hear_shell(mut slots[i], news) { told = true }
+        }
+        let i = 0u64
+        while i < slots.len() { if slots[i].ended { end_slot(mut slots, i) } else { i += 1 } }
+        if told {
+            calm = 0
+            wake(window)
+        }
+    }
+    for x in move slots {
+        let Slot { session, .. } = move x
+        let _ = session.kill_and_close()
+    }
+}
+priv fn end_slot(mut slots: Vec<Slot>, i: u64) needs { pty.PtySys, std.os.Libc } {
+    let .Some(x) = slots.try_remove(i) else { return }
+    let Slot { session, .. } = move x
+    let _ = session.kill_and_close()
+}
+
+/// A shell that takes nothing any more has ended, and `hear_shell` is the one to notice.
+priv fn shell_does(mut slots: Vec<Slot>, move a: ShellAsk, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    match move a {
+        .Start { id, dir, rows, cols } => {
+            let size = dots().grid_for(cols.to_f32(), rows.to_f32())
+            for (program, args) in shells {
+                let session = try { ui.terminal.LocalSession.spawn_with_env(program, args, if dir.is_empty() { home } else { dir }, size, [], .None, hide.clone())? } catch { std.sys.IoError { .. } => continue }
+                let _ = news.try_send(.Began { id, name: shell_name(program) })
+                slots.push(Slot { id, session: move session, since: std.time.Timer.start() })
+                return
+            }
+            let _ = news.try_send(.Over { id, how: "No shell could be started here." })
+        }
+        .Keys { id, bytes } => for i in 0..slots.len() { if slots[i].id == id { let _ = try slots[i].session.send(bytes) } }
+        .Size { id, rows, cols } => for i in 0..slots.len() { if slots[i].id == id { let _ = try slots[i].session.resize(dots().grid_for(cols.to_f32(), rows.to_f32()), .None) } }
+        .End(id) => for i in 0..slots.len() { if slots[i].id == id {
+            end_slot(mut slots, i)
+            return
+        } }
+    }
+}
+/// Rows and columns, as `ui.terminal` counts them, come out of cells of one point. (The type is of a package that isn't ours to name.)
+priv fn dots() -> ui.terminal.CellMetrics { ui.terminal.CellMetrics { cell_w: 1.0, cell_h: 1.0, pad_x: 0.0, pad_y: 0.0, ..ui.terminal.CellMetrics.default_mono() } }
+/// "bash" for "/bin/bash", "PowerShell" for both of them.
+pub fn shell_name(program: str) -> str {
+    let n = std.path.file_name(program.replace("\\", "/")) ?? program
+    let bare = if n.lower().ends_with(".exe") { n[0..n.len() - 4].clone() } else { n.clone() }
+    if bare == "pwsh" || bare == "powershell" { "PowerShell" } else { bare }
+}
+
+/// Reads what a program printed; false when that was nothing.
+priv fn hear_shell(mut x: Slot, news: std.sync.Channel<ShellNews>) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let _ = try x.session.flush_tx()
+    let out = std.bytes.Bytes.new()
+    let there = true
+    loop {
+        match (try x.session.poll_read(mut out)).ok() ?? .Eof {
+            .Ready(_) => if out.len() >= PIECE { break }
+            .Pending => break
+            .Eof => {
+                there = false
+                break
+            }
+        }
+    }
+    if out.len() > 0 { let _ = news.try_send(.Out { id: x.id, bytes: out.view_of().to_vec() }) }
+    if there { return out.len() > 0 }
+    x.ended = true
+    // One that ends as soon as it begins has something to say; one that somebody left has not.
+    let code = (x.session.try_wait() ?? .Unknown).code() ?? 1
+    let _ = news.try_send(.Over { id: x.id, how: if code == 0 || x.since.elapsed_ns() > 3_000_000_000 { "" } else { "The shell ended at once, with number $code." } })
+    true
+}

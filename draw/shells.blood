@@ -1,0 +1,71 @@
+/// The terminals: their names, and the screen of the one that was chosen, drawn by Blood's own `ui.terminal`.
+namespace scarlet
+
+fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
+    let h = s.foot_h()
+    if h == 0.0 { return }
+    v.col("shells", ui.Box { h: px(h), style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        divider(mut v, "l")
+        v.row("head", ui.Box { h: px(SHELL_HEAD - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+            for i in 0..s.shells.all.len() {
+                let x = s.shells.all[i]
+                let on = i == s.shells.at
+                v.row_ix(x.id, ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: row_style(mut v, on) }) { v =>
+                    v.on_click(.Shell(.Show(x.id)))
+                    sign(mut v, look, "i", if x.over { .Warning } else { .Terminal }, 16.0, 14.0, if x.over { AMBER } else if on { TEXT } else { FAINT })
+                    word(mut v, "n", if s.shells.all.len() > 1 { "${x.name} ${x.id}" } else { x.name }, type_of(12.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+                    icon(mut v, look, "c", .Close, "End this terminal", .Shell(.End(x.id)), 22.0, 11.0)
+                }
+            }
+            icon(mut v, look, "new", .Plus, "New terminal", .Shell(.New), 26.0, 14.0)
+            v.space()
+            icon(mut v, look, "hide", .ChevronDown, "Hide the terminals", .Shell(.Turn), 26.0, 13.0)
+        }
+        v.stack("screen", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            if !s.has_shell() { return }
+            let x = s.shells.all[s.shells.at]
+            ui.terminal.view_pane(x.pane, mut v)
+            if x.pane.overlay is .Find(f) { own_sign(mut v, look, s.mid_w(), f.query.len()) }
+            unseen(mut v, "keys", "Terminal ${x.name}", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+            // Only somebody who holds a button, or a program that asked for it, wants to know every move.
+            let follows = !(x.pane.drag is .None) || !(x.pane.term.modes().mouse_tracking is .None)
+            v.on_input { move e => shell_input(e, follows) }
+        }
+    }
+}
+
+/// Our own sign over the one of the bar that finds words, which is a letter that few fonts have. The bar's place and its width
+/// are those of `find_pill_layout` in Blood's `ui.terminal`.
+priv fn own_sign(mut v: ui.View<Msg>, look: Look, w: f32, letters: u64) {
+    let wide = std.f32.min(280.0 + (if letters > 12 { (letters - 12).to_f32() * 7.5 } else { 0.0 }), std.f32.min(400.0, w - 20.0))
+    v.col("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 10.0 - wide + 7.0, top: 17.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+        v.col("bg", ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink(PILL)) }) }) { v => sign(mut v, look, "i", .Search, 18.0, 13.0, DIM) }
+    }
+}
+/// What the bar is made of, by `overlay_surface` of `ui.terminal`.
+const PILL: u32 = 0x141112
+
+/// Most keys are the program's. Those with Ctrl+Shift or Ctrl+Alt are the window's, but for copying and pasting, and so are
+/// Ctrl+Tab and the one that hides the terminals.
+priv fn shell_input(e: ui.InputEvent, follows: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, repeat } => {
+            if e.mods.cmd {
+                let own = key == ch('c') || key == ch('v') || key is .Up | .Down
+                if e.mods.opt || (e.mods.shift && !own) || key is .Tab || key == ch('`') { return .Pass }
+            }
+            .Send(.Shell(.Key { key, mods: e.mods, repeat }))
+        }
+        .Text { text: t } => .Send(.Shell(.Text { text: t.clone(), mods: e.mods }))
+        .Composing { text: t, caret } => .Send(.Shell(.Composing { text: t.clone(), caret }))
+        .Focus => .Send(.Shell(.Focus(true)))
+        .Blur => .Send(.Shell(.Focus(false)))
+        .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Shell })
+        .Down { button: .Left, clicks } => .Send(.Shell(.Hand { what: .Down(clicks), x: e.x, y: e.y, mods: e.mods }))
+        .Move => if follows { .Send(.Shell(.Hand { what: .Move, x: e.x, y: e.y, mods: e.mods })) } else { .Pass }
+        .Up { button: .Left } => .Send(.Shell(.Hand { what: .Up, x: e.x, y: e.y, mods: e.mods }))
+        .Cancel => .Send(.Shell(.Hand { what: .Cancel, x: e.x, y: e.y, mods: e.mods }))
+        .Wheel { dy, precise, .. } => .Send(.Shell(.Hand { what: .Wheel { dy, precise }, x: e.x, y: e.y, mods: e.mods }))
+        _ => .Pass
+    }
+}
