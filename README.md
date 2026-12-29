@@ -226,7 +226,7 @@ Scarlet is about being small and quick. [All numbers and how they were measured]
 
 ## Contributing
 
-Everyone is welcome to help Scarlet grow. Report a bug or share an idea in the [issues](https://github.com/parthchilwerwar/Scarlet/issues),
+Scarlet is open source, and everyone is welcome to help it grow. Report a bug or share an idea in the [issues](https://github.com/parthchilwerwar/Scarlet/issues),
 or send a change:
 
 1. Fork the repository and make a branch.
@@ -237,3 +237,7 @@ or send a change:
 ### Contributors
 
 - [**parthchilwerwar**](https://github.com/parthchilwerwar), creator of Scarlet
+
+## License
+
+Scarlet is open source under the [MIT License](LICENSE). The fonts and other bundled parts come with their own licences, in [`licenses/`](licenses).

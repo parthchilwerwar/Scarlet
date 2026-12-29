@@ -14,6 +14,7 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 - `./scarlet --shot shot.png` was run and you looked at the picture. For changed keys or clicks, also run the real
   window under `Xvfb` and drive it with `xdotool`.
 - `STATUS.md` is up to date: done, next, traps, release size. Commit.
+- The author of every commit is `parthchilwerwar <80417759+parthchilwerwar@users.noreply.github.com>` (`git commit --author`), without a co-author line.
 - Report what you did not test. Windows is never "working" until it ran on Windows.
 
 ## Fixed decisions
@@ -72,6 +73,7 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 - Save by writing a new file and swapping it in (`std.sys.Fs.write_atomic`). If the file changed on disk, ask first.
 
 ## Licences
+- Scarlet itself is MIT (`LICENSE`), copyright parthchilwerwar.
 - Bloodify is MIT; Geist and Instrument Serif are under the Open Font License. Keep `licenses/` and ship it with the app.
 - The Zed crates we look at are GPL-3.0. Learn from how they are organised. Do not copy or translate their code.
 
