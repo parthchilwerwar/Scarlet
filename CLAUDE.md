@@ -1,0 +1,78 @@
+# Scarlet
+
+A small native code editor for Windows with an AI side panel, written in Blood. "Scarlet" is a working name.
+Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
+
+## Start of every session
+1. Run `bash tools/setup.sh` and the `export PATH` line it prints.
+2. Read `~/refs/blood/skills/blood/SKILL.md`. Blood is weeks old: your training does not know it. Never guess an API.
+   Look it up with `blood guide <topic>`, `blood map --sig <name>`, `blood show <name>`, or in `~/refs/blood`.
+3. Read `STATUS.md` if it exists. It says what is done, what is next and what was learned.
+
+## End of every session
+- `blood check`, `blood lint` and `blood test` pass.
+- `./scarlet --shot shot.png` was run and you looked at the picture. For changed keys or clicks, also run the real
+  window under `Xvfb` and drive it with `xdotool`.
+- `STATUS.md` is up to date: done, next, traps, release size. Commit.
+- Report what you did not test. Windows is never "working" until it ran on Windows.
+
+## Fixed decisions
+- Blood is pinned to 0.0.26. Do not upgrade unless asked; releases break code.
+- Dependencies: Blood's own packages only (`ui`, `ui.app`, `ui.desktop`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
+  `ui.terminal`, `jsonrpc`, `md`). Ask before anything else.
+- Target: a release program under 10 MB with its fonts. Say so when a change adds more than 500 KB.
+- No extension marketplace, collaboration, debugger or settings screen in version 1.
+
+## Layers. A layer may only use the ones above it
+| Folder | Holds | Rule |
+|---|---|---|
+| `text/` | buffer, edits, undo, cursors, positions | pure: no files, no window |
+| `project/` | open folder, file tree, open files, saving, search | files only through `std.sys.Fs`, so tests use `MemFs` |
+| `agent/` | chat, context, proposed edits | network only through one service, so tests use a fake |
+| `app/` | `State`, `Msg`, `on` | `on` changes state and sends work out; it never waits |
+| `draw/` | `kit.blood` and one file per screen part | reads state, changes nothing |
+
+- The window thread never waits for a file, a process or the network. Slow work runs on worker threads that talk through
+  channels, as in `~/refs/bloodify/app/bloodify/main.blood` and `workers.blood`. Each request has a number, so late answers
+  for something closed are dropped.
+- Every edit, from typing, undo or the AI, goes through one function: apply(revision, ranges, new text).
+- Positions are byte offsets on UTF-8 character boundaries. Convert to columns only when drawing, and to UTF-16 only for
+  language servers.
+- Draw only the lines that are visible.
+
+## Look
+Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood` and `docs/*.jpg` before drawing.
+
+| Name | Value | Use |
+|---|---|---|
+| BACK | 0a0708 | editor |
+| SIDE | 070505 | side panels, status bar |
+| RAISED | 171213 | cards, menus, messages |
+| TEXT / DIM / FAINT | f6f0f0 / b5aaac / 8b7f81 | text, secondary, line numbers |
+| BLOOD / BRIGHT | e0122f / ff3550 | what is chosen or active; the main button. Nothing else |
+| Top wash | 4a0612 to BACK | tab strip only |
+
+- Type: Geist for the interface, Geist Mono for code. Interface 12 to 14 pt, code 14 pt on 22 pt rows.
+- Radius 8 for rows and tabs, 10 for cards, capsules for buttons. Hover is thin white, never a border.
+- Red already means "active", so errors need an icon and words too. Added lines are green, removed lines are red with a minus.
+- Icons: Bloodify uses Apple's symbols (`system_symbol`). Off the Mac those turn into rough characters: a folder is a
+  square, search is a question mark. Draw our own from SVG with the `svg` package and upload them with
+  `Window.upload_image`.
+
+## Safety
+- The AI may read the open project only. It never writes a file or runs a command without the person pressing Accept.
+- `.env`, key files and anything ignored by Git are never sent unless the person attaches them.
+- API keys are never put in a command line, a log, the project folder or a commit.
+- Blood's own TLS is unaudited. HTTPS goes through the system's `curl`, with the key passed on its standard input.
+- Save by writing a new file and swapping it in (`std.sys.Fs.write_atomic`). If the file changed on disk, ask first.
+
+## Licences
+- Bloodify is MIT and Geist is under the Open Font License. Keep `licenses/` and ship it with the app.
+- The Zed crates we look at are GPL-3.0. Learn from how they are organised. Do not copy or translate their code.
+
+## Already proven here
+- `main.blood` draws coloured code with `View.paint_text`, and takes keys with `View.on_input` on a `button_box`.
+- In tests, typed text is `.Commit { text }`, not `.Key`.
+- `Vec.insert` can fail: handle it with `?` or `??`.
+- wgpu-native must be in `/usr/local`; other folders are refused.
+- Known gaps in the starter: made-up files, no scrolling, no selection, a click always goes to column 0.

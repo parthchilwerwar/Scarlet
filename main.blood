@@ -1,0 +1,208 @@
+/// Scarlet: a code editor in Blood. This is the tested starting point; the prompts split it into modules.
+/// Colours and type follow Bloodify (MIT, see licenses/).
+namespace scarlet
+
+const REGULAR: u8 = 17
+const MEDIUM: u8 = 18
+const HALF: u8 = 19
+const MONO: u8 = 22
+
+const BACK: u32 = 0x0a0708
+const SIDE: u32 = 0x070505
+const RAISED: u32 = 0x171213
+const TEXT: u32 = 0xf6f0f0
+const DIM: u32 = 0xb5aaac
+const FAINT: u32 = 0x8b7f81
+const BLOOD: u32 = 0xe0122f
+const BRIGHT: u32 = 0xff3550
+
+const ROW: f32 = 22.0
+const GUTTER: f32 = 56.0
+
+pub enum Msg { Insert(str), Newline, Backspace, Move { dx: i64, dy: i64 }, Place { line: u64, x: f32 }, Focus }
+
+pub struct State {
+    lines: Vec<str>
+    line: u64 = 0
+    col: u64 = 0
+    files: Vec<str>
+    w: f32 = 1280.0
+    h: f32 = 800.0
+}
+
+fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, a * a) }
+fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+fn type_of(size: f32, face: u8, rgb: u32) -> ui.Style { ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) } }
+
+fn tone(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => BRIGHT
+        .StringLit => 0xf2b8a0
+        .Comment => 0x7d6f72
+        .Number | .Constant => 0xffb23e
+        .Type => 0xffd7c2
+        .Function => 0xff8a96
+        _ => TEXT
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Insert(t) => {
+            let old = s.lines[s.line].clone()
+            s.lines[s.line] = "${old[0..s.col]}$t${old[s.col..old.len()]}"
+            s.col += t.len()
+        }
+        .Newline => {
+            let old = s.lines[s.line].clone()
+            s.lines[s.line] = old[0..s.col].clone()
+            s.lines.insert(s.line + 1, old[s.col..old.len()].clone()) ?? {}
+            s.line += 1
+            s.col = 0
+        }
+        .Backspace => if s.col > 0 {
+            let old = s.lines[s.line].clone()
+            let at = old.floor_char_boundary(s.col - 1)
+            s.lines[s.line] = "${old[0..at]}${old[s.col..old.len()]}"
+            s.col = at
+        }
+        .Move { dx, dy } => {
+            if dy < 0 && s.line > 0 { s.line -= 1 }
+            if dy > 0 && s.line + 1 < s.lines.len() { s.line += 1 }
+            let n = s.lines[s.line].len()
+            if dx < 0 && s.col > 0 { s.col = s.lines[s.line].floor_char_boundary(s.col - 1) }
+            if dx > 0 && s.col < n { s.col += 1 }
+            if s.col > n { s.col = n }
+        }
+        .Place { line, .. } => { s.line = std.num.min(line, s.lines.len() - 1); s.col = 0 }
+        .Focus => {}
+    }
+    move cmds
+}
+
+fn key(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Text { text } => .Send(.Insert(text.clone()))
+        .Key { key, .. } => match key {
+            .Space => .Send(.Insert(" "))
+            .Tab => .Send(.Insert("    "))
+            .Enter => .Send(.Newline)
+            .Backspace => .Send(.Backspace)
+            .Left => .Send(.Move { dx: -1, dy: 0 })
+            .Right => .Send(.Move { dx: 1, dy: 0 })
+            .Up => .Send(.Move { dx: 0, dy: -1 })
+            .Down => .Send(.Move { dx: 0, dy: 1 })
+            _ => .Pass
+        }
+        .Down { .. } => .Send(.Place { line: (std.num.max<f32>(e.y - 12.0, 0.0) / ROW).to_u64(), x: e.x })
+        _ => .Pass
+    }
+}
+
+fn editor(mut v: ui.View<Msg>, s: State) {
+    let font = ui.Font.sized(14.0, MONO)
+    let cell = v.measure_text("MMMMMMMMMM", font) / 10.0
+    v.stack("code", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { mut v =>
+        let lexer = syntax.start("rust")
+        let spans: Vec<syntax.Span> = []
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 12.0 + s.line.to_f32() * ROW, w: 2000.0, h: ROW }, fill: white(0.05) })
+        for i in 0..s.lines.len() {
+            let y = 12.0 + i.to_f32() * ROW
+            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y, w: GUTTER - 18.0, h: ROW }, color: ink(if i == s.line { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
+            spans.clear()
+            syntax.lex_line(mut lexer, s.lines[i], mut spans)
+            for p in spans {
+                if p.tone is .Space { continue }
+                let _ = v.paint_text(s.lines[i][p.start..p.end], ui.PaintText { at: ui.Rect { x: GUTTER + p.start.to_f32() * cell, y, w: (p.end - p.start).to_f32() * cell + 4.0, h: ROW }, color: ink(tone(p.tone)), font })
+            }
+        }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: GUTTER + s.col.to_f32() * cell, y: 14.0 + s.line.to_f32() * ROW, w: 2.0, h: ROW - 4.0 }, fill: ink(BRIGHT) })
+        v.button_box("keys", "Code editor", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0) }), .Focus)
+        v.on_input { move e => key(e) }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { mut v =>
+        v.col("side", ui.Box { w: px(248.0), h: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 14.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { mut v =>
+            v.text_box("t", "scarlet", .Fill, px(30.0), v.style(type_of(14.0, HALF, TEXT)))
+            for i in 0..s.files.len() {
+                let on = i == 1
+                v.row_ix(i, ui.Box { h: px(30.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(0.08) } else { ui.Color.clear() }), hover_bg: .Some(white(0.05)) }) }) { mut v =>
+                    v.text_box("n", s.files[i], .Fill, px(20.0), v.style(type_of(13.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM })))
+                }
+            }
+        }
+        v.col("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("tabs", ui.Box { h: px(42.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x4a0612), to: ink(BACK), vertical: true }) }) }) { mut v =>
+                v.row("a", ui.Box { w: .Hug, h: px(30.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.12)) }) }) { mut v => v.text("n", "main.rs", v.style(type_of(13.0, MEDIUM, TEXT))) }
+            }
+            editor(mut v, s)
+            v.row("bar", ui.Box { h: px(28.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { mut v => v.text("p", "Ln ${s.line + 1}, Col ${s.col + 1}", v.style(type_of(12.0, REGULAR, FAINT))) }
+        }
+        v.col("agent", ui.Box { w: px(340.0), h: .Fill, gap: 12.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { mut v =>
+            v.text_box("t", "Agent", .Fill, px(24.0), v.style(type_of(14.0, HALF, TEXT)))
+            v.col("m", ui.Box { pad: ui.Insets.all(12.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { mut v => v.text_box("x", "Why does this loop skip the last file?", .Fill, .Hug, v.style(type_of(13.5, REGULAR, TEXT))) }
+            v.space()
+            v.row("go", ui.Box { w: .Hug, h: px(36.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BLOOD)) }) }) { mut v => v.text("x", "Send", v.style(type_of(14.0, HALF, 0xffffff))) }
+        }
+    }
+}
+
+fn sample() -> State {
+    State {
+        files: ["src", "main.rs", "scan.rs", "Cargo.toml", "README.md"]
+        lines: ["use std::fs;", "", "// Print the size of every file in a folder.", "fn main() -> std::io::Result<()> {", "    let files = list(\".\")?;", "    for i in 0..files.len() - 1 {", "        println!(\"{} {}\", files[i].name, files[i].size);", "    }", "    Ok(())", "}"]
+        line: 5
+        col: 32
+    }
+}
+
+/// Font files sit in `fonts/`; run the program from the project folder.
+fn set_type(mut sh: ui.Window) needs { ui.WindowHost, std.sys.Stdio } {
+    for (face, weight, file) in [(REGULAR, 0u8, "geist-regular"), (MEDIUM, 1, "geist-medium"), (HALF, 2, "geist-half"), (MONO, 0, "geist-mono-regular")] {
+        if !sh.font(face, "fonts/$file.ttf", weight) { std.sys.Stdio.eprintln("font not loaded: $file") }
+    }
+}
+
+/// `scarlet` opens the window. `scarlet --shot out.png` draws one picture without a window.
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+        let shot = args.len() == 2 && args[0] == "--shot"
+        let sh = ui.Window.open(1280.0, 800.0, "Scarlet", .Dark, if shot { .Headless { scale: .Retina2x } } else { .Standard {} })
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        set_type(mut sh)
+        let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+        let s = sample()
+        if !shot {
+            sh.run_with(mut w, mut s, 16, draw, on)
+            return 0
+        }
+        let now: u64 = 1_000_000_000
+        for _ in 0u64..20 {
+            now += 16_666_667
+            w.input_with(mut s, .Tick { now_ns: now }, draw, on)
+            w.invalidate()
+            let kind = w.step_host_with(s, mut sh, draw)
+            if !(kind is .Idle) { let _ = sh.present_offscreen(mut w, kind, true) }
+        }
+        if sh.screenshot(args[1]) { 0 } else { 3 }
+    }
+}
+
+test "typing through the window edits the line" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 500.0, y: 57.0 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Commit { text: "/" }, draw, on)
+    assert s.lines[0].starts_with("/")
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.lines.len() == 11
+    assert s.lines[1] == "use std::fs;"
+}
