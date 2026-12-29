@@ -4,9 +4,8 @@ A small native code editor with an AI side panel, written in [Blood](https://git
 
 ![Scarlet with changes that the agent proposed. Each one waits for Accept or Reject.](docs/review.png)
 
-> **Not ready for daily work.** Blood is pre-alpha: it is weeks old and changes with every release. Scarlet is meant for Windows, but
-> **there is no Windows version yet**: Blood 0.0.26 refuses to build one of its own packages there (see `STATUS.md`). Today it runs on Linux only.
-> Work on files that you have in Git.
+> **An early version, 0.1.** Blood is pre-alpha: it is weeks old and changes with every release. On Windows, Scarlet has been tried on GitHub's
+> computers only, not yet on one that people work with. Use it on files that you have in Git.
 
 - **Editing**: files of a million lines, undo by words, find, search in the whole project, colours for the usual languages.
 - **An agent that asks first**: it reads the open project and proposes changes in the text. Nothing is in your text before Accept,
@@ -18,6 +17,18 @@ A small native code editor with an AI side panel, written in [Blood](https://git
 | | |
 |---|---|
 | ![What changed since the last commit, in the list and in the file](docs/git.png) | ![An agent of your own: name, model and instructions](docs/agent.png) |
+
+## Start it on Windows
+
+Windows 10 or 11, 64 bit. There is nothing to install, and it needs about 8 MB.
+
+1. Open the newest green run of [the Windows workflow](https://github.com/parthchilwerwar/Scarlet/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess),
+   go down to "Artifacts" and download `scarlet-windows-x86_64`. GitHub wants you to be signed in for that.
+2. Unpack the whole zip into a folder of its own. `fonts` has to stay beside `scarlet.exe`.
+3. Start `scarlet.exe`, and choose a folder with Ctrl+O.
+
+The program isn't signed, so Windows may say "Windows protected your PC" at the first start: "More info", then "Run anyway". `SHA256SUMS.txt` has
+the checksum of every file.
 
 ## Start it on Linux
 
@@ -34,7 +45,7 @@ The agent asks a local [Ollama](https://ollama.com) unless these say something e
     SCARLET_AI_URL=https://api.example.com/v1            # http://localhost:11434/v1 without it
     SCARLET_AI_MODEL=name                                # the first model the service has
 
-The key goes in with the command "Set the key" (Ctrl+Shift+P). On Windows the Credential Manager is to keep it, one for each service; on Linux it
+The key goes in with the command "Set the key" (Ctrl+Shift+P). On Windows the Credential Manager keeps it, one for each service; on Linux it
 is used until you close Scarlet. `SCARLET_AI_KEY` works too and counts more. The line under the box says how much is sent and where;
 press it to see all of it. `.env`, key files and what Git ignores are left out unless you add them with `@`.
 
@@ -79,9 +90,9 @@ Staging and committing need `git` to be installed; reading doesn't.
 
 ## Known problems
 
-- No Windows version yet, as said above.
+- On Windows not tried yet: a real graphics card, two screens, typing Hindi or Japanese with the system's keyboard, a real AI service.
 - On Linux joined letters, as in नमस्ते, are drawn one by one. Blood's text on Linux can't join them; on Windows the system does it.
-- Everything has been tried on one Linux computer without a graphics card, with a pretend screen, and never with a screen reader. All buttons,
+- Never tried with a screen reader. All buttons,
   fields and lists have names for one, but the code itself is only read line by line, where the caret is.
 - The agent can only change files that exist: no new ones, no deleting, no renaming. It was tried with a made-up service only.
 - Deleting a file is for good, not into the recycle bin.

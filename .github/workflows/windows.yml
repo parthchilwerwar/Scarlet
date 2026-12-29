@@ -77,14 +77,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "scarlet.exe: {0:N2} MB" -f ((Get-Item scarlet.exe).Length / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
+      - name: It needs nothing that a clean Windows doesn't have
+        run: |
+          $needs = llvm-readobj --coff-imports scarlet.exe | Select-String '^\s+Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+          "Needs: $($needs -join ', ')"
+          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|vcomp|ucrtbased|libgcc|libstdc)' }
+          if (-not $needs -or $missing) { throw "Not on every PC: $($missing -join ', ')" }
+
+      # What is uploaded below becomes one zip: the folder to unpack and start from.
       - name: Pack
         run: |
           New-Item -ItemType Directory -Force dist\Scarlet | Out-Null
           Copy-Item scarlet.exe, README.md dist\Scarlet
           Copy-Item -Recurse fonts, licenses dist\Scarlet
-          Compress-Archive -Path dist\Scarlet -DestinationPath dist\scarlet-windows-x86_64.zip
-          $sum = (Get-FileHash dist\scarlet-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$sum  scarlet-windows-x86_64.zip" | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          Push-Location dist\Scarlet
+          $sums = Get-ChildItem -Recurse -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant(), ($_ | Resolve-Path -Relative).Substring(2).Replace("\", "/") }
+          $sums | Out-File SHA256SUMS.txt -Encoding ascii
+          Pop-Location
+          "All files: {0:N2} MB" -f ((Get-ChildItem -Recurse -File dist\Scarlet | Measure-Object Length -Sum).Sum / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       # The runner has no graphics card. Windows can draw with its software one, but Blood may refuse it: this step says
       # what happened and never hides it, and the rest of the build doesn't hang on it.
@@ -95,7 +105,7 @@ jobs:
         run: |
           Push-Location $env:RUNNER_TEMP
           # A program without a console isn't waited for by itself.
-          $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\dist\Scarlet\scarlet.exe" -ArgumentList "--shot", "$env:GITHUB_WORKSPACE\dist\shot.png" -Wait -PassThru
+          $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\dist\Scarlet\scarlet.exe" -ArgumentList "--shot", "$env:GITHUB_WORKSPACE\tried-shot.png" -Wait -PassThru
           $code = $p.ExitCode
           Pop-Location
           "Picture: exit code $code" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
@@ -113,15 +123,14 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pictures
-          path: tried
+          path: |
+            tried
+            tried-shot.png
           if-no-files-found: ignore
 
       - name: The zip
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: scarlet-windows-x86_64
-          path: |
-            dist/scarlet-windows-x86_64.zip
-            dist/SHA256SUMS.txt
-            dist/shot.png
-          if-no-files-found: warn
+          path: dist/Scarlet
+          if-no-files-found: error

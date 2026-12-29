@@ -58,6 +58,18 @@ New-Item -ItemType Directory -Force $one, $two | Out-Null
 Set-Content (Join-Path $one "hello.txt") "one" -NoNewline
 Set-Content (Join-Path $two "other.txt") "two" -NoNewline
 $last = Join-Path $env:APPDATA "Scarlet\last"
+# A project with Git, and a service that answers without costing anything.
+$code = Join-Path $one "src\main.rs"
+New-Item -ItemType Directory -Force (Split-Path $code) | Out-Null
+$rust = "// नमस्ते 👋`nfn main() {`n    for i in 0..files.len() - 1 {`n        show(i);`n    }`n    Ok(())`n}`n"
+Set-Content $code $rust -NoNewline
+Set-Content (Join-Path $one "README.md") "files`n" -NoNewline
+git -C $one init -q -b main
+git -C $one add .
+git -C $one -c user.name=Try -c user.email=try@example.invalid commit -q -m "start"
+$env:SCARLET_AI_URL = "http://127.0.0.1:18765/v1"
+$env:SCARLET_AI_MODEL = "helper"
+$ai = Start-Process -FilePath python -ArgumentList "`"$PSScriptRoot\fake-ai.py`"", "18765" -PassThru -WindowStyle Hidden
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $p = Start-Process -FilePath $Exe -ArgumentList "`"$one`"" -PassThru -RedirectStandardError (Join-Path $Pictures "errors.txt")
@@ -85,6 +97,16 @@ Keys "^``"
 Set-Content (Join-Path $one "hello.txt") "from outside" -NoNewline
 Start-Sleep 2; Look "outside"
 
+Keys "^p"; Keys "main"; Keys "{ENTER}" 1000; Look "code"
+Keys "^l"; Keys "Fix the loop"; Keys "{ENTER}" 6000; Look "agent"
+Say ((Read $code) -eq $rust) "the agent alone changes nothing on the disk"
+Keys "^p"; Keys "main"; Keys "{ENTER}" 800
+Keys "{F7}"; Keys "^%y" 800; Look "accepted"
+Say ((Read $code) -eq $rust) "Accept alone changes nothing on the disk"
+Keys "^s" 1500
+Say ((Read $code) -eq $rust.Replace("len() - 1", "len()")) "one accepted change, saved, is in the file, and only that"
+Keys "^+g" 2500; Look "git"; Keys "^+g"
+
 Keys "^o" 500
 $dialog = Until { [Win]::Class() -eq "#32770" }
 Say $dialog "'Open folder' shows the window of Windows: '$([Win]::Title())'"
@@ -108,4 +130,5 @@ if (-not $p.WaitForExit(3000)) { Look "closing" }
 Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit code $($p.ExitCode))"
 Read (Join-Path $Pictures "errors.txt")
 if (-not $p.HasExited) { Stop-Process -Id $p.Id }
+if (-not $ai.HasExited) { Stop-Process -Id $ai.Id }
 exit $script:bad

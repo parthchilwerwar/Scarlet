@@ -7,7 +7,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Prompt | State | Proof |
 |---|---|---|
 | 1. Check the starter | done on Linux | check, lint, 1 test; `--shot` and a real window under Xvfb, clicked and typed into |
-| 2. Windows | **stopped by Blood itself, see "Windows" below. No zip yet** | `.github/workflows/windows.yml` runs. On Windows `blood check` and `blood lint` pass, and 18 tests that need no native code. The other tests and the release build are refused. Fonts are found beside the program (picture identical to the pixel from another folder) |
+| 2. Windows | done on GitHub's computers, **not yet on a PC of a person** | https://github.com/parthchilwerwar/Scarlet/actions/runs/52561313331: check, lint and all 185 tests; the release build; `tools/try-windows.ps1` drives the real window: opening, typing, saving, PowerShell, a change from outside, the window for choosing a folder, closing. Pictures looked at |
 | 3. Look and frame | done on Linux | 7 tests: hiding, pulling, limits at random sizes, tooltips, typing, all 28 signs; pictures at 900x600, 1280x800 and 1920x1080 looked at; real window driven: tooltip, Ctrl+Alt+B, pulling an edge |
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
@@ -21,34 +21,23 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Extra 3. Own agents | done on Linux | 7 more tests, one with an agent that is told to ignore the rules: every refusal stays, nothing is on the disk before Accept and Ctrl+S. Real window driven: made one with keys only, asked it, accepted one of its changes, saved; the file was untouched until then |
 
 | Extra 4. Comparison with VS Code | done on Linux | `docs/compare-vscode.md`, seven rounds with `tools/compare.py` |
-| 12. Release | begun; the rest waits for a Windows build | Key: a box that hides it, one key for each address, the Credential Manager (`native/keys_windows.c`, **never run**). Names and states for screen readers: a test goes over 24 screens. Menus with the arrow keys; every command by name. 100, 150 and 200 percent looked at in the real window. First start without folder and key looked at. Icon: an S of flowing blood on black, as the person asked, in nine sizes (`tools/icon.js`; not yet seen in a Windows taskbar). README. 183 tests |
+| 12. Release | begun; the rest needs a PC with Windows | Key: a box that hides it, one key for each address, the Credential Manager (`native/keys_windows.c`; a test writes, changes, reads and forgets one on Windows). Names and states for screen readers: a test goes over 24 screens. Menus with the arrow keys; every command by name. 100, 150 and 200 percent looked at in the real window. First start without folder and key looked at. Icon: an S of flowing blood on black, as the person asked, in nine sizes (`tools/icon.js`; seen in the taskbar of Windows). README. 185 tests |
 
 With prompt 9 this is version 1, but for Windows.
 
 ## Windows
-Blood 0.0.26 refuses to build any program there that has the package `ui.desktop`, even one that does nothing with it:
-
-    refused external package `ui.desktop` (.../win/desktop_win.c): inline assembly keyword `__asm__` is not allowed on MSVC x86 targets
-
-- The smallest example: `tools/blood-on-windows.ps1`. The workflow runs it: https://github.com/parthchilwerwar/Scarlet/actions/runs/52524929160
-
-| A program that does nothing, with | On Windows |
-|---|---|
-| the package `ui.desktop` | **refused** |
-| the package `ui`, the window toolkit | builds |
-| a C file of its own that includes `windows.h` | builds |
-
-- Why: C code of a fetched package may hold no inline assembly on Windows, whatever it is for (`compiler/emit/native/probe/external.blood`, policy
-  `Strict`). The file itself has none, so it comes from the headers it includes. Probably `shlobj.h` and its like, which `ui` doesn't include:
-  not proven. In Blood's own repository the package counts as local, where harmless assembly is allowed, so their tests don't see it.
-- In the whole run nothing else was refused. Whether something else is wrong behind it can't be known before this is out of the way.
-- What we use of `ui.desktop`: the window for choosing a folder (`choose_folder` in `main.blood`) and the type of a key store (`CredentialHost`).
-- Nothing was done around it yet. The person decides. Ways: (1) take `ui.desktop` out and write the folder window as a small C file of our own beside
-  `native/keys_windows.c`; no rule of Blood is bent by that. (2) Tell Blood's authors and wait for a release; ours is pinned. (3) Copy the package
-  into this repository, where it counts as local: more code to keep, and it goes around a rule made for safety.
+- Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
+  `__asm__` is not allowed on MSVC x86 targets". The smallest example: `tools/blood-on-windows.ps1`, seen in
+  https://github.com/parthchilwerwar/Scarlet/actions/runs/52524929160. `ui`, and C files of our own that include `windows.h`, do build.
+  C code of a *fetched* package may hold no inline assembly (`compiler/emit/native/probe/external.blood`, policy `Strict`), and headers bring some in.
+  In Blood's own repository the package counts as local, so their tests don't see it. Not told to Blood's authors yet: the person decides.
+- So `ui.desktop` is out, as the person agreed. `native/folder_windows.c` shows the window for choosing a folder, `native/keys_windows.c` asks the
+  Credential Manager. Both are called from `folder.blood` and `keys.blood`.
+- The workflow has two jobs side by side: check, lint and tests; and build, pack and try. The first takes about six minutes, the second about four.
+- `tools/try-windows.ps1` puts its pictures into the log too (`jpg:NAME:...`, base64), for whoever can read the log but can't fetch files.
 
 ## Next
-The person's word about "Windows" above. Then the rest of 12: the zip, two screens, measurements on a Windows PC, VS Code on the same one, the post.
+The zip on the person's own PC. Then the rest of 12: two screens, measurements on a Windows PC, VS Code on the same one, the post.
 The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -65,6 +54,7 @@ The full prompts are in `docs/build-prompts.md`.
 | 11 | 7.07 MB | 0.42 MB |
 | Extra 1 to 3 | 7.14 MB | 0.49 MB |
 | Key, names, menus | 7.17 MB | 0.49 MB |
+| Without `ui.desktop` | 7.16 MB; on Windows 7.00 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -211,6 +201,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
 
 ## Traps
+- `std.path.join`, `parent`, `file_name` and `relative` know only `/`, on Windows too. `project/tree.blood` has ours (`in_dir`, `dir_of`, `title_of`, `rel_of`).
+  Tests with files in memory don't show it. Saving was broken on Windows because of it.
+- `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
 - `xprop` was missing here at first, and setting the scale did nothing without a word: look at the sizes in the picture.
 - `blood lint` ends with an error for warnings too, and the workflow with it.
 - A box with a gradient can have two colours only, so the light is three boxes. What is painted has one.
@@ -230,7 +223,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - A `Vec` that a closure changes can't be moved out by name afterwards ("already-moved slot"): `std.mem.replace(mut v, [])`.
 - `ui.WindowHost` may not be used from another thread. The one call that may, `blood_ui_post_event`, is bound again as `Bell`, as Blood's own
   terminal does it. Without it a worker's news waits until the next key.
-- The folder window (`ui.desktop.open_files`) must be opened on the window's thread, and only exists on Windows and the Mac.
+- The window for choosing a folder must be opened on our window's own thread. It exists on Windows only.
 - Something drawn over the window (`float`) has to be a child of "window": inside a column it is moved by it.
 - A focus command for something that isn't drawn yet is lost. The text of a file takes the keyboard when it has been read.
 - Check, lint, a release build and the tests all at once made the tests be refused once, without a word why; alone they passed.
@@ -253,13 +246,13 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - A font that fails to load only prints a line; the picture is still made, with the wrong letters. Read the output.
 
 ## Not tested
-- The window for choosing a folder: it doesn't exist here. On Windows also: watching, saving over a file that another program holds.
-- Windows: no window has opened there yet. The Credential Manager has not been asked. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
+- On Windows: saving over a file that another program holds.
+- Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
   the scaling of a second screen, `--speed`.
 - A real screen reader. Only what it would be given was read.
 - A change of the scale while the program runs: the toolkit reads it once on Linux.
 - Ollama and any real service: only the fake one was asked. On Windows also: `curl.exe` that comes with it.
-- Terminals and Git on Windows: PowerShell, ending what it started, `git.exe`, line ends, no black window flashing up. The question before
+- Terminals and Git on Windows: ending what a shell started, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.
 - Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
 - Language servers on Windows: npm's `.cmd` files go through `cmd.exe` there, without a window; that path was only read, never run.
