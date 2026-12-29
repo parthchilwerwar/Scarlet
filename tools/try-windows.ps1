@@ -37,6 +37,15 @@ function Look($name) {
     $g = [System.Drawing.Graphics]::FromImage($p)
     $g.CopyFromScreen(0, 0, 0, 0, $p.Size)
     $p.Save((Join-Path $Pictures ("{0}-{1}.png" -f $script:n, $name)))
+    if ($env:PICTURES_IN_LOG) {
+        # For whoever can read the log, but not fetch files.
+        $m = New-Object IO.MemoryStream
+        $p.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        $words = [Convert]::ToBase64String($m.ToArray())
+        Write-Host "::group::picture $script:n-$name"
+        for ($i = 0; $i -lt $words.Length; $i += 4000) { Write-Host ("jpg:$script:n-${name}:" + $words.Substring($i, [Math]::Min(4000, $words.Length - $i))) }
+        Write-Host "::endgroup::"
+    }
     $g.Dispose(); $p.Dispose()
 }
 function Keys($k, $wait = 500) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait }
@@ -64,7 +73,7 @@ Look "start"
 Keys "^p"; Keys "hello"; Look "picker"; Keys "{ENTER}" 1000
 Keys "typed "; Look "typed"
 Say ((Read (Join-Path $one "hello.txt")) -eq "one") "typing alone changes nothing on the disk"
-Keys "^s" 1000
+Keys "^s" 1500; Look "saved"
 Say ((Read (Join-Path $one "hello.txt")) -eq "typed one") "Ctrl+S saves: '$(Read (Join-Path $one "hello.txt"))'"
 
 Keys "^``" 4000
@@ -90,7 +99,9 @@ if ($dialog) {
 $p.Refresh()
 "Memory: {0:N0} MB" -f ($p.PrivateMemorySize64 / 1MB)
 Say (-not $p.HasExited) "it is still running"
+"What it keeps: $(Read $last)"
 $p.CloseMainWindow() | Out-Null
+if (-not $p.WaitForExit(3000)) { Look "closing" }
 Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit code $($p.ExitCode))"
 Read (Join-Path $Pictures "errors.txt")
 if (-not $p.HasExited) { Stop-Process -Id $p.Id }
