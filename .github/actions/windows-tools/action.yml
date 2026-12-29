@@ -1,0 +1,62 @@
+name: Blood and LLVM on Windows
+description: The pinned Blood and LLVM, by checksum, with the MSVC tools they need
+runs:
+  using: composite
+  steps:
+    - name: Find the MSVC build tools and the Windows SDK
+      shell: pwsh
+      run: |
+        $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($vs)) { throw "No Visual Studio with the C++ tools." }
+        Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+        $before = [System.Collections.Generic.HashSet[string]]::new([string[]]($env:PATH -split ';'), [System.StringComparer]::OrdinalIgnoreCase)
+        Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        foreach ($p in ($env:PATH -split ';')) { if ($p -and -not $before.Contains($p)) { $p | Out-File $env:GITHUB_PATH -Encoding utf8 -Append } }
+        foreach ($v in "INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir") {
+          $x = [Environment]::GetEnvironmentVariable($v)
+          if ($x) { "$v=$x" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append }
+        }
+
+    - name: Restore Blood and LLVM
+      id: tools
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          C:\tools\llvm
+          C:\tools\blood
+        key: win-tools-${{ env.BLOOD_SHA256 }}-${{ env.LLVM_SHA256 }}
+
+    - name: Install the pinned Blood and LLVM, by checksum
+      if: steps.tools.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        function Get-Pinned($url, $sha, $to) {
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $to $url
+          if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+          $got = (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "Wrong checksum for ${url}: $got" }
+        }
+        New-Item -ItemType Directory -Force C:\tools\llvm, C:\tools\blood | Out-Null
+        $llvm = Join-Path $env:RUNNER_TEMP $env:LLVM_ARCHIVE
+        Get-Pinned "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$env:LLVM_ARCHIVE" $env:LLVM_SHA256 $llvm
+        tar.exe -xf $llvm --strip-components=1 -C C:\tools\llvm
+        if ($LASTEXITCODE -ne 0) { throw "LLVM could not be unpacked." }
+        $blood = Join-Path $env:RUNNER_TEMP "blood.zip"
+        Get-Pinned "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip" $env:BLOOD_SHA256 $blood
+        tar.exe -xf $blood -C C:\tools\blood
+        if ($LASTEXITCODE -ne 0) { throw "Blood could not be unpacked." }
+
+    - name: Put them on the PATH
+      shell: pwsh
+      run: |
+        "C:\tools\blood\bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+        "C:\tools\llvm\bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+        "BLOOD_CC=C:\tools\llvm\bin\clang.exe" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Versions
+      shell: pwsh
+      run: |
+        blood --version
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        clang --version

@@ -8,10 +8,13 @@ priv service Peek {
 }
 priv struct InDrawer { held: Vec<(str, Vec<u8>)>, why: Option<agent.SafeError> }
 
+priv fn empty_drawer() -> InDrawer { InDrawer { held: [], why: .None } }
+priv fn clear_drawer(move d: std.sync.Shared<std.sync.Mutex<InDrawer>>) { std.sync.Shared.release_mutex(move d) }
+
 /// A store in memory.
 priv layer Drawer: agent.Safe, Peek {
-    let d: std.sync.Shared<std.sync.Mutex<InDrawer>> = std.sync.Shared.new_mutex(InDrawer { held: [], why: .None })
-    defer std.sync.Shared.release_mutex(move d)
+    let d: std.sync.Shared<std.sync.Mutex<InDrawer>> = std.sync.Shared.new_mutex(empty_drawer())
+    defer clear_drawer(move d)
 
     fn held() -> Vec<(str, str)> {
         d.with_mutex { mut x =>

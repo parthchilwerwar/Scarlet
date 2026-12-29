@@ -1,0 +1,97 @@
+# Drives the real window on Windows with keys, as a person would, and looks at what is on the disk afterwards. For the workflow's computer:
+# it takes the keyboard, so don't run it while working.      pwsh tools/try-windows.ps1 dist\Scarlet\scarlet.exe pictures
+param([string]$Exe, [string]$Pictures)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Win {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+    public static string Title() { var s = new StringBuilder(300); GetWindowText(GetForegroundWindow(), s, 300); return s.ToString(); }
+    public static string Class() { var s = new StringBuilder(300); GetClassName(GetForegroundWindow(), s, 300); return s.ToString(); }
+}
+'@
+$Exe = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force $Pictures | Out-Null
+$Pictures = (Resolve-Path $Pictures).Path
+$script:bad = 0
+$script:n = 0
+
+function Say($ok, $what) {
+    $line = "{0} {1}" -f $(if ($ok) { "ok    " } else { "FAILED" }), $what
+    $line
+    if ($env:GITHUB_STEP_SUMMARY) { "- $line" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+    if (-not $ok) { $script:bad++ }
+}
+function Until($what, $seconds = 10) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { if (& $what) { return $true }; Start-Sleep -Milliseconds 100 }
+    return $false
+}
+function Look($name) {
+    $script:n++
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $p = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($p)
+    $g.CopyFromScreen(0, 0, 0, 0, $p.Size)
+    $p.Save((Join-Path $Pictures ("{0}-{1}.png" -f $script:n, $name)))
+    $g.Dispose(); $p.Dispose()
+}
+function Keys($k, $wait = 500) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait }
+function Read($path) { if (Test-Path $path) { Get-Content -Raw -LiteralPath $path } else { "" } }
+
+$at = Join-Path ([IO.Path]::GetTempPath()) "scarlet-try-$PID"
+$one = Join-Path $at "first folder"
+$two = Join-Path $at "second"
+New-Item -ItemType Directory -Force $one, $two | Out-Null
+Set-Content (Join-Path $one "hello.txt") "one" -NoNewline
+Set-Content (Join-Path $two "other.txt") "two" -NoNewline
+$last = Join-Path $env:APPDATA "Scarlet\last"
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$p = Start-Process -FilePath $Exe -ArgumentList "`"$one`"" -PassThru -RedirectStandardError (Join-Path $Pictures "errors.txt")
+$there = Until { $p.Refresh(); $p.HasExited -or $p.MainWindowHandle -ne 0 } 30
+if ($p.HasExited) { Say $false "the window opens (the program ended with $($p.ExitCode))"; Read (Join-Path $Pictures "errors.txt"); exit 1 }
+Say $there "a window opens (after $($clock.ElapsedMilliseconds) ms)"
+Start-Sleep 2
+[Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+Start-Sleep -Milliseconds 500
+"In front: '$([Win]::Title())' ($([Win]::Class()))"
+Look "start"
+
+Keys "^p"; Keys "hello"; Look "picker"; Keys "{ENTER}" 1000
+Keys "typed "; Look "typed"
+Say ((Read (Join-Path $one "hello.txt")) -eq "one") "typing alone changes nothing on the disk"
+Keys "^s" 1000
+Say ((Read (Join-Path $one "hello.txt")) -eq "typed one") "Ctrl+S saves: '$(Read (Join-Path $one "hello.txt"))'"
+
+Keys "^``" 4000
+Keys "echo made > made.txt"; Keys "{ENTER}" 1500
+Look "terminal"
+Say (Until { Test-Path (Join-Path $one "made.txt") }) "the terminal runs a command in the folder"
+Keys "^``"
+
+Keys "^o" 500
+$dialog = Until { [Win]::Class() -eq "#32770" }
+Say $dialog "'Open folder' shows the window of Windows: '$([Win]::Title())'"
+Start-Sleep 1
+Look "dialog"
+if ($dialog) {
+    Keys "{ESC}" 1000
+    Say ([Win]::Class() -ne "#32770") "Escape closes it"
+    Keys "^o" 2500
+    Keys $two; Keys "{ENTER}" 2500
+    if ([Win]::Class() -eq "#32770") { Keys "{ENTER}" 2000 }
+    Look "second"
+    Say (Until { (Read $last).Contains("second") }) "the chosen folder is open"
+}
+$p.Refresh()
+"Memory: {0:N0} MB" -f ($p.PrivateMemorySize64 / 1MB)
+Say (-not $p.HasExited) "it is still running"
+$p.CloseMainWindow() | Out-Null
+Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit code $($p.ExitCode))"
+Read (Join-Path $Pictures "errors.txt")
+if (-not $p.HasExited) { Stop-Process -Id $p.Id }
+exit $script:bad
