@@ -1,0 +1,148 @@
+/// The steps that look into the project, done away from the window. Only what belongs to it can be seen: nothing outside,
+/// nothing behind a link, nothing that Git leaves out and nothing that may hold a secret, unless the person added it to the chat.
+namespace scarlet.agent
+
+/// One look, for the step `nth` of the reply `no`.
+pub struct Look {
+    pub no: u64
+    pub nth: u64
+    pub root: str
+    pub want: Want
+    /// Texts that aren't on the disk as they are here, by their place in the project. They count.
+    pub open: Vec<(str, str)> = []
+    /// Files that the person added to this chat.
+    pub given: Vec<str> = []
+}
+
+/// What a look found. `saw` is the file the agent has read now, and the mark of its whole text.
+@derive(Eq, Show)
+pub struct Seen { pub step: Step, pub saw: Option<(str, u64)> = .None }
+
+/// So much of a file is read at once, and so many files or places are listed.
+const LINES_MOST: u64 = 2000
+const READ_MOST: u64 = 100_000
+const LIST_MOST: u64 = 1000
+const PLACES_MOST: u64 = 100
+/// A larger file is neither read nor changed here.
+pub const FILE_MOST: u64 = 4_000_000
+
+/// Tells whether a text is still the same.
+pub fn mark_of(text: str) -> u64 { std.hash.wyhash(std.bytes.of_str(text), 0) }
+
+/// Why the file may not be seen or changed, if so.
+pub fn barred(root: str, rel: str, given: Vec<str>) -> Option<Refusal> needs { std.sys.Fs } {
+    let ours = given.contains(rel)
+    if is_secret(rel) && !ours { return .Some(.Secret) }
+    match scarlet.project.standing(root, rel) {
+        .File => .None
+        .Folder => .Some(.Folder)
+        .Missing => .Some(.NotThere)
+        .Link => .Some(.Link)
+        .Hidden => if ours { .None } else { .Some(.Hidden) }
+    }
+}
+/// The text of a file as it is on the disk.
+pub fn text_of(content: scarlet.project.Content) -> std.Result<str, Refusal> {
+    match content {
+        .Text { text, .. } => if text.len() > FILE_MOST { .Err(.TooLarge) } else { .Ok(text.clone()) }
+        .Large { .. } => .Err(.TooLarge)
+        .Binary { .. } => .Err(.NotText)
+        .Gone => .Err(.NotThere)
+        .Failed(_) => .Err(.NotThere)
+    }
+}
+
+/// Does the look and finishes `step` with what it found. None when nobody wants it any more.
+pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { std.sys.Fs } {
+    match l.want {
+        .Read { rel, from, to } => {
+            if barred(l.root, rel, l.given) is .Some(r) {
+                step.refuse(r, rel)
+                return .Some(Seen { step })
+            }
+            let whole = for (name, words) in l.open { if name == rel { break words.clone() } } else {
+                match text_of(scarlet.project.content_of(scarlet.project.join(l.root, rel))) {
+                    .Ok(t) => t
+                    .Err(r) => {
+                        step.refuse(r, rel)
+                        return .Some(Seen { step })
+                    }
+                }
+            }
+            let (part, a, z, all) = lines_of(whole.replace("\r\n", "\n"), from, to)
+            let less = a > 1 || z < all
+            let out = tagged(Extra { name: rel.clone(), from: if less { a } else { 0 }, to: if less { z } else { 0 }, text: part }, false)
+            if less { out.push("The file has $all lines.${if z < all && (to == 0 || z < to) { " Go on with from_line ${z + 1}." } else { "" }}") }
+            step.finish(out.trim(), "Read $rel${if less { ", lines $a to $z" } else { "" }}")
+            .Some(Seen { step, saw: .Some((rel.clone(), mark_of(whole))) })
+        }
+        .List { folder } => {
+            let names: Vec<str> = []
+            let n: u64 = 0
+            let whole = scarlet.project.walk(l.root, on) { rel, _path =>
+                if inside(rel, folder) && !is_secret(rel) {
+                    n += 1
+                    if names.len() < LIST_MOST { names.push(rel.clone()) }
+                }
+                true
+            }
+            if !whole { return .None }
+            let out = tagged(Extra { name: if folder.is_empty() { "the files of the project" } else { "the files in $folder" }, text: std.text.join(names, "\n") }, false)
+            if n > names.len() { out.push("These are the first $LIST_MOST of $n files. List a folder to see the others.") }
+            step.finish(if n == 0 { "There are no files${place_words(folder)}." } else { out.trim() }, "Listed ${count_of(n, "file")}${place_words(folder)}")
+            .Some(Seen { step })
+        }
+        .Search { words, folder } => {
+            let out: str = ""
+            let (n, files) = (0u64, 0u64)
+            let q = scarlet.text.Query { text: words.replace("\r\n", "\n") }
+            let whole = scarlet.project.walk(l.root, on) { rel, path =>
+                if inside(rel, folder) && !is_secret(rel) {
+                    let found = scarlet.project.sought(rel, path, q, l.open, PLACES_MOST + 1 - n)
+                    if !found.places.is_empty() { files += 1 }
+                    let last = std.u64.MAX
+                    for p in found.places {
+                        // One line for all that is in it.
+                        if p.line == last { continue }
+                        last = p.line
+                        n += 1
+                        if n <= PLACES_MOST { out.push("$rel:${p.line + 1}: ${p.part.trim()}\n") }
+                    }
+                }
+                n <= PLACES_MOST
+            }
+            if !whole { return .None }
+            let more = n > PLACES_MOST
+            let told = tagged(Extra { name: "places", text: out }, false)
+            if more { told.push("There are more than $PLACES_MOST. Look for something rarer, or in one folder.") }
+            step.finish(if n == 0 { "Nothing found." } else { told.trim() }, "Looked for ${in_marks(words)}: ${if more { "more than $PLACES_MOST places" } else if n == 0 { "nothing" } else { "${count_of(n, "place")} in ${count_of(files, "file")}" }}")
+            .Some(Seen { step })
+        }
+        .Not(r, rel) => {
+            step.refuse(r, rel)
+            .Some(Seen { step })
+        }
+        // A change is proposed where the open files are.
+        .Edit { rel, .. } => {
+            step.refuse(.Odd, rel)
+            .Some(Seen { step })
+        }
+    }
+}
+priv fn inside(rel: str, folder: str) -> bool { folder.is_empty() || scarlet.project.is_within(rel, folder) }
+pub fn count_of(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// The lines from `from` to `to`, as many as are read at once: their text, the first and the last one, and how many there are.
+priv fn lines_of(text: str, from: u64, to: u64) -> (str, u64, u64, u64) {
+    let b = scarlet.text.Buffer.new(text)
+    let all = std.num.max(scarlet.text.lines_in(text), 1)
+    let a = std.num.min(std.num.max(from, 1), all)
+    let z = std.num.min(std.num.max(if to == 0 { all } else { std.num.min(to, all) }, a), a + LINES_MOST - 1)
+    let (start, end) = (b.line_start(a - 1), if z < b.lines() { b.line_start(z) } else { b.len() })
+    if end - start > READ_MOST {
+        // As many whole lines as fit, but at least one, and of that one no more than fits.
+        z = std.num.max(b.line_of(start + READ_MOST), a)
+        end = std.num.min(if z < b.lines() { b.line_start(z) } else { b.len() }, b.snap(start + READ_MOST))
+    }
+    (b.slice(start, end), a, z, all)
+}

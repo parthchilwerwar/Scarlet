@@ -1,0 +1,120 @@
+/// Proposed changes: made by comparing, taken one by one in any order, and kept in place while the text is edited.
+namespace scarlet.text
+
+priv const WORDS: [str; 6] = ["a\n", "bb\n", "\n", "fn x() {\n", "}\n", "é 👩‍💻\r\n"]
+priv fn some_lines(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most) { out.push(WORDS[t.pick(6)]) }
+    if t.pick(3) == 0 { out.push("end") }
+    out
+}
+/// Like `old`, with some lines gone and some new.
+priv fn like(old: str, mut t: std.Tape) -> str {
+    let out: str = ""
+    let b = Buffer.new(old)
+    for i in 0..b.lines() {
+        let k = t.pick(8)
+        if k == 0 { continue }
+        if k == 1 { out.push("new ${t.pick(9)}\n") }
+        out.push(b.slice(b.line_start(i), if i + 1 < b.lines() { b.line_start(i + 1) } else { b.len() }))
+    }
+    if t.pick(4) == 0 { out.push("last") }
+    out
+}
+
+test "all changes together give the new text, and none of them the old one" (seed: u64, mut t: std.Tape) {
+    for _ in 0u64..30 {
+        let old = some_lines(mut t, 12)
+        let new = if t.pick(4) == 0 { some_lines(mut t, 12) } else { like(old, mut t) }
+        let bs = blocks_between(old, new)
+        assert with_blocks(old, bs) == new && with_blocks(old, []) == old && bs.is_empty() == (old == new)
+        let b = Buffer.new(old)
+        for i in 0..bs.len() {
+            assert stands(bs[i], b)
+            // A line that stays lies between them.
+            if i > 0 { assert bs[i].from > bs[i - 1].to }
+        }
+    }
+}
+
+test "some taken and some refused, in any order, give exactly what was chosen" (seed: u64, mut t: std.Tape) {
+    for _ in 0u64..20 {
+        let old = some_lines(mut t, 14)
+        let all = blocks_between(old, like(old, mut t))
+        // What it has to come to: only the chosen ones.
+        let chosen: Vec<Block> = []
+        let take: Vec<bool> = []
+        for b in all {
+            let yes = t.pick(2) == 0
+            take.push(yes)
+            if yes { chosen.push(b.clone()) }
+        }
+        let want = with_blocks(old, chosen)
+        let d = Doc.new(old)
+        d.followed = true
+        let left = all.clone()
+        let n = all.len()
+        while !left.is_empty() {
+            let i = t.pick(left.len())
+            let b = left.remove(i) ?? break
+            let yes = take.remove(i) ?? break
+            if yes {
+                d.apply(d.rev(), [Edit { from: b.from, to: b.to, text: b.text.clone() }], Sel {}, .Other) ?? {}
+                assert follow(mut left, d.take_changes(), d.buf) == 0
+            }
+            assert left.len() + 1 <= n
+        }
+        assert d.text() == want
+        while d.undo_once() {}
+        assert d.text() == old
+    }
+}
+
+test "changes keep their lines while the text is edited around them" (seed: u64, mut t: std.Tape) {
+    for _ in 0u64..20 {
+        // Every line has a number, so that it is known again.
+        let old: str = ""
+        for i in 0u64..12 { old.push("line $i\n") }
+        let d = Doc.new(old)
+        d.followed = true
+        let bs: Vec<Block> = [Block { from: d.buf.line_start(3), to: d.buf.line_start(5), text: "x\n" }, Block { from: d.buf.line_start(8), to: d.buf.line_start(8), text: "y\n" }]
+        for _ in 0u64..6 {
+            let from = t.pick(d.buf.len() + 1)
+            let to = std.num.min(from + t.pick(3) * t.pick(9), d.buf.len())
+            d.apply(d.rev(), [Edit { from, to, text: ["", "q", "\n", "z\n"][t.pick(4)].clone() }], Sel {}, .Other) ?? {}
+            if t.pick(4) == 0 { let _ = d.undo_once() }
+            let _ = follow(mut bs, d.take_changes(), d.buf)
+            let now = d.text()
+            for b in bs {
+                if b.text == "x\n" { assert now[b.from..b.to] == "line 3\nline 4\n" } else { assert b.from == b.to && (b.from == 0 || now.byte(b.from - 1) == '\n') }
+            }
+        }
+    }
+}
+
+test "what an edit reaches into is dropped, what it only touches stays" {
+    let text = "one\ntwo\nthree\nfour\n"
+    for (from, to, words, stays) in [(0u64, 0u64, "zero\n", true), (4, 4, "new\n", true), (4, 4, "t", false), (5, 5, "x", false), (7, 8, "", false), (8, 8, "x", true), (3, 4, "", false), (0, 4, "", true), (0, 8, "", false)] {
+        let d = Doc.new(text)
+        d.followed = true
+        let bs: Vec<Block> = [Block { from: 4, to: 8, text: "TWO\n" }]
+        d.apply(0, [Edit { from, to, text: words.clone() }], Sel {}, .Other)?
+        assert (follow(mut bs, d.take_changes(), d.buf) == 0) == stays
+        if stays { assert d.text()[bs[0].from..bs[0].to] == "two\n" }
+    }
+    // The last line has no end: writing on in it is writing in the change.
+    let d = Doc.new("one\ntwo")
+    d.followed = true
+    let bs = blocks_between("one\ntwo", "one\nTWO")
+    assert bs == [Block { from: 4, to: 7, text: "TWO" }] && bs[0].line_after(d.buf) == 2 && bs[0].gone(d.buf) == 1
+    d.apply(0, [Edit { from: 7, to: 7, text: "!" }], Sel {}, .Other)?
+    assert follow(mut bs, d.take_changes(), d.buf) == 1 && bs.is_empty()
+    // What comes at the very end has to stay there, or it would run into what is written after it.
+    for (old, new, at, words) in [("one\ntwo\n", "one\nTWO", 8u64, "more"), ("one\n", "one\nlast", 4, "x\n"), ("one\n", "one\nlast\n", 3, "")] {
+        let d = Doc.new(old)
+        d.followed = true
+        let bs = blocks_between(old, new)
+        d.apply(0, [Edit { from: at, to: if words.is_empty() { at + 1 } else { at }, text: words.clone() }], Sel {}, .Other)?
+        assert follow(mut bs, d.take_changes(), d.buf) == 1
+    }
+}

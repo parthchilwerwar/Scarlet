@@ -65,7 +65,7 @@ pub fn State.tab_of(s: State, id: u64) -> Option<u64> {
     for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }
     .None
 }
-priv fn State.tab_at(s: State, path: str) -> Option<u64> {
+fn State.tab_at(s: State, path: str) -> Option<u64> {
     for i in 0..s.tabs.len() { if s.tabs[i].path == path && !path.is_empty() { return .Some(i) } }
     .None
 }
@@ -388,6 +388,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Read { tab, content, hidden } => if s.tab_of(tab) is .Some(i) {
             s.tabs[i].hidden = hidden
+            // The agent may have been faster, and what it proposed belongs to the text that is here.
+            if s.tabs[i].page is .Text { return }
             s.fill(i, move content)
             // There was nothing to type into before.
             if i == s.at && s.ask.is_none() && s.naming.is_none() && s.find.is_none() && !s.chat.writing { c.focus(code_id()) }
@@ -452,7 +454,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
 }
 
 /// What was read for the tab in place `i`.
-priv fn State.fill(mut s: State, i: u64, move content: project.Content) {
+fn State.fill(mut s: State, i: u64, move content: project.Content) {
     match move content {
         .Text { text, stamp } => {
             s.tabs[i].take(text)

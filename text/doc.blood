@@ -64,6 +64,9 @@ pub struct Doc {
     priv open: bool = false
     priv held: u64 = 0
     priv touched: Option<Touched> = .None
+    /// Somebody keeps places in the text, and wants to know how each change moves them.
+    pub followed: bool = false
+    priv changes: Vec<Vec<Shift>> = []
 }
 
 /// Undo may hold this many bytes of text; the oldest steps go first.
@@ -106,6 +109,9 @@ pub fn Doc.can_redo(d: Doc) -> bool { !d.redo.is_empty() }
 
 /// Which lines changed since the last call, for whoever remembers something about lines.
 pub fn Doc.take_touched(mut d: Doc) -> Option<Touched> { std.mem.replace(mut d.touched, .None) }
+
+/// The changes since the last call, in order, for whoever keeps places in the text.
+pub fn Doc.take_changes(mut d: Doc) -> Vec<Vec<Shift>> { std.mem.replace(mut d.changes, []) }
 
 /// The one way to change the text. `rev` is the text the edits were made for; their places are in that text, in order and
 /// apart. `after` is what is chosen then, in the new text.
@@ -158,6 +164,11 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
     }
     let (head, tail) = (d.buf.line_of(edits[0].from), d.buf.lines() - 1 - d.buf.line_of(end))
     d.touched = .Some(if d.touched is .Some(t) { Touched { head: std.num.min(t.head, head), tail: std.num.min(t.tail, tail) } } else { Touched { head, tail } })
+    if d.followed {
+        let all: Vec<Shift> = Vec.with_capacity(edits.len())
+        for e in edits { all.push(Shift { from: e.from, to: e.to, len: e.text.len() }) }
+        d.changes.push(all)
+    }
     if edits.len() <= 32 {
         // From the last to the first, so that the places of the others stay right.
         for k in 0..edits.len() {

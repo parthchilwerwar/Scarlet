@@ -66,7 +66,16 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
+    let (changed, _, _) = s.changes()
+    if changed > 0 {
+        for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg.clone()) }) }
+        if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
+            let id = s.tabs[s.at].id
+            for (name, msg) in [("Accept this change", ReviewMsg.Here(true)), ("Reject this change", ReviewMsg.Here(false)), ("Accept all in this file", ReviewMsg.File { id, yes: true }), ("Reject all in this file", ReviewMsg.File { id, yes: false })] { out.push(Command { name: name.clone(), msg: .Review(msg.clone()) }) }
+        } }
+    }
     if s.has_tab() {
+        out.push(Command { name: "Change these lines", msg: .Quick(.Open) })
         for (name, msg) in [
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
             ("Find in file", Msg.FindOpen), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
@@ -85,6 +94,11 @@ pub fn key_of(name: str) -> str {
         "Hide the files" | "Show the files" => "Ctrl+B"
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
         "Ask the agent" => "Ctrl+L"
+        "Change these lines" => "Ctrl+K"
+        "Next change" => "F7"
+        "Previous change" => "Shift+F7"
+        "Accept this change" => "Ctrl+Alt+Y"
+        "Reject this change" => "Ctrl+Alt+N"
         "Go to file" => "Ctrl+P"
         "Commands" => "Ctrl+Shift+P"
         "Search in project" => "Ctrl+Shift+F"

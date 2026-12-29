@@ -11,7 +11,16 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
         .Chat(x) => s.on_chat(move x, mut c)
+        .Review(x) => s.on_review(x, mut c)
+        .Quick(x) => s.on_quick(move x, mut c)
         other => s.on_rest(other, mut c)
+    }
+    for i in 0..s.tabs.len() {
+        s.tabs[i].follow()
+        if s.tabs[i].dropped > 0 {
+            s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.")
+            s.tabs[i].dropped = 0
+        }
     }
     if s.has_tab() { s.settle(mut c) }
 }
@@ -94,8 +103,14 @@ priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {
         let from = t.doc.buf.line_start(l)
         t.doc.widths.unknown(t.doc.buf.slice(from, t.doc.buf.snap(std.num.min(t.doc.buf.line_end(l), from + MEASURED))), mut new)
     }
+    for b in t.blocks { t.doc.widths.unknown(b.text[0..short_of(b.text, MEASURED)], mut new) }
     if !new.is_empty() { s.wishes.push(.Measure(new)) }
     if s.find is .Some(f) { if f.rev != s.tabs[s.at].doc.rev() { s.search() } }
+}
+priv fn short_of(t: str, most: u64) -> u64 {
+    let n = std.num.min(t.len(), most)
+    while !t.is_char_boundary(n) { n -= 1 }
+    n
 }
 /// False when some colours are still missing: a part at a time, so that the window never waits for a long text.
 priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
@@ -103,6 +118,10 @@ priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
     t.top = std.f64.clamp(t.top, 0.0, t.most(h))
     let (first, last) = (t.line_at(0.0), t.line_at(h) + 1)
     for l in first..last { t.widest = std.num.max(t.widest, t.doc.buf.line_end(l) - t.doc.buf.line_start(l)) }
+    for b in t.blocks {
+        let part = b.text[0..short_of(b.text, MEASURED)].clone()
+        for l in part.split("\n") { t.widest = std.num.max(t.widest, l.len()) }
+    }
     t.left = std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0))
     t.colours.reach(t.doc.buf, last, 3000)
 }
@@ -160,6 +179,7 @@ pub fn State.reveal(mut s: State) {
     if !s.has_tab() { return }
     let (w, h) = (s.mid_w(), s.code_h())
     let i = s.at
+    s.tabs[i].follow()
     let b = s.tabs[i].doc.buf
     let line = b.line_of(s.tabs[i].doc.sel.caret)
     let col = s.tabs[i].doc.column_of(s.tabs[i].doc.sel.caret)

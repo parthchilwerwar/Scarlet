@@ -82,7 +82,11 @@ pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
 /// What the window asks for.
 pub enum Ask {
     /// The next part of the talk `no`. Without a model the first one that the service has is taken.
-    Say { no: u64, talk: Talk, model: str }
+    Say { no: u64, talk: Talk, model: str, hands: Hands }
+    /// Looks into the project for a step.
+    See { look: Look, step: Step }
+    /// The text of a file that isn't open, for a change to it.
+    Fetch { no: u64, nth: u64, root: str, rel: str, given: Vec<str> }
     /// Which models there are.
     Models
 }
@@ -92,17 +96,29 @@ pub enum News {
     Thinks { no: u64 }
     Words { no: u64, text: str }
     Done { no: u64, end: End }
+    /// The reply goes on when these are done.
+    Steps { no: u64, steps: Vec<Step> }
+    Seen { no: u64, nth: u64, seen: Seen }
+    Fetched { no: u64, nth: u64, rel: str, barred: Option<Refusal>, content: scarlet.project.Content }
+    /// The model can't use tools: it is asked again without them.
+    Plain { no: u64, model: str }
     Models { names: Vec<str>, trouble: Option<Trouble> }
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
-pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net } {
+pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } {
     match move a {
+        .See { look: l, step } => if look(l, step, on) is .Some(seen) { tell(.Seen { no: l.no, nth: l.nth, seen }) }
+        .Fetch { no, nth, root, rel, given } => {
+            let b = barred(root, rel, given)
+            let content: scarlet.project.Content = if b.is_none() { scarlet.project.content_of(scarlet.project.join(root, rel)) } else { .Gone }
+            tell(.Fetched { no, nth, rel, barred: b, content })
+        }
         .Models => match look_for_models(url, key, on) {
             .Ok(names) => tell(.Models { names, trouble: .None })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
-        .Say { no, talk, model } => {
+        .Say { no, talk, model, hands } => {
             if model.is_empty() {
                 match look_for_models(url, key, on) {
                     .Ok(names) => {
@@ -123,20 +139,28 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
                 tell(.Done { no, end: .Failed(t) })
                 return
             }
-            let r = Reader {}
-            let thought = false
-            let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model) }, on) { bytes =>
-                let text: str = ""
-                r.feed(bytes, mut text)
-                if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
-                    thought = true
-                    tell(.Thinks { no })
+            loop {
+                let r = Reader {}
+                let thought = false
+                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands) }, on) { bytes =>
+                    let text: str = ""
+                    r.feed(bytes, mut text)
+                    if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
+                        thought = true
+                        tell(.Thinks { no })
+                    }
                 }
+                let text: str = ""
+                let end = r.end(gone, model, !key.is_empty(), mut text)
+                if hands is .Open | .Closed && r.wants_no_tools() {
+                    tell(.Plain { no, model: model.clone() })
+                    hands = .None
+                    continue
+                }
+                if !text.is_empty() { tell(.Words { no, text }) }
+                if end is .Whole && !r.steps.is_empty() { tell(.Steps { no, steps: std.mem.replace(mut r.steps, []) }) } else { tell(.Done { no, end }) }
+                return
             }
-            let text: str = ""
-            let end = r.end(gone, model, !key.is_empty(), mut text)
-            if !text.is_empty() { tell(.Words { no, text }) }
-            tell(.Done { no, end })
         }
     }
 }

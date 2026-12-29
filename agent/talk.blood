@@ -39,6 +39,8 @@ pub enum Trouble {
     Full
     /// There was none, some time ago; why isn't kept.
     Missed
+    /// All steps of the request were used up, and it wanted more.
+    Enough
     Server(u64, str)
 }
 
@@ -46,7 +48,14 @@ pub enum Trouble {
 pub enum End { Open, Whole, Stopped, Failed(Trouble) }
 
 @derive(Eq, Show)
-pub struct Said { pub mine: bool, pub text: str, pub extras: Vec<Extra> = [], pub end: End = .Whole }
+pub struct Said {
+    pub mine: bool
+    pub text: str
+    pub extras: Vec<Extra> = []
+    pub end: End = .Whole
+    /// What the agent asked for at the end of this part of its reply. The next part follows when all of it is done.
+    pub steps: Vec<Step> = []
+}
 
 @derive(Eq, Show)
 pub struct Talk {
@@ -54,6 +63,19 @@ pub struct Talk {
     pub id: str = ""
     pub title: str = ""
     pub said: Vec<Said> = []
+}
+
+/// How many steps the last question has taken.
+pub fn Talk.used(t: Talk) -> u64 {
+    let n: u64 = 0
+    for x in t.said { if x.mine { n = 0 } else { n += x.steps.len() } }
+    n
+}
+/// The files that the person added themself, by their place in the project.
+pub fn Talk.given(t: Talk) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t.said { for e in x.extras { if !out.contains(e.name) { out.push(e.name.clone()) } } }
+    out
 }
 
 /// The service that answers.
@@ -109,26 +131,27 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
         .Busy(n) => ("Too many questions for now", if n > 0 { "$where_ asks to wait $n seconds." } else { "$where_ asks to wait a little." })
         .TooLong => ("Too much at once", "This is more than the model can read. Take away a file, or start a new chat.")
         .Missed => ("No reply came", "Something went wrong at the time.")
+        .Enough => ("That took $STEPS_MOST steps", "One request may not take more. Ask it to go on.")
         .Cut => ("The reply broke off", "The connection ended before the reply did.")
         .Full => ("The reply stops here", "It is as long as the service allows. Ask it to go on.")
         .Server(n, told) => ("$where_ had a problem${if n > 0 { " ($n)" } else { "" }}", if told.is_empty() { "It didn't say which." } else { told.clone() })
     }
 }
 /// Whether the same question may do better later.
-pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .NoKey | .WrongKey | .OpenKey | .BadKey | .BadUrl) }
+pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey | .WrongKey | .OpenKey | .BadKey | .BadUrl) }
 
 // Kept in the app's folder: a line about the talk, then one for each message
 
 @derive(std.Json)
 struct Head { scarlet: u64, title: str }
 @derive(std.Json)
-struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str }
+struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [] }
 
 pub fn Talk.kept(t: Talk) -> str {
     let out = "${std.json.encode(Head { scarlet: 1, title: t.title.clone() })}\n"
     for x in t.said {
         let end = match x.end { .Whole => "", .Failed(.Full) => "full", .Open | .Stopped => "stopped", .Failed(_) => "cut" }
-        out.push("${std.json.encode(Row { mine: x.mine, text: x.text.clone(), extras: x.extras.clone(), end })}\n")
+        out.push("${std.json.encode(Row { mine: x.mine, text: x.text.clone(), extras: x.extras.clone(), end, steps: x.steps.clone() })}\n")
     }
     out
 }
@@ -145,7 +168,7 @@ pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }
-            out.said.push(Said { mine: r.mine, text: r.text.clone(), extras: r.extras.clone(), end })
+            out.said.push(Said { mine: r.mine, text: r.text.clone(), extras: r.extras.clone(), end, steps: r.steps.clone() })
         }
     }
     .Some(out)

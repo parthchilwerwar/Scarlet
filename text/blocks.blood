@@ -1,0 +1,84 @@
+/// Proposed changes: whole lines of a text, and what shall stand in their place. They are not in the text until they are accepted,
+/// and keep their places while the text is edited around them.
+namespace scarlet.text
+
+/// The lines from byte `from` to byte `to` become `text`. Both places are starts of lines, or the end of the text.
+@derive(Eq, Show)
+pub struct Block { pub from: u64, pub to: u64, pub text: str }
+
+/// The lines a block takes away, and those it brings.
+pub fn Block.gone(b: Block, buf: Buffer) -> u64 { lines_in(buf.slice(b.from, b.to)) }
+pub fn Block.come(b: Block) -> u64 { lines_in(b.text) }
+pub fn lines_in(t: str) -> u64 { if t.is_empty() { 0 } else { std.bytes.count_byte(t, '\n') + (if t.ends_with("\n") { 0 } else { 1 }) } }
+
+/// The changes that make `new` of `old`, in order. Between two of them stands at least one line that stays.
+pub fn blocks_between(old: str, new: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if old == new { return out }
+    let c = diff.compare(old, new, diff.Options {}, 3)
+    let at: u64 = 0
+    while c.next(old, new, 0, mut at) is .Some(h) {
+        out.push(Block { from: c.left[h.a0], to: c.left[h.a1], text: new[c.right[h.b0]..c.right[h.b1]].clone() })
+    }
+    out
+}
+/// The text with all of them in it.
+pub fn with_blocks(old: str, blocks: Vec<Block>) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    for b in blocks {
+        out.push(old[at..b.from])
+        out.push(b.text)
+        at = b.to
+    }
+    out.push(old[at..])
+    out
+}
+
+/// The line that what a block brings is shown before: the one after the lines it takes away. May be one past the last line.
+pub fn Block.line_after(b: Block, buf: Buffer) -> u64 {
+    let l = buf.line_of(b.to)
+    if b.to > buf.line_start(l) { l + 1 } else { l }
+}
+
+/// How the places in a text move when something is put into it: `len` bytes in place of those from `from` to `to`.
+@derive(Copy, Eq, Show)
+pub struct Shift { pub from: u64, pub to: u64, pub len: u64 }
+
+/// Where the part from `a` to `z` lies after a change. None when the change reached into it. What is put in right before or
+/// behind the part doesn't, nor what is put in where an empty part stands: that part stays before it.
+pub fn moved_part(a: u64, z: u64, shifts: Vec<Shift>) -> Option<(u64, u64)> {
+    let (more, less) = (0u64, 0u64)
+    for s in shifts {
+        if s.from >= z { break }
+        if s.to > a { return .None }
+        more += s.len
+        less += s.to - s.from
+    }
+    .Some((a + more - less, z + more - less))
+}
+
+/// Keeps the places of `blocks` right after `buf` was changed. Those that the change reached into are dropped, and so are those that
+/// no longer begin and end with a line. Answers how many.
+pub fn follow(mut blocks: Vec<Block>, changes: Vec<Vec<Shift>>, buf: Buffer) -> u64 {
+    let out: Vec<Block> = []
+    let lost: u64 = 0
+    for b in blocks {
+        let at: Option<(u64, u64)> = .Some((b.from, b.to))
+        for c in changes { if at is .Some((a, z)) { at = moved_part(a, z, c) } }
+        if at is .Some((a, z)) { if stands(Block { from: a, to: z, text: b.text.clone() }, buf) {
+            out.push(Block { from: a, to: z, text: b.text.clone() })
+            continue
+        } }
+        lost += 1
+    }
+    blocks = out
+    lost
+}
+/// Whether a change is still about whole lines: it begins with one, ends with one or with the text, and what it brings doesn't
+/// run into the line behind it.
+fn stands(x: Block, b: Buffer) -> bool {
+    if x.to > b.len() || !b.begins_line(x.from) { return false }
+    x.to == b.len() || (b.begins_line(x.to) && (x.text.is_empty() || x.text.ends_with("\n")))
+}
+priv fn Buffer.begins_line(b: Buffer, at: u64) -> bool { b.line_start(b.line_of(at)) == at }

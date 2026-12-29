@@ -16,4 +16,14 @@ The agent asks a local [Ollama](https://ollama.com) unless these say something e
 
 For trying it without any: `python3 tools/fake-ai.py` prints an address to use.
 
+| Keys | |
+|---|---|
+| Ctrl+P, Ctrl+Shift+P, Ctrl+Shift+F | find a file, a command, words in all files |
+| Ctrl+L | ask the agent. `@` adds a file |
+| Ctrl+K | change the chosen lines |
+| F7, Shift+F7 | next and previous proposed change |
+| Ctrl+Alt+Y, Ctrl+Alt+N | accept or reject the one at the caret |
+
+The agent only proposes: nothing is in your text before Accept, and nothing is on the disk before Ctrl+S.
+
 Tested on Linux only; Windows is built by `.github/workflows/windows.yml`. See `AGENTS.md` for the design.

@@ -1,0 +1,202 @@
+/// Changes that the agent proposes: in the text, over its foot, and in the agent's panel. And the box for a change to some lines.
+namespace scarlet
+
+/// A small button with a word, for places where many stand.
+priv fn tiny(mut v: ui.View<Msg>, key: str, label: str, tip_: str, move msg: Msg, main: bool = false) {
+    let hot = v.hover_within(v.scope_id().child(key))
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(if main { ink(BLOOD) } else { ink(0x2e282a) }), hover_bg: .Some(if main { ink(BRIGHT) } else { ink(0x443c3f) }), pressed_bg: .Some(if main { ink(0xb80d24) } else { ink(0x524a4d) }) })
+    v.row(key, ui.Box { w: .Hug, h: px(22.0), align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { v =>
+        v.on_click(msg)
+        word(mut v, "t", label, type_of(12.0, HALF, if main { 0xffffffu32 } else { TEXT }))
+    }
+    if !tip_.is_empty() { tip(mut v, tip_, hot) }
+}
+
+/// The lines added and taken away, as "+3 −1".
+priv fn draw_counts(mut v: ui.View<Msg>, more: u64, less: u64, size: f32) {
+    if more > 0 { word(mut v, "more", "+$more", type_of(size, MEDIUM, ADDED)) }
+    if less > 0 { word(mut v, "less", "−$less", type_of(size, MEDIUM, GONE)) }
+}
+
+// In the text
+
+/// The ground of the lines that would go, and the lines that would come. The first go under the text, so this is called before it.
+fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
+    let left = t.gutter()
+    let before: u64 = 0
+    for nth in 0..t.hunks.len() {
+        let k = t.hunks[nth]
+        let gone = k.line - k.first
+        let top = t.y_of(k.first)
+        let mid = row_y(t, k.line + before)
+        before += k.rows
+        if mid + k.rows.to_f32() * CODE_ROW <= 0.0 || (if gone > 0 { top } else { mid }) >= h { continue }
+        if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, 0.05)) }
+        if k.rows == 0 { continue }
+        let (a, z) = (std.f32.max(mid, 0.0), std.f32.min(mid + k.rows.to_f32() * CODE_ROW, h))
+        if z > a { box(mut v, 0.0, a, w, z - a, ink(ADDED, 0.045)) }
+        let lexer = t.colours.before(t.doc.buf, k.first)
+        // A very long one is told in one colour: reading all of it for every picture would take too long.
+        let plain = k.rows > 600
+        let ls = t.blocks[nth].text.split("\n")
+        let spans: Vec<syntax.Span> = []
+        for i in 0..k.rows {
+            let y = mid + i.to_f32() * CODE_ROW
+            if y >= h { break }
+            let l = if ls[i].ends_with("\r") { ls[i][0..ls[i].len() - 1].clone() } else { ls[i].clone() }
+            if plain { spans = [syntax.Span { start: 0, end: l.len(), tone: .Plain }] } else { lex(mut lexer, l, mut spans) }
+            if y > 0.0 - CODE_ROW { write_line(mut v, t, l, spans, y, left, w) }
+        }
+    }
+}
+/// Where the row `row` of the picture is, counted with the proposed lines.
+priv fn row_y(t: Tab, row: u64) -> f32 { (CODE_TOP.to_f64() + row.to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
+
+/// The minus and plus beside the lines. They lie over text that is scrolled sideways.
+fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
+    let x = t.gutter() - 15.0
+    let before: u64 = 0
+    for k in t.hunks {
+        let mid = row_y(t, k.line + before)
+        before += k.rows
+        for (words, rgb, from, n) in [("−", GONE, t.y_of(k.first), k.line - k.first), ("+", ADDED, mid, k.rows)] {
+            // Only those in sight.
+            let first = if from < 0.0 - CODE_ROW { ((0.0 - from) / CODE_ROW).to_u64() } else { 0 }
+            for i in first..n {
+                let y = from + i.to_f32() * CODE_ROW
+                if y >= h { break }
+                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y, w: 14.0, h: CODE_ROW }, color: ink(rgb), font: ui.Font.sized(14.0, MONO) })
+            }
+        }
+    }
+}
+
+/// Accept and Reject at each change in sight. The one that the keys are about has the main button.
+fn draw_hunk_deeds(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
+    let here = t.block_here()
+    let before: u64 = 0
+    for nth in 0..t.hunks.len() {
+        let k = t.hunks[nth]
+        let from = if k.line > k.first { t.y_of(k.first) } else { row_y(t, k.line + before) }
+        before += k.rows
+        let tall = (k.line - k.first + k.rows).to_f32() * CODE_ROW
+        if from + tall <= 4.0 || from >= h { continue }
+        // It stays in sight as long as the change is.
+        let y = std.f32.min(std.f32.max(from, 2.0), from + tall - 22.0)
+        let on = here == .Some(nth)
+        let (id, at) = (t.id, t.blocks[nth].from)
+        v.row_ix(nth, ui.Box { w: px(w - BAR_W - 4.0), h: .Hug, gap: 6.0, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
+            tiny(mut v, "no", "Reject", if on { "Reject this change (Ctrl+Alt+N)" } else { "" }, .Review(.One { id, nth, from: at, yes: false }))
+            tiny(mut v, "yes", "Accept", if on { "Accept this change (Ctrl+Alt+Y)" } else { "" }, .Review(.One { id, nth, from: at, yes: true }), on)
+        }
+    }
+}
+
+/// How the open file stands, over the foot of its text.
+fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
+    let n = t.blocks.len()
+    if n == 0 { return }
+    let (more, less) = t.counts()
+    let st = type_of(13.0, MEDIUM, TEXT)
+    let at = t.block_here() ?? 0
+    let words = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
+    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + 298.0, s.mid_w() - 24.0)
+    // What the disk says stands below it.
+    let up: f32 = if t.clash.is_some() || t.gone { 108.0 } else { 58.0 }
+    float(mut v, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.h - STATUS_H - up, w, 46.0) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+            word(mut v, "t", words, st)
+            draw_counts(mut v, more, less, 13.0)
+            v.space()
+            v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
+                icon(mut v, look, "up", .ChevronUp, "Previous change", .Review(.Go(.Back)), 26.0, 13.0)
+                icon(mut v, look, "down", .ChevronDown, "Next change", .Review(.Go(.Ahead)), 26.0, 13.0)
+            }
+            pill(mut v, look, "no", "Reject file", .Review(.File { id: t.id, yes: false }))
+            pill(mut v, look, "yes", "Accept file", .Review(.File { id: t.id, yes: true }), .None, .Main)
+        }
+    }
+}
+
+// In the agent's panel
+
+const CHANGED_ROW: f32 = 26.0
+const CHANGED_MOST: u64 = 6
+/// How high the list of changed files is; 0 when there are none.
+fn changed_h(s: State) -> f32 {
+    let (files, _, _) = s.changes()
+    if files == 0 { return 0.0 }
+    let rows = if files > CHANGED_MOST { CHANGED_MOST + 1 } else { files }
+    12.0 + 38.0 + rows.to_f32() * CHANGED_ROW + 6.0
+}
+fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    let (files, more, less) = s.changes()
+    if files == 0 { return }
+    v.col("changed", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 6.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
+            v.row("head", ui.Box { h: px(38.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+                line(mut v, "t", "${agent.count_of(files, "file")} to review", px(std.f32.max(w - 206.0, 40.0)), type_of(12.5, HALF, TEXT))
+                v.space()
+                tiny(mut v, "no", "Reject all", "", .Review(.All(false)))
+                tiny(mut v, "yes", "Accept all", "", .Review(.All(true)), true)
+            }
+            let shown: u64 = 0
+            for i in 0..s.tabs.len() {
+                let t = s.tabs[i]
+                if t.blocks.is_empty() || shown == CHANGED_MOST { continue }
+                shown += 1
+                let (a, b) = t.counts()
+                v.row_ix(t.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, i == s.at) }) { v =>
+                    v.on_click(.Review(.Open(t.id)))
+                    sign(mut v, look, "i", .Pencil, 16.0, 13.0, DIM)
+                    line(mut v, "n", t.name, .Fill, type_of(12.5, MEDIUM, TEXT))
+                    draw_counts(mut v, a, b, 12.0)
+                }
+            }
+            if files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+        }
+    }
+}
+
+// The box for a change to some lines
+
+fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
+    let w = std.f32.min(520.0, s.mid_w() - 32.0)
+    let told = q.no != 0 || q.trouble.is_some()
+    let h: f32 = if told { 78.0 } else { 46.0 }
+    let (first, last) = if q.span is .Some((a, z)) { (t.doc.buf.line_of(a), t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) } else { (t.line_at(0.0), t.line_at(0.0)) }
+    // Over the lines, or under them where there is no room.
+    let over = t.y_of(first) - h - 6.0
+    let y = std.f32.clamp(if over >= 4.0 { over } else { t.y_of(last) + CODE_ROW + 6.0 }, 4.0, std.f32.max(s.code_h() - h - 8.0, 4.0))
+    float(mut v, "quick", std.f32.round(s.width_of(.Files) + std.f32.min(t.gutter(), s.mid_w() - w - 16.0)), TABS_H + std.f32.round(y), w, h) { v =>
+        v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
+            field(mut v, look, "q", "What shall change in these lines?", q.words, .Some(.Spark), { mut v =>
+                v.on_key(.Enter, ui.Mods {}, .Quick(.Send))
+                v.on_key(.Escape, ui.Mods {}, .Quick(.Close))
+                if q.no != 0 { icon(mut v, look, "stop", .Stop, "Stop", .Quick(.Close), 26.0, 13.0) } else {
+                    icon(mut v, look, "send", .Send, "Write the change", .Quick(.Send), 26.0, 14.0, !q.words.trim().is_empty())
+                    icon(mut v, look, "x", .Close, "Close", .Quick(.Close), 26.0, 13.0)
+                }
+            }) { move x => .Quick(.Text(x)) }
+            if told {
+                v.row("told", ui.Box { h: px(32.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
+                    if q.trouble is .Some((what, why)) {
+                        sign(mut v, look, "i", .Warning, 16.0, 14.0, AMBER)
+                        line(mut v, "t", "$what. $why", .Fill, type_of(12.5, REGULAR, DIM))
+                    } else {
+                        let n = text.lines_in(agent.code_in(q.reply).trim_end())
+                        line(mut v, "t", if q.reply.contains("```") && n > 0 { "Writing, ${agent.count_of(n, "line")} so far" } else { "Waiting for ${if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model }}" }, .Fill, type_of(12.5, REGULAR, DIM))
+                    }
+                }
+            }
+        }
+    }
+}
+/// The lines that a box is about have a thin line beside them.
+fn draw_quick_lines(mut v: ui.View<Msg>, t: Tab, h: f32) {
+    let .Some(q) = t.quick else { return }
+    let .Some((a, z)) = q.span else { return }
+    let top = std.f32.max(t.y_of(t.doc.buf.line_of(a)), 0.0)
+    let foot = std.f32.min(t.y_of(t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) + CODE_ROW, h)
+    if foot > top { box(mut v, t.gutter() - 5.0, top, 2.0, foot - top, ink(BLOOD)) }
+}

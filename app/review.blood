@@ -1,0 +1,428 @@
+/// Changes that the agent proposes, until the person has decided. They are shown in the file but aren't in its text: Accept puts
+/// them there as an edit like any other, which Ctrl+Z takes back, and the file on the disk stays as it is until it is saved.
+namespace scarlet
+
+/// Where a proposed change is drawn: the lines it takes away, and `rows` new ones before line `line`, which may be one past the last.
+@derive(Copy, Eq, Show)
+pub struct Hunk { pub first: u64, pub line: u64, pub rows: u64 }
+
+@derive(Copy)
+pub enum ReviewMsg {
+    /// One change of the tab `id`: the `nth`, which begins at byte `from`.
+    One { id: u64, nth: u64, from: u64, yes: bool }
+    /// The one at the caret.
+    Here(bool)
+    File { id: u64, yes: bool }
+    All(bool)
+    /// To the next change, or the one before, also in other files.
+    Go(Way)
+    Open(u64)
+}
+
+/// The box for a change to some lines, over the text of its tab.
+pub struct Quick {
+    /// The lines, whole. None when they were changed meanwhile.
+    pub span: Option<(u64, u64)>
+    /// What shall be done with them.
+    pub words: str = ""
+    /// The question that is being answered; 0 for none.
+    pub no: u64 = 0
+    pub reply: str = ""
+    pub trouble: Option<(str, str)> = .None
+}
+pub enum QuickMsg { Open, Text(str), Send, Close }
+
+fn quick_id() -> ui.Id { ui.key("window").child("quick").child("panel").child("in").child("q").child("f") }
+
+// A tab and its changes
+
+/// The text as it is with all proposed changes in it. This is what the agent reads.
+pub fn Tab.proposed(t: Tab) -> str { if t.blocks.is_empty() { t.doc.text() } else { text.with_blocks(t.doc.text(), t.blocks) } }
+
+/// How many lines the proposed changes add and take away.
+pub fn Tab.counts(t: Tab) -> (u64, u64) {
+    let (more, less) = (0u64, 0u64)
+    for b in t.blocks {
+        more += b.come()
+        less += b.gone(t.doc.buf)
+    }
+    (more, less)
+}
+
+fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
+    // Places from before are not those of the changes since.
+    let _ = t.doc.take_changes()
+    t.blocks = blocks
+    t.doc.followed = !t.blocks.is_empty() || t.quick.is_some()
+    t.measure()
+}
+priv fn Tab.measure(mut t: Tab) {
+    t.hunks = []
+    for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
+}
+/// Brings the places of the proposed changes up to date with the text. Those whose lines were changed are gone.
+fn Tab.follow(mut t: Tab) {
+    if !t.doc.followed { return }
+    let changes = t.doc.take_changes()
+    if changes.is_empty() { return }
+    t.dropped += text.follow(mut t.blocks, changes, t.doc.buf)
+    if t.quick is .Some(q) { if q.span is .Some((a, z)) {
+        let at: Option<(u64, u64)> = .Some((a, z))
+        for c in changes { if at is .Some((x, y)) { at = text.moved_part(x, y, c) } }
+        if at is .Some((x, y)) { if t.doc.buf.line_start(t.doc.buf.line_of(x)) != x { at = .None } }
+        if std.mem.take(mut t.quick) is .Some(own) {
+            own.span = at
+            t.quick = .Some(own)
+        }
+    } }
+    t.measure()
+}
+
+/// Puts changes into the text, or away: those that `which` names, by their number.
+priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
+    t.follow()
+    let edits: Vec<text.Edit> = []
+    let left: Vec<text.Block> = []
+    for i in 0..t.blocks.len() {
+        let b = t.blocks[i]
+        if !which(i) { left.push(b.clone()) } else if yes { edits.push(text.Edit { from: b.from, to: b.to, text: b.text.clone() }) }
+    }
+    if edits.is_empty() {
+        t.put_blocks(left)
+        return
+    }
+    t.blocks = left
+    let sel = t.doc.sel
+    let after = text.Sel { anchor: text.moved(sel.anchor, edits), caret: text.moved(sel.caret, edits) }
+    let rev = t.doc.rev()
+    // It is not read-only, or nothing would have been proposed, and this is its last state.
+    t.doc.apply(rev, edits, after, .Other) ?? {}
+    t.follow()
+    t.doc.followed = !t.blocks.is_empty() || t.quick.is_some()
+}
+
+/// The change that the caret is in, or the next one after it.
+pub fn Tab.block_here(t: Tab) -> Option<u64> {
+    if t.blocks.is_empty() { return .None }
+    let line = t.doc.buf.line_start(t.doc.buf.line_of(t.doc.sel.caret))
+    for i in 0..t.blocks.len() { if t.blocks[i].from >= line || t.blocks[i].to > line { return .Some(i) } }
+    .Some(t.blocks.len() - 1)
+}
+
+// What the person decides
+
+/// Files with proposed changes, and all lines that are added and taken away.
+pub fn State.changes(s: State) -> (u64, u64, u64) {
+    let (files, more, less) = (0u64, 0u64, 0u64)
+    for t in s.tabs { if !t.blocks.is_empty() {
+        let (a, b) = t.counts()
+        files += 1
+        more += a
+        less += b
+    } }
+    (files, more, less)
+}
+
+fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .One { id, nth, from, yes } => if s.tab_of(id) is .Some(i) {
+            // Something else may have happened since it was drawn.
+            if nth >= s.tabs[i].blocks.len() { return }
+            if s.tabs[i].blocks[nth].from != from { return }
+            s.tabs[i].decide(yes) { k => k == nth }
+            c.focus(code_id())
+        }
+        .Here(yes) => if s.has_tab() { if s.tabs[s.at].block_here() is .Some(nth) {
+            s.tabs[s.at].decide(yes) { k => k == nth }
+            // On to the next one, if there is one.
+            if s.tabs[s.at].block_here() is .Some(k) { s.go_to(s.at, k) }
+            c.focus(code_id())
+        } }
+        .File { id, yes } => if s.tab_of(id) is .Some(i) {
+            s.tabs[i].decide(yes) { _k => true }
+            c.focus(code_id())
+        }
+        .All(yes) => {
+            for i in 0..s.tabs.len() { if !s.tabs[i].blocks.is_empty() { s.tabs[i].decide(yes) { _k => true } } }
+            c.focus(code_id())
+        }
+        .Go(way) => s.jump(way, mut c)
+        .Open(id) => if s.tab_of(id) is .Some(i) {
+            s.show(i, mut c)
+            if !s.tabs[i].blocks.is_empty() { s.go_to(i, 0) }
+            c.focus(code_id())
+        }
+    }
+}
+/// Puts the caret on a change and brings it in sight.
+priv fn State.go_to(mut s: State, i: u64, nth: u64) {
+    let b = s.tabs[i].doc.buf
+    let line = b.line_of(s.tabs[i].blocks[nth].from)
+    s.tabs[i].doc.place(b.line_start(line), false)
+    if i != s.at { return }
+    s.reveal()
+    // Its new lines, too, as far as there is room.
+    let h = s.code_h()
+    let k = s.tabs[i].hunks[nth]
+    let foot = s.tabs[i].y_of(k.first) + (k.line - k.first + k.rows).to_f32() * CODE_ROW + CODE_ROW * 1.5
+    if foot > h { s.tabs[i].top += std.f32.min(foot - h, std.f32.max(s.tabs[i].y_of(k.first) - CODE_ROW * 1.5, 0.0)).to_f64() }
+}
+priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
+    let n = s.tabs.len()
+    if n == 0 { return }
+    let line = s.tabs[s.at].doc.buf.line_start(s.tabs[s.at].doc.buf.line_of(s.tabs[s.at].doc.sel.caret))
+    // In the open file first, then in the others and around.
+    let bs = s.tabs[s.at].blocks
+    let found: Option<u64> = .None
+    for k in 0..bs.len() {
+        let i = if way is .Ahead { k } else { bs.len() - 1 - k }
+        if found.is_none() && (if way is .Ahead { bs[i].from > line } else { bs[i].from < line }) { found = .Some(i) }
+    }
+    if found is .Some(i) {
+        s.go_to(s.at, i)
+        c.focus(code_id())
+        return
+    }
+    for k in 1..n + 1 {
+        let i = if way is .Ahead { (s.at + k) % n } else { (s.at + n * 2 - k) % n }
+        if s.tabs[i].blocks.is_empty() { continue }
+        let nth = if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }
+        if i != s.at { s.show(i, mut c) }
+        s.go_to(i, nth)
+        c.focus(code_id())
+        return
+    }
+}
+
+// What the agent proposes
+
+/// Takes the change that the step `nth` of the reply asks for, or says why not. The text of a file that isn't open comes in
+/// `fetched`; without it the answer may be that it is needed: false.
+fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: str, fetched: Option<project.Content>) -> bool {
+    if agent.is_secret(rel) && !s.chat.talk.given().contains(rel) {
+        step.refuse(.Secret, rel)
+        return true
+    }
+    let .Some(read) = s.mark_seen(rel) else {
+        step.refuse(.NotRead, rel)
+        return true
+    }
+    let path = project.join(s.root, rel)
+    let at = s.tab_at(path)
+    let open = if at is .Some(i) { s.tabs[i].page is .Text } else { false }
+    if !open && fetched.is_none() { return false }
+    let now: str = ""
+    if open { if at is .Some(i) {
+        s.tabs[i].follow()
+        if s.tabs[i].clash.is_some() {
+            step.refuse(.Torn, rel)
+            return true
+        }
+        if s.tabs[i].doc.buf.len() > agent.FILE_MOST {
+            step.refuse(.TooLarge, rel)
+            return true
+        }
+        now = s.tabs[i].proposed()
+    } } else if fetched is .Some(x) {
+        match agent.text_of(x) {
+            .Ok(t) => now = t
+            .Err(r) => {
+                step.refuse(r, rel)
+                return true
+            }
+        }
+    }
+    if agent.mark_of(now) != read {
+        step.refuse(.Changed, rel)
+        return true
+    }
+    let then = match agent.replaced(now, old, new) {
+        .Ok(t) => t
+        .Err(r) => {
+            step.refuse(r, rel)
+            return true
+        }
+    }
+    let i = at ?? s.tab_beside(path)
+    if !open { if fetched is .Some(x) { s.fill(i, x.clone()) } }
+    let (more, less) = (0u64, 0u64)
+    for b in text.blocks_between(now, then) {
+        more += b.come()
+        less += text.lines_in(now[b.from..b.to])
+    }
+    s.tabs[i].put_blocks(text.blocks_between(s.tabs[i].doc.text(), then))
+    s.saw(rel, agent.mark_of(then))
+    step.finish("Proposed. The person sees it as a diff and hasn't decided yet.", "Proposed a change to $rel ${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}")
+    true
+}
+priv fn State.mark_seen(s: State, rel: str) -> Option<u64> {
+    for (name, mark) in s.chat.seen { if name == rel { return .Some(mark) } }
+    .None
+}
+/// The agent knows this text of the file now.
+fn State.saw(mut s: State, rel: str, mark: u64) {
+    s.chat.seen.retain { x => x.0 != rel }
+    s.chat.seen.push((rel.clone(), mark))
+}
+/// A new tab at the end, while the open one stays.
+priv fn State.tab_beside(mut s: State, path: str) -> u64 {
+    s.next_id += 1
+    let t = Tab.new(project.name_of(path.replace("\\", "/")), "")
+    t.id = s.next_id
+    t.path = path.clone()
+    t.page = .Waiting
+    s.tabs.push(move t)
+    s.tabs.len() - 1
+}
+
+// A change to some lines, with Ctrl+K
+
+/// The question that may still be answered; 0 for none.
+pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { 0 } }
+/// The tab whose lines are being changed right now.
+priv fn State.quick_at(s: State) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].quick is .Some(q) { if q.no != 0 { return .Some(i) } } }
+    .None
+}
+
+fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
+    if !s.has_tab() { return }
+    let i = s.at
+    match move m {
+        .Open => {
+            if s.ask.is_some() || !(s.tabs[i].page is .Text) { return }
+            if s.tabs[i].quick.is_some() {
+                c.focus(quick_id())
+                return
+            }
+            s.menu = .None
+            s.pick = .None
+            let rel = project.rel_of(s.root, s.tabs[i].path) ?? s.tabs[i].name.clone()
+            if s.tabs[i].hidden || agent.is_secret(rel) {
+                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
+                return
+            }
+            let span = s.tabs[i].lines_chosen()
+            s.tabs[i].follow()
+            if !s.tabs[i].is_free(span) {
+                s.tell("There is a proposed change in these lines", "Accept or reject it first.")
+                return
+            }
+            s.tabs[i].doc.followed = true
+            s.tabs[i].quick = .Some(Quick { span: .Some(span) })
+            c.focus(quick_id())
+        }
+        .Text(t) => if std.mem.take(mut s.tabs[i].quick) is .Some(q) {
+            if q.no == 0 {
+                q.words = t
+                q.trouble = .None
+            }
+            s.tabs[i].quick = .Some(q)
+        }
+        .Send => {
+            let .Some(q) = std.mem.take(mut s.tabs[i].quick) else { return }
+            if q.no == 0 && !q.words.trim().is_empty() {
+                if s.chat.busy { q.trouble = .Some(("The agent is busy", "Wait for its reply, or stop it.")) } else if q.span is .Some((a, z)) { if !s.tabs[i].is_free((a, z)) { q.trouble = .Some(("There is a proposed change in these lines", "Accept or reject it first.")) } else {
+                    s.chat.no += 1
+                    q.no = s.chat.no
+                    q.reply = ""
+                    q.trouble = .None
+                    s.chat.asks.push(.Say { no: q.no, talk: s.tabs[i].quick_talk(s.root, a, z, q.words), model: s.chat.service.model.clone(), hands: .Lines })
+                } } else { q.trouble = .Some(LOST) }
+            }
+            s.tabs[i].quick = .Some(q)
+        }
+        .Close => {
+            s.tabs[i].quick = .None
+            s.tabs[i].doc.followed = !s.tabs[i].blocks.is_empty()
+            c.focus(code_id())
+        }
+    }
+}
+const LOST: (str, str) = ("The lines have changed", "Close this, and choose them again.")
+
+/// The chosen lines, or the one with the caret, whole.
+priv fn Tab.lines_chosen(t: Tab) -> (u64, u64) {
+    let b = t.doc.buf
+    let sel = t.doc.sel
+    let from = b.line_of(sel.from())
+    let to = b.line_of(sel.to())
+    // Up to the start of a line is not that line.
+    if to > from && sel.to() == b.line_start(to) { to -= 1 }
+    (b.line_start(from), if to + 1 < b.lines() { b.line_start(to + 1) } else { b.len() })
+}
+/// No proposed change reaches into the lines.
+priv fn Tab.is_free(t: Tab, span: (u64, u64)) -> bool {
+    for b in t.blocks { if (b.from < span.1 && b.to > span.0) || (b.from == b.to && b.from > span.0 && b.from < span.1) { return false } }
+    true
+}
+/// So much of a large file goes along: this many bytes before the lines, and after them.
+const AROUND: u64 = 40_000
+priv fn Tab.quick_talk(t: Tab, root: str, a: u64, z: u64, words: str) -> agent.Talk {
+    let b = t.doc.buf
+    let name = project.rel_of(root, t.path) ?? t.name.clone()
+    let (from, to) = (b.line_of(a) + 1, b.line_of(a) + std.num.max(text.lines_in(b.slice(a, z)), 1))
+    let first = if a > AROUND { b.line_of(b.snap(a - AROUND)) } else { 0 }
+    let last = if z + AROUND < b.len() { b.line_of(b.snap(z + AROUND)) } else { b.lines() - 1 }
+    let whole = first == 0 && last + 1 == b.lines()
+    let around = agent.Extra { name: name.clone(), from: if whole { 0 } else { first + 1 }, to: if whole { 0 } else { last + 1 }, text: b.slice(b.line_start(first), b.line_end(last)).replace("\r\n", "\n") }
+    agent.Talk { said: [agent.Said { mine: true, text: "Change ${if from == to { "line $from" } else { "lines $from to $to" }} of $name: ${words.trim()}", extras: [around, agent.Extra { name, from, to, text: b.slice(a, z).replace("\r\n", "\n") }] }] }
+}
+
+/// News for the box. False when it isn't about it.
+fn State.heard_quick(mut s: State, n: agent.News) -> bool {
+    let .Some(i) = s.quick_at() else { return false }
+    let .Some(q) = std.mem.take(mut s.tabs[i].quick) else { return false }
+    let mine = true
+    match n {
+        .Words { no, text: x } => if no == q.no { q.reply.push(x) } else { mine = false }
+        .Model { no, name } => if no == q.no { s.chat.service.model = name.clone() } else { mine = false }
+        .Steps { no, .. } => if no == q.no {
+            q.no = 0
+            q.trouble = .Some(("No code came back", "The model asked for something else."))
+        } else { mine = false }
+        .Done { no, end } => if no == q.no {
+            q.no = 0
+            match end {
+                .Whole => {
+                    if s.take_lines(i, mut q) { return true }
+                }
+                .Failed(t) => q.trouble = .Some(t.words(s.chat.service))
+                _ => {}
+            }
+        } else { mine = false }
+        _ => mine = false
+    }
+    s.tabs[i].quick = .Some(q)
+    mine
+}
+/// Shows the lines that came back as a proposed change. True when the box is no longer needed.
+priv fn State.take_lines(mut s: State, i: u64, mut q: Quick) -> bool {
+    s.tabs[i].follow()
+    let .Some((a, z)) = q.span else {
+        q.trouble = .Some(LOST)
+        return false
+    }
+    let old = s.tabs[i].doc.buf.slice(a, z)
+    let new = agent.code_in(q.reply)
+    if new.trim().is_empty() && !q.reply.contains("```") {
+        q.trouble = .Some(("No code came back", "Say it in other words, or try another model."))
+        return false
+    }
+    // The lines end as they did before.
+    if old.ends_with("\n") { if !new.is_empty() && !new.ends_with("\n") { new.push("\n") } } else if new.ends_with("\n") { new = new[0..new.len() - 1].clone() }
+    if s.tabs[i].doc.crlf { new = new.replace("\r\n", "\n").replace("\n", "\r\n") }
+    if new == old {
+        q.trouble = .Some(("Nothing would change", "The model gave back the same lines."))
+        return false
+    }
+    let all: Vec<text.Block> = []
+    for b in s.tabs[i].blocks { if b.to <= a && !(b.from == b.to && b.from == a) { all.push(b.clone()) } }
+    for b in text.blocks_between(old, new) { all.push(text.Block { from: a + b.from, to: a + b.to, text: b.text.clone() }) }
+    for b in s.tabs[i].blocks { if b.from >= z || (b.from == b.to && b.from == a) { all.push(b.clone()) } }
+    // What was chosen is told by the diff now. The caret goes to it, so that the keys are about this change.
+    let sel = s.tabs[i].doc.sel
+    if sel.from() >= a && sel.to() <= z { s.tabs[i].doc.place(a, false) }
+    s.tabs[i].put_blocks(all)
+    true
+}

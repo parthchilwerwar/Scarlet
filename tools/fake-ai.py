@@ -10,6 +10,10 @@ The model's name says what happens:
   full      as long as it may be                      broken    500 with a page of HTML
   long      400, too much to read                     sad       an error in the middle of a stream
   echo      says back what it was sent, and whether a key came with it
+  helper    lists the files, reads src/main.rs and README.md, proposes a change to each, and says so
+  steps     asks for what the message says: {"steps": [[["read_file", {"path": "a.rs"}]], ...]}, a list for each round
+  loop      asks for the files again and again, until it may not        stubborn  also when it may not
+  notools   400 when there are tools        lines     the lines it was given last, with a comment behind each
 Any other name is a model it doesn't have. With a key it must be "right-key", or what FAKE_AI_KEY says; the model "locked" doesn't answer without one.
 """
 import json
@@ -18,7 +22,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MODELS = ["good", "slow", "endless", "thinks", "whole", "busy", "cut", "full", "broken", "long", "sad", "echo", "locked"]
+MODELS = ["good", "slow", "endless", "thinks", "whole", "busy", "cut", "full", "broken", "long", "sad", "echo", "locked", "helper", "steps", "loop", "stubborn", "notools", "lines"]
 REPLY = """Here is **what** to change, in `main.rs`:
 
 ```rust
@@ -83,6 +87,8 @@ class Fake(BaseHTTPRequestHandler):
             return self.tell(200, {"choices": [{"message": {"role": "assistant", "content": "All at once: ü."}, "finish_reason": "stop"}]})
         if m not in MODELS:
             return self.tell(404, {"error": {"message": f'model "{m}" not found, try pulling it first'}})
+        if m == "notools" and "tools" in q:
+            return self.tell(400, {"error": {"message": "registry.ollama.ai/library/notools:latest does not support tools", "type": "api_error"}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
@@ -96,6 +102,25 @@ class Fake(BaseHTTPRequestHandler):
         def piece(finish=None, **delta):
             # Not escaped, so that letters of several bytes go over the wire.
             raw(("data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n").encode())
+
+        def ask(steps):
+            """Asks for steps as the big services do: names first, then the arguments in small pieces, all mixed up."""
+            for i, (name, _) in enumerate(steps):
+                piece(tool_calls=[{"index": i, "id": f"call_{len(q['messages'])}_{i}", "type": "function", "function": {"name": name, "arguments": ""}}])
+            all_ = [json.dumps(args, ensure_ascii=False) for _, args in steps]
+            for at in range(0, max(map(len, all_)), 9):
+                for i, args in enumerate(all_):
+                    if args[at : at + 9]:
+                        piece(tool_calls=[{"index": i, "function": {"arguments": args[at : at + 9]}}])
+            piece(finish="tool_calls")
+            raw(b"data: [DONE]\n\n")
+
+        # What was asked for since the person last said something, and what came of it.
+        last = max((i for i, x in enumerate(q["messages"]) if x["role"] == "user"), default=0)
+        since = q["messages"][last + 1 :]
+        rounds = sum(1 for x in since if x.get("tool_calls"))
+        results = [x["content"] for x in since if x["role"] == "tool"]
+        closed = q.get("tool_choice") == "none"
 
         try:
             raw(b": hello\n\n")
@@ -112,6 +137,35 @@ class Fake(BaseHTTPRequestHandler):
                 piece(role="assistant", content="", reasoning="Let me see.")
                 time.sleep(0.1)
                 piece(content="Thought about it.")
+            elif m == "helper":
+                plan = [
+                    [("list_files", {})],
+                    [("read_file", {"path": "src/main.rs"}), ("read_file", {"path": "README.md"})],
+                    [("propose_edit", {"path": "src/main.rs", "old_text": "0..files.len() - 1", "new_text": "0..files.len()"})],
+                    [("propose_edit", {"path": "src/main.rs", "old_text": "    Ok(())\n", "new_text": "    println!(\"{} files\", files.len());\n    Ok(())\n"}), ("propose_edit", {"path": "README.md", "old_text": "files", "new_text": "all files"})],
+                ]
+                time.sleep(0.3)
+                if rounds < len(plan):
+                    if rounds == 0:
+                        piece(content="I'll look at the project first.")
+                    return ask(plan[rounds])
+                piece(content="The loop left out the last file. I proposed `0..files.len()` and a line with the number of files.")
+            elif m == "steps":
+                plan = json.loads(q["messages"][last]["content"][q["messages"][last]["content"].index('{"steps"') :])["steps"]
+                if rounds < len(plan):
+                    return ask(plan[rounds])
+                piece(content="\n===\n".join(results))
+            elif m in ("loop", "stubborn"):
+                if not closed or m == "stubborn":
+                    return ask([("list_files", {})] * 4)
+                piece(content=f"Enough after {len(results)}: {(results or ['nothing'])[-1]}")
+            elif m == "lines":
+                text = q["messages"][last]["content"]
+                chosen = text[text.rindex("<file-") :]
+                chosen = chosen[chosen.index("\n") + 1 : chosen.index("\n</file-")]
+                for word in ["Here", " it", " is:\n", "```rust\n"] + [l + " // changed\n" for l in chosen.split("\n")] + ["```\n"]:
+                    piece(content=word)
+                    time.sleep(0.05)
             elif m == "sad":
                 piece(content="Some of it")
                 raw(b'data: {"error": {"message": "The engine is overloaded"}}\n\n')

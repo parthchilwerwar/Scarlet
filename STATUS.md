@@ -14,9 +14,11 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 6. Folders, tabs, saving | done on Linux | 25 more tests with files in memory, from the keys to the disk and back: a full disk, a held file, a file deleted while open, changed on the disk before and after typing, closing and leaving; real window on a real folder driven: open, type, save, changes from outside, closing with unsaved text, coming back at the next start |
 | 7. Picker: files, commands, search | done on Linux | 9 more tests, one of them with late answers in random order: old results never replace new ones; on a real project of 10,000 files (68 MB) a whole search takes 67 ms on its worker, a letter typed costs the window 0.15 ms and a batch of results 0.07 ms; real window driven there with keys only |
 | 8. Chat | done on Linux | 22 more tests: 13 of the service, six of them through the real curl against `tools/fake-ai.py`, and 9 from the keys to the question and the kept talk; `tools/key-check.sh`: the key is in no command line, not in what curl is given, not in output, app folder or project; real window driven: sending, Shift+Enter, `@`, Stop, Retry, models, nobody there, wrong key, typing and saving in the editor while a reply streams in |
+| 9. AI edits with review | done on Linux | 19 more tests: every refusal, on the pure function and through the whole app; mixed choices in random order against the text made by hand; undo; 25 steps; Stop; Ctrl+K. After every one of them the files on the (pretend) disk are looked at. Real window driven against `tools/fake-ai.py`: three proposals in two files, one accepted, one rejected, saved, undone; checksums of the project's files were the same until Ctrl+S; a model that never stops asking, one without tools |
+
+With prompt 9 this is version 1, but for Windows.
 
 ## Next
-9 AI edits ·
 10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -28,6 +30,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 6 | 3.06 MB | 0.42 MB |
 | 7 | 3.30 MB | 0.42 MB |
 | 8 | 4.22 MB | 0.42 MB |
+| 9 | 4.52 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -98,7 +101,28 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   100,000 lines of text: middle 2.1 ms, 99 of 100 within 2.4 ms (`./scarlet --speed reply`).
 - Not there yet: choosing text inside a reply (there are Copy buttons), pressing links.
 
+## Changes the agent proposes
+- Four tools (`TOOLS` in `agent/steps.blood`): `list_files`, `read_file`, `search`, `propose_edit`. The first three are done on the agent's
+  worker (`agent/looks.blood`), which can only read. `propose_edit` is done by the window's state (`State.propose`), which only puts a
+  proposal beside the text. No tool writes a file or starts a program.
+- `Refusal` has every reason, with words for the model and for the person. A path must be made of names that are listed in the project
+  exactly so: no `..`, no links, nothing that Git ignores, no `.git`, no secrets unless the person added the file with `@`.
+- "Changed since it was read": `Chat.seen` keeps what the model was shown of each file. An edit needs that to be the text as it is now, with
+  what was already proposed in it. Typing, rejecting a change, or a new file on the disk make it read again.
+- A proposal is a list of `text.Block`: whole lines that go, and what comes instead. They lie beside the text, not in it. When the text is
+  edited elsewhere they move along (`follow`); one whose own lines are edited is dropped, and a note says so.
+- Accept is one `Doc.apply` like any other, so Ctrl+Z works, and the file stays unsaved until Ctrl+S.
+- Rows of the editor are lines of the text plus the proposed lines. `State.y_of`, `line_at` and `tall` count them; nobody else has to.
+- Up to 25 steps for a question. Then the model is asked once more without tools. A model that can't use tools is asked again without, and
+  that is remembered until another model is chosen.
+- Ctrl+K sends the chosen lines with the rest of the file to read, and takes the first block of code in the reply. It goes through the same review.
+- Proposals that aren't decided are gone when the tab or the window is closed. The tab asks nothing, as no text of the person is lost.
+- Not there yet: proposing new files, deleting or renaming them. The model is told to say so in words.
+- `diff` needs a grant for calls *from* C (`allow_callbacks`) in `package.blood`, though it has no C in it and nobody calls it that way.
+
 ## Traps
+- On Linux a letter with Alt alone comes as typed text, on Windows as a key. Keys with a letter need Ctrl; Ctrl+Alt works on both.
+  Tests without a window don't show this: they send the key.
 - `View.measure_text` *guesses* the width of words it sees for the first time, and draws again once it knows. Who keeps a layout must not keep
   one with guesses in it: `gauge` in `draw/flow.blood`.
 - A `Vec` that a closure changes can't be moved out by name afterwards ("already-moved slot"): `std.mem.replace(mut v, [])`.

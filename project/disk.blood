@@ -174,6 +174,31 @@ priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
     d.ignores.hides(rel, false)
 }
 
+/// How a place in the folder stands to somebody who may only see what belongs to the project.
+@derive(Copy, Eq, Show)
+pub enum Standing { File, Folder, Missing, Link, Hidden }
+
+/// Every part of the way has to be listed under exactly this name by the folder it is in. That leaves out other names for the
+/// same file, of which Windows knows several: short ones, those that end with a dot, and parts of a file behind a colon.
+pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } {
+    let g = Ignores.new()
+    let at: str = ""
+    let kind: std.sys.FileKind = .Dir
+    for part in rel.split("/") {
+        if !(kind is .Dir) { return .Missing }
+        let all = std.Result.ok(try std.sys.Fs.list(join(root, at))) ?? return .Missing
+        g.learn(root, at)
+        kind = for e in all { if e.name == part { break e.kind } } else { return .Missing }
+        at = under(at, part)
+        if kind is .Symlink { return .Link }
+        if part.lower() == ".git" || g.hides(at, kind is .Dir) { return .Hidden }
+    }
+    // Windows has other kinds of links than the one the list tells about.
+    let real = std.Result.ok(try std.sys.Fs.resolve(join(root, rel))) ?? return .Missing
+    if rel_of(root, real) != .Some(rel.clone()) { return .Link }
+    match kind { .File => .File, .Dir => .Folder, _ => .Missing }
+}
+
 priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
     let names: Vec<str> = []
     for e in std.sys.Fs.list(dir) ?? [] { if e.name.ends_with(".jsonl") { names.push(e.name.clone()) } }

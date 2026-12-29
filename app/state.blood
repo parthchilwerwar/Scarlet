@@ -18,6 +18,8 @@ pub enum Msg {
     Files(FilesMsg)
     Pick(PickMsg)
     Chat(ChatMsg)
+    Review(ReviewMsg)
+    Quick(QuickMsg)
     Close
     /// A tab, by its place in the strip.
     Tab(u64)
@@ -122,6 +124,12 @@ pub struct Tab {
     pub place: Place = Place {}
     pub doc: text.Doc
     pub colours: Colours
+    /// Changes that the agent proposed, in order, and where they are drawn.
+    pub blocks: Vec<text.Block> = []
+    pub hunks: Vec<Hunk> = []
+    /// So many were given up because their lines were changed.
+    pub dropped: u64 = 0
+    pub quick: Option<Quick> = .None
     /// How far the text is scrolled, in points. A long file has more of them than an `f32` can tell apart.
     pub top: f64 = 0.0
     pub left: f32 = 0.0
@@ -243,7 +251,16 @@ pub fn Tab.gutter(t: Tab) -> f32 {
 
 /// How far the text can be scrolled: until its last lines stand at the top.
 pub fn Tab.most(t: Tab, h: f32) -> f64 { std.f64.max(t.tall() - std.f64.min(h.to_f64() * 0.5, 6.0 * CODE_ROW.to_f64()), 0.0) }
-fn Tab.tall(t: Tab) -> f64 { t.doc.buf.lines().to_f64() * CODE_ROW.to_f64() + CODE_TOP.to_f64() }
+fn Tab.tall(t: Tab) -> f64 { (t.doc.buf.lines() + t.rows_before(std.u64.MAX)).to_f64() * CODE_ROW.to_f64() + CODE_TOP.to_f64() }
+/// The rows of proposed lines that stand before line `line`.
+pub fn Tab.rows_before(t: Tab, line: u64) -> u64 {
+    let n: u64 = 0
+    for k in t.hunks {
+        if k.line > line { break }
+        n += k.rows
+    }
+    n
+}
 
 /// The scrollbar's thumb: where it begins and how long it is, in a strip `h` high. None when all lines are in sight.
 pub fn Tab.thumb(t: Tab, h: f32) -> Option<(f32, f32)> {
@@ -256,10 +273,17 @@ pub fn Tab.thumb(t: Tab, h: f32) -> Option<(f32, f32)> {
 /// The line drawn at `y` points of the code, or the nearest one.
 pub fn Tab.line_at(t: Tab, y: f32) -> u64 {
     let row = (std.f64.max(y.to_f64() + t.top - CODE_TOP.to_f64(), 0.0) / CODE_ROW.to_f64()).to_u64()
-    std.num.min(row, t.doc.buf.lines() - 1)
+    let more: u64 = 0
+    for k in t.hunks {
+        if row < k.line + more { break }
+        // On a proposed line: the one behind it.
+        if row < k.line + more + k.rows { return std.num.min(k.line, t.doc.buf.lines() - 1) }
+        more += k.rows
+    }
+    std.num.min(row - more, t.doc.buf.lines() - 1)
 }
 /// Where line `line` is drawn.
-pub fn Tab.y_of(t: Tab, line: u64) -> f32 { (CODE_TOP.to_f64() + line.to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
+pub fn Tab.y_of(t: Tab, line: u64) -> f32 { (CODE_TOP.to_f64() + (line + t.rows_before(line)).to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
 /// Where column `col` is drawn.
 pub fn Tab.x_of(t: Tab, col: f32) -> f32 { t.gutter() + col * CELL - t.left }
 

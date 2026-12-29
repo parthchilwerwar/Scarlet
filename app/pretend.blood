@@ -8,6 +8,8 @@ const WORLD: str = "// Greetings, one for each door.\nlet hindi = \"नमस्
 const TOLD: str = "The loop stops **one file too early**. `0..files.len() - 1` leaves out the last index, because a range already ends before its end:\n\n```rust\nfor i in 0..files.len() {\n    println!(\"{} {}\", files[i].name, files[i].size); // every file\n}\n```\n\nWith an empty folder `files.len() - 1` would even *panic*. Shorter still:\n\n1. Walk over the files themselves\n2. Leave the index out\n   - it isn't used for anything else\n"
 const TABLED: str = "## Ranges\n\n| Written | Holds | Good for |\n|---|---|---|\n| `0..n` | 0 to n - 1 | walking over a list |\n| `0..=n` | 0 to n | counting with the last one |\n\n> A range is empty when it ends before it begins.\n\n- [x] read\n- [ ] ~~understood~~ see https://doc.rust-lang.org/std/ops/struct.Range.html for all of it\n\n---\n\nThat is all."
 
+fn a_step(tool: str, args: str) -> agent.Step { agent.Step { id: "", name: tool.clone(), args: args.clone() } }
+
 /// `name` chooses what there is to see.
 pub fn pretend(name: str) -> State {
     if name == "bare" { return State {} }
@@ -71,6 +73,32 @@ pub fn pretend(name: str) -> State {
             if name == "hint" { for x in ["Compare it with ", "@s"] { on(mut s, .Typed(x.clone()), mut c) } }
             if name == "chat" { on(mut s, .Typed("Now write a test for the case that the folder is empty, and say in one line what it checks. नमस्ते too."), mut c) }
             if name == "sheet" { on(mut s, .Chat(.Show), mut c) }
+        }
+        "review" | "refused" | "quick" | "quicker" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            s.tabs[1].path = "/made-up/Cargo.toml"
+            s.chat.service.model = "qwen3"
+            if name == "quick" || name == "quicker" {
+                let b = s.tabs[0].doc.buf
+                let sel = text.Sel { anchor: b.line_start(5), caret: b.line_end(7) }
+                s.tabs[0].doc.select(sel)
+                on(mut s, .Quick(.Open), mut c)
+                on(mut s, .Quick(.Text("Walk over the files themselves")), mut c)
+                on(mut s, .Quick(.Send), mut c)
+                on(mut s, if name == "quicker" { .Chat(.Heard(.Done { no: 1, end: .Failed(.NoServer) })) } else { .Chat(.Heard(.Words { no: 1, text: "```rust\n    for f in &files {\n" })) }, mut c)
+                return s
+            }
+            s.chat.words = text.Doc.new("Fix the loop, and say how many files there are.")
+            on(mut s, .Chat(.Send), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 1, text: "I'll look at the project first." })), mut c)
+            on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [a_step("search", "{\"words\": \"files.len()\"}"), a_step("propose_edit", "{\"path\": \"src/main.rs\", \"old_text\": \"    for i in 0..files.len() - 1 {\\n        println!(\\\"{} {}\\\", files[i].name, files[i].size);\\n    }\", \"new_text\": \"    for f in &files {\\n        println!(\\\"{} {}\\\", f.name, f.size); // नमस्ते\\n    }\\n    println!(\\\"{} files\\\", files.len());\"}"), a_step("propose_edit", "{\"path\": \"src/main.rs\", \"old_text\": \"use std::fs;\\n\\n\", \"new_text\": \"\"}"), a_step("propose_edit", "{\"path\": \"Cargo.toml\", \"old_text\": \"disk\", \"new_text\": \"x\"}"), a_step("read_file", "{\"path\": \"../secret\"}")] })), mut c)
+            let looked = s.chat.talk.said[1].steps[0].clone()
+            looked.finish("", "Looked for “files.len()”: 1 place in 1 file")
+            s.saw("Cargo.toml", 0)
+            on(mut s, .Chat(.Heard(.Seen { no: 1, nth: 0, seen: agent.Seen { step: looked } })), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 2, text: "The loop left out the last file. I proposed to walk over the files themselves, and a line with their number." })), mut c)
+            on(mut s, .Chat(.Heard(.Done { no: 2, end: .Whole })), mut c)
         }
         // For `--speed`: a long talk whose last reply is coming in, beside a long text.
         "reply" => {

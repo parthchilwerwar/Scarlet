@@ -26,6 +26,7 @@ fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
         let end = std.num.min(t.line_at(h) + 1, b.lines())
         let left = t.gutter()
         if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(0.055)) }
+        draw_hunks(mut v, t, w, h)
         let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
         let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
@@ -58,6 +59,8 @@ fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
         for i in first..end {
             let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
         }
+        draw_hunk_signs(mut v, t, h)
+        draw_quick_lines(mut v, t, h)
         if t.thumb(h) is .Some((at, long)) {
             let held = s.hold is .Some(.Bar(_))
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 8.0, y: at + 2.0, w: 5.0, h: long - 4.0 }, fill: if held { ink(BLOOD) } else { white(0.3) }, radius: 2.5 })
@@ -65,6 +68,7 @@ fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
         unseen(mut v, "keys", "Code editor", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         let held = s.hold.is_some()
         v.on_input { move e => code_input(e, held) }
+        draw_hunk_deeds(mut v, t, w, h)
     }
 }
 

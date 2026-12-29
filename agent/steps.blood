@@ -1,0 +1,221 @@
+/// What the agent can ask Scarlet to do: look into the open project, and propose a change. Every step is checked here before
+/// anything happens. Nothing in this file can write to the disk, and nothing that a step does can either.
+namespace scarlet.agent
+
+/// Something the agent asked for, and what came of it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Step {
+    pub id: str
+    pub name: str
+    /// JSON, as the model wrote it.
+    pub args: str
+    pub done: bool = false
+    /// What the model gets to read.
+    pub result: str = ""
+    /// What the person gets to read.
+    pub did: str = ""
+    pub refused: bool = false
+}
+
+/// So many steps one request may take.
+pub const STEPS_MOST: u64 = 25
+
+pub fn Step.finish(mut s: Step, result: str, did: str, refused: bool = false) {
+    s.done = true
+    s.result = result.clone()
+    s.did = did.clone()
+    s.refused = refused
+}
+/// Not done, and why: `r` is about `rel`.
+pub fn Step.refuse(mut s: Step, r: Refusal, rel: str) {
+    let (told, why) = r.words(rel)
+    s.finish(told, "${if s.name == "propose_edit" { "No change to ${short_name(rel)}" } else { "Not read: ${short_name(rel)}" }}. $why", true)
+}
+priv fn short_name(rel: str) -> str { if rel.is_empty() { "a file" } else { scarlet.project.name_of(rel) } }
+
+/// A step in Scarlet's own words. The places are inside the project; whether they may be seen is still to be checked.
+@derive(Eq, Show)
+pub enum Want {
+    List { folder: str }
+    /// Lines are counted from 1; 0 for the first and the last one.
+    Read { rel: str, from: u64, to: u64 }
+    Search { words: str, folder: str }
+    Edit { rel: str, old: str, new: str }
+    /// It can't be done, for this reason; the text is the place it was about.
+    Not(Refusal, str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// The path leads out of the project.
+    Outside
+    /// It may hold a key or a password.
+    Secret
+    /// Git leaves it out.
+    Hidden
+    /// A link leads there, and may lead anywhere.
+    Link
+    NotThere
+    Folder
+    NotText
+    TooLarge
+    /// The agent didn't read the file before it wanted to change it.
+    NotRead
+    /// It is not what the agent read.
+    Changed
+    /// It changed on the disk as well, and the person hasn't said which one counts.
+    Torn
+    /// The old text isn't in the file, or so many times.
+    Missing
+    Many(u64)
+    NoOld
+    Same
+    /// The step can't be understood.
+    Odd
+    /// All steps of the request are used up.
+    Enough
+}
+
+/// For the model, and for the person.
+pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
+    match r {
+        .Outside => ("Refused: \"$rel\" is outside the project. Paths begin in the project's folder, like \"src/main.rs\".", "The path leaves the project.")
+        .Secret => ("Refused: $rel may hold a key or a password. Only the person can add it to the chat.", "It may hold secrets.")
+        .Hidden => ("Refused: Git leaves $rel out, so it isn't shown to you. Only the person can add it to the chat.", "Git leaves it out.")
+        .Link => ("Refused: $rel is a link, and links are not followed.", "It is a link.")
+        .NotThere => ("There is no file $rel. New files can't be made with this tool: the person has to make it first.", "There is no such file.")
+        .Folder => ("$rel is a folder. Use list_files.", "It is a folder.")
+        .NotText => ("$rel is not a text file.", "It is not text.")
+        .TooLarge => ("$rel is too large for this.", "It is too large.")
+        .NotRead => ("Refused: read $rel with read_file before you change it.", "The agent hadn't read it.")
+        .Changed => ("Refused: $rel changed since you read it. Read it again, then propose the change anew.", "It changed since the agent read it.")
+        .Torn => ("Refused: $rel changed on the disk while it was being edited. The person has to choose first which one counts.", "It changed on the disk, too.")
+        .Missing => ("Refused: old_text is not in $rel. It has to be there letter for letter, spaces and line ends included. Read the file again.", "The old text is not in the file.")
+        .Many(n) => ("Refused: old_text is in $rel $n times. Give more lines around it, so that it is there only once.", "The old text is there $n times.")
+        .NoOld => ("Refused: old_text is empty. Give the exact lines that shall be replaced.", "It didn't say what to replace.")
+        .Same => ("Refused: new_text is the same as old_text.", "Nothing would change.")
+        .Odd => ("The arguments can't be read. They have to be JSON with the fields of the tool.", "The step can't be understood.")
+        .Enough => ("Not done: one request may take $STEPS_MOST steps, and they are used up. Say what you found so far.", "One request may take $STEPS_MOST steps.")
+    }
+}
+
+/// A place in the project as this program writes it, or None when it lies outside. "" is the project's folder.
+pub fn place_in(path: str) -> Option<str> {
+    let p = path.trim().replace("\\", "/")
+    // A colon is a drive, or on Windows a hidden part of a file.
+    if p.starts_with("/") || p.contains(":") || p.contains("\0") || p.contains("\n") { return .None }
+    let out: Vec<str> = []
+    for part in p.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if out.try_pop().is_none() { return .None }
+        } else { out.push(part.clone()) }
+    }
+    .Some(std.text.join(out, "/"))
+}
+
+pub fn Step.want(s: Step) -> Want {
+    let out: Want = .Not(.Odd, "")
+    let _ = (try {
+        let c = std.json.Cursor.new(std.bytes.of_str(if s.args.trim().is_empty() { "{}" } else { s.args }))
+        if !(c.kind()? is .Object) { return out }
+        let path = c.opt_str("path")? ?? ""
+        let .Some(rel) = place_in(path) else { return .Not(.Outside, path) }
+        let whole = rel.is_empty()
+        match s.name {
+            "list_files" => out = .List { folder: rel }
+            "search" => {
+                let words = c.opt_str("words")? ?? ""
+                if !words.is_empty() { out = .Search { words, folder: rel } }
+            }
+            "read_file" => if !whole { out = .Read { rel, from: number(c, "from_line")?, to: number(c, "to_line")? } }
+            "propose_edit" => if !whole { if c.opt_str("old_text")? is .Some(old) { if c.opt_str("new_text")? is .Some(new) { out = .Edit { rel, old, new } } } }
+            _ => {}
+        }
+    }).ok()
+    out
+}
+/// Some models write numbers as words.
+priv fn number(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(x) = c.opt_field(key)? else { return 0 }
+    if x.kind()? is .Str { std.num.parse_u64(x.as_str()?.trim()) ?? 0 } else { std.Result.ok(try x.as_u64()) ?? 0 }
+}
+
+/// What is being done, for the person, while it is.
+pub fn Want.doing(w: Want) -> str {
+    match w {
+        .List { folder } => "Listing the files${place_words(folder)}"
+        .Read { rel, .. } => "Reading $rel"
+        .Search { words, .. } => "Looking for ${in_marks(words)}"
+        .Edit { rel, .. } => "Proposing a change to $rel"
+        .Not(_, _) => "Checking a step"
+    }
+}
+fn place_words(folder: str) -> str { if folder.is_empty() { "" } else { " in $folder" } }
+/// Words that somebody else wrote, on one line and not too long.
+fn in_marks(words: str) -> str {
+    let w = std.text.join(std.text.split_whitespace(words), " ")
+    if w.len() <= 60 { return "“$w”" }
+    let at: u64 = 60
+    while !w.is_char_boundary(at) { at -= 1 }
+    "“${w[0..at]}…”"
+}
+
+/// `whole` with `new` in the place of `old`, which has to be in it exactly once. Line ends don't count, for models write "\n"
+/// only; the file keeps its own.
+pub fn replaced(whole: str, old: str, new: str) -> std.Result<str, Refusal> {
+    let (o, n) = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"))
+    if o == n { return .Err(.Same) }
+    if o.is_empty() { return if whole.is_empty() { .Ok(n) } else { .Err(.NoOld) } }
+    let pairs = whole.contains("\r\n")
+    let text = if pairs { whole.replace("\r\n", "\n") } else { whole.clone() }
+    let from = text.find_from(o, 0) ?? return .Err(.Missing)
+    // Also those that begin inside another one: "aa" is in "aaa" twice.
+    let (times, at) = (1u64, from)
+    while times < 1000 {
+        let next = scarlet.text.after(text, at)
+        at = text.find_from(o, next) ?? break
+        times += 1
+    }
+    if times > 1 { return .Err(.Many(times)) }
+    if !pairs { return .Ok("${text[0..from]}$n${text[from + o.len()..]}") }
+    let mostly = std.bytes.count_byte(std.bytes.of_str(whole), '\r') * 2 >= std.bytes.count_byte(std.bytes.of_str(whole), '\n')
+    .Ok("${whole[0..with_pairs(whole, from)]}${if mostly { n.replace("\n", "\r\n") } else { n }}${whole[with_pairs(whole, from + o.len())..]}")
+}
+/// Where byte `at` of the text lies in the one that still has its "\r\n".
+priv fn with_pairs(whole: str, at: u64) -> u64 {
+    let b: [u8] = whole
+    let (i, n) = (0u64, 0u64)
+    while n < at {
+        i += if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { 2 } else { 1 }
+        n += 1
+    }
+    i
+}
+
+/// The code in a reply that should be nothing but code: what stands in its first fenced block, or all of it.
+pub fn code_in(reply: str) -> str {
+    let out: Vec<str> = []
+    let fence = ""
+    let lines = reply.replace("\r\n", "\n").split("\n")
+    for i in 0..lines.len() {
+        let l = lines[i].trim_start()
+        if fence.is_empty() {
+            let n: u64 = 0
+            while n < l.len() && l.byte(n) == '`' { n += 1 }
+            if n >= 3 { fence = "`".repeat(n) }
+            continue
+        }
+        if l.trim() == fence { return joined_lines(out) }
+        out.push(lines[i].clone())
+    }
+    if fence.is_empty() { reply.replace("\r\n", "\n") } else { joined_lines(out) }
+}
+priv fn joined_lines(ls: Vec<str>) -> str {
+    let out: str = ""
+    for l in ls { out.push("$l\n") }
+    out
+}
+
+/// How the tools are told to the service.
+pub const TOOLS: str = "[{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"The files of the open project, or of one folder in it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A folder of the project, like src. Leave it out for all files.\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"The text of a file of the project.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"from_line\":{\"type\":\"integer\",\"description\":\"The first line, counted from 1. Leave it out to begin at the top.\"},\"to_line\":{\"type\":\"integer\",\"description\":\"The last line. Leave it out to read on to the end.\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"search\",\"description\":\"The lines of the project that hold some words. Capitals don't matter.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\",\"description\":\"The words, exactly as they stand in the file. No patterns.\"},\"path\":{\"type\":\"string\",\"description\":\"A folder to look in. Leave it out to look everywhere.\"}},\"required\":[\"words\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_edit\",\"description\":\"Proposes a change to a file that you have read. The person sees it as a diff and accepts or rejects it; the file on the disk stays as it is.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"old_text\":{\"type\":\"string\",\"description\":\"The exact text to replace, letter for letter, with enough lines around it that it is in the file only once.\"},\"new_text\":{\"type\":\"string\",\"description\":\"The text to put in its place.\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}}]"

@@ -1,0 +1,337 @@
+/// Changes that the agent proposes: from its steps to the diff in the window, and from there into the text or away. The service is
+/// played by hand, the looks into the project are real ones, in files in memory.
+namespace scarlet
+
+/// The agent asks for these steps, and everything that follows from them is done until it is asked again. Answers the steps.
+fn Desk.takes(mut k: Desk, steps: Vec<(str, str)>) -> Vec<agent.Step> needs { std.sys.Fs } {
+    let all: Vec<agent.Step> = []
+    for (name, args) in steps { all.push(agent.Step { id: "", name: name.clone(), args: args.clone() }) }
+    let at = k.r.s.chat.talk.said.len() - 1
+    k.hear(.Steps { no: k.r.s.chat.no, steps: all })
+    k.looks()
+    k.r.s.chat.talk.said[at].steps.clone()
+}
+/// Does what the agent's thread would do for the steps.
+fn Desk.looks(mut k: Desk) needs { std.sys.Fs } {
+    loop {
+        let todo: Vec<agent.Ask> = []
+        let keep: Vec<agent.Ask> = []
+        for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .See { .. } | .Fetch { .. } { todo.push(a.clone()) } else { keep.push(a.clone()) } }
+        k.r.s.chat.asks = keep
+        if todo.is_empty() { return }
+        let news = std.sync.Mutex.new(Vec<agent.News>.new())
+        for a in todo { provide { agent.NoNet } { agent.answer(a.clone(), "", agent.Key.new(""), { => true }) { move n => news.with { mut all => all.push(n.clone()) } } } }
+        for n in std.sync.Mutex.into_inner(move news) { k.hear(n.clone()) }
+    }
+}
+fn edit(rel: str, old: str, new: str) -> (str, str) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", rel)
+    w.field_str("old_text", old)
+    w.field_str("new_text", new)
+    w.end_object()
+    ("propose_edit", w.finish())
+}
+fn read(rel: str) -> (str, str) { ("read_file", "{\"path\":\"$rel\"}") }
+fn Desk.review(mut k: Desk, move m: ReviewMsg) needs { std.sys.Fs } {
+    k.tells(.Review(m))
+    k.settle()
+}
+fn Desk.tab_named(k: Desk, name: str) -> u64 {
+    for i in 0..k.r.s.tabs.len() { if k.r.s.tabs[i].name == name { return i } }
+    std.u64.MAX
+}
+
+/// `/p` with ten numbered lines in `ten.rs`, open, and the agent asked to change something. Nothing goes along with the question.
+priv fn review_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    let ten: str = ""
+    for i in 1u64..11 { ten.push("line $i\n") }
+    put("/p/ten.rs", ten)?
+    put("/p/dos.rs", "a\r\nb\r\nc\r\n")?
+    k.does(.Got(.Touched { no: k.r.s.no, rels: ["ten.rs", "dos.rs"] }))
+    k.does(.Row("a.rs"))
+    k.r.s.chat.without = "a.rs"
+    k.asks("Change it")
+    let _ = k.question()
+    k
+}
+
+test "a change is only taken for a file that was read, is as it was read, and holds the old text once" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        // Not read, outside, a secret, left out by Git, not there: nothing opens and nothing is proposed.
+        let done = k.takes([edit("ten.rs", "line 3", "x"), edit("../x.rs", "a", "b"), edit("/etc/passwd", "a", "b"), edit(".env", "hunter2", "x"), edit("private.txt", "nobody", "x"), edit("new.rs", "", "x"), read(".env"), read("new.rs")])
+        let whys: Vec<agent.Refusal> = [.NotRead, .Outside, .Outside, .Secret, .NotRead, .NotRead, .Secret, .NotThere]
+        let rels = ["ten.rs", "../x.rs", "/etc/passwd", ".env", "private.txt", "new.rs", ".env", "new.rs"]
+        for i in 0..8u64 { assert done[i].done && done[i].refused && done[i].result == whys[i].words(rels[i]).0 }
+        assert k.r.s.tabs.len() == 1 && k.r.s.changes().0 == 0
+        // Read now: missing, twice, the same, then right.
+        let done = k.takes([read("ten.rs"), edit("ten.rs", "line 99", "x"), edit("ten.rs", "line 1", "x"), edit("ten.rs", "line 3", "line 3"), edit("ten.rs", "", "x"), edit("ten.rs", "line 3\n", "LINE 3\n")])
+        assert !done[0].refused && done[1].result == agent.Refusal.Missing.words("ten.rs").0 && done[2].result == agent.Refusal.Many(2).words("ten.rs").0 && done[3].refused && done[4].refused
+        assert !done[5].refused && done[5].did == "Proposed a change to ten.rs  +1 −1"
+        assert k.r.s.changes() == (1, 1, 1) && k.r.s.tabs.len() == 2 && k.tab().name == "a.rs"
+        // Its own change is no surprise to it, and it reads the file with the change in it.
+        let done = k.takes([edit("ten.rs", "LINE 3\n", "Line three\n"), read("ten.rs"), ("search", "{\"words\":\"line three\"}")])
+        assert !done[0].refused && done[1].result.contains("line 2\nLine three\nline 4") && done[2].result.contains("ten.rs:3: Line three")
+        // The person writes in it: it has to be read again.
+        k.review(.Open(k.r.s.tabs[1].id))
+        k.r.hit(.End, ui.Mods { cmd: true })
+        k.type_in("more\n")
+        let done = k.takes([edit("ten.rs", "line 9", "x"), read("ten.rs"), edit("ten.rs", "line 9", "x")])
+        assert done[0].result == agent.Refusal.Changed.words("ten.rs").0 && !done[2].refused
+    }
+}
+
+test "a file that changed on the disk since it was read is refused" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        assert !k.takes([read("ten.rs"), read("b.rs")])[0].refused
+        put("/p/ten.rs", "line 3\n")?
+        let done = k.takes([edit("ten.rs", "line 3", "x"), edit("b.rs", "bee", "cow")])
+        assert done[0].result == agent.Refusal.Changed.words("ten.rs").0 && !done[1].refused
+        // It became a link that leads elsewhere, and one that is gone.
+        put("/secret", "line 3\n")?
+        assert !k.takes([read("ten.rs")])[0].refused
+        std.sys.Fs.remove("/p/ten.rs")?
+        assert k.takes([edit("ten.rs", "line 3", "x")])[0].result == agent.Refusal.NotThere.words("ten.rs").0
+        std.sys.Fs.symlink("/secret", "/p/ten.rs")?
+        assert k.takes([edit("ten.rs", "line 3", "x")])[0].result == agent.Refusal.Link.words("ten.rs").0
+        // Both sides changed: the person has to say which one counts.
+        let i = k.tab_named("b.rs")
+        k.r.s.tabs[i].clash = .Some(project.Content.Text { text: "z", stamp: project.stamp_of("z") })
+        assert k.takes([edit("b.rs", "cow", "pig")])[0].result == agent.Refusal.Torn.words("b.rs").0
+    }
+}
+
+test "some accepted and some rejected give exactly the right text, and the disk stays as it is until Ctrl+S" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let before = on_disk("/p/ten.rs")
+        let _ = k.takes([read("ten.rs"), read("b.rs"), read("dos.rs"), edit("ten.rs", "line 2\n", ""), edit("ten.rs", "line 4\n", "four\nand a half\n"), edit("ten.rs", "line 6\nline 7\n", "six\nseven\n"), edit("ten.rs", "line 10\n", "line 10\nend\n"), edit("b.rs", "bee", "cow"), edit("dos.rs", "b\n", "B\nB2\n")])
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.changes() == (3, 8, 6) && k.r.s.tabs.len() == 4
+        let i = k.tab_named("ten.rs")
+        k.review(.Open(k.r.s.tabs[i].id))
+        assert k.tab().blocks.len() == 4 && k.text() == before && !k.tab().is_unsaved()
+        // With the keys: the first is rejected, the second taken, the third rejected; and the last one with its button.
+        k.r.ctrl_alt('n')
+        k.r.ctrl_alt('y')
+        k.r.ctrl_alt('n')
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("mid").child("code").index(0).child("yes")) else { fail std.sys.io_of(2, "no button") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        k.settle()
+        let want = "line 1\nline 2\nline 3\nfour\nand a half\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nend\n"
+        assert k.text() == want && k.tab().blocks.is_empty() && k.tab().is_unsaved() && on_disk("/p/ten.rs") == before
+        // All of another file, and the rest in one go.
+        k.review(.File { id: k.r.s.tabs[k.tab_named("b.rs")].id, yes: false })
+        k.review(.All(true))
+        assert k.r.s.changes() == (0, 0, 0) && k.r.s.tabs[k.tab_named("dos.rs")].doc.text() == "a\r\nB\r\nB2\r\nc\r\n" && k.r.s.tabs[k.tab_named("b.rs")].doc.text() == "bee\n"
+        assert on_disk("/p/ten.rs") == before && on_disk("/p/dos.rs") == "a\r\nb\r\nc\r\n" && on_disk("/p/b.rs") == "bee\n"
+        // Undone one after the other, as they were taken.
+        k.keys('z')
+        assert k.text() == want.replace("end\n", "")
+        k.keys('y')
+        k.keys('s')
+        assert on_disk("/p/ten.rs") == want && on_disk("/p/dos.rs") == "a\r\nb\r\nc\r\n"
+        k.keys('z')
+        k.keys('z')
+        assert k.text() == before && on_disk("/p/ten.rs") == want
+    }
+}
+
+test "any choice, in any order, comes to the same text as doing only the chosen ones" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        // Of the even lines, each is changed, goes, gets one before it, or stays.
+        let steps: Vec<(str, str)> = [read("ten.rs")]
+        let take: Vec<(u64, u64, bool)> = []
+        for i in [2u64, 4, 6, 8] {
+            let how = t.pick(4)
+            if how == 0 { continue }
+            steps.push(edit("ten.rs", "line $i\n", if how == 1 { "LINE $i\n" } else if how == 2 { "" } else { "before\nline $i\n" }))
+            take.push((i, how, t.pick(2) == 0))
+        }
+        let _ = k.takes(steps)
+        if take.is_empty() { return }
+        let at = k.tab_named("ten.rs")
+        assert k.r.s.tabs[at].blocks.len() == take.len()
+        let want: str = ""
+        for i in 1u64..11 {
+            let how = for (n, h, yes) in take { if n == i && yes { break h } } else { 0u64 }
+            want.push(if how == 0 { "line $i\n" } else if how == 1 { "LINE $i\n" } else if how == 2 { "" } else { "before\nline $i\n" })
+        }
+        let left = take.clone()
+        while !left.is_empty() {
+            let nth = t.pick(left.len())
+            let (_, _, yes) = left.remove(nth) ?? break
+            k.review(.One { id: k.r.s.tabs[at].id, nth, from: k.r.s.tabs[at].blocks[nth].from, yes })
+        }
+        assert k.r.s.tabs[at].doc.text() == want && k.r.s.tabs[at].blocks.is_empty()
+        // A press on something that is no longer there does nothing.
+        k.review(.One { id: k.r.s.tabs[at].id, nth: 0, from: 0, yes: true })
+        assert k.r.s.tabs[at].doc.text() == want && on_disk("/p/ten.rs").starts_with("line 1\nline 2\n")
+    }
+}
+
+test "after 25 steps the agent has to come to an end" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let four: Vec<(str, str)> = [("list_files", "{}"), ("list_files", "{}"), ("list_files", "{}"), ("list_files", "{}")]
+        for _ in 0..6 { assert !k.takes(four)[3].refused && k.asked_with() == .Open }
+        // The 25th is still done, the ones after it aren't, and then there are no tools.
+        let done = k.takes(four)
+        assert !done[0].refused && done[1].refused && done[3].result == agent.Refusal.Enough.words("").0 && k.asked_with() == .Closed
+        // It asks all the same: that is the end.
+        let _ = k.takes(four)
+        assert !k.r.s.chat.busy && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 1].end == .Failed(.Enough) && k.r.s.chat.asks.is_empty()
+        // The next question begins anew.
+        k.asks("Go on")
+        assert k.asked_with() == .Open
+    }
+}
+/// What the agent may do with the last question that went out.
+fn Desk.asked_with(mut k: Desk) -> agent.Hands {
+    let out = agent.Hands.None
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { hands, .. } { out = hands } }
+    out
+}
+
+test "Stop ends the steps at once" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let (name, args) = edit("ten.rs", "line 3", "x")
+        k.hear(.Steps { no: k.r.s.chat.no, steps: [agent.Step { id: "", name: "read_file", args: "{\"path\":\"ten.rs\"}" }, agent.Step { id: "", name, args }] })
+        let no = k.r.s.chat.no
+        assert k.r.s.wanted() == no && k.r.s.chat.talk.said[1].steps[0].did == "Reading ten.rs"
+        k.r.hit(.Escape)
+        assert !k.r.s.chat.busy && k.r.s.wanted() == 0
+        // The look comes back too late: nothing is done with it, and nobody is asked again.
+        let n = k.r.s.chat.asks.len()
+        k.looks()
+        assert k.r.s.chat.no == no && k.r.s.chat.asks.len() < n && !k.r.s.chat.talk.said[1].steps[0].done && k.r.s.changes().0 == 0 && k.r.s.chat.talk.said[1].end == .Stopped
+    }
+}
+
+test "a change whose lines the person edits is dropped, with a word about it, and the others keep their places" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 3\n", "three\n"), edit("ten.rs", "line 8\n", "eight\n")])
+        k.review(.Open(k.r.s.tabs[k.tab_named("ten.rs")].id))
+        k.r.s.note = .None
+        // A line above both, then something in the first of them.
+        k.r.hit(.Home, ui.Mods { cmd: true })
+        k.type_in("top\n")
+        assert k.tab().blocks.len() == 2 && k.r.s.note.is_none()
+        for _ in 0..2 { k.r.hit(.Down) }
+        k.type_in("!")
+        assert k.tab().blocks.len() == 1 && k.r.s.note.is_some()
+        k.review(.All(true))
+        assert k.text() == "top\nline 1\nline 2\n!line 3\nline 4\nline 5\nline 6\nline 7\neight\nline 9\nline 10\n"
+    }
+}
+
+test "lines, clicks and the caret agree while new lines stand between them" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 3\n", "three\nand\nmore\n"), edit("ten.rs", "line 1\n", "zero\nline 1\n"), edit("ten.rs", "line 10\n", "line 10\nlast\n")])
+        k.review(.Open(k.r.s.tabs[k.tab_named("ten.rs")].id))
+        let t = k.r.s.tabs[k.r.s.at].clone_places()
+        // zero, 1, 2, 3 (goes), three, and, more, 4 …
+        for (line, row) in [(0u64, 1u64), (1, 2), (2, 3), (3, 7), (9, 13), (10, 15)] { assert t[line] == CODE_TOP + row.to_f32() * CODE_ROW }
+        let y = k.tab().y_of(5) + 5.0
+        assert k.tab().line_at(y) == 5 && k.tab().line_at(k.tab().y_of(3) - 5.0) == 3
+        k.r.turn(.Down { x: k.r.s.width_of(.Files) + k.tab().x_of(2.0), y: TABS_H + y })
+        k.r.turn(.Up { x: k.r.s.width_of(.Files) + k.tab().x_of(2.0), y: TABS_H + y })
+        assert k.tab().doc.sel.caret == k.tab().doc.buf.line_start(5) + 2
+        // From one change to the next, and around.
+        k.review(.Go(.Ahead))
+        assert k.tab().block_here() == .Some(2)
+        k.review(.Go(.Ahead))
+        assert k.tab().block_here() == .Some(0)
+        k.review(.Go(.Back))
+        assert k.tab().block_here() == .Some(2)
+    }
+}
+fn Tab.clone_places(t: Tab) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..t.doc.buf.lines() { out.push(t.y_of(i)) }
+    out
+}
+
+test "Ctrl+K changes the chosen lines, with the same review" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.hear(.Done { no: 1, end: .Whole })
+        k.does(.Row("ten.rs"))
+        let b = k.tab().doc.buf
+        let sel = text.Sel { anchor: b.line_start(3) + 2, caret: b.line_start(5) }
+        k.r.s.tabs[k.r.s.at].doc.select(sel)
+        k.keys('k')
+        k.r.show()
+        k.type_in("make them loud")
+        assert k.text().starts_with("line 1
+")
+        k.r.hit(.Enter)
+        let (no, t) = k.question()
+        assert no == 2 && k.r.s.wanted() == 2 && t.said[0].text == "Change lines 4 to 5 of ten.rs: make them loud" && t.said[0].extras[1].text == "line 4\nline 5\n"
+        // Nothing else is asked meanwhile, and what is written above doesn't matter.
+        k.asks("And you?")
+        assert !k.r.s.chat.busy && k.r.s.note.is_some()
+        k.does(.Row("ten.rs"))
+        k.r.hit(.Home, ui.Mods { cmd: true })
+        k.type_in("top\n")
+        k.hear(.Words { no: 2, text: "Sure:\n```rust\nLINE 4\n" })
+        k.hear(.Words { no: 2, text: "line 5\nMORE\n```\nThat's it." })
+        assert k.r.s.changes().0 == 0
+        k.hear(.Done { no: 2, end: .Whole })
+        assert k.tab().quick.is_none() && k.r.s.changes() == (1, 2, 1) && k.r.s.wanted() == 0
+        k.review(.All(true))
+        assert k.text() == "top\nline 1\nline 2\nline 3\nLINE 4\nline 5\nMORE\nline 6\nline 7\nline 8\nline 9\nline 10\n" && on_disk("/p/ten.rs").starts_with("line 1\n")
+    }
+}
+
+test "the box for some lines says what is wrong, and is closed by Escape" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.hear(.Done { no: 1, end: .Whole })
+        // Not of a file that may hold secrets.
+        k.does(.Row(".env"))
+        k.keys('k')
+        assert k.tab().quick.is_none() && k.r.s.note.is_some()
+        k.does(.Row("ten.rs"))
+        for (reply, end) in [("I can't do that.\n", agent.End.Failed(.Cut)), ("", .Whole), ("```\nline 1\n```", .Whole)] {
+            k.keys('k')
+            k.type_in("x")
+            k.r.hit(.Enter)
+            let no = k.r.s.chat.no
+            if !reply.is_empty() { k.hear(.Words { no, text: reply.clone() }) }
+            k.hear(.Done { no, end: end.clone() })
+            let assert .Some(q) = k.tab().quick
+            assert q.trouble.is_some() && q.no == 0 && k.r.s.changes().0 == 0
+        }
+        // The lines themselves change while it waits: the answer no longer fits.
+        k.r.hit(.Enter)
+        let no = k.r.s.chat.no
+        assert k.r.s.wanted() == no
+        k.does(.Row("ten.rs"))
+        k.r.hit(.Home, ui.Mods { cmd: true })
+        k.type_in("!")
+        k.hear(.Words { no, text: "```\nx\n```" })
+        k.hear(.Done { no, end: .Whole })
+        assert k.r.s.changes().0 == 0 && k.text().starts_with("!line 1\n")
+        k.keys('k')
+        k.r.hit(.Escape)
+        assert k.tab().quick.is_none()
+        // Closed while it waits, what comes is dropped.
+        k.keys('k')
+        k.type_in("x")
+        k.r.hit(.Enter)
+        k.r.hit(.Escape)
+        assert k.r.s.wanted() == 0
+        k.hear(.Words { no: k.r.s.chat.no, text: "```\nx\n```" })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.changes().0 == 0
+    }
+}
