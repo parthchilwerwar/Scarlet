@@ -91,10 +91,25 @@ fn kept_path() -> str needs { std.sys.Env } {
 }
 
 /// Asks the service, and does the steps of its replies that look into files. The reply numbered `wanted` is the only one anybody still wants to read.
-fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>, url: str, key: agent.Key, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, std.sys.Fs } {
+fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>, url: str, move key: agent.Key, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, ui.desktop.CredentialHost, std.sys.Fs } {
+    // The one from the environment counts more than the one that is kept.
+    if key.is_empty() {
+        key = agent.stored_key(url)
+        if !key.is_empty() {
+            let _ = news.try_send(.Keyed { there: true, kept: .None })
+            wake(window)
+        }
+    }
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
-        let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models => 0 }
+        if a is .Keep(k) {
+            let kept = agent.keep_key(k, url)
+            key = k.clone()
+            let _ = news.try_send(.Keyed { there: !key.is_empty(), kept: .Some(kept) })
+            wake(window)
+            continue
+        }
+        let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Keep(_) => 0 }
         agent.answer(a, url, key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
             let _ = news.try_send(move n)
             wake(window)

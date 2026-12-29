@@ -29,7 +29,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 
 /// Something in the talk that can be pressed: at `x`, `y` of it.
 @derive(Copy)
-priv enum Deed { Code(u64), Reply(u64), Retry, Sign(Sign, u32) }
+priv enum Deed { Code(u64), Reply(u64), Retry, SetKey, Sign(Sign, u32) }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
     let room = w - SIDE_PAD * 2.0
@@ -59,6 +59,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
+                    .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))
                 }
             }
         }
@@ -182,7 +183,10 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
             let _ = v.paint_text(why[a..z], ui.PaintText { at: ui.Rect { x: left + 36.0, y: at, w: in_ - 40.0, h: 18.0 }, color: ink(DIM), font })
             at += 18.0
         }
-        if retries(s, x) && at + 4.0 >= 0.0 && at < h { deeds.push((.Retry, left + 36.0, at + 4.0)) }
+        if retries(s, x) && at + 4.0 >= 0.0 && at < h {
+            deeds.push((.Retry, left + 36.0, at + 4.0))
+            if x.end is .Failed(.NoKey | .WrongKey | .BadKey) { deeds.push((.SetKey, left + 128.0, at + 4.0)) }
+        }
         return
     }
     if y >= 0.0 && y < h && !x.text.is_empty() && x.steps.is_empty() { deeds.push((.Reply(i), left - 6.0, y + 4.0)) }

@@ -109,7 +109,7 @@ priv fn service() -> (agent.Service, str) needs { std.sys.Env } {
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
     let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
     let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
@@ -155,7 +155,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let disk = fork { disk_on(jobs, news, watched, window) }
         let eyes = fork { watch_on(watched, news, window) }
         let seeker = fork { seek_on(asks, answers, window) }
-        let speaker = fork { provide { agent.Curl(env.clone()) } { talk_on(questions, replies, to.url, agent.Key.new(key), wanted, window) } }
+        let speaker = fork { provide { agent.Curl(env.clone()), Vault } { talk_on(questions, replies, to.url, agent.Key.new(key), wanted, window) } }
         let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
         let keeper = fork { git_on(git_asks, git_news, env, window) }
         let for_ts = fork { provide { project.Programs(env.clone(), home.clone()) } { serve_on(0, ts, lang_news, window) } }
@@ -371,5 +371,5 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, WinKeys, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
 }

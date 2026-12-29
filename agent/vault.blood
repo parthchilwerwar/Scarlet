@@ -1,0 +1,40 @@
+/// The key between two starts. It is given to the system's own store (`ui.desktop.CredentialHost`), one for each address, and
+/// never written into a file. Tests put a store in memory there.
+namespace scarlet.agent
+
+/// What became of a key that was given.
+@derive(Copy, Eq, Show)
+pub enum Kept {
+    /// It is in the store, and will be there at the next start.
+    Stored
+    /// This system has no store: it is used until the window closes.
+    ForNow
+    /// The store didn't take it: it is used until the window closes.
+    Refused
+    Forgotten
+}
+
+priv const VAULT: str = "Scarlet"
+/// The computer it is for, with its door when that is an unusual one. A key for one address is never tried at another.
+priv fn vault_name(url: str) -> str { url.lower().split("/")[if url.contains("://") { 2 } else { 0 }].clone() }
+
+pub fn stored_key(url: str) -> Key needs { ui.desktop.CredentialHost } {
+    let held = (try ui.desktop.CredentialHost.get(VAULT, vault_name(url))).ok() ?? []
+    let k = Key.new(std.text.from_utf8_lossy(held))
+    std.Vec.zeroize(mut held)
+    k
+}
+/// An empty one is forgotten.
+pub fn keep_key(k: Key, url: str) -> Kept needs { ui.desktop.CredentialHost } {
+    if k.is_empty() {
+        let _ = (try ui.desktop.CredentialHost.delete(VAULT, vault_name(url))).ok()
+        return .Forgotten
+    }
+    try {
+        ui.desktop.CredentialHost.set(VAULT, vault_name(url), std.bytes.of_str(k.words))?
+        Kept.Stored
+    } catch {
+        ui.desktop.CredentialError.Unsupported => Kept.ForNow
+        ui.desktop.CredentialError.AccessDenied | ui.desktop.CredentialError.Failed | ui.desktop.CredentialError.InvalidKey | ui.desktop.CredentialError.InvalidSecret | ui.desktop.CredentialError.NotFound => Kept.Refused
+    }
+}

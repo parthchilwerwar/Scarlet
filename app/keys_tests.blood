@@ -1,0 +1,92 @@
+/// The key for the service: into the box, to the thread that asks, and into the system's store. Never into a picture or a file.
+namespace scarlet
+
+/// The keys that went out to the thread that asks, and their number. Their words can't be read here, and must not.
+priv fn Desk.keys_out(mut k: Desk) -> Vec<agent.Key> {
+    let out: Vec<agent.Key> = []
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Keep(x) { out.push(x.clone()) } }
+    out
+}
+
+test "a key is pasted into the box, goes to the thread that asks, and is forgotten in the window" {
+    provide { std.sys.MemFs, ui.desktop.CredentialHost.Memory } {
+        let k = talk_desk()?
+        k.r.s.chat.service.url = "https://api.example.com/v1"
+        k.tells(.Key(.Open))
+        k.r.clip = "  sk-123456\n"
+        k.r.ctrl('v')
+        k.type_in("78")
+        k.r.hit(.Backspace)
+        let assert .Some(x) = k.r.s.key
+        assert x.words == "sk-1234567" && k.text() == "one\ntwo\nthree\n" && k.r.s.chat.words.text() == ""
+        k.r.hit(.Enter)
+        assert k.r.s.key.is_none()
+        let out = k.keys_out()
+        assert out.len() == 1
+        // The thread's part.
+        assert agent.keep_key(out[0], "https://api.example.com/v1") == .Stored
+        assert ui.desktop.MemoryCredentialCtrl.contains("Scarlet", "api.example.com") && std.text.from_utf8_lossy(ui.desktop.CredentialHost.get("Scarlet", "api.example.com")?) == "sk-1234567"
+        k.hear(.Keyed { there: true, kept: .Some(.Stored) })
+        assert k.r.s.chat.service.keyed && k.r.s.note.is_some()
+        // At the next start it is there, for this address only.
+        assert !agent.stored_key("https://api.example.com/v1").is_empty()
+        for other in ["https://api.example.com:8443/v1", "https://example.com/v1", "https://api.example.com.evil.net/v1", agent.LOCAL] { assert agent.stored_key(other).is_empty() }
+        for f in ["/home/app", "/p"] { for at in std.sys.Fs.list(f) ?? [] { assert !(std.sys.Fs.read_text(std.path.join(f, at.name)) ?? "").contains("sk-12") } }
+    }
+}
+
+test "what can't be a key is not taken, Escape forgets it, and Forget takes it out of the store" {
+    provide { std.sys.MemFs, ui.desktop.CredentialHost.Memory } {
+        let k = talk_desk()?
+        k.tells(.Key(.Open))
+        k.r.hit(.Enter)
+        assert k.r.s.key.is_some() && k.keys_out().is_empty()
+        k.r.clip = "two words"
+        k.r.ctrl('v')
+        k.r.hit(.Enter)
+        assert k.r.s.key.is_some() && k.keys_out().is_empty()
+        k.r.hit(.Backspace, ui.Mods { cmd: true })
+        assert (if k.r.s.key is .Some(x) { x.words.clone() } else { "gone" }) == ""
+        k.r.clip = "नमस्ते"
+        k.r.ctrl('v')
+        k.r.hit(.Backspace)
+        k.r.hit(.Enter)
+        assert k.keys_out().is_empty()
+        k.r.hit(.Escape)
+        assert k.r.s.key.is_none()
+        let url = k.r.s.chat.service.url.clone()
+        assert agent.keep_key(agent.Key.new("abc"), url) == .Stored && ui.desktop.MemoryCredentialCtrl.count() == 1
+        k.hear(.Keyed { there: true, kept: .None })
+        k.tells(.Key(.Forget))
+        let out = k.keys_out()
+        assert out.len() == 1 && out[0].is_empty() && agent.keep_key(out[0], url) == .Forgotten
+        assert ui.desktop.MemoryCredentialCtrl.count() == 0
+        k.hear(.Keyed { there: false, kept: .Some(.Forgotten) })
+        assert !k.r.s.chat.service.keyed
+    }
+}
+
+test "a store that says no, or isn't there, still lets the key be used" {
+    provide { ui.desktop.CredentialHost.Memory } {
+        ui.desktop.MemoryCredentialCtrl.set_next_error(.Some(.AccessDenied))
+        assert agent.keep_key(agent.Key.new("abc"), agent.LOCAL) == .Refused
+        ui.desktop.MemoryCredentialCtrl.set_next_error(.Some(.Unsupported))
+        assert agent.keep_key(agent.Key.new("abc"), agent.LOCAL) == .ForNow
+        assert agent.stored_key(agent.LOCAL).is_empty()
+    }
+}
+
+test "the Credential Manager of Windows keeps a key, changes it, gives it back and forgets it" {
+    if !std.os.windows() { return }
+    provide { WinKeys } { provide { Vault } {
+        // A name of its own, so that nobody's key is touched.
+        let url = "https://scarlet-test-of-its-own.invalid/v1"
+        assert agent.stored_key(url).is_empty()
+        assert agent.keep_key(agent.Key.new("first-key"), url) == .Stored
+        assert agent.keep_key(agent.Key.new("second-key"), url) == .Stored
+        let name = url[8..url.len() - 3].clone()
+        assert std.text.from_utf8_lossy(ui.desktop.CredentialHost.get("Scarlet", name)?) == "second-key"
+        assert agent.keep_key(agent.Key.new(""), url) == .Forgotten
+        assert (try ui.desktop.CredentialHost.get("Scarlet", name)) == .Err(.NotFound)
+    } }
+}

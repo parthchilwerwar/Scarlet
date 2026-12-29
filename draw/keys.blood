@@ -1,0 +1,58 @@
+/// The box for the key.
+namespace scarlet
+
+priv const KEY_W: f32 = 460.0
+/// So many dots are shown at most: how long a key is says nothing about it.
+priv const DOTS: u64 = 36
+
+fn draw_key(mut v: ui.View<Msg>, look: Look, s: State, k: KeyBox) {
+    behind(mut v, 0.6)
+    let to = agent.host_of(s.chat.service.url)
+    let here = agent.is_here(s.chat.service.url)
+    let lack = k.lacks()
+    let ready = !k.words.is_empty() && lack.is_empty()
+    float(mut v, "key", std.f32.round((s.w - KEY_W) * 0.5), std.f32.round(s.h * 0.28), KEY_W, 214.0) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 18.0 } }) { v =>
+            v.row("head", ui.Box { h: px(44.0), align: .Center }) { v =>
+                title(mut v, "t", "Set the key", .Fill, 28.0)
+                icon(mut v, look, "x", .Close, "Close", .Close)
+            }
+            line(mut v, "w", if here { "For the service on this computer. Ollama needs none." } else { "For $to. It is sent nowhere else, and never shown." }, .Fill, type_of(13.0, REGULAR, DIM))
+            gap(mut v, "g", 12.0)
+            v.stack("box", ui.Box { h: px(36.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(0.2)), clip_children: true }) }) { v =>
+                let n = std.num.min(k.words.len(), DOTS)
+                if n == 0 { let _ = v.paint_text("Paste the key here", ui.PaintText { at: ui.Rect { x: 14.0, y: 8.0, w: KEY_W, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) }) }
+                for i in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 14.0 + i.to_f32() * 10.0, y: 15.0, w: 6.0, h: 6.0 }, fill: ink(TEXT), radius: 3.0 }) }
+                if s.lit && s.focused { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 13.0 + n.to_f32() * 10.0, y: 9.0, w: 2.0, h: 18.0 }, fill: ink(BRIGHT) }) }
+                unseen(mut v, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+                v.on_input { move e => key_input(e) }
+            }
+            gap(mut v, "g2", 8.0)
+            line(mut v, "lack", lack, .Fill, type_of(12.5, REGULAR, AMBER))
+            v.space()
+            v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
+                if s.chat.service.keyed { pill(mut v, look, "gone", "Forget the key", .Key(.Forget), .Some(.Trash)) }
+                v.space()
+                pill(mut v, look, "back", "Cancel", .Close)
+                pill(mut v, look, "yes", "Save", .Key(.Save), .None, if ready { .Main } else { .Resting })
+            }
+        }
+    }
+}
+priv fn key_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+    let word = e.mods.cmd || e.mods.ctrl
+    match e.kind {
+        .Text { text } => .Send(.Key(.Put(text.clone())))
+        .Key { key, .. } if e.mods.opt => .Pass
+        .Key { key, .. } => match key {
+            .Escape => .Send(.Close)
+            .Enter => .Send(.Key(.Save))
+            .Backspace => .Send(.Key(if word { .Clear } else { .Back }))
+            .Delete => .Send(.Key(.Clear))
+            .Insert if e.mods.shift => .Send(.Paste)
+            .Char { ch } if word && ch == 118 => .Send(.Paste)
+            _ => .Pass
+        }
+        _ => .Pass
+    }
+}

@@ -97,6 +97,8 @@ pub enum Ask {
     Fetch { no: u64, nth: u64, root: str, rel: str, given: Vec<str> }
     /// Which models there are.
     Models
+    /// From now on this key goes along. An empty one: none.
+    Keep(Key)
 }
 pub enum News {
     /// The model that answers, when nobody had chosen one.
@@ -111,6 +113,8 @@ pub enum News {
     /// The model can't use tools: it is asked again without them.
     Plain { no: u64, model: str }
     Models { names: Vec<str>, trouble: Option<Trouble> }
+    /// Whether there is a key now, and what became of the one that was given.
+    Keyed { there: bool, kept: Option<Kept> }
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
@@ -122,6 +126,8 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
             let content: scarlet.project.Content = if b.is_none() { scarlet.project.content_of(scarlet.project.join(root, rel)) } else { .Gone }
             tell(.Fetched { no, nth, rel, barred: b, content })
         }
+        // The thread that has the key does this one.
+        .Keep(_) => {}
         .Models => match look_for_models(url, key, on) {
             .Ok(names) => tell(.Models { names, trouble: .None })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })

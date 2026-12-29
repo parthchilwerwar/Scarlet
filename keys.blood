@@ -1,0 +1,42 @@
+/// Where the key for the agent's service is kept: in the Credential Manager of Windows. Blood's own store knows only the Mac's.
+namespace scarlet
+
+/// Windows allows these calls from any thread, and each of ours has its own memory.
+@target(os: "windows")
+shareable extern service WinKeys {
+    fn read_key(name: [u8], mut out: [u8], mut len: u64) -> i32 = "scarlet_key_read"
+    fn write_key(name: [u8], key: [u8]) -> i32 = "scarlet_key_write"
+    fn delete_key(name: [u8]) -> i32 = "scarlet_key_delete"
+}
+
+priv fn key_failure(n: i32) -> ui.desktop.CredentialError { if n == 1 { .NotFound } else if n == 2 { .AccessDenied } else { .Failed } }
+
+/// The most that Windows takes.
+const KEY_MOST: u64 = 2560
+
+layer Vault: ui.desktop.CredentialHost needs { WinKeys } {
+    fn get(service_name: str, account: str) -> Vec<u8> fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        if !(std.os.target() is .Windows) { fail .Unsupported }
+        let room = std.bytes.Bytes.zeroed(KEY_MOST)
+        let n = 0u64
+        let r = WinKeys.read_key("$service_name:$account", mut room.slice_mut(0, KEY_MOST), mut n)
+        let out = if r == 0 && n <= KEY_MOST { room.view_of()[0..n].to_vec() } else { [] }
+        for i in 0..KEY_MOST { room.set(i, 0) }
+        if r != 0 { fail key_failure(r) }
+        out
+    }
+    fn set(service_name: str, account: str, secret: [u8]) fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        if secret.is_empty() || secret.len() > KEY_MOST { fail .InvalidSecret }
+        if !(std.os.target() is .Windows) { fail .Unsupported }
+        let r = WinKeys.write_key("$service_name:$account", secret)
+        if r != 0 { fail key_failure(r) }
+    }
+    fn delete(service_name: str, account: str) fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        if !(std.os.target() is .Windows) { fail .Unsupported }
+        let r = WinKeys.delete_key("$service_name:$account")
+        if r != 0 { fail key_failure(r) }
+    }
+}
