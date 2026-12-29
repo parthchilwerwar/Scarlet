@@ -369,6 +369,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.naming = .None
             s.names = []
             s.pick = .None
+            s.chat_for()
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
             s.at = 0
@@ -385,10 +386,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tree.put(rel, entries)
             s.unfold()
         }
-        .Read { tab, content } => if s.tab_of(tab) is .Some(i) {
+        .Read { tab, content, hidden } => if s.tab_of(tab) is .Some(i) {
+            s.tabs[i].hidden = hidden
             s.fill(i, move content)
             // There was nothing to type into before.
-            if i == s.at && s.ask.is_none() && s.naming.is_none() && s.find.is_none() { c.focus(code_id()) }
+            if i == s.at && s.ask.is_none() && s.naming.is_none() && s.find.is_none() && !s.chat.writing { c.focus(code_id()) }
         }
         .Saved { tab, point, stamp } => {
             let .Some(i) = s.tab_of(tab) else { return }
@@ -443,6 +445,9 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .NotDone { what, why } => s.tell(what, why)
         .Touched { no, rels } => if no == s.no { s.touched(rels) }
+        .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
+        .Heads { dir, heads } => s.heard_heads(dir, heads)
+        .Fetched { path, text: x } => s.heard_talk(path, x)
     }
 }
 

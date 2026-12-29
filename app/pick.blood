@@ -60,8 +60,12 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "New folder", msg: .Files(.New { dir: s.here(), folder: true }) }
         Command { name: if s.files.shown { "Hide the files" } else { "Show the files" }, msg: .Toggle(.Files) }
         Command { name: if s.agent.shown { "Hide the agent" } else { "Show the agent" }, msg: .Toggle(.Agent) }
+        Command { name: "Ask the agent", msg: .Chat(.Go) }
+        Command { name: "New chat", msg: .Chat(.New) }
+        Command { name: "See what is sent", msg: .Chat(.Show) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
+    if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     if s.has_tab() {
         for (name, msg) in [
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
@@ -80,6 +84,7 @@ pub fn key_of(name: str) -> str {
     match name {
         "Hide the files" | "Show the files" => "Ctrl+B"
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
+        "Ask the agent" => "Ctrl+L"
         "Go to file" => "Ctrl+P"
         "Commands" => "Ctrl+Shift+P"
         "Search in project" => "Ctrl+Shift+F"
@@ -228,6 +233,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     match move a {
         .Names { no, rels } => if no == s.no {
             s.names = rels
+            if s.chat.hint.is_some() { s.hinted() }
             if s.pick is .Some(p) { if p.kind is .Files {
                 let (at, top) = (p.at, p.top)
                 s.ranked()

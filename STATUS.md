@@ -13,9 +13,10 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
 | 6. Folders, tabs, saving | done on Linux | 25 more tests with files in memory, from the keys to the disk and back: a full disk, a held file, a file deleted while open, changed on the disk before and after typing, closing and leaving; real window on a real folder driven: open, type, save, changes from outside, closing with unsaved text, coming back at the next start |
 | 7. Picker: files, commands, search | done on Linux | 9 more tests, one of them with late answers in random order: old results never replace new ones; on a real project of 10,000 files (68 MB) a whole search takes 67 ms on its worker, a letter typed costs the window 0.15 ms and a batch of results 0.07 ms; real window driven there with keys only |
+| 8. Chat | done on Linux | 22 more tests: 13 of the service, six of them through the real curl against `tools/fake-ai.py`, and 9 from the keys to the question and the kept talk; `tools/key-check.sh`: the key is in no command line, not in what curl is given, not in output, app folder or project; real window driven: sending, Shift+Enter, `@`, Stop, Retry, models, nobody there, wrong key, typing and saving in the editor while a reply streams in |
 
 ## Next
-8 chat · 9 AI edits ·
+9 AI edits ·
 10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -26,9 +27,11 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 5 | 2.32 MB | 0.42 MB |
 | 6 | 3.06 MB | 0.42 MB |
 | 7 | 3.30 MB | 0.42 MB |
+| 8 | 4.22 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
+Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -76,7 +79,28 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   older one. A newer question makes the worker give up between two files. Text that isn't saved is sent along and searched as it is.
 - Search stops at 2,000 places, skips files over 4 MB and doesn't follow links.
 
+## The agent
+- Set up from outside: `SCARLET_AI_URL` (without it a local Ollama, `http://localhost:11434/v1`), `SCARLET_AI_MODEL` (without it the first
+  one that the service names), `SCARLET_AI_KEY`. The window's state knows only *that* there is a key; the key is with the worker that asks.
+- `agent.Net` is the one way out: tests put something else there. The app's layer is `Curl`: address, key and message go in through its
+  standard input, and the variables with the key are taken out of what curl is given. A key isn't sent over plain http to another computer.
+- `Reader` (`agent/wire.blood`) turns the bytes of a stream into words, wherever they are cut, and says how the reply ended (`End`,
+  `Trouble`). `Trouble.words` has what the person reads. What a service says about a wrong key is never shown: it can hold the key.
+- Every question has a number; words for another number, or after Stop, are dropped. The worker asks before each piece whether its number is
+  still wanted, and ends curl when it isn't.
+- The open file goes along by itself, or the lines chosen in it. Not: `.env`, key files (`is_secret`) and what Git leaves out. Those go only
+  when added with `@`, and then their chip has a warning. The line under the box says how much goes where; pressing it shows all of it.
+- Files stand between tags with a mark made from their content, and the model is told that what stands there is not an instruction.
+- Talks are kept in `chats/` beside the file `last`, one folder for each project, one file for each talk, never in the project.
+- `agent/parts.blood` makes parts of the Markdown and reads only the last block again when a reply grows. `draw/flow.blood` breaks them into
+  lines and keeps the result. Pictures in a reply are never fetched, and a link always shows its address.
+- Our own share of a frame while a line of code comes in with every frame, into a block that gets 600 lines long, below 80 messages and beside
+  100,000 lines of text: middle 2.1 ms, 99 of 100 within 2.4 ms (`./scarlet --speed reply`).
+- Not there yet: choosing text inside a reply (there are Copy buttons), pressing links.
+
 ## Traps
+- `View.measure_text` *guesses* the width of words it sees for the first time, and draws again once it knows. Who keeps a layout must not keep
+  one with guesses in it: `gauge` in `draw/flow.blood`.
 - A `Vec` that a closure changes can't be moved out by name afterwards ("already-moved slot"): `std.mem.replace(mut v, [])`.
 - `ui.WindowHost` may not be used from another thread. The one call that may, `blood_ui_post_event`, is bound again as `Bell`, as Blood's own
   terminal does it. Without it a worker's news waits until the next key.
@@ -106,4 +130,5 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - The window for choosing a folder: it doesn't exist here. On Windows also: watching, saving over a file that another program holds.
 - Windows. Nothing has run there yet. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
   the scaling of a second screen, `--speed`.
+- Ollama and any real service: only the fake one was asked. On Windows also: `curl.exe` that comes with it.
 - Text composition was tested with made-up events only, not with a real input method.

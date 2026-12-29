@@ -1,0 +1,165 @@
+/// A talk with the agent: what was said, what went with it and how each reply ended. Pure: no files, no network.
+namespace scarlet.agent
+
+/// Text that goes with a message: a file, some lines of one, or something pasted.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Extra {
+    pub name: str
+    /// The lines, counted from 1; 0 and 0 for all of it.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub text: str
+}
+
+/// Its name as a person reads it.
+pub fn Extra.label(e: Extra) -> str {
+    let name = scarlet.project.name_of(e.name)
+    if e.from == 0 { name } else if e.from == e.to { "$name:${e.from}" } else { "$name:${e.from}-${e.to}" }
+}
+
+/// What can go wrong with a reply.
+@derive(Eq, Show)
+pub enum Trouble {
+    NoCurl
+    NoServer
+    NoKey
+    WrongKey
+    /// The key would travel where others can read it.
+    OpenKey
+    BadKey
+    BadUrl
+    NotSafe
+    NoModel(str)
+    /// Too many questions; so many seconds to wait, or 0.
+    Busy(u64)
+    TooLong
+    /// The reply broke off.
+    Cut
+    /// The reply is as long as the service allows.
+    Full
+    /// There was none, some time ago; why isn't kept.
+    Missed
+    Server(u64, str)
+}
+
+@derive(Eq, Show)
+pub enum End { Open, Whole, Stopped, Failed(Trouble) }
+
+@derive(Eq, Show)
+pub struct Said { pub mine: bool, pub text: str, pub extras: Vec<Extra> = [], pub end: End = .Whole }
+
+@derive(Eq, Show)
+pub struct Talk {
+    /// Its file in the app's folder.
+    pub id: str = ""
+    pub title: str = ""
+    pub said: Vec<Said> = []
+}
+
+/// The service that answers.
+@derive(Eq, Show)
+pub struct Service {
+    /// As in `http://localhost:11434/v1`.
+    pub url: str
+    pub model: str = ""
+    /// Whether there is a key. The key itself is only where the network is.
+    pub keyed: bool = false
+}
+
+pub const LOCAL: str = "http://localhost:11434/v1"
+
+/// The part of `url` that names the computer.
+pub fn host_of(url: str) -> str {
+    let rest = if (try url.find("://")).ok() is .Some(i) { url[i + 3..].clone() } else { url.clone() }
+    let end = rest.len()
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' || rest.byte(i) == '#' {
+        end = i
+        break
+    } }
+    let host = rest[0..end].clone()
+    if (try host.rfind("@")).ok() is .Some(i) { host = host[i + 1..].clone() }
+    if host.starts_with("[") { return if (try host.find("]")).ok() is .Some(i) { host[1..i].clone() } else { host } }
+    if (try host.find(":")).ok() is .Some(i) { host = host[0..i].clone() }
+    host.lower()
+}
+/// Whether the service runs on this computer.
+pub fn is_here(url: str) -> bool {
+    let h = host_of(url)
+    if h == "localhost" || h == "::1" { return true }
+    for c in std.bytes.of_str(h) { if c != '.' && (c < '0' || c > '9') { return false } }
+    h.starts_with("127.") && h.split(".").len() == 4
+}
+
+/// What went wrong, and what can be done, in plain words.
+pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
+    let where_ = host_of(to.url)
+    let here = is_here(to.url)
+    match t {
+        .NoCurl => ("curl is missing", "Scarlet reaches the network with the system's curl. Windows 10 and 11 have it; elsewhere install it.")
+        .NoServer => if here { ("Nothing answers on this computer", "Is Ollama running? Start it, or set SCARLET_AI_URL to another service.") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoKey => ("$where_ wants a key", "Set SCARLET_AI_KEY and start Scarlet again.")
+        .WrongKey => ("$where_ refused the key", "Check SCARLET_AI_KEY, then start Scarlet again.")
+        .OpenKey => ("The key was not sent", "$where_ would get it over http, where others can read it. Use an address that begins with https.")
+        .BadKey => ("The key can't be right", "SCARLET_AI_KEY holds characters that no key has.")
+        .BadUrl => ("The address can't be right", "SCARLET_AI_URL should look like $LOCAL.")
+        .NotSafe => ("No safe connection to $where_", "Its certificate could not be checked, so nothing was sent.")
+        .NoModel(name) => if name.is_empty() { ("No model yet", if here { "Get one with: ollama pull llama3.2" } else { "Set SCARLET_AI_MODEL to a model of $where_." }) } else {
+            ("$where_ has no model called $name", if here { "Choose another one, or get it with: ollama pull $name" } else { "Choose another one." })
+        }
+        .Busy(n) => ("Too many questions for now", if n > 0 { "$where_ asks to wait $n seconds." } else { "$where_ asks to wait a little." })
+        .TooLong => ("Too much at once", "This is more than the model can read. Take away a file, or start a new chat.")
+        .Missed => ("No reply came", "Something went wrong at the time.")
+        .Cut => ("The reply broke off", "The connection ended before the reply did.")
+        .Full => ("The reply stops here", "It is as long as the service allows. Ask it to go on.")
+        .Server(n, told) => ("$where_ had a problem${if n > 0 { " ($n)" } else { "" }}", if told.is_empty() { "It didn't say which." } else { told.clone() })
+    }
+}
+/// Whether the same question may do better later.
+pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .NoKey | .WrongKey | .OpenKey | .BadKey | .BadUrl) }
+
+// Kept in the app's folder: a line about the talk, then one for each message
+
+@derive(std.Json)
+struct Head { scarlet: u64, title: str }
+@derive(std.Json)
+struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str }
+
+pub fn Talk.kept(t: Talk) -> str {
+    let out = "${std.json.encode(Head { scarlet: 1, title: t.title.clone() })}\n"
+    for x in t.said {
+        let end = match x.end { .Whole => "", .Failed(.Full) => "full", .Open | .Stopped => "stopped", .Failed(_) => "cut" }
+        out.push("${std.json.encode(Row { mine: x.mine, text: x.text.clone(), extras: x.extras.clone(), end })}\n")
+    }
+    out
+}
+/// The title in the first line of a kept talk.
+pub fn title_in(line: str) -> Option<str> {
+    let .Some(h) = std.Result.ok(try std.json.decode<Head>(line)) else { return .None }
+    if h.scarlet == 1 { .Some(h.title.clone()) } else { .None }
+}
+/// None when it isn't one of ours. A line that can't be read is left out.
+pub fn talk_in(id: str, kept: str) -> Option<Talk> {
+    let rows = kept.split("\n")
+    let title = title_in(rows[0])?
+    let out = Talk { id: id.clone(), title }
+    for i in 1..rows.len() {
+        if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
+            let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }
+            out.said.push(Said { mine: r.mine, text: r.text.clone(), extras: r.extras.clone(), end })
+        }
+    }
+    .Some(out)
+}
+
+/// Whether a file by this name may hold a key or a password. Such a one is only sent when the person attaches it.
+pub fn is_secret(rel: str) -> bool {
+    let low = rel.replace("\\", "/").lower()
+    let parts = low.split("/")
+    for i in 0..parts.len() - 1 { if parts[i] == ".ssh" || parts[i] == ".aws" || parts[i] == ".gnupg" { return true } }
+    let name = parts[parts.len() - 1].clone()
+    if name == ".env" || name.ends_with(".env") || name.starts_with(".env.") { return !(name.ends_with(".example") || name.ends_with(".sample") || name.ends_with(".template")) }
+    for end in [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".gpg", ".tfstate"] { if name.ends_with(end) { return true } }
+    if name.starts_with("id_") && !name.ends_with(".pub") { for kind in ["rsa", "dsa", "ecdsa", "ed25519"] { if name == "id_$kind" { return true } } }
+    for whole in [".npmrc", ".pypirc", ".netrc", "_netrc", ".htpasswd", ".git-credentials", "credentials", "credentials.json", "secrets.json", "secrets.toml", "secrets.yaml", "secrets.yml"] { if name == whole { return true } }
+    name.starts_with("service-account") && name.ends_with(".json")
+}

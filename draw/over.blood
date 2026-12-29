@@ -15,6 +15,16 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             }
             out
         }
+        .Models => if s.chat.models.is_empty() { [Choice { label: "Looking for models", msg: .Close }] } else {
+            let out: Vec<Choice> = []
+            for m in s.chat.models { if out.len() < std.num.max(((s.h - 60.0) / 30.0).to_u64(), 1) { out.push(Choice { label: m.clone(), msg: .Chat(.Model(m.clone())), sign: if m == s.chat.service.model { .Some(.Check) } else { .None } }) } }
+            out
+        }
+        .Talks => if s.chat.earlier.is_empty() { [Choice { label: "No earlier chats", msg: .Close }] } else {
+            let out: Vec<Choice> = []
+            for (id, title) in s.chat.earlier { out.push(Choice { label: title.clone(), msg: .Chat(.Open(id.clone())), sign: if id == s.chat.talk.id { .Some(.Check) } else { .None } }) }
+            out
+        }
         .Text => [
             Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
             Choice { label: "Cut", msg: .Cut, line: true }, Choice { label: "Copy", msg: .Copy, sign: .Some(.Copy) }, Choice { label: "Paste", msg: .Paste }

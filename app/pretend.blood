@@ -5,6 +5,9 @@ const SCAN: str = "use std::fs;\n\n// Print the size of every file in a folder.\
 
 const WORLD: str = "// Greetings, one for each door.\nlet hindi = \"नमस्ते दुनिया\"; // Hindi\nlet tamil = \"வணக்கம்\";\nlet japanese = \"こんにちは世界\";\nlet people = \"👩‍💻 🎉 👍🏽\"; // after wide ones too\nlet door = open(hindi);\nlet other = open(people);\n\tdoor.knock(3);\n"
 
+const TOLD: str = "The loop stops **one file too early**. `0..files.len() - 1` leaves out the last index, because a range already ends before its end:\n\n```rust\nfor i in 0..files.len() {\n    println!(\"{} {}\", files[i].name, files[i].size); // every file\n}\n```\n\nWith an empty folder `files.len() - 1` would even *panic*. Shorter still:\n\n1. Walk over the files themselves\n2. Leave the index out\n   - it isn't used for anything else\n"
+const TABLED: str = "## Ranges\n\n| Written | Holds | Good for |\n|---|---|---|\n| `0..n` | 0 to n - 1 | walking over a list |\n| `0..=n` | 0 to n | counting with the last one |\n\n> A range is empty when it ends before it begins.\n\n- [x] read\n- [ ] ~~understood~~ see https://doc.rust-lang.org/std/ops/struct.Range.html for all of it\n\n---\n\nThat is all."
+
 /// `name` chooses what there is to see.
 pub fn pretend(name: str) -> State {
     if name == "bare" { return State {} }
@@ -53,6 +56,30 @@ pub fn pretend(name: str) -> State {
                 project.Found { rel: "src/main.rs", places: project.places_in(SCAN, q, 9) }
                 project.Found { rel: "src/scan.rs", places: project.places_in("pub fn list(dir: &str) {\n    // All files, also 漢字, below it.\n\tlet files = vec![];\n}", q, 9) }
             ] })), mut c)
+        }
+        "chat" | "growing" | "trouble" | "hint" | "sheet" | "table" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            s.names = ["Cargo.toml", "README.md", "src/main.rs", "src/scan.rs", "src/report/mod.rs", "tests/sizes.rs"]
+            s.chat.service.model = "llama3.2"
+            s.chat.words = text.Doc.new("Why does it skip the last file?")
+            on(mut s, .Chat(.Send), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 1, text: if name == "table" { TABLED } else { TOLD } })), mut c)
+            if name != "growing" { on(mut s, .Chat(.Heard(.Done { no: 1, end: if name == "trouble" { .Failed(.Cut) } else { .Whole } })), mut c) }
+            s.typing = false
+            s.chat.writing = true
+            if name == "hint" { for x in ["Compare it with ", "@s"] { on(mut s, .Typed(x.clone()), mut c) } }
+            if name == "chat" { on(mut s, .Typed("Now write a test for the case that the folder is empty, and say in one line what it checks. नमस्ते too."), mut c) }
+            if name == "sheet" { on(mut s, .Chat(.Show), mut c) }
+        }
+        // For `--speed`: a long talk whose last reply is coming in, beside a long text.
+        "reply" => {
+            s = pretend("long")
+            for _ in 0..40 { for x in [agent.Said { mine: true, text: "Why does it skip the last file?" }, agent.Said { mine: false, text: TOLD }] { s.chat.talk.said.push(x.clone()) } }
+            s.put_talk(s.chat.talk.clone())
+            s.chat.words = text.Doc.new("And now?")
+            on(mut s, .Chat(.Send), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 1, text: "All of it:\n\n```rust\n" })), mut c)
         }
         "many" => for i in 0u64..14 {
             let t = Tab.new("module_$i.rs", "")

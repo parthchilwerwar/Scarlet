@@ -79,3 +79,15 @@ fn kept_path() -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { return std.path.join(d, "scarlet/last") }
     std.path.join(std.sys.Env.var_non_empty("HOME") ?? ".", ".local/state/scarlet/last")
 }
+
+/// Asks the service. The reply numbered `wanted` is the only one anybody still wants to read.
+fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>, url: str, key: agent.Key, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net } {
+    loop {
+        let .Some(a) = (try asks.recv()).ok() else { return }
+        let no = if a is .Say { no: n, .. } { n } else { 0 }
+        agent.answer(a, url, key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
+            let _ = news.try_send(move n)
+            wake(window)
+        }
+    }
+}

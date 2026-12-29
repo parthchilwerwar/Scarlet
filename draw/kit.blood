@@ -31,11 +31,19 @@ fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
 fn type_of(size: f32, face: u8, rgb: u32) -> ui.Style { ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) } }
 
 /// What `draw` reads besides the state: the signs that have been drawn, and how many of the screen's pixels a point is.
-pub linear struct Look { signs: Signs, k: f32 = 1.0 }
-pub fn Look.new() -> Look { Look { signs: Signs.new() } }
+pub linear struct Look {
+    signs: Signs
+    flows: Flows
+    /// Where the caret of the agent's box was drawn, for input methods.
+    spot: std.sync.Mutex<ui.Rect>
+    k: f32 = 1.0
+}
+pub fn Look.new() -> Look { Look { signs: Signs.new(), flows: Flows.new(), spot: std.sync.Mutex.new(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } }
 pub fn Look.close(move l: Look) {
-    let Look { signs, .. } = move l
+    let Look { signs, flows, spot, .. } = move l
     Signs.close(move signs)
+    Flows.close(move flows)
+    let _ = std.sync.Mutex.into_inner(move spot)
 }
 /// The nearest length that is a whole number of pixels.
 fn Look.snap(l: Look, x: f32) -> f32 { std.f32.round(x * l.k) / l.k }

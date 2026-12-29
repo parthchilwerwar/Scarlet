@@ -70,6 +70,21 @@ fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost }
                     if ui.host_field_offsets(window, std.bytes.of_str(g), 14.0, face, [0, g.len()], mut xs) == 2 { s.tabs[s.at].doc.widths.learn(g, (xs[1] - xs[0]).abs() / CELL) }
                 }
             }
+            .Place { row, from, x, keep, word } => {
+                let face = ui.Font.sized(SAY, REGULAR).measure_key().to_u64()
+                let stops: Vec<u64> = [0]
+                while stops[stops.len() - 1] < row.len() { stops.push(text.after(row, stops[stops.len() - 1])) }
+                let xs: Vec<f32> = []
+                let at = from
+                if ui.host_field_offsets(window, std.bytes.of_str(row), SAY, face, stops, mut xs) == stops.len() {
+                    let best = std.f32.MAX
+                    for i in 0..xs.len() { if (xs[i] - x).abs() < best {
+                        best = (xs[i] - x).abs()
+                        at = from + stops[i]
+                    } }
+                }
+                on(mut s, .Chat(if word { .PutWord(at) } else { .Put(at, keep) }), mut c)
+            }
             .Paste => if ui.engine.host_clipboard_read(window) is .Some(x) { on(mut s, .Pasted(x), mut c) }
         }
     }
@@ -86,6 +101,11 @@ priv fn choose_folder(at: str) -> Msg needs { ui.desktop.Host } {
         ui.desktop.Error.Failed { message } | ui.desktop.Error.InvalidInput { message } | ui.desktop.Error.InvalidUrl { message } => Msg.Files(.NoDialog(message.clone()))
     }
 }
+/// The service that answers, from the environment, and the key, which goes nowhere but to the thread that asks.
+priv fn service() -> (agent.Service, str) needs { std.sys.Env } {
+    let key = std.sys.Env.var_non_empty("SCARLET_AI_KEY") ?? ""
+    (agent.Service { url: std.sys.Env.var_non_empty("SCARLET_AI_URL") ?? agent.LOCAL, model: std.sys.Env.var_non_empty("SCARLET_AI_MODEL") ?? "", keyed: !key.trim().is_empty() }, key)
+}
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
 fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
@@ -99,6 +119,15 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
     defer std.sync.Channel.release(move asks)
     let answers: std.sync.Channel<project.Answer> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move answers)
+    let questions: std.sync.Channel<agent.Ask> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move questions)
+    let replies: std.sync.Channel<agent.News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move replies)
+    // The number of the reply that is still wanted; 0 for none.
+    let wanted = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+    let (to, key) = service()
+    let env = agent.env_without_key()
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
     let out: u8 = 0
@@ -106,8 +135,11 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let disk = fork { disk_on(jobs, news, watched, window) }
         let eyes = fork { watch_on(watched, news, window) }
         let seeker = fork { seek_on(asks, answers, window) }
-        out = window_loop(how, jobs, news, asks, answers, window)
+        let speaker = fork { provide { agent.Curl(env.clone()) } { talk_on(questions, replies, to.url, agent.Key.new(key), wanted, window) } }
+        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, wanted, window)
         window.with { mut w => w = 0 }
+        wanted.with { mut w => w = 0 }
+        std.sync.Channel.close(questions)
         // What was sent is still done: the last thing is to keep what was open.
         std.sync.Channel.close(jobs)
         let _ = disk.join()
@@ -115,11 +147,12 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         std.sync.Channel.close(asks)
         let _ = seeker.join()
         let _ = eyes.join()
+        let _ = speaker.join()
     }
     out
 }
 
-fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, wanted: std.sync.Mutex<u64>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -130,6 +163,8 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
     let place = kept_path()
     let kept: str = ""
     if real {
+        s.shelf = std.path.parent(place) ?? ""
+        s.chat.service = to.clone()
         let none = ui.Cmds.new<Msg>()
         if !how.path.is_empty() { on(mut s, .Files(.Open(how.path.clone())), mut none) } else { let _ = s.bring_back(std.sys.Fs.read_text(place) ?? "", mut none) }
     }
@@ -139,10 +174,18 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
     let pulled = false
     let turns: u64 = 0
     let took: Vec<u64> = []
+    // The part of a frame that is our own: what a message does, laying out and painting, without the toolkit and the GPU.
+    let spent = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move spent) }
+    let own: Vec<u64> = []
     loop {
         let clock = std.time.Timer.start()
         if how.speed && turns >= 8 {
+            let mine = std.time.Timer.start()
             let _ = r.send(mut s, ui.app.MAIN, exercise(turns - 8)) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            // In the scene "reply" a line of code comes in from the agent in every frame besides.
+            if how.scene == "reply" { let _ = r.send(mut s, ui.app.MAIN, .Chat(.Heard(.Words { no: s.chat.no, text: "    let part_$turns = list(\"src\", $turns)?; // the next one\n" }))) { mut s, move m, mut c => on(mut s, move m, mut c) } }
+            spent.with { mut n => n = mine.elapsed_ns() }
             r.wake_now()
         }
         look.k = s.scale
@@ -153,11 +196,15 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
-                if s.typing && s.focused && s.has_tab() { sh.every("blink", std.time.millis(530), .Blink) }
+                if s.focused && ((s.typing && s.has_tab()) || s.chat.writing) { sh.every("blink", std.time.millis(530), .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
-            { _id, s, mut v => draw(mut v, look, s) },
+            { _id, s, mut v =>
+                let mine = std.time.Timer.start()
+                draw(mut v, look, s)
+                spent.with { mut n => n += mine.elapsed_ns() }
+            },
             { mut s, move m, mut c =>
                 on(mut s, move m, mut c)
                 grant(mut s, window, mut c)
@@ -167,8 +214,12 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
         turns += 1
         if how.speed && turns > 8 {
             took.push(clock.elapsed_ns())
+            own.push(spent.with { mut n => std.mem.replace(mut n, 0) })
             if took.len() == FRAMES {
-                for (what, a, b) in [("scrolling", 0u64, 300u64), ("typing", 300, 500), ("jumping", 500, 600)] { std.sys.Stdio.write_out(told(what, took[a..b].to_vec())) ?? {} }
+                for (what, a, b) in [("scrolling", 0u64, 300u64), ("typing", 300, 500), ("jumping", 500, 600)] {
+                    std.sys.Stdio.write_out(told(what, took[a..b].to_vec())) ?? {}
+                    std.sys.Stdio.write_out(told("  our own part", own[a..b].to_vec())) ?? {}
+                }
                 return 0
             }
         }
@@ -178,6 +229,7 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
             r.invalidate(ui.app.MAIN)
         }
         if real {
+            s.now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             shared.with { mut w => w = r.window_handle(ui.app.MAIN) }
             loop {
                 let .Some(n) = (try_recv(news)) else { break }
@@ -187,6 +239,18 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
                 let .Some(a) = try_recv(answers) else { break }
                 let _ = r.send(mut s, ui.app.MAIN, .Pick(.Heard(a))) { mut s, move m, mut c => on(mut s, move m, mut c) }
             }
+            // Many small pieces that came together are one.
+            let more: Option<agent.News> = .None
+            loop {
+                let n = try_recv(replies)
+                if more is .Some(.Words { no, text: x }) { if n is .Some(.Words { no: m, text: y }) { if m == no {
+                    more = .Some(.Words { no, text: "$x$y" })
+                    continue
+                } } }
+                if std.mem.replace(mut more, n) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, .Chat(.Heard(m))) { mut s, move m, mut c => on(mut s, move m, mut c) } } else if more.is_none() { break }
+            }
+            wanted.with { mut w => w = s.chat.wanted() }
+            for a in std.mem.replace(mut s.chat.asks, []) { let _ = questions.try_send(a.clone()) }
             for a in std.mem.replace(mut s.asks, []) { let _ = asks.try_send(a.clone()) }
             if s.choosing {
                 s.choosing = false
@@ -220,12 +284,18 @@ fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.C
             // Without a place for its list, Windows keeps input methods off. The toolkit only does this for its own fields,
             // and takes it back when one of them loses the keyboard, so it is said again every time.
             if s.typing && s.has_tab() { let _ = w.set_ime_cursor(ui.ImeCursor.at(s.caret_rect(), 0, 0)) }
+            if s.chat.writing { let _ = w.set_ime_cursor(ui.ImeCursor.at(look.spot.with { mut r => r }, 0, 0)) }
         }
         if turns < 8 { r.invalidate(ui.app.MAIN) } else if shot {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(how.shot) }
             return if ok { 0 } else { 3 }
         }
+    }
+    // A reply that is still coming ends here, and what came of it is kept.
+    if real {
+        s.stop()
+        for j in std.mem.replace(mut s.jobs, []) { let _ = jobs.try_send(j.clone()) }
     }
     if real && s.no != 0 { let _ = jobs.try_send(.Keep { path: place, text: s.kept(true) }) }
     0

@@ -17,6 +17,7 @@ pub enum Msg {
     MenuOpen { x: f32, y: f32, of: MenuOf }
     Files(FilesMsg)
     Pick(PickMsg)
+    Chat(ChatMsg)
     Close
     /// A tab, by its place in the strip.
     Tab(u64)
@@ -62,11 +63,17 @@ pub enum Msg {
 pub enum Way { Ahead, Back }
 
 /// What `on` asks of the window, which alone can do it.
-pub enum Wish { Copy(str), Paste, Measure(Vec<str>) }
+pub enum Wish {
+    Copy(str)
+    Paste
+    Measure(Vec<str>)
+    /// Which letter of this row of the box is nearest to `x`? The row begins at byte `from`.
+    Place { row: str, from: u64, x: f32, keep: bool, word: bool }
+}
 
 /// What a menu is about: the text, or something in the tree. "" is the open folder.
 @derive(Eq, Show)
-pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs }
+pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs, Models, Talks }
 pub struct Menu { pub x: f32, pub y: f32, pub of: MenuOf }
 
 /// Something that went wrong, in words.
@@ -104,6 +111,8 @@ pub struct Tab {
     /// The last text that was the same here and there.
     pub base: Option<project.Stamp> = .None
     pub gone: bool = false
+    /// Git leaves it out.
+    pub hidden: bool = false
     /// The file changed while the text here had too: what is in it now.
     pub clash: Option<project.Content> = .None
     pub saving: bool = false
@@ -199,6 +208,12 @@ pub struct State {
     pub fresh: bool = true
     pub find: Option<Find> = .None
     pub wishes: Vec<Wish> = []
+    pub chat: Chat = Chat.new()
+    pub sheet: Option<Sheet> = .None
+    /// The app's own folder, where talks are kept; "" keeps none.
+    pub shelf: str = ""
+    /// The time, in milliseconds.
+    pub now: u64 = 0
 }
 
 // The code's measures

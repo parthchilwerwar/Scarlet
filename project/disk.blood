@@ -37,8 +37,13 @@ pub enum Job {
     Remove { no: u64, rel: str }
     /// The rules for what Git leaves out changed: they are read again.
     Forget { no: u64 }
-    /// Keeps the folder and the tabs for the next start.
+    /// Keeps something of the app's own: the folder and the tabs for the next start, or a talk with the agent.
     Keep { path: str, text: str }
+    /// A file of the open folder, to be sent along with a question.
+    Take { no: u64, rel: str }
+    /// The names of the `most` last files in the app's folder `dir`, the newest first, and the first line of each.
+    Heads { dir: str, most: u64 }
+    Fetch { path: str }
 }
 
 pub enum News {
@@ -46,7 +51,8 @@ pub enum News {
     Opened { no: u64, root: str, file: str, entries: Vec<Entry> }
     NotOpened { no: u64, path: str, why: str }
     Listed { no: u64, rel: str, entries: Vec<Entry> }
-    Read { tab: u64, content: Content }
+    /// `hidden`: Git leaves it out.
+    Read { tab: u64, content: Content, hidden: bool }
     Saved { tab: u64, point: u64, stamp: Stamp }
     /// The file is no longer what it was: nothing was written.
     Clash { tab: u64, content: Content }
@@ -57,6 +63,9 @@ pub enum News {
     Renamed { no: u64, from: str, to: str }
     Removed { no: u64, rel: str }
     NotDone { what: str, why: str }
+    Taken { no: u64, rel: str, content: Content }
+    Heads { dir: str, heads: Vec<(str, str)> }
+    Fetched { path: str, text: str }
     /// Something happened in these places; empty when nobody knows where. From the watcher.
     Touched { no: u64, rels: Vec<str> }
 }
@@ -119,7 +128,7 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 std.sys.IoError { .. } => [News.Listed { no, rel, entries: [] }]
             }
         }
-        .Read { tab, path } => [News.Read { tab, content: content_of(path) }]
+        .Read { tab, path } => [News.Read { tab, hidden: d.is_hidden(path), content: content_of(path) }]
         .Save { tab, path, text, known, anyway, point } => [save(tab, path, text, known, anyway, point)]
         .Look { tab, path, known } => {
             let c = content_of(path)
@@ -145,7 +154,37 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             std.sys.Fs.write_atomic(path, text) ?? {}
             []
         }
+        .Take { no, rel } => if no != d.no { [] } else { [News.Taken { no, content: content_of(join(d.root, rel)), rel }] }
+        .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
+        .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
     }
+}
+
+/// Whether Git leaves the file out, itself or with a folder around it.
+priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(rel) = rel_of(d.root, path) else { return false }
+    let at = ""
+    d.ignores.learn(d.root, at)
+    let parts = rel.split("/")
+    for i in 0..parts.len() - 1 {
+        at = if at.is_empty() { parts[i].clone() } else { "$at/${parts[i]}" }
+        if d.ignores.hides(at, true) { return true }
+        d.ignores.learn(d.root, at)
+    }
+    d.ignores.hides(rel, false)
+}
+
+priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { if e.name.ends_with(".jsonl") { names.push(e.name.clone()) } }
+    names.sort()
+    let out: Vec<(str, str)> = []
+    while names.try_pop() is .Some(n) {
+        if out.len() == most { break }
+        let text = std.sys.Fs.read_text(std.path.join(dir, n)) ?? ""
+        out.push((n, text.split("\n")[0].clone()))
+    }
+    out
 }
 
 priv fn Disk.open(mut d: Disk, no: u64, path: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {

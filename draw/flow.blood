@@ -1,0 +1,306 @@
+/// Words of several looks, broken into lines. The toolkit's text has one look only, so replies are laid out here: once for each
+/// part and width, then kept.
+namespace scarlet
+
+/// Some words at their place.
+struct Bit { x: f32, y: f32, w: f32, h: f32, text: str, font: ui.Font, rgb: u32, under: bool = false, gone: bool = false }
+/// A part, laid out: how high it is, the grounds under its words, and the words. The toolkit only guesses how wide words are when
+/// it sees them for the first time, `per` point for each letter, and draws again when it knows. A part with a guess in it is `rough`.
+struct Flow { room: f32 = 0.0, h: f32 = 0.0, grounds: Vec<(ui.Rect, f32)> = [], bits: Vec<Bit> = [], per: f32 = 0.0, rough: bool = false }
+
+/// What was laid out, by the number of its part.
+linear struct Flows { priv all: std.sync.Mutex<LaidOut> }
+priv struct LaidOut { at: Map<u64, u64> = Map.new(), list: Vec<Flow> = [], probe: f32 = 0.0, per: f32 = 0.0 }
+fn Flows.new() -> Flows { Flows { all: std.sync.Mutex.new(LaidOut {}) } }
+fn Flows.close(move x: Flows) {
+    let Flows { all } = move x
+    let _ = std.sync.Mutex.into_inner(move all)
+}
+
+const SAY: f32 = 13.5
+const SAY_ROW: f32 = 21.0
+const CODE_SAY: f32 = 12.5
+const CODE_SAY_ROW: f32 = 19.0
+/// The strip over a block of code that has its language and the button.
+const CODE_HEAD: f32 = 30.0
+
+/// Forgets everything when letters are no longer as wide as they were: in the first frames the fonts aren't there yet.
+fn Flows.check(x: Flows, mut v: ui.View<Msg>) {
+    let now = v.measure_text("Measure 0", ui.Font.sized(SAY, REGULAR)) + v.measure_text("Measure 0", ui.Font.sized(SAY, HALF)) + v.measure_text("Measure 0", ui.Font.sized(CODE_SAY, MONO))
+    x.all.with { mut all => if all.probe != now {
+        // Words of more than 4096 bytes are always guessed: that tells how wide a guess is.
+        let long: str = ""
+        for _ in 0..500 { long.push("0123456789") }
+        all = LaidOut { probe: now, per: v.measure_text(long, ui.Font.sized(13.0, REGULAR)) / 5000.0 }
+    } }
+}
+/// How wide words are, and whether that was a guess.
+priv fn gauge(mut v: ui.View<Msg>, mut f: Flow, words: str, font: ui.Font, pt: f32) -> f32 {
+    // Longer than any line.
+    if words.len() > 400 { return 4000.0 }
+    let w = v.measure_text(words, font)
+    let (n, plain) = (0u64, true)
+    for b in std.bytes.of_str(words) {
+        if b < 128 || b >= 192 { n += 1 }
+        if b >= 128 { plain = false }
+    }
+    // The letters of the code font happen to be as wide as the guess.
+    if !(plain && font.face == MONO) && (w - f.per * (pt / 13.0) * n.to_f32()).abs() < 0.001 { f.rough = true }
+    w
+}
+
+/// How high a part is in `room`.
+fn height_of(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 {
+    look.flows.all.with { mut all =>
+        let had = all.at.get_cloned(p.id)
+        if had is .Some(i) { if all.list[i].room == room && !all.list[i].rough { return all.list[i].h } }
+        // While a reply grows its last part is a new one every time.
+        if all.list.len() > 4000 {
+            all = LaidOut { probe: all.probe, per: all.per }
+            had = .None
+        }
+        let f = lay_out(mut v, p, room, all.per)
+        f.room = room
+        let h = f.h
+        if had is .Some(i) { all.list[i] = f } else {
+            all.at.insert(p.id, all.list.len())
+            all.list.push(f)
+        }
+        h
+    }
+}
+/// Paints a part with its corner at `x`, `y`, as far as it is between 0 and `h`.
+fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32) {
+    look.flows.all.with { mut all => if all.at.get_cloned(id) is .Some(i) {
+        for (r, light) in all.list[i].grounds { if y + r.y < h && y + r.y + r.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + r.x, y: y + r.y, w: r.w, h: r.h }, fill: white(light), radius: 4.0 }) } }
+        for b in all.list[i].bits {
+            let at = y + b.y
+            if at > h || at + b.h < 0.0 { continue }
+            let _ = v.paint_text(b.text, ui.PaintText { at: ui.Rect { x: x + b.x, y: at, w: b.w + 40.0, h: b.h }, color: ink(b.rgb), font: b.font })
+            if b.under { box(mut v, x + b.x, at + b.h - 4.0, b.w, 1.0, ink(b.rgb, 0.6)) }
+            if b.gone { box(mut v, x + b.x, at + b.h * 0.5, b.w, 1.0, ink(b.rgb)) }
+        }
+    } }
+}
+
+priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32) -> Flow {
+    let f = Flow { per }
+    let left = p.depth.to_f32() * 18.0
+    match p.kind {
+        .Rule => {
+            f.h = 13.0
+            f.grounds.push((ui.Rect { x: left, y: 6.0, w: room - left, h: 1.0 }, 0.2))
+        }
+        .Code(lang) => {
+            f.h = CODE_HEAD
+            code_flow(mut v, mut f, if p.runs.is_empty() { "" } else { p.runs[0].text }, lang, left + 12.0, room - left - 24.0)
+            f.h += 10.0
+        }
+        .Table(rows) => table_flow(mut v, mut f, rows, left, room - left)
+        .Heading(n) => {
+            let size: f32 = if n == 1 { 17.0 } else if n == 2 { 15.5 } else { 14.0 }
+            word_flow(mut v, mut f, p.runs, left, room - left, size, HALF, TEXT, SAY_ROW + 2.0)
+        }
+        .Words => word_flow(mut v, mut f, p.runs, left, room - left, SAY, REGULAR, if p.quote { DIM } else { TEXT }, SAY_ROW)
+    }
+    if p.mark == "☑" || p.mark == "☐" {
+        // A box, for the fonts have none.
+        let x = std.f32.max(left - 18.0, 0.0)
+        for (a, b, w, h) in [(0.0f32, 0.0f32, 11.0f32, 1.0f32), (0.0, 10.0, 11.0, 1.0), (0.0, 0.0, 1.0, 11.0), (10.0, 0.0, 1.0, 11.0)] { f.grounds.push((ui.Rect { x: x + a, y: 5.0 + b, w, h }, 0.6)) }
+        if p.mark == "☑" { f.grounds.push((ui.Rect { x: x + 3.0, y: 8.0, w: 5.0, h: 5.0 }, 0.95)) }
+    } else if !p.mark.is_empty() {
+        let font = ui.Font.sized(SAY, REGULAR)
+        let w = gauge(mut v, mut f, p.mark, font, SAY)
+        f.bits.insert(0, Bit { x: std.f32.max(left - w - 6.0, 0.0), y: 0.0, w, h: SAY_ROW, text: p.mark.clone(), font, rgb: DIM }) ?? {}
+    }
+    if p.quote { f.grounds.push((ui.Rect { x: std.f32.max(left - 14.0, 0.0), y: 0.0, w: 2.0, h: f.h }, 0.35)) }
+    f
+}
+
+/// Words that run on, from `f.h` down.
+priv fn word_flow(mut v: ui.View<Msg>, mut f: Flow, runs: Vec<agent.Run>, left: f32, room: f32, size: f32, face: u8, rgb: u32, row: f32) {
+    let x: f32 = 0.0
+    for r in runs {
+        let pt = if r.code { size - 1.0 } else { size }
+        let font = if r.code { ui.Font.sized(pt, MONO) } else { ui.Font.sized(pt, if r.bold { HALF } else if r.em && face == REGULAR { MEDIUM } else { face }) }
+        // The words that stand together in one line are painted together.
+        let (said, from): (str, f32) = ("", x)
+        let i: u64 = 0
+        while i < r.text.len() {
+            if r.text.byte(i) == '\n' {
+                put_bit(mut f, r, said, left + from, x - from, font, rgb, row)
+                said = ""
+                f.h += row
+                x = 0.0
+                from = 0.0
+                i += 1
+                continue
+            }
+            let end = i
+            while end < r.text.len() && r.text.byte(end) != ' ' && r.text.byte(end) != '\n' { end += 1 }
+            let word = r.text[i..end]
+            let w = gauge(mut v, mut f, word, font, pt)
+            // A full stop after bold words stays with them, though it is a run of its own.
+            let stuck = i == 0 && x > 0.0 && w < 10.0
+            if x > 0.0 && x + w > room && !stuck {
+                put_bit(mut f, r, said, left + from, x - from, font, rgb, row)
+                said = ""
+                f.h += row
+                x = 0.0
+                from = 0.0
+            }
+            if w > room {
+                // Longer than a line: an address, or a language that writes no spaces. It breaks where the room ends.
+                let at = i
+                while at < end {
+                    let n = text.after(r.text, at)
+                    let one = gauge(mut v, mut f, r.text[at..n], font, pt)
+                    if x + one > room && x > 0.0 {
+                        put_bit(mut f, r, said, left + from, x - from, font, rgb, row)
+                        said = ""
+                        f.h += row
+                        x = 0.0
+                        from = 0.0
+                    }
+                    said.push(r.text[at..n])
+                    x += one
+                    at = n
+                }
+            } else {
+                said.push(word)
+                x += w
+            }
+            i = end
+            while i < r.text.len() && r.text.byte(i) == ' ' {
+                if x > 0.0 {
+                    said.push(" ")
+                    x += gauge(mut v, mut f, " ", font, pt)
+                }
+                i += 1
+            }
+        }
+        put_bit(mut f, r, said, left + from, x - from, font, rgb, row)
+    }
+    f.h += row
+}
+/// Puts down what was collected.
+priv fn put_bit(mut f: Flow, r: agent.Run, said: str, x: f32, w: f32, font: ui.Font, rgb: u32, row: f32) {
+    if said.is_empty() { return }
+    if r.code { f.grounds.push((ui.Rect { x: x - 2.0, y: f.h + 2.5, w: w + 4.0, h: row - 5.0 }, 0.22)) }
+    f.bits.push(Bit { x, y: f.h, w, h: row, text: said.clone(), font, rgb: if r.code { 0xf2b8a0 } else { rgb }, under: r.link, gone: r.gone })
+}
+
+/// Coloured code. A long line goes on in the next row.
+priv fn code_flow(mut v: ui.View<Msg>, mut f: Flow, code: str, lang: str, left: f32, room: f32) {
+    let font = ui.Font.sized(CODE_SAY, MONO)
+    let cell = v.measure_text("0000000000", font) / 10.0
+    let lexer = syntax.start(language_of(lang))
+    let spans: Vec<syntax.Span> = []
+    for l in code.split("\n") {
+        lex(mut lexer, l, mut spans)
+        let x: f32 = 0.0
+        for s in spans {
+            let i = s.start
+            let end = std.num.min(s.end, l.len())
+            while i < end {
+                let n = i
+                let w: f32 = 0.0
+                if l.byte(i) == '\t' {
+                    n += 1
+                    w = cell * 4.0
+                } else if l.byte(i) < 128 {
+                    // As many letters as the row still takes.
+                    let fit = std.num.max(((room - x + 0.01) / cell).to_u64(), if x == 0.0 { 1 } else { 0 })
+                    while n < end && n - i < fit && l.byte(n) < 128 && l.byte(n) != '\t' { n += 1 }
+                    w = (n - i).to_f32() * cell
+                } else {
+                    n = text.after(l, i)
+                    w = gauge(mut v, mut f, l[i..n], font, CODE_SAY)
+                }
+                if n == i || (x + w > room + 0.5 && x > 0.0) {
+                    f.h += CODE_SAY_ROW
+                    x = 0.0
+                    continue
+                }
+                if !(s.tone is .Space) && l.byte(i) != '\t' { f.bits.push(Bit { x: left + x, y: f.h, w, h: CODE_SAY_ROW, text: l[i..n].clone(), font, rgb: tone(s.tone) }) }
+                x += w
+                i = n
+            }
+        }
+        f.h += CODE_SAY_ROW
+    }
+}
+
+/// A table: each column as wide as it needs, or its share when they don't all fit.
+priv fn table_flow(mut v: ui.View<Msg>, mut f: Flow, rows: Vec<Vec<Vec<agent.Run>>>, left: f32, room: f32) {
+    let n = rows[0].len()
+    if n == 0 { return }
+    let need: Vec<f32> = Vec.filled(n, 24.0f32)
+    let font = ui.Font.sized(SAY, MEDIUM)
+    for r in rows { for i in 0..std.num.min(n, r.len()) {
+        let w: f32 = 18.0
+        for x in r[i] { w += gauge(mut v, mut f, x.text, font, SAY) }
+        need[i] = std.f32.max(need[i], std.f32.min(w, room))
+    } }
+    let all: f32 = 0.0
+    for w in need { all += w }
+    if all > room {
+        // The narrow ones keep what they need; the others share the rest.
+        let (fair, wide_, rest) = (room / n.to_f32(), 0.0f32, room)
+        for w in need { if w > fair { wide_ += w } else { rest -= w } }
+        for i in 0..n { if need[i] > fair { need[i] = need[i] / wide_ * rest } }
+    }
+    for k in 0..rows.len() {
+        let (top, low) = (f.h, f.h)
+        let x = left
+        for i in 0..std.num.min(n, rows[k].len()) {
+            f.h = top + 4.0
+            word_flow(mut v, mut f, rows[k][i], x, std.f32.max(need[i] - 14.0, 20.0), SAY - 0.5, if k == 0 { HALF } else { REGULAR }, TEXT, SAY_ROW - 1.0)
+            low = std.f32.max(low, f.h + 4.0)
+            x += need[i]
+        }
+        f.h = low
+        f.grounds.push((ui.Rect { x: left, y: f.h - 1.0, w: std.f32.min(all, room), h: 1.0 }, if k == 0 { 0.3 } else { 0.16 }))
+    }
+}
+
+/// Where the lines of a text that is being written break. A row keeps the space it broke at.
+fn rows_of(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for l in words.split("\n") {
+        let end = from + l.len()
+        if v.measure_text(l, font) <= room { out.push((from, end)) } else {
+            let (row, x, i) = (from, 0.0f32, from)
+            while i < end {
+                let n = i
+                while n < end && words.byte(n) != ' ' { n += 1 }
+                while n < end && words.byte(n) == ' ' { n += 1 }
+                let w = v.measure_text(words[i..n], font)
+                if x > 0.0 && x + v.measure_text(words[i..n].trim(), font) > room {
+                    out.push((row, i))
+                    row = i
+                    x = 0.0
+                }
+                if w > room {
+                    let at = i
+                    while at < n {
+                        let k = text.after(words, at)
+                        let one = v.measure_text(words[at..k], font)
+                        if x + one > room && x > 0.0 {
+                            out.push((row, at))
+                            row = at
+                            x = 0.0
+                        }
+                        x += one
+                        at = k
+                    }
+                } else { x += w }
+                i = n
+            }
+            out.push((row, end))
+        }
+        from = end + 1
+    }
+    out
+}

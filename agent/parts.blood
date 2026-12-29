@@ -1,0 +1,161 @@
+/// A reply's Markdown as parts that can be drawn. While a reply grows only its last block is read again.
+namespace scarlet.agent
+
+/// Words of one look.
+@derive(Eq, Show)
+pub struct Run { pub text: str, pub bold: bool = false, pub em: bool = false, pub code: bool = false, pub gone: bool = false, pub link: bool = false }
+
+@derive(Eq, Show)
+pub enum Kind {
+    Words
+    Heading(u64)
+    /// Code in this language; its text is the first run.
+    Code(str)
+    /// A table: its cells row by row, the head first.
+    Table(Vec<Vec<Vec<Run>>>)
+    Rule
+}
+
+@derive(Eq, Show)
+pub struct Part {
+    /// Of its own for as long as the program runs, so that what was worked out for it can be found again.
+    pub id: u64 = 0
+    pub kind: Kind
+    pub runs: Vec<Run> = []
+    /// How far it is set in, and what stands before it: a dot, a number, a box.
+    pub depth: u64 = 0
+    pub mark: str = ""
+    pub quote: bool = false
+    /// Close to the one before, as in a tight list.
+    pub near: bool = false
+}
+
+/// The parts of a text that may still grow.
+pub struct Parts {
+    pub all: Vec<Part> = []
+    /// So many parts, and so many bytes of the text, don't change any more.
+    priv sure: u64 = 0
+    priv read: u64 = 0
+}
+
+pub fn Parts.new() -> Parts { Parts {} }
+/// One part, as it is written.
+pub fn Parts.plain(words: str, id: u64) -> Parts { Parts { all: [Part { id, kind: .Words, runs: [Run { text: words.clone() }] }] } }
+
+/// Makes the parts right for `text`, of which only the end is new. `next` numbers them.
+pub fn Parts.grow(mut p: Parts, text: str, mut next: u64) {
+    if p.read > text.len() || !text.is_char_boundary(p.read) {
+        p.sure = 0
+        p.read = 0
+    }
+    p.all.truncate(p.sure)
+    let base = p.read
+    let (last, last_at) = (p.sure, 0u64)
+    let list: Vec<(md.ListKind, u64)> = []
+    let (quotes, marked) = (0u64, false)
+    md.parse_events(text[base..], .Gfm) { b, mut inl =>
+        let mark: str = ""
+        for i in 0..b.events.len {
+            // A block that stands alone begins here: what was before it is done.
+            if list.is_empty() && quotes == 0 && !(b.events[i] is .EndQuote { .. } | .EndList { .. } | .EndItem) {
+                last = p.all.len()
+                last_at = b.sources[i].start
+            }
+            let depth = list.len() + quotes
+            match b.events[i] {
+                .Quote { count } => quotes += count
+                .EndQuote { count } => quotes -= std.num.min(count, quotes)
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { list.push((kind, if kind is .Ordered { start } { start } else { 0 })) } else if !list.is_empty() { list[list.len() - 1].1 += 1 }
+                    mark = match task { .Checked => "☑", .Unchecked => "☐", .None => if kind is .Ordered { .. } { "${list[list.len() - 1].1}." } else { "•" } }
+                    marked = true
+                }
+                .EndList { count, .. } => for _ in 0..count { let _ = list.try_pop() }
+                .EndItem => {}
+                .Heading { level, text: t } => p.put(Part { kind: .Heading(level), runs: runs_of(b.text[t.start..t.end], false, mut inl), depth, quote: quotes > 0 }, mut mark, mut next)
+                .Para { text: t, .. } => p.put(Part { kind: .Words, runs: runs_of(b.text[t.start..t.end], false, mut inl), depth, quote: quotes > 0, near: md.is_tight_para(b.events, i) }, mut mark, mut next)
+                .Rule => p.put(Part { kind: .Rule, depth }, mut mark, mut next)
+                .Code { info, text: t } => {
+                    let lang = std.text.split_whitespace(b.text[info.start..info.end].to_str() ?? "")
+                    p.put(Part { kind: .Code(if lang.is_empty() { "" } else { lang[0].clone() }), runs: [Run { text: clean(b.text[t.start..t.end]) }], depth, quote: quotes > 0 }, mut mark, mut next)
+                }
+                // HTML is shown as it is written.
+                .Raw { text: t } => p.put(Part { kind: .Words, runs: [Run { text: clean(b.text[t.start..t.end]).trim().clone() }], depth, quote: quotes > 0 }, mut mark, mut next)
+                .Table { text: t, layout } => {
+                    let whole = b.text[t.start..t.end]
+                    let rows: Vec<Vec<Vec<Run>>> = [[]]
+                    for c in b.columns[layout.start..layout.end] { rows[0].push(runs_of(whole[c.cell.start..c.cell.end], true, mut inl)) }
+                    let at = layout.body
+                    while at < whole.len {
+                        let end = std.bytes.find_byte(whole, at, whole.len, '\n')
+                        let cells: Vec<md.Span> = []
+                        md.split_table_row(whole[at..end], mut cells)
+                        let row: Vec<Vec<Run>> = []
+                        for k in 0..rows[0].len() { row.push(if k < cells.len() { runs_of(whole[at..end][cells[k].start..cells[k].end], true, mut inl) } else { [] }) }
+                        rows.push(row)
+                        at = end + 1
+                    }
+                    p.put(Part { kind: .Table(rows), depth, quote: quotes > 0 }, mut mark, mut next)
+                }
+            }
+        }
+    }
+    p.sure = last
+    p.read = base + last_at
+}
+priv fn Parts.put(mut p: Parts, move x: Part, mut mark: str, mut next: u64) {
+    next += 1
+    x.id = next
+    x.mark = std.mem.replace(mut mark, "")
+    p.all.push(x)
+}
+priv fn clean(b: [u8]) -> str {
+    let s = b.to_str() ?? ""
+    if s.ends_with("\n") { s[0..s.len() - 1].clone() } else { s }
+}
+
+priv fn runs_of(text: [u8], cell: bool, mut inl: md.Inlines) -> Vec<Run> {
+    let h = Hand {}
+    if cell { inl.parse_cell(text) { e => h.take(e) } } else { inl.parse(text) { e => h.take(e) } }
+    std.mem.replace(mut h.out, [])
+}
+/// The runs so far, and what the next words look like.
+priv struct Hand { out: Vec<Run> = [], bold: u64 = 0, em: u64 = 0, gone: u64 = 0, link: u64 = 0, to: str = "" }
+priv fn Hand.take(mut h: Hand, e: md.Inline) {
+    match e {
+        .Text { text: t } => add(mut h.out, t.to_str() ?? "", Run { text: "", bold: h.bold > 0, em: h.em > 0, gone: h.gone > 0, link: h.link > 0 })
+        .Code { text: t } => add(mut h.out, t.to_str() ?? "", Run { text: "", bold: h.bold > 0, gone: h.gone > 0, code: true })
+        .Html { text: t } => {
+            let tag = t.to_str() ?? ""
+            add(mut h.out, if tag.lower().starts_with("<br") { "\n" } else { tag }, Run { text: "" })
+        }
+        .Autolink { text: t, .. } => add(mut h.out, t.to_str() ?? "", Run { text: "", link: true })
+        .Open { tag } => match tag { .Strong => h.bold += 1, .Em => h.em += 1, .Del => h.gone += 1 }
+        .Close { tag } => match tag { .Strong => h.bold -= 1, .Em => h.em -= 1, .Del => h.gone -= 1 }
+        .Link { dest, .. } => {
+            h.link += 1
+            h.to = dest.to_str() ?? ""
+        }
+        // Where a link goes is written out, for a link's words can say anything.
+        .EndLink => {
+            h.link -= 1
+            let said = if h.out.is_empty() { "" } else { h.out[h.out.len() - 1].text.clone() }
+            if !h.to.is_empty() && said != h.to { add(mut h.out, " (${h.to})", Run { text: "" }) }
+        }
+        // Pictures are never fetched: asking for one could tell somebody something.
+        .Image { dest, .. } => add(mut h.out, "[picture: ${dest.to_str() ?? ""}] ", Run { text: "" })
+        .EndImage => {}
+        .Break { kind } => add(mut h.out, if kind is .Hard { "\n" } else { " " }, Run { text: "" })
+    }
+}
+priv fn add(mut out: Vec<Run>, words: str, look: Run) {
+    if words.is_empty() { return }
+    if !out.is_empty() {
+        let n = out.len() - 1
+        if out[n].bold == look.bold && out[n].em == look.em && out[n].code == look.code && out[n].gone == look.gone && out[n].link == look.link {
+            out[n].text.push(words)
+            return
+        }
+    }
+    out.push(Run { text: words.clone(), ..look.clone() })
+}

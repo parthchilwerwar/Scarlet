@@ -1,0 +1,168 @@
+/// The one door to the network. Behind it is the system's curl, for Blood's own TLS was never audited. Nothing is put on curl's
+/// command line, where every program can read it: address, key and question go in through its standard input.
+namespace scarlet.agent
+
+/// The key. It has no `Show`, so that it can't get into a text by accident, and it stays on the thread that asks.
+pub struct Key { priv words: str }
+pub fn Key.new(words: str) -> Key { Key { words: words.trim().clone() } }
+pub fn Key.is_empty(k: Key) -> bool { k.words.is_empty() }
+/// Printable letters only: a line break in it could tell curl something else.
+priv fn Key.is_fit(k: Key) -> bool { plain(k.words) }
+fn plain(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if c <= 32 || c >= 127 { return false } }
+    true
+}
+
+/// One question to the service. Without a body it only fetches.
+pub struct Call { pub url: str, pub key: Key, pub body: str }
+
+/// How a call ended: by itself, because nobody wants it any more, or with curl's own number for what went wrong.
+@derive(Copy, Eq, Show)
+pub enum Gone { Ended, Stopped, NoCurl, Lost(u8) }
+
+pub shareable service Net {
+    /// Asks, and tells what comes as it comes, the answer's head too. It looks at `on` all the time and stops when that is false.
+    fn call(c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone
+}
+
+/// What a program that Scarlet starts gets to see of the environment: everything but the key.
+pub fn env_without_key() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.upper().starts_with("SCARLET_AI_KEY") { out.push("$k=$v") } }
+    out
+}
+
+/// A value in the text that curl reads its settings from.
+priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
+
+fn settings(c: Call) -> str {
+    let out = "url = ${quoted(c.url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nspeed-limit = 1\nspeed-time = 600\n"
+    out.push("proto = \"=${if c.url.lower().starts_with("https:") { "https" } else { "http" }}\"\n")
+    // This computer is not reached through somebody else's.
+    if is_here(c.url) { out.push("noproxy = \"*\"\n") }
+    if !c.key.is_empty() { out.push("header = ${quoted("Authorization: Bearer ${c.key.words}")}\n") }
+    if !c.body.is_empty() { out.push("header = \"Content-Type: application/json\"\nheader = \"Expect:\"\ndata-raw = ${quoted(c.body)}\n") }
+    out
+}
+
+/// How long it waits before it looks at `on` again.
+const LOOK_NS: u64 = 40_000_000
+
+/// `env` is what curl gets to see: `env_without_key`.
+pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
+    fn call(c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        let cmd = std.sys.command("curl")
+        // The first says that settings of the person's own, which may write a log, don't count.
+        cmd.args = ["--disable", "--config", "-"]
+        cmd.env = .Some(env.clone())
+        let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { return .NoCurl }
+        let _ = try child.write_all(std.bytes.of_str(settings(c)))
+        child.close_stdin()
+        loop {
+            if !on() {
+                child.abort()
+                return .Stopped
+            }
+            let got = std.bytes.Bytes.new()
+            let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 { break }
+            tell(got.view_of())
+        }
+        match std.Result.ok(try child.close_exit()) {
+            .Some(.Code { code: 0 }) => .Ended
+            .Some(.Code { code }) => .Lost(code)
+            _ => .Lost(56)
+        }
+    }
+}
+
+/// What the window asks for.
+pub enum Ask {
+    /// The next part of the talk `no`. Without a model the first one that the service has is taken.
+    Say { no: u64, talk: Talk, model: str }
+    /// Which models there are.
+    Models
+}
+pub enum News {
+    /// The model that answers, when nobody had chosen one.
+    Model { no: u64, name: str }
+    Thinks { no: u64 }
+    Words { no: u64, text: str }
+    Done { no: u64, end: End }
+    Models { names: Vec<str>, trouble: Option<Trouble> }
+}
+
+/// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
+pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net } {
+    match move a {
+        .Models => match look_for_models(url, key, on) {
+            .Ok(names) => tell(.Models { names, trouble: .None })
+            .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
+        }
+        .Say { no, talk, model } => {
+            if model.is_empty() {
+                match look_for_models(url, key, on) {
+                    .Ok(names) => {
+                        if names.is_empty() {
+                            tell(.Done { no, end: .Failed(.NoModel("")) })
+                            return
+                        }
+                        model = names[0].clone()
+                        tell(.Model { no, name: model.clone() })
+                    }
+                    .Err(t) => {
+                        tell(.Done { no, end: if on() { .Failed(t) } else { .Stopped } })
+                        return
+                    }
+                }
+            }
+            if refused(url, key) is .Some(t) {
+                tell(.Done { no, end: .Failed(t) })
+                return
+            }
+            let r = Reader {}
+            let thought = false
+            let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model) }, on) { bytes =>
+                let text: str = ""
+                r.feed(bytes, mut text)
+                if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
+                    thought = true
+                    tell(.Thinks { no })
+                }
+            }
+            let text: str = ""
+            let end = r.end(gone, model, !key.is_empty(), mut text)
+            if !text.is_empty() { tell(.Words { no, text }) }
+            tell(.Done { no, end })
+        }
+    }
+}
+priv fn at_root(url: str) -> str {
+    let u = url.trim().clone()
+    while u.ends_with("/") { u = u[0..u.len() - 1].clone() }
+    u
+}
+/// Why nothing may be sent there, before anything is.
+priv fn refused(url: str, key: Key) -> Option<Trouble> {
+    let u = at_root(url).lower()
+    let safe = u.starts_with("https://")
+    if !(safe || u.starts_with("http://")) || host_of(u).is_empty() || !plain(u) { return .Some(.BadUrl) }
+    if !key.is_empty() && !key.is_fit() { return .Some(.BadKey) }
+    if !key.is_empty() && !safe && !is_here(u) { return .Some(.OpenKey) }
+    .None
+}
+priv fn look_for_models(url: str, key: Key, on: () -> bool) -> std.Result<Vec<str>, Trouble> needs { Net } {
+    if refused(url, key) is .Some(t) { return .Err(t) }
+    let r = Reader {}
+    let none: str = ""
+    let gone = Net.call(Call { url: "${at_root(url)}/models", key: Key { words: key.words.clone() }, body: "" }, on) { bytes => r.feed(bytes, mut none) }
+    if !r.rest.is_empty() { r.feed(['\n'], mut none) }
+    if r.status == 200 && gone is .Ended { return .Ok(models_in(r.plain)) }
+    match r.end(gone, "", !key.is_empty(), mut none) {
+        .Failed(t) => .Err(t)
+        _ => .Err(.Server(r.status, ""))
+    }
+}

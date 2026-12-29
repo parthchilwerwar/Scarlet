@@ -1,0 +1,267 @@
+/// The talk with the agent, from the keys to the question that goes out, and the reply that comes in. The service is played by hand.
+namespace scarlet
+
+/// `/p` open, with `a.rs` in the editor and the app's own folder beside it.
+priv fn talk_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p/src")?
+    put("/p/a.rs", "one\ntwo\nthree\n")?
+    put("/p/b.rs", "bee\n")?
+    put("/p/.env", "PASSWORD=hunter2\n")?
+    put("/p/.gitignore", "private.txt\n")?
+    put("/p/private.txt", "nobody's business\n")?
+    let s = State { shelf: "/home/app" }
+    s.chat.service.model = "m"
+    s.now = 1_700_000_000_000
+    let k = Desk { r: rig(move s), d: project.Disk {} }
+    k.does(.Open("/p"))
+    k.does(.Row("a.rs"))
+    k.r.s.names = ["a.rs", "b.rs", "src/c.rs", ".env", "private.txt"]
+    k
+}
+fn Desk.hear(mut k: Desk, move n: agent.News) needs { std.sys.Fs } {
+    let c = ui.Cmds.new<Msg>()
+    on(mut k.r.s, .Chat(.Heard(n)), mut c)
+    k.r.show()
+    k.settle()
+}
+/// Writes into the box and sends it.
+fn Desk.asks(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.keys('l')
+    k.type_in(words)
+    k.r.hit(.Enter)
+    k.settle()
+}
+/// What the thread that asks was given, once.
+fn Desk.question(mut k: Desk) -> (u64, agent.Talk) {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { no, talk, .. } { return (no, talk.clone()) } }
+    (0, agent.Talk {})
+}
+priv fn said(k: Desk, i: u64) -> str { k.r.s.chat.talk.said[i].text.clone() }
+priv fn sent_names(t: agent.Talk) -> str {
+    let out: str = ""
+    for x in t.said[t.said.len() - 1].extras { out.push("${x.label()} ") }
+    out
+}
+
+test "Enter sends what is written with the open file, and the reply streams in" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        let (no, t) = k.question()
+        assert no == 1 && t.said.len() == 1 && t.said[0].text == "Why?" && sent_names(t) == "a.rs " && t.said[0].extras[0].text == "one\ntwo\nthree\n"
+        // The box is empty again, and nothing went into the file.
+        assert k.r.s.chat.busy && k.r.s.chat.words.text() == "" && k.text() == "one\ntwo\nthree\n"
+        k.hear(.Words { no: 1, text: "Because **it" })
+        k.hear(.Words { no: 1, text: " is**." })
+        assert said(k, 1) == "Because **it is**." && k.r.s.chat.parts[1].all[0].runs[1].bold
+        // A second question waits until the reply is there.
+        k.type_in("More")
+        k.r.hit(.Enter)
+        assert k.question().0 == 0 && k.r.s.chat.words.text() == "More"
+        k.hear(.Done { no: 1, end: .Whole })
+        assert !k.r.s.chat.busy
+        k.r.hit(.Enter)
+        let (no, t) = k.question()
+        assert no == 2 && t.said.len() == 3 && t.said[2].text == "More" && t.title == "Why?"
+    }
+}
+
+test "Escape stops the reply at once, and what comes late is dropped" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        k.hear(.Words { no: 1, text: "Beca" })
+        assert k.r.s.chat.wanted() == 1
+        k.r.hit(.Escape)
+        assert !k.r.s.chat.busy && k.r.s.chat.wanted() == 0
+        k.hear(.Words { no: 1, text: "use" })
+        k.hear(.Done { no: 1, end: .Whole })
+        assert said(k, 1) == "Beca" && k.r.s.chat.talk.said[1].end == .Stopped
+        // The next Escape gives the keyboard back to the file.
+        k.r.hit(.Escape)
+        k.type_in("x")
+        assert k.text() == "xone\ntwo\nthree\n"
+        // Words for the reply before are not those of this one.
+        k.asks("Again?")
+        k.hear(.Words { no: 1, text: "old" })
+        k.hear(.Words { no: 2, text: "new" })
+        assert said(k, 3) == "new"
+    }
+}
+
+test "Retry asks the same again in place of the reply that failed" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        let (_, t) = k.question()
+        k.hear(.Words { no: 1, text: "Half" })
+        k.hear(.Done { no: 1, end: .Failed(.Cut) })
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("talk").index(1).child("retry")) else { fail std.sys.io_of(2, "no button") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        let (no, again) = k.question()
+        assert no == 2 && again == t && k.r.s.chat.talk.said.len() == 2 && said(k, 1) == ""
+        k.hear(.Done { no: 2, end: .Whole })
+        // There is nothing to try again now.
+        let c = ui.Cmds.new<Msg>()
+        let n = k.r.s.chat.no
+        k.does(.Row("a.rs"))
+        assert n == k.r.s.chat.no && k.question().0 == 0
+        let _ = c.pop()
+    }
+}
+
+test "files that may hold secrets or that Git leaves out go only when they are added" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        for name in [".env", "private.txt"] {
+            k.does(.Row(name.clone()))
+            assert k.r.s.here_file() == .Kept(name.clone())
+            k.asks("What is this?")
+            let (no, t) = k.question()
+            assert t.said[t.said.len() - 1].extras.is_empty() && !agent.sent_words(t).contains("hunter2") && !agent.sent_words(t).contains("nobody's")
+            k.hear(.Done { no, end: .Whole })
+        }
+        // Added by name, it goes.
+        k.asks("@private")
+        assert k.r.s.chat.chips.len() == 1 && !k.r.s.chat.chips[0].waiting && k.r.s.chat.words.text() == ""
+        k.type_in("And now?")
+        k.r.hit(.Enter)
+        assert sent_names(k.question().1) == "private.txt "
+    }
+}
+
+test "@ finds files, and a message waits for what it takes along" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.type_in("me@home")
+        assert k.r.s.chat.hint.is_none()
+        k.type_in(" (@b")
+        let assert .Some(h) = k.r.s.chat.hint
+        assert h.items[0] == "b.rs"
+        k.r.hit(.Tab)
+        assert k.r.s.chat.chips[0].waiting && k.r.s.chat.words.text() == "me@home ("
+        k.r.hit(.Enter)
+        assert !k.r.s.chat.busy
+        k.settle()
+        k.r.hit(.Enter)
+        let (_, t) = k.question()
+        assert sent_names(t) == "a.rs b.rs " && t.said[0].extras[1].text == "bee\n"
+        // One that isn't there says so and is left out.
+        k.hear(.Done { no: 1, end: .Whole })
+        k.type_in("@src")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.chat.chips.is_empty() && k.r.s.note.is_some()
+        // Escape puts the list away and stays in the box.
+        k.type_in(" @")
+        assert k.r.s.chat.hint.is_some()
+        k.r.hit(.Escape)
+        assert k.r.s.chat.hint.is_none() && k.r.s.chat.writing
+    }
+}
+
+test "chosen lines go instead of the file, and a chip can be taken away" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.tabs[0].doc.select(text.Sel { anchor: 4, caret: 8 })
+        k.r.show()
+        assert k.r.s.here_file() == .Lines("a.rs", 2, 2)
+        k.asks("This?")
+        let (_, t) = k.question()
+        assert t.said[0].extras[0].text == "two\n" && t.said[0].extras[0].from == 2
+        k.hear(.Done { no: 1, end: .Whole })
+        let before = k.r.s.outgoing()
+        let card = ui.key("window").child("all").child("agent").child("ask").child("card")
+        let .Some(at) = k.r.w.rect_of(card.index(0).index(0).child("x")) else { fail std.sys.io_of(2, "no chip") }
+        k.r.press(at.x + 8.0, at.y + 8.0)
+        assert k.r.s.here_file() == .Nothing && before.0 == 1 && k.r.s.outgoing().0 == 0 && k.r.s.outgoing().1 < before.1
+    }
+}
+
+test "the box: new lines, rows, the pointer, and a long text that is pasted" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.type_in("first")
+        k.r.hit(.Enter, ui.Mods { shift: true })
+        k.type_in("second")
+        assert k.r.s.chat.words.text() == "first\nsecond" && !k.r.s.chat.busy
+        k.r.hit(.Up)
+        assert k.r.s.chat.words.sel.caret == 5
+        k.r.hit(.Home)
+        k.r.hit(.Down)
+        k.r.hit(.End, ui.Mods { shift: true })
+        assert k.r.s.chat.words.sel == text.Sel { anchor: 6, caret: 12 }
+        // Two presses choose a word. A line that is too long goes on in the next row, and Up stays in the same text.
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("ask").child("card").child("box")) else { fail std.sys.io_of(2, "no box") }
+        k.r.press(at.x + 20.0, at.y + 8.0)
+        assert k.r.s.chat.words.sel == text.Sel { anchor: 3, caret: 3 } && !k.r.s.chat.held
+        k.r.press(at.x + 20.0, at.y + 8.0)
+        assert k.r.s.chat.words.sel == text.Sel { anchor: 0, caret: 5 }
+        k.keys('a')
+        for _ in 0..30 { k.type_in("word ") }
+        let end = k.r.s.chat.words.sel.caret
+        k.r.hit(.Up)
+        assert end == 150 && k.r.s.chat.words.sel.caret > 60 && k.r.s.chat.words.sel.caret < 130
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        assert k.r.s.chat.words.text().len() == 150 && k.r.s.chat.chips.len() == 1 && k.r.s.chat.chips[0].pasted
+        // The file was never touched.
+        assert k.text() == "one\ntwo\nthree\n"
+    }
+}
+
+test "talks are kept in the app's folder, for each project its own, and never in the project" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("First")
+        k.hear(.Words { no: 1, text: "Answer" })
+        k.hear(.Done { no: 1, end: .Whole })
+        let dir = k.r.s.chat.dir.clone()
+        assert dir.starts_with("/home/app/chats/p-") && k.r.s.chat.earlier.len() == 1
+        k.r.s.now += 1000
+        k.keys('l')
+        let c = ui.Cmds.new<Msg>()
+        on(mut k.r.s, .Chat(.New), mut c)
+        let _ = c.pop()
+        k.settle()
+        k.asks("Second")
+        k.hear(.Done { no: 2, end: .Failed(.NoServer) })
+        assert k.r.s.chat.earlier.len() == 2 && k.r.s.chat.earlier[0].1 == "Second"
+        let c = ui.Cmds.new<Msg>()
+        on(mut k.r.s, .Chat(.Open(k.r.s.chat.earlier[1].0.clone())), mut c)
+        let _ = c.pop()
+        k.settle()
+        assert said(k, 0) == "First" && said(k, 1) == "Answer" && k.r.s.chat.talk.said[0].extras[0].name == "a.rs"
+        // Another project knows nothing of it.
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.r.s.chat.talk.said.is_empty() && k.r.s.chat.earlier.is_empty() && k.r.s.chat.dir != dir
+        // Back in the first, the last talk is there again.
+        k.does(.Open("/p"))
+        assert said(k, 0) == "Second" && k.r.s.chat.earlier.len() == 2
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list("/p")? { names.push(e.name.clone()) }
+        names.sort()
+        assert std.text.join(names, " ") == ".env .gitignore a.rs b.rs private.txt src"
+    }
+}
+
+test "what is shown as sent is what is sent" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.type_in("Why?")
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("ask").child("size")) else { fail std.sys.io_of(2, "no line") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        let assert .Some(x) = k.r.s.sheet
+        let shown = std.text.join(x.rows, "\n")
+        k.r.hit(.Escape)
+        assert k.r.s.sheet.is_none() && !k.r.s.chat.busy
+        k.keys('l')
+        k.r.hit(.Enter)
+        let (_, t) = k.question()
+        assert shown.contains("Why?") && shown.contains("two\nthree") && shown.len() + 40 > agent.sent_words(t).len()
+    }
+}
