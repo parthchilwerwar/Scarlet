@@ -3,11 +3,41 @@ namespace scarlet
 
 const SCAN: str = "use std::fs;\n\n// Print the size of every file in a folder.\nfn main() -> std::io::Result<()> {\n    let files = list(\".\")?;\n    for i in 0..files.len() - 1 {\n        println!(\"{} {}\", files[i].name, files[i].size);\n    }\n    Ok(())\n}\n"
 
+const WORLD: str = "// Greetings, one for each door.\nlet hindi = \"नमस्ते दुनिया\"; // Hindi\nlet tamil = \"வணக்கம்\";\nlet japanese = \"こんにちは世界\";\nlet people = \"👩‍💻 🎉 👍🏽\"; // after wide ones too\nlet door = open(hindi);\nlet other = open(people);\n\tdoor.knock(3);\n"
+
+/// `name` chooses what there is to see.
+pub fn pretend(name: str) -> State {
+    if name == "bare" { return State {} }
+    let s = pretend_state()
+    s.typing = true
+    if name == "long" {
+        let all: str = ""
+        for _ in 0u64..100_000 / 11 + 1 { all.push(SCAN) }
+        s.tabs.push(Tab.new("long.rs", all))
+        s.at = 2
+    }
+    if name == "find" || name == "world" {
+        s.tabs.push(Tab.new("world.rs", WORLD))
+        s.at = 2
+        let c = ui.Cmds.new<Msg>()
+        if name == "find" {
+            on(mut s, .FindOpen, mut c)
+            on(mut s, .FindText("open"), mut c)
+        } else {
+            let b = s.tabs[2].doc.buf
+            let sel = text.Sel { anchor: b.line_start(1) + 4, caret: b.line_end(4) - 24 }
+            s.tabs[2].doc.select(sel)
+            on(mut s, .Nothing, mut c)
+        }
+    }
+    s
+}
+
 pub fn pretend_state() -> State {
     let s = State {
         folder: "disk-size"
         names: ["src", "main.rs", "scan.rs", "Cargo.toml", "README.md"]
-        tabs: [Tab { name: "main.rs", doc: text.Doc.new(SCAN) }, Tab { name: "Cargo.toml", doc: text.Doc.new("[package]\nname = \"disk-size\"\n") }]
+        tabs: [Tab.new("main.rs", SCAN), Tab.new("Cargo.toml", "[package]\nname = \"disk-size\"\n")]
     }
     s.tabs[0].doc.place(s.tabs[0].doc.buf.line_start(5) + 32, false)
     s

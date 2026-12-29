@@ -1,10 +1,9 @@
 /// What each message does. Nothing here waits.
 namespace scarlet
 
-const CODE_ROW: f32 = 22.0
-/// Free room over the first line.
-const CODE_TOP: f32 = 12.0
-const GUTTER: f32 = 56.0
+/// Where the keyboard goes.
+pub fn code_id() -> ui.Id { ui.key("window").child("all").child("mid").child("code").child("keys") }
+fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("q").child("f") }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -36,11 +35,197 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             s.menu = .Some((x, y))
             s.hush()
         }
-        .Close => s.menu = .None
-        .Tab(i) => if i < s.tabs.len() { s.at = i }
+        .Close => {
+            if s.menu.is_some() { s.menu = .None } else { s.find = .None }
+            c.focus(code_id())
+        }
+        .Typing(on) => {
+            s.typing = on
+            s.wake()
+        }
+        .Blink => if s.fresh { s.fresh = false } else { s.lit = !s.lit }
+        .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
+        .Tab(i) => if i < s.tabs.len() {
+            s.at = i
+            s.wake()
+            c.focus(code_id())
+        }
         .Quit => c.quit()
-        _ => if s.has_tab() { write(mut s.tabs[s.at], m, s.cell) }
+        .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
+        _ => if s.has_tab() {
+            s.wake()
+            s.write(m)
+        }
     }
+    if s.has_tab() { s.settle(mut c) }
+}
+
+/// The caret shows, from now for a whole beat.
+priv fn State.wake(mut s: State) {
+    s.lit = true
+    s.fresh = true
+}
+
+/// Keeps what is known about the open text right: how far it scrolls, its colours, and what was found in it.
+priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {
+    let (w, h) = (s.mid_w(), s.code_h())
+    if !settle_tab(mut s.tabs[s.at], w, h) { c.after(std.time.millis(1), .Colour) }
+    let new: Vec<str> = []
+    let t = s.tabs[s.at]
+    for l in t.line_at(0.0)..t.line_at(h) + 1 {
+        let from = t.doc.buf.line_start(l)
+        t.doc.widths.unknown(t.doc.buf.slice(from, t.doc.buf.snap(std.num.min(t.doc.buf.line_end(l), from + MEASURED))), mut new)
+    }
+    if !new.is_empty() { s.wishes.push(.Measure(new)) }
+    if s.find is .Some(f) { if f.rev != s.tabs[s.at].doc.rev() { s.search() } }
+}
+/// False when some colours are still missing: a part at a time, so that the window never waits for a long text.
+priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
+    if t.doc.take_touched() is .Some(x) { t.colours.edited(x, t.doc.buf.lines()) }
+    t.top = std.f64.clamp(t.top, 0.0, t.most(h))
+    let (first, last) = (t.line_at(0.0), t.line_at(h) + 1)
+    for l in first..last { t.widest = std.num.max(t.widest, t.doc.buf.line_end(l) - t.doc.buf.line_start(l)) }
+    t.left = std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0))
+    t.colours.reach(t.doc.buf, last, 3000)
+}
+
+/// So many bytes of a line get their characters measured. Beyond that a guess will do.
+const MEASURED: u64 = 20_000
+const HITS_MOST: u64 = 20_000
+/// Looks the words up again.
+priv fn State.search(mut s: State) {
+    let .Some(f) = std.mem.take(mut s.find) else { return }
+    if s.has_tab() {
+        f.hits = s.tabs[s.at].doc.buf.find_all(f.query, HITS_MOST)
+        f.rev = s.tabs[s.at].doc.rev()
+    }
+    s.find = .Some(f)
+}
+
+/// The bar that finds.
+priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
+    if !s.has_tab() { return }
+    let sel = s.tabs[s.at].doc.sel
+    if m is .FindOpen {
+        let q = if s.find is .Some(f) { f.query.clone() } else { text.Query { text: "" } }
+        // What is chosen, if it is a word or a few, is what is looked for.
+        let chosen = s.tabs[s.at].doc.buf.slice(sel.from(), std.num.min(sel.to(), sel.from() + 200))
+        if !chosen.is_empty() && !chosen.contains("\n") { q.text = chosen }
+        s.find = .Some(Find { query: q })
+        s.search()
+        c.focus(find_id())
+        return
+    }
+    let .Some(f) = std.mem.take(mut s.find) else { return }
+    let from = sel.from()
+    match m {
+        .FindText(t) => f.query.text = t.clone()
+        .FindCase => f.query.case = !f.query.case
+        .FindWord => f.query.word = !f.query.word
+        _ => {}
+    }
+    s.find = .Some(f)
+    if !(m is .FindGo(_)) { s.search() }
+    let .Some(f) = s.find else { return }
+    let back = m is .FindGo(.Back)
+    let at = text.hit_from(f.hits, if m is .FindGo(.Ahead) && !sel.is_empty() { sel.to() } else { from }, back)
+    if at is .Some(i) {
+        let h = f.hits[i]
+        s.tabs[s.at].doc.select(text.Sel { anchor: h.from, caret: h.to })
+        s.reveal()
+        s.wake()
+    }
+}
+
+/// Scrolls so that the caret is seen, with a line of the text above and below it.
+pub fn State.reveal(mut s: State) {
+    if !s.has_tab() { return }
+    let (w, h) = (s.mid_w(), s.code_h())
+    let i = s.at
+    let b = s.tabs[i].doc.buf
+    let line = b.line_of(s.tabs[i].doc.sel.caret)
+    let col = s.tabs[i].doc.column_of(s.tabs[i].doc.sel.caret)
+    let y = s.tabs[i].y_of(line)
+    let edge = CODE_ROW * 1.5
+    // Far away it comes to the middle.
+    if y < 0.0 - h || y > h * 2.0 {
+        s.tabs[i].top += (y - h * 0.4).to_f64()
+    } else if y < edge { s.tabs[i].top += (y - edge).to_f64() } else if y + CODE_ROW > h - edge { s.tabs[i].top += (y + CODE_ROW - h + edge).to_f64() }
+    s.tabs[i].widest = std.num.max(s.tabs[i].widest, col.ceil().to_u64())
+    let x = s.tabs[i].x_of(col)
+    let left = s.tabs[i].gutter() + CELL
+    if x < left { s.tabs[i].left = std.f32.max(s.tabs[i].left + x - left - CELL * 4.0, 0.0) } else if x > w - 40.0 { s.tabs[i].left += x - w + 40.0 + CELL * 4.0 }
+}
+
+/// The pointer on the text.
+priv fn State.hand_on(mut s: State, m: Msg) {
+    let h = s.code_h()
+    let i = s.at
+    match m {
+        .Press { x, y, clicks, keep } => {
+            s.wake()
+            s.hand = Spot { x, y }
+            if x > s.mid_w() - BAR_W {
+                if s.tabs[i].thumb(h) is .Some((at, long)) {
+                    // Beside the thumb its middle comes to the pointer.
+                    let grip = if y >= at && y <= at + long { y - at } else { long * 0.5 }
+                    s.hold = .Some(.Bar(grip))
+                    s.pull_bar(y, grip)
+                    return
+                }
+            }
+            let at = s.tabs[i].byte_at(x, y)
+            let d = s.tabs[i].doc.buf
+            if clicks == 2 {
+                let word = d.word_at(at)
+                s.tabs[i].doc.select(word)
+                s.hold = .Some(.Words(word))
+            } else if clicks >= 3 {
+                let l = d.line_of(at)
+                let whole = text.Sel { anchor: d.line_start(l), caret: if l + 1 < d.lines() { d.line_start(l + 1) } else { d.len() } }
+                s.tabs[i].doc.select(whole)
+                s.hold = .Some(.Lines(whole))
+            } else {
+                s.tabs[i].doc.place(at, keep)
+                s.hold = .Some(.Letters)
+            }
+        }
+        .Release => s.hold = .None
+        _ => {
+            if m is .Pull { x, y } { s.hand = Spot { x, y } }
+            let .Some(hold) = s.hold else { return }
+            let (x, y) = (s.hand.x, s.hand.y)
+            if hold is .Bar(grip) {
+                s.pull_bar(y, grip)
+                return
+            }
+            // Beyond the edge it scrolls, faster the further away.
+            if y < 0.0 { s.tabs[i].top += (y * 0.5).to_f64() } else if y > h { s.tabs[i].top += ((y - h) * 0.5).to_f64() }
+            s.tabs[i].top = std.f64.clamp(s.tabs[i].top, 0.0, s.tabs[i].most(h))
+            let at = s.tabs[i].byte_at(x, std.f32.clamp(y, 0.0, h))
+            match hold {
+                .Letters => s.tabs[i].doc.place(at, true)
+                .Words(first) => s.tabs[i].doc.select(joined(first, s.tabs[i].doc.buf.word_at(at)))
+                .Lines(first) => {
+                    let b = s.tabs[i].doc.buf
+                    let l = b.line_of(at)
+                    s.tabs[i].doc.select(joined(first, text.Sel { anchor: b.line_start(l), caret: b.line_start(l + 1) }))
+                }
+                .Bar(_) => {}
+            }
+            s.wake()
+        }
+    }
+}
+/// Both, with the caret on the side of the second.
+priv fn joined(first: text.Sel, then: text.Sel) -> text.Sel {
+    if then.from() < first.from() { text.Sel { anchor: first.to(), caret: then.from() } } else { text.Sel { anchor: first.from(), caret: std.num.max(first.to(), then.to()) } }
+}
+priv fn State.pull_bar(mut s: State, y: f32, grip: f32) {
+    let h = s.code_h()
+    let i = s.at
+    let .Some((_, long)) = s.tabs[i].thumb(h) else { return }
+    s.tabs[i].top = std.f32.clamp((y - grip) / std.f32.max(h - long, 1.0), 0.0, 1.0).to_f64() * s.tabs[i].most(h)
 }
 
 /// No tooltip, and none on its way.
@@ -59,23 +244,55 @@ priv fn State.pull(mut s: State, x: f32) {
     }
 }
 
-/// What is done to an open text.
-priv fn write(mut t: Tab, m: Msg, cell: f32) {
+/// What is done to the open text.
+priv fn State.write(mut s: State, m: Msg) {
+    let i = s.at
+    let page = std.num.max((s.code_h() / CODE_ROW).to_u64(), 3) - 2
     match m {
-        .Typed(x) => t.doc.type_text(x)
-        .Pasted(x) => t.doc.paste(x)
-        .Newline => t.doc.newline()
-        .Backspace(r) => t.doc.backspace(r)
-        .Delete(r) => t.doc.delete(r)
-        .Indent(deeper) => if deeper { t.doc.indent_in() } else { t.doc.indent_out() }
-        .Go(way, keep) => t.doc.go(way, keep)
-        .Place { x, y, keep } => {
-            let line = std.num.min((std.f32.max(y + t.top - CODE_TOP, 0.0) / CODE_ROW).to_u64(), t.doc.buf.lines() - 1)
-            let at = t.doc.buf.line_start(line) + text.byte_at(t.doc.buf.line(line), std.f32.max(x + t.left - GUTTER, 0.0) / cell)
-            t.doc.place(at, keep)
+        .Typed(x) => {
+            s.composing = ""
+            s.tabs[i].doc.type_text(x)
         }
-        .Undo => { let _ = t.doc.undo_once() }
-        .Redo => { let _ = t.doc.redo_once() }
-        _ => {}
+        .Pasted(x) => s.tabs[i].doc.paste(x)
+        .Newline => s.tabs[i].doc.newline()
+        .Backspace(r) => s.tabs[i].doc.backspace(r)
+        .Delete(r) => s.tabs[i].doc.delete(r)
+        .Indent(deeper) => if deeper { s.tabs[i].doc.indent_in() } else { s.tabs[i].doc.indent_out() }
+        .Go(way, keep) => s.tabs[i].doc.go(match way { .PageUp(_) => .PageUp(page), .PageDown(_) => .PageDown(page), _ => way }, keep)
+        .Undo => { let _ = s.tabs[i].doc.undo_once() }
+        .Redo => { let _ = s.tabs[i].doc.redo_once() }
+        .Comment => s.tabs[i].doc.toggle_comment(comment_of(s.tabs[i].name))
+        .Cut => s.wishes.push(.Copy(s.tabs[i].doc.cut()))
+        .Copy => {
+            s.wishes.push(.Copy(s.tabs[i].doc.copied()))
+            return
+        }
+        .Paste => {
+            s.wishes.push(.Paste)
+            return
+        }
+        .All => {
+            s.tabs[i].doc.select_all()
+            return
+        }
+        .Composing(x) => s.composing = x.clone()
+        .Scroll { dx, dy } => {
+            s.tabs[i].top += dy.to_f64()
+            s.tabs[i].left += dx
+            return
+        }
+        _ => return
+    }
+    s.reveal()
+}
+
+/// What makes a comment of a line in the file `name`.
+priv fn comment_of(name: str) -> str {
+    let end = language_of(name)
+    match end {
+        "py" | "sh" | "shell" | "toml" | "yaml" | "yml" | "bash" | "rb" | "ex" => "#"
+        "sql" | "lua" => "--"
+        "json" | "md" | "txt" | "html" | "xml" => ""
+        _ => if name.ends_with(".rb") || name.ends_with(".ex") { "#" } else if name.ends_with(".lua") { "--" } else { "//" }
     }
 }

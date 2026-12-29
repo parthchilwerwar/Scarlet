@@ -14,49 +14,116 @@ fn set_type(mut sh: ui.Window, dir: str) needs { ui.WindowHost, std.sys.Stdio } 
     }
 }
 
-/// How it is started: `scarlet` opens the window; `scarlet --shot out.png [WIDTH HEIGHT]` draws one picture without one.
-struct Start { shot: str = "", w: f32 = 1280.0, h: f32 = 800.0, bare: bool = false }
+/// How it is started: `scarlet` opens the window; `scarlet --shot out.png [WIDTH HEIGHT [SCENE]]` draws one picture without
+/// one, of the made-up project (`app/pretend.blood` knows the scenes); `scarlet --speed [SCENE]` scrolls and types in a text of
+/// 100,000 lines and says how long its frames took.
+struct Start { shot: str = "", w: f32 = 1280.0, h: f32 = 800.0, scene: str = "start", speed: bool = false }
 
 fn start_of(args: Vec<str>) -> Start {
     let out = Start {}
-    let rest: Vec<str> = []
-    for a in args { if a == "--bare" { out.bare = true } else { rest.push(a.clone()) } }
-    if rest.len() >= 2 && rest[0] == "--shot" {
-        out.shot = rest[1].clone()
-        if rest.len() == 4 {
-            out.w = (std.num.parse_f64(rest[2]) ?? 1280.0).to_f32()
-            out.h = (std.num.parse_f64(rest[3]) ?? 800.0).to_f32()
+    if args.len() >= 2 && args[0] == "--shot" {
+        out.shot = args[1].clone()
+        if args.len() >= 4 {
+            out.w = (std.num.parse_f64(args[2]) ?? 1280.0).to_f32()
+            out.h = (std.num.parse_f64(args[3]) ?? 800.0).to_f32()
         }
+        if args.len() == 5 { out.scene = args[4].clone() }
+    }
+    if args.len() >= 1 && args[0] == "--speed" {
+        out.speed = true
+        out.scene = if args.len() == 2 { args[1].clone() } else { "long" }
     }
     out
 }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+const FRAMES: u64 = 600
+/// What is done before frame `i` of a measurement: a wheel turned fast, then keys held down, then jumps through the text.
+fn exercise(i: u64) -> Msg {
+    if i < 300 { .Scroll { dx: 0.0, dy: 132.0 } } else if i < 500 { .Typed("x") } else if i % 2 == 0 { .Go(.Bottom, false) } else { .Go(.Top, false) }
+}
+/// Nanoseconds as milliseconds with two decimals.
+fn ms(ns: u64) -> str {
+    let c = ns / 10_000
+    "${c / 100}.${c / 10 % 10}${c % 10}"
+}
+fn told(what: str, took: Vec<u64>) -> str {
+    let v = took.clone()
+    v.sort()
+    let late: u64 = 0
+    for t in v { if t > 16_666_667 { late += 1 } }
+    "$what: middle ${ms(v[v.len() / 2])} ms, 99 of 100 within ${ms(v[v.len() * 99 / 100])} ms, longest ${ms(v[v.len() - 1])} ms, $late of ${v.len()} frames over 16.7 ms\n"
+}
+
+/// Does at once what the last message asked of the window, so that it happens before the next key.
+/// Before the window is open it does nothing, and the wishes stay.
+fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if window == 0 { return }
+    for w in std.mem.replace(mut s.wishes, []) {
+        match w {
+            .Copy(x) => { let _ = ui.engine.host_clipboard_write(window, x) }
+            .Measure(gs) => {
+                let face = ui.Font.sized(14.0, MONO).measure_key().to_u64()
+                let xs: Vec<f32> = []
+                for g in gs {
+                    // The font may not be there yet, in the first frames: then the next change asks again.
+                    if ui.host_field_offsets(window, std.bytes.of_str(g), 14.0, face, [0, g.len()], mut xs) == 2 { s.tabs[s.at].doc.widths.learn(g, (xs[1] - xs[0]).abs() / CELL) }
+                }
+            }
+            .Paste => if ui.engine.host_clipboard_read(window) is .Some(x) { on(mut s, .Pasted(x), mut c) }
+        }
+    }
+}
+
+fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let shot = !how.shot.is_empty()
-    let r = if shot { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
+    let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
     let look = Look.new()
     defer look.close()
-    let s = if how.bare { State {} } else { pretend_state() }
+    let s = pretend(how.scene)
     s.w = how.w
     s.h = how.h
     let dressed = false
     let pulled = false
     let turns: u64 = 0
+    let took: Vec<u64> = []
     loop {
+        let clock = std.time.Timer.start()
+        if how.speed && turns >= 8 {
+            let _ = r.send(mut s, ui.app.MAIN, exercise(turns - 8)) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            r.wake_now()
+        }
         look.k = s.scale
         if turns < 8 { r.wake_now() }
+        let window = r.window_handle(ui.app.MAIN)
         let on_ = r.next(
             mut s,
-            { _s, mut sh =>
+            { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
+                if s.typing && s.focused && s.has_tab() { sh.every("blink", std.time.millis(530), .Blink) }
+                if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
-            { mut s, move m, mut c => on(mut s, move m, mut c) },
+            { mut s, move m, mut c =>
+                on(mut s, move m, mut c)
+                grant(mut s, window, mut c)
+            },
         )
         if !on_ { break }
         turns += 1
+        if how.speed && turns > 8 {
+            took.push(clock.elapsed_ns())
+            if took.len() == FRAMES {
+                for (what, a, b) in [("scrolling", 0u64, 300u64), ("typing", 300, 500), ("jumping", 500, 600)] { std.sys.Stdio.write_out(told(what, took[a..b].to_vec())) ?? {} }
+                return 0
+            }
+        }
+        if !s.wishes.is_empty() {
+            let none = ui.Cmds.new<Msg>()
+            grant(mut s, r.window_handle(ui.app.MAIN), mut none)
+            r.invalidate(ui.app.MAIN)
+        }
         if !r.is_open(ui.app.MAIN) { return 2 }
         if !dressed {
             dressed = true
@@ -70,6 +137,9 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std
                 pulled = over
                 let _ = w.set_cursor(if over { .ResizeEW } else { .Default })
             }
+            // Without a place for its list, Windows keeps input methods off. The toolkit only does this for its own fields,
+            // and takes it back when one of them loses the keyboard, so it is said again every time.
+            if s.typing && s.has_tab() { let _ = w.set_ime_cursor(ui.ImeCursor.at(s.caret_rect(), 0, 0)) }
         }
         if turns < 8 { r.invalidate(ui.app.MAIN) } else if shot {
             let ok = false

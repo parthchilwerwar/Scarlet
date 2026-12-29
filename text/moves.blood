@@ -53,11 +53,11 @@ pub fn Doc.select_all(mut d: Doc) { d.select(Sel { anchor: 0, caret: d.buf.len()
 
 priv fn Doc.climb(mut d: Doc, by: u64, down: bool, keep: bool) {
     let line = d.buf.line_of(d.sel.caret)
-    let goal = d.goal ?? d.buf.column_of(d.sel.caret)
+    let goal = d.goal ?? d.column_of(d.sel.caret)
     let last = d.buf.lines() - 1
     // Past the first line lies its start, past the last its end.
     let to = if !down && line == 0 { 0 } else if down && line == last { d.buf.len() } else {
-        d.buf.at_column(if down { std.num.min(line + by, last) } else if line > by { line - by } else { 0 }, goal)
+        d.at_column(if down { std.num.min(line + by, last) } else if line > by { line - by } else { 0 }, goal)
     }
     d.place(to, keep)
     d.goal = .Some(goal)
@@ -181,48 +181,3 @@ pub fn blank(s: str) -> u64 {
     while k < s.len() && (s.byte(k) == ' ' || s.byte(k) == '\t') { k += 1 }
     k
 }
-
-// Columns, counted in cells of the code font: for drawing, for clicks, and to go straight up and down
-
-pub const TAB: u64 = 4
-
-/// How many cells a character takes at column `col`.
-pub fn cells(g: str, col: u64) -> u64 {
-    if g == "\t" { return TAB - col % TAB }
-    if g.len() == 1 { return 1 }
-    std.num.max(std.text.grapheme_width(g), 1)
-}
-
-/// The column of byte `at` of the line `s`.
-pub fn column_in(s: str, at: u64) -> u64 {
-    let (i, col) = (0u64, 0u64)
-    while i < s.len() && i < at {
-        let n = after(s, i)
-        col += cells(s[i..n], col)
-        i = n
-    }
-    col
-}
-/// The next character of `s` after the one at `i`. Plain letters need no tables.
-pub fn after(s: str, i: u64) -> u64 {
-    if s.byte(i) < 128 && (i + 1 == s.len() || s.byte(i + 1) < 128) { i + 1 } else { std.text.next_grapheme(s, i) }
-}
-
-/// The byte of the line `s` that lies nearest to column `col`, which may lie between two.
-pub fn byte_at(s: str, col: f32) -> u64 {
-    let (i, c) = (0u64, 0u64)
-    while i < s.len() {
-        let n = after(s, i)
-        let w = cells(s[i..n], c)
-        if c.to_f32() + w.to_f32() * 0.5 > col { return i }
-        c += w
-        i = n
-    }
-    i
-}
-
-pub fn Buffer.column_of(b: Buffer, at: u64) -> u64 {
-    let line = b.line_of(at)
-    column_in(b.line(line), at - b.line_start(line))
-}
-pub fn Buffer.at_column(b: Buffer, line: u64, col: u64) -> u64 { b.line_start(line) + byte_at(b.line(line), col.to_f32()) }

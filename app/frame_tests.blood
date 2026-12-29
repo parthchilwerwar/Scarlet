@@ -1,7 +1,7 @@
 /// The window without a screen: what keys and the pointer do to the panels.
 namespace scarlet
 
-struct Rig { w: ui.Scene<Msg>, s: State, now: u64 = 1_000_000_000 }
+struct Rig { w: ui.Scene<Msg>, s: State, clip: str = "" }
 
 /// A window of the usual size with `s` in it, drawn once.
 fn rig(move s: State) -> Rig {
@@ -22,6 +22,18 @@ fn Rig.turn(mut r: Rig, ev: ui.Input) {
         on(mut s, move m, mut c)
         move c
     })
+    // The window's part, as `grant` in `main.blood` does it.
+    for x in std.mem.replace(mut r.s.wishes, []) {
+        match x {
+            .Copy(t) => r.clip = t.clone()
+            // As a font might have it: neither one letter wide nor two.
+            .Measure(gs) => for g in gs { r.s.tabs[r.s.at].doc.widths.learn(g, 1.5) }
+            .Paste => {
+                let c = ui.Cmds.new<Msg>()
+                on(mut r.s, .Pasted(r.clip.clone()), mut c)
+            }
+        }
+    }
     r.show()
 }
 fn Rig.press(mut r: Rig, x: f32, y: f32) {
@@ -106,7 +118,7 @@ test "a name shows only after the pointer has rested, and goes with it" {
 test "typing through the window edits the open text at the place that was pressed" {
     let r = rig(pretend_state())
     // The fourth letter of the first line.
-    r.press(248.0 + GUTTER + 3.0 * r.s.cell + 1.0, 42.0 + CODE_TOP + 8.0)
+    r.press(248.0 + 56.0 + 3.0 * CELL + 1.0, 42.0 + CODE_TOP + 8.0)
     assert r.s.tabs[0].doc.sel.caret == 3
     r.turn(.Commit { text: "x" })
     assert r.s.tabs[0].doc.buf.line(0) == "usex std::fs;"

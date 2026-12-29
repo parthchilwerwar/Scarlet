@@ -112,6 +112,8 @@ fn key_of(label: str) -> str {
         "Undo" => "Ctrl+Z"
         "Redo" => "Ctrl+Y"
         "Send" => "Enter"
+        "Next" => "F3"
+        "Previous" => "Shift+F3"
         _ => ""
     }
 }
@@ -143,11 +145,12 @@ fn row_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
     v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(0.09) } else { clear() }), hover_bg: .Some(white(if on { 0.11 } else { 0.05 })), pressed_bg: .Some(white(0.12)) })
 }
 
-/// A field to write in.
-fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what: Option<Sign>, send: (move str) -> Msg) {
+/// A field to write in. `on_keys` gives it keys of its own with `View.on_key`, which only the field itself can have.
+fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what: Option<Sign>, on_keys: (mut ui.View<Msg>) -> (), send: (move str) -> Msg) {
     v.row(key, ui.Box { h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
         if what is .Some(x) { sign(mut v, look, "i", x, 18.0, 14.0, FAINT) }
         v.field("f", label, value, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
+        on_keys(mut v)
     }
 }
 
@@ -158,7 +161,7 @@ fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, px(h)) }
 /// Something that lies over the window, at a place of its own.
 fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
-        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: 12.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(0.1)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6, clip_children: true }) }) { v => body(mut v) }
+        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: 12.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(0.1)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6, clip_children: true, blocks_input: true }) }) { v => body(mut v) }
     }
 }
 

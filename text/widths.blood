@@ -1,0 +1,89 @@
+/// How wide characters are, counted in letters of the code font: for drawing, for clicks, and to go straight up and down.
+///
+/// The code font has the plain letters, each one wide. Everything else, as Hindi or an emoji, comes from a font that the system
+/// chooses, and no table knows how wide it is there. So the window measures each such character once; until then it is a guess.
+namespace scarlet.text
+
+pub const TAB: f32 = 4.0
+
+pub struct Widths {
+    priv known: Map<str, f32> = Map.new()
+}
+
+pub fn Widths.learn(mut w: Widths, g: str, wide: f32) {
+    // What has no width of its own still needs a place for the caret.
+    w.known.insert(g.clone(), if wide > 0.2 && wide < 40.0 { wide } else { 1.0 })
+}
+
+/// How wide the character `g` is when it stands at column `col`.
+pub fn Widths.of(w: Widths, g: str, col: f32) -> f32 {
+    if g == "\t" {
+        let left = TAB - (col - (col / TAB).floor() * TAB)
+        return if left < 0.5 { left + TAB } else { left }
+    }
+    if g.len() == 1 { return 1.0 }
+    if w.known.get_cloned_str(g) is .Some(x) { return x }
+    std.num.max(std.text.grapheme_width(g), 1).to_f32()
+}
+
+/// The characters of `s` that were not measured yet.
+pub fn Widths.unknown(w: Widths, s: str, mut out: Vec<str>) {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < s.len() {
+        if b[i] < 128 && (i + 1 == s.len() || b[i + 1] < 128) {
+            i += 1
+            continue
+        }
+        let n = after(s, i)
+        if !w.known.contains_str(s[i..n]) { out.push(s[i..n].clone()) }
+        i = n
+    }
+}
+
+/// The column of byte `at` of the line `s`.
+pub fn Widths.column_in(w: Widths, s: str, at: u64) -> f32 {
+    let (i, col) = (0u64, 0.0f32)
+    while i < s.len() && i < at {
+        let n = after(s, i)
+        col += w.of(s[i..n], col)
+        i = n
+    }
+    col
+}
+
+/// The byte of the line `s` that lies nearest to column `col`, which may lie between two.
+pub fn Widths.byte_at(w: Widths, s: str, col: f32) -> u64 {
+    let (i, c) = (0u64, 0.0f32)
+    while i < s.len() {
+        let n = after(s, i)
+        let wide = w.of(s[i..n], c)
+        if c + wide * 0.5 > col { return i }
+        c += wide
+        i = n
+    }
+    i
+}
+
+/// The next character of `s` after the one at `i`. Plain letters need no tables.
+pub fn after(s: str, i: u64) -> u64 {
+    if s.byte(i) < 128 && (i + 1 == s.len() || s.byte(i + 1) < 128) { i + 1 } else { std.text.next_grapheme(s, i) }
+}
+
+pub fn Doc.column_of(d: Doc, at: u64) -> f32 {
+    let line = d.buf.line_of(at)
+    d.widths.column_in(d.buf.line(line), at - d.buf.line_start(line))
+}
+pub fn Doc.at_column(d: Doc, line: u64, col: f32) -> u64 { d.buf.line_start(line) + d.widths.byte_at(d.buf.line(line), col) }
+
+/// How many characters of its line stand before `at`.
+pub fn Buffer.nth_in_line(b: Buffer, at: u64) -> u64 {
+    let line = b.line_of(at)
+    let s = b.slice(b.line_start(line), at)
+    let (i, n) = (0u64, 0u64)
+    while i < s.len() {
+        i = after(s, i)
+        n += 1
+    }
+    n
+}

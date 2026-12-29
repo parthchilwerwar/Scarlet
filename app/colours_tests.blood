@@ -1,0 +1,48 @@
+namespace scarlet
+
+/// What the lexer knows before each line, read from the top.
+priv fn slow(name: str, b: text.Buffer, line: u64) -> syntax.Lexer {
+    let x = syntax.start(language_of(name))
+    let spans: Vec<syntax.Span> = []
+    for l in 0..line { lex(mut x, b.line(l), mut spans) }
+    x
+}
+
+test "colours after random edits are those of the text read from the top" (seed: u64, mut t: std.Tape) {
+    let bits = ["let x = 1;\n", "/* a\n", "b */ c\n", "\n", "\"open\n", "r#\"raw\n", "\"#\n", "fn f() {}\n", "// note\n"]
+    let all: str = ""
+    for _ in 0u64..90 { all.push(bits[t.pick(9)]) }
+    let d = text.Doc.new(all)
+    let c = Colours.new("a.rs", d.buf.lines())
+    for _ in 0u64..12 {
+        for _ in 0..1 + t.pick(3) {
+            let a = d.buf.line_start(t.pick(d.buf.lines()))
+            let b = d.buf.line_start(std.num.min(d.buf.line_of(a) + t.pick(6), d.buf.lines() - 1))
+            let new: str = ""
+            for _ in 0..t.pick(5) { new.push(bits[t.pick(9)]) }
+            d.apply(d.rev(), [text.Edit { from: a, to: b, text: new }], text.Sel.at(a), .Other)?
+            if t.pick(2) == 0 { if d.take_touched() is .Some(x) { c.edited(x, d.buf.lines()) } }
+        }
+        if d.take_touched() is .Some(x) { c.edited(x, d.buf.lines()) }
+        let at = t.pick(d.buf.lines())
+        while !c.reach(d.buf, at, 1 + t.pick(40)) {}
+        assert c.before(d.buf, at) == slow("a.rs", d.buf, at)
+    }
+    while !c.reach(d.buf, d.buf.lines(), 500) {}
+    for i in 0..c.sure { assert c.marks[i].lexer == slow("a.rs", d.buf, c.marks[i].line) }
+}
+
+test "an edit at the top of a long text reads only a few lines again" {
+    let all: str = ""
+    for i in 0u64..2000 { all.push("let a$i = $i;\n") }
+    let d = text.Doc.new(all)
+    let c = Colours.new("a.rs", d.buf.lines())
+    while !c.reach(d.buf, 2000, 400) {}
+    assert c.sure == c.marks.len()
+    d.place(4, false)
+    d.type_text("x")
+    if d.take_touched() is .Some(x) { c.edited(x, d.buf.lines()) }
+    assert c.sure == 1 && c.marks.len() > 100
+    assert c.reach(d.buf, 2000, 20)
+    assert c.sure == c.marks.len()
+}

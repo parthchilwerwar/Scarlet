@@ -35,11 +35,16 @@ pub struct Indent { pub tabs: bool = false, pub width: u64 = 4 }
 /// One thing to undo: the edits that made it, those that take it back, and what was chosen before and after.
 struct Step { there: Vec<Edit>, back: Vec<Edit>, before: Sel, after: Sel, why: Why, id: u64 }
 
+/// What changed since somebody last asked: nothing in the first `head` lines, and nothing in the last `tail`.
+@derive(Copy, Eq, Show)
+pub struct Touched { pub head: u64, pub tail: u64 }
+
 pub struct Doc {
     pub buf: Buffer
     pub sel: Sel
-    /// Where up and down aim: a column, in cells. None while the caret moves sideways.
-    pub goal: Option<u64> = .None
+    /// Where up and down aim: a column. None while the caret moves sideways.
+    pub goal: Option<f32> = .None
+    pub widths: Widths = Widths {}
     pub indent: Indent
     /// What Enter puts in: as most lines of the file end.
     pub crlf: bool
@@ -54,8 +59,7 @@ pub struct Doc {
     /// Whether the next letter may join the last step.
     priv open: bool = false
     priv held: u64 = 0
-    /// The first line changed since it was last asked for.
-    priv touched: Option<u64> = .Some(0)
+    priv touched: Option<Touched> = .None
 }
 
 /// Undo may hold this many bytes of text; the oldest steps go first.
@@ -93,8 +97,8 @@ pub fn Doc.mark_unsaved(mut d: Doc) { d.saved = std.u64.MAX }
 pub fn Doc.can_undo(d: Doc) -> bool { !d.undo.is_empty() }
 pub fn Doc.can_redo(d: Doc) -> bool { !d.redo.is_empty() }
 
-/// The first line that changed since the last call, for whoever colours lines.
-pub fn Doc.take_touched(mut d: Doc) -> Option<u64> { std.mem.replace(mut d.touched, .None) }
+/// Which lines changed since the last call, for whoever remembers something about lines.
+pub fn Doc.take_touched(mut d: Doc) -> Option<Touched> { std.mem.replace(mut d.touched, .None) }
 
 /// The one way to change the text. `rev` is the text the edits were made for; their places are in that text, in order and
 /// apart. `after` is what is chosen then, in the new text.
@@ -144,8 +148,8 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
         more += e.text.len()
         less += e.to - e.from
     }
-    let line = d.buf.line_of(edits[0].from)
-    d.touched = .Some(if d.touched is .Some(t) { std.num.min(t, line) } else { line })
+    let (head, tail) = (d.buf.line_of(edits[0].from), d.buf.lines() - 1 - d.buf.line_of(end))
+    d.touched = .Some(if d.touched is .Some(t) { Touched { head: std.num.min(t.head, head), tail: std.num.min(t.tail, tail) } } else { Touched { head, tail } })
     if edits.len() <= 32 {
         // From the last to the first, so that the places of the others stay right.
         for k in 0..edits.len() {

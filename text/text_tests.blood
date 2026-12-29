@@ -249,11 +249,34 @@ test "words, columns and wide characters" {
     assert d.buf.slice(4, d.sel.caret) == "नमस्ते"
     d.go(.WordLeft, false)
     assert d.sel.caret == 4
-    assert column_in("漢字x", 6) == 4
-    assert column_in("\tx", 1) == TAB
-    assert byte_at("漢字x", 3.2) == 6
-    assert byte_at("漢字x", 0.4) == 0
-    assert d.buf.column_of(d.buf.len()) == TAB + 1
+    let w = Widths {}
+    assert w.column_in("漢字x", 6) == 4.0
+    assert w.column_in("\tx", 1) == TAB
+    assert w.byte_at("漢字x", 3.2) == 6
+    assert w.byte_at("漢字x", 0.4) == 0
+    assert d.column_of(d.buf.len()) == TAB + 1.0
+    assert d.buf.nth_in_line(d.buf.len()) == 2
+}
+
+test "a measured width is used for the caret, for clicks and to go straight down" {
+    let d = Doc.new("ननx\nabcdef\n\tab")
+    let missing: Vec<str> = []
+    d.widths.unknown(d.buf.line(0), mut missing)
+    assert missing.len() == 2 && missing[0] == "न"
+    d.widths.learn("न", 1.4)
+    missing.clear()
+    d.widths.unknown(d.buf.line(0), mut missing)
+    assert missing.is_empty()
+    assert (d.column_of(6) - 2.8).abs() < 0.001
+    assert d.at_column(0, 1.5) == 3
+    assert d.at_column(0, 2.5) == 6
+    d.place(6, false)
+    d.go(.Down, false)
+    assert d.sel.caret == d.buf.line_start(1) + 3
+    d.go(.Up, false)
+    assert d.sel.caret == 6
+    // A tab goes to the next stop, wherever the text before it ends.
+    assert (d.widths.column_in("न\t", 4) - TAB).abs() < 0.001
 }
 
 test "a family is one character" {

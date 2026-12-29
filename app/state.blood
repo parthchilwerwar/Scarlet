@@ -26,12 +26,41 @@ pub enum Msg {
     Delete(text.Reach)
     Indent(bool)
     Go(text.Move, bool)
-    Place { x: f32, y: f32, keep: bool }
+    /// The pointer on the text, in points from the corner of the code: pressed, moved while held, let go.
+    Press { x: f32, y: f32, clicks: u32, keep: bool }
+    Pull { x: f32, y: f32 }
+    Release
+    /// Held outside the text it goes on scrolling.
+    PullOn
+    Scroll { dx: f32, dy: f32 }
     Undo
     Redo
+    Copy
+    Cut
+    Paste
+    All
+    Comment
+    /// The editor has the keyboard, or lost it.
+    Typing(bool)
+    /// Letters that are being put together, as for Hindi or Japanese; "" when done.
+    Composing(str)
+    Blink
+    /// The rest of a long text gets its colours.
+    Colour
+    FindOpen
+    FindText(str)
+    FindGo(Way)
+    FindCase
+    FindWord
     Focus
     Quit
 }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Ahead, Back }
+
+/// What `on` asks of the window, which alone can do it.
+pub enum Wish { Copy(str), Paste, Measure(Vec<str>) }
 
 @derive(Copy, Eq, Show)
 pub enum Side { Files, Agent }
@@ -55,9 +84,33 @@ struct Tip { label: str, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown:
 pub struct Tab {
     pub name: str
     pub doc: text.Doc
-    /// How far the text is scrolled, in points.
-    pub top: f32 = 0.0
+    pub colours: Colours
+    /// How far the text is scrolled, in points. A long file has more of them than an `f32` can tell apart.
+    pub top: f64 = 0.0
     pub left: f32 = 0.0
+    /// The longest line that was on the screen, in bytes: as far as it scrolls sideways.
+    pub widest: u64 = 0
+}
+
+pub fn Tab.new(move name: str, words: str) -> Tab {
+    let doc = text.Doc.new(words)
+    Tab { colours: Colours.new(name, doc.buf.lines()), name, doc }
+}
+
+/// A place in the code, in points from its corner.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// What the pointer holds: letters, words or lines from what was pressed first, or the scrollbar at a place of its thumb.
+@derive(Copy, Eq, Show)
+pub enum Hold { Letters, Words(text.Sel), Lines(text.Sel), Bar(f32) }
+
+/// The bar that finds words in the open text.
+pub struct Find {
+    pub query: text.Query
+    pub hits: Vec<text.Hit> = []
+    /// The text it was looked up in.
+    pub rev: u64 = 0
 }
 
 pub struct State {
@@ -77,8 +130,75 @@ pub struct State {
     pub names: Vec<str> = []
     pub tabs: Vec<Tab> = []
     pub at: u64 = 0
-    /// How wide a letter of the code font is; `draw` can measure it, `on` can't.
-    pub cell: f32 = 8.4
+    pub hold: Option<Hold> = .None
+    /// Where the pointer was seen last while it held something, in points of the code.
+    pub hand: Spot = Spot {}
+    pub typing: bool = false
+    pub composing: str = ""
+    /// The caret shows, and was moved since the last blink.
+    pub lit: bool = true
+    pub fresh: bool = true
+    pub find: Option<Find> = .None
+    pub wishes: Vec<Wish> = []
+}
+
+// The code's measures
+
+/// A letter of the code font: 0.6 of its 14 points. The font comes with the program.
+pub const CELL: f32 = 8.4
+pub const CODE_ROW: f32 = 22.0
+/// Free room over the first line.
+pub const CODE_TOP: f32 = 12.0
+pub const TABS_H: f32 = 42.0
+pub const STATUS_H: f32 = 26.0
+/// The strip at the right where the scrollbar can be taken.
+pub const BAR_W: f32 = 14.0
+
+pub fn State.code_h(s: State) -> f32 { std.f32.max(s.h - TABS_H - STATUS_H, CODE_ROW) }
+
+/// The room for the line numbers: at least three digits.
+pub fn Tab.gutter(t: Tab) -> f32 {
+    let (n, digits) = (t.doc.buf.lines(), 1u64)
+    while n >= 10 {
+        n = n / 10
+        digits += 1
+    }
+    32.0 + std.num.max(digits, 3).to_f32() * 8.0
+}
+
+/// How far the text can be scrolled: until its last lines stand at the top.
+pub fn Tab.most(t: Tab, h: f32) -> f64 { std.f64.max(t.tall() - std.f64.min(h.to_f64() * 0.5, 6.0 * CODE_ROW.to_f64()), 0.0) }
+fn Tab.tall(t: Tab) -> f64 { t.doc.buf.lines().to_f64() * CODE_ROW.to_f64() + CODE_TOP.to_f64() }
+
+/// The scrollbar's thumb: where it begins and how long it is, in a strip `h` high. None when all lines are in sight.
+pub fn Tab.thumb(t: Tab, h: f32) -> Option<(f32, f32)> {
+    let most = t.most(h)
+    if t.tall() <= h.to_f64() && t.top == 0.0 { return .None }
+    let long = std.f32.max((h.to_f64() * h.to_f64() / (most + h.to_f64())).to_f32(), 28.0)
+    .Some(((t.top / std.f64.max(most, 1.0)).to_f32() * (h - long), long))
+}
+
+/// The line drawn at `y` points of the code, or the nearest one.
+pub fn Tab.line_at(t: Tab, y: f32) -> u64 {
+    let row = (std.f64.max(y.to_f64() + t.top - CODE_TOP.to_f64(), 0.0) / CODE_ROW.to_f64()).to_u64()
+    std.num.min(row, t.doc.buf.lines() - 1)
+}
+/// Where line `line` is drawn.
+pub fn Tab.y_of(t: Tab, line: u64) -> f32 { (CODE_TOP.to_f64() + line.to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
+/// Where column `col` is drawn.
+pub fn Tab.x_of(t: Tab, col: f32) -> f32 { t.gutter() + col * CELL - t.left }
+
+/// Where the caret is in the window.
+pub fn State.caret_rect(s: State) -> ui.Rect {
+    let t = s.tabs[s.at]
+    let at = t.doc.sel.caret
+    ui.Rect { x: s.width_of(.Files) + t.x_of(t.doc.column_of(at)), y: TABS_H + t.y_of(t.doc.buf.line_of(at)), w: 2.0, h: CODE_ROW }
+}
+
+/// The byte of the text at a point of the code.
+pub fn Tab.byte_at(t: Tab, x: f32, y: f32) -> u64 {
+    let line = t.line_at(y)
+    t.doc.at_column(line, std.f32.max(x + t.left - t.gutter(), 0.0) / CELL)
 }
 
 /// How wide a panel is drawn: as wide as it was pulled, but the editor keeps its room.

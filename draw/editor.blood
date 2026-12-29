@@ -1,64 +1,213 @@
-/// The open text. Only the lines that can be seen are drawn.
+/// The open text. Only what can be seen is drawn.
 namespace scarlet
 
 fn tone(t: syntax.Tone) -> u32 {
     match t {
         .Keyword => BRIGHT
         .StringLit => 0xf2b8a0
-        .Comment => 0x7d6f72
+        .Comment => 0x8a7b7e
         .Number | .Constant => AMBER
         .Type => 0xffd7c2
         .Function => 0xff8a96
+        .Property => 0xe6cfd2
+        .Addition => ADDED
+        .Deletion => GONE
         _ => TEXT
     }
 }
 
 fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
-    let font = ui.Font.sized(14.0, MONO)
+    let (w, h) = (s.mid_w(), s.code_h())
     let b = t.doc.buf
     v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
-        let here = b.line_of(t.doc.sel.caret)
-        let lexer = syntax.start("rust")
+        let sel = t.doc.sel
+        let here = b.line_of(sel.caret)
+        let first = t.line_at(0.0)
+        let end = std.num.min(t.line_at(h) + 1, b.lines())
+        let left = t.gutter()
+        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(0.055)) }
+        let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
+        let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
-        let end = std.num.min(b.lines(), (s.h / CODE_ROW).to_u64() + 1)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: CODE_TOP + here.to_f32() * CODE_ROW, w: s.mid_w(), h: CODE_ROW }, fill: white(0.05) })
-        for i in 0..end {
-            let y = CODE_TOP + i.to_f32() * CODE_ROW
-            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y, w: GUTTER - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
-            spans.clear()
+        for i in first..end {
+            let y = t.y_of(i)
+            let from = b.line_start(i)
             let l = b.line(i)
-            syntax.lex_line(mut lexer, l, mut spans)
-            for p in spans {
-                if p.tone is .Space { continue }
-                let _ = v.paint_text(l[p.start..p.end], ui.PaintText { at: ui.Rect { x: GUTTER + text.column_in(l, p.start).to_f32() * s.cell, y, w: (p.end - p.start).to_f32() * s.cell + 4.0, h: CODE_ROW }, color: ink(tone(p.tone)), font })
+            let stop = from + l.len()
+            for x in hits { if x.from <= stop && x.to > from { mark(mut v, t, l, from, x.from, x.to, y, ink(AMBER, 0.2), w) } }
+            if !sel.is_empty() && sel.from() <= stop && sel.to() > from { mark(mut v, t, l, from, sel.from(), sel.to(), y, ink(BLOOD, 0.36), w) }
+            lex(mut lexer, l, mut spans)
+            let caret = i == here && !s.composing.is_empty()
+            // What is being put together stands in the line as if it was typed.
+            let at = sel.caret - std.num.min(from, sel.caret)
+            let shown = if caret { "${l[0..at]}${s.composing}${l[at..]}" } else { l }
+            if caret {
+                let ends = at + s.composing.len()
+                spans = [syntax.Span { start: 0, end: at, tone: .Plain }, syntax.Span { start: at, end: ends, tone: .Constant }, syntax.Span { start: ends, end: shown.len(), tone: .Plain }]
+                let (a, z) = (t.x_of(t.doc.widths.column_in(shown, at)), t.x_of(t.doc.widths.column_in(shown, ends)))
+                box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
+            }
+            write_line(mut v, t, shown, spans, y, left, w)
+            if i == here && s.typing && s.lit && s.focused {
+                let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
+                if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
         }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: GUTTER + b.column_of(t.doc.sel.caret).to_f32() * s.cell, y: CODE_TOP + 2.0 + here.to_f32() * CODE_ROW, w: 2.0, h: CODE_ROW - 4.0 }, fill: ink(BRIGHT) })
+        // The numbers lie over text that is scrolled sideways.
+        if t.left > 0.0 { box(mut v, 0.0, 0.0, left - 6.0, h, ink(BACK)) }
+        for i in first..end {
+            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
+        }
+        if t.thumb(h) is .Some((at, long)) {
+            let held = s.hold is .Some(.Bar(_))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 8.0, y: at + 2.0, w: 5.0, h: long - 4.0 }, fill: if held { ink(BLOOD) } else { white(0.3) }, radius: 2.5 })
+        }
         unseen(mut v, "keys", "Code editor", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
-        v.on_input { move e => code_input(e) }
+        let held = s.hold.is_some()
+        v.on_input { move e => code_input(e, held) }
     }
 }
 
-priv fn code_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+priv fn box(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill }) }
+
+/// The hits between two places.
+priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
+    let (lo, hi) = (0u64, hits.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if hits[mid].to <= from { lo = mid + 1 } else { hi = mid }
+    }
+    let out: Vec<text.Hit> = []
+    while lo < hits.len() && hits[lo].from < to {
+        out.push(hits[lo])
+        lo += 1
+    }
+    out
+}
+
+/// Colours the ground under the part of line `l` that lies between two places of the text. A line end counts as half a letter.
+priv fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32) {
+    let a = t.doc.widths.column_in(l, std.num.max(from, start) - start)
+    let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len())) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
+    let x = std.f32.max(t.gutter() + a * CELL - t.left, 0.0)
+    let z = std.f32.min(t.gutter() + b * CELL - t.left, w)
+    if z > x { box(mut v, x, y, z - x, CODE_ROW, fill) }
+}
+
+/// Writes one line. Letters of the code font go in runs; every other character stands where its measured width
+/// puts it, so that the caret, a click and the picture always agree.
+priv fn write_line(mut v: ui.View<Msg>, t: Tab, l: str, spans: Vec<syntax.Span>, y: f32, left: f32, w: f32) {
+    let font = ui.Font.sized(14.0, MONO)
+    let (i, col) = (0u64, 0.0f32)
+    for p in spans {
+        let color = ink(tone(p.tone))
+        while i < p.end {
+            let x = t.x_of(col)
+            if x > w { return }
+            let c = l.byte(i)
+            let n = i
+            if c < 128 && c != '\t' {
+                // At most as much as the window is wide, and only what is in it.
+                while n < p.end && n - i < 400 && l.byte(n) < 128 && l.byte(n) != '\t' && (n + 1 == l.len() || l.byte(n + 1) < 128) { n += 1 }
+            }
+            if n > i {
+                let part = l[i..n]
+                if x + (n - i).to_f32() * CELL > left - 8.0 && !(p.tone is .Space) { let _ = v.paint_text(part, ui.PaintText { at: ui.Rect { x, y, w: (n - i).to_f32() * CELL + 8.0, h: CODE_ROW }, color, font }) }
+                col += (n - i).to_f32()
+                i = n
+                continue
+            }
+            n = text.after(l, i)
+            let wide_ = t.doc.widths.of(l[i..n], col)
+            if c != '\t' && x > left - 24.0 { let _ = v.paint_text(l[i..n], ui.PaintText { at: ui.Rect { x, y, w: wide_ * CELL + 200.0, h: CODE_ROW }, color, font }) }
+            col += wide_
+            i = n
+        }
+    }
+}
+
+priv fn code_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
     let keep = e.mods.shift
     match e.kind {
         .Text { text } => .Send(.Typed(text.clone()))
+        .Composing { text, .. } => .Send(.Composing(text.clone()))
+        .Focus => .Send(.Typing(true))
+        .Blur => .Send(.Typing(false))
+        .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
-            .Space => .Send(.Typed(" "))
-            .Tab => .Send(.Indent(!keep))
-            .Enter => .Send(.Newline)
+            .Space => if word { .Pass } else { .Send(.Typed(" ")) }
+            .Tab => if word { .Pass } else { .Send(.Indent(!keep)) }
+            .Enter => if word { .Pass } else { .Send(.Newline) }
             .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
             .Delete => .Send(.Delete(if word { .Word } else { .Char }))
             .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
             .Right => .Send(.Go(if word { .WordRight } else { .Right }, keep))
             .Up => .Send(.Go(.Up, keep))
             .Down => .Send(.Go(.Down, keep))
+            .PageUp => .Send(.Go(.PageUp(0), keep))
+            .PageDown => .Send(.Go(.PageDown(0), keep))
             .Home => .Send(.Go(if word { .Top } else { .Home }, keep))
             .End => .Send(.Go(if word { .Bottom } else { .End }, keep))
+            .Char { ch } if word => match ch {
+                99 => .Send(.Copy)
+                120 => .Send(.Cut)
+                118 => .Send(.Paste)
+                122 => .Send(if keep { .Redo } else { .Undo })
+                90 => .Send(.Redo)
+                121 => .Send(.Redo)
+                97 => .Send(.All)
+                47 => .Send(.Comment)
+                _ => .Pass
+            }
             _ => .Pass
         }
-        .Down { button: .Left, .. } => .Send(.Place { x: e.x, y: e.y, keep })
+        .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, clicks, keep })
+        .Move => if held { .Send(.Pull { x: e.x, y: e.y }) } else { .Pass }
+        .Up { button: .Left } | .Cancel => if held { .Send(.Release) } else { .Pass }
+        // With Shift a wheel goes sideways.
+        .Wheel { dx, dy, .. } => .Send(if keep && dx == 0.0 { .Scroll { dx: dy, dy: 0.0 } } else { .Scroll { dx, dy } })
         _ => .Pass
     }
+}
+
+const FIND_W: f32 = 400.0
+
+/// The bar that finds, over the top right corner of the code.
+fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
+    let mid = s.mid_w()
+    let w = std.f32.min(FIND_W, mid - 24.0)
+    float(mut v, "find", s.width_of(.Files) + mid - w - 16.0, TABS_H + 6.0, w, 44.0) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+            field(mut v, look, "q", "Find", f.query.text, .Some(.Search), { mut v =>
+                v.on_key(.Enter, ui.Mods {}, .FindGo(.Ahead))
+                v.on_key(.Enter, ui.Mods { shift: true }, .FindGo(.Back))
+                v.on_key(.Escape, ui.Mods {}, .Close)
+            }) { move t => .FindText(t) }
+            let sel = if s.has_tab() { s.tabs[s.at].doc.sel } else { text.Sel {} }
+            let nth = for i in 0..f.hits.len() { if f.hits[i].from == sel.from() && f.hits[i].to == sel.to() { break i + 1 } } else { 0u64 }
+            let told = if f.query.text.is_empty() { "" } else if f.hits.is_empty() { "No results" } else if nth > 0 { "$nth of ${f.hits.len()}" } else { "${f.hits.len()}" }
+            if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if f.hits.is_empty() { AMBER } else { DIM })) }
+            letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
+            letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
+            icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
+            icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
+            icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
+        }
+    }
+}
+
+/// A switch that is a letter or two.
+fn letters(mut v: ui.View<Msg>, key: str, short: str, label: str, on: bool, move msg: Msg) {
+    let hot = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: px(28.0), h: px(26.0) }) { v =>
+        unseen(mut v, "b", label, ui.Style { radius: 7.0, bg: .Some(if on { ink(BLOOD, 0.3) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD, 0.4) } else { white(0.09) }), pressed_bg: .Some(white(0.16)) }, msg)
+        v.describe_switch(on)
+        v.col("t", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+            v.decorative()
+            word(mut v, "w", short, type_of(12.0, MEDIUM, if on { TEXT } else { DIM }))
+        }
+        v.decorative()
+    }
+    tip(mut v, label, hot)
 }

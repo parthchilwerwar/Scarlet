@@ -1,0 +1,226 @@
+/// Every key and press of the editor, through the window.
+namespace scarlet
+
+/// A window with one file in it, and the keyboard in the editor.
+fn rig_of(words: str) -> Rig {
+    let s = State { folder: "made-up" }
+    s.tabs.push(Tab.new("a.rs", words))
+    let r = rig(move s)
+    r.press(r.s.width_of(.Files) + 56.0 + 1.0, TABS_H + CODE_TOP + 4.0)
+    r
+}
+priv fn Rig.words(r: Rig) -> str { r.s.tabs[r.s.at].doc.text() }
+priv fn Rig.sel(r: Rig) -> text.Sel { r.s.tabs[r.s.at].doc.sel }
+priv const SHIFT: ui.Mods = ui.Mods { shift: true }
+priv const CTRL: ui.Mods = ui.Mods { cmd: true }
+
+test "moving and choosing with the keyboard" {
+    let r = rig_of("one two\nthree\n\nend")
+    assert r.s.typing
+    r.hit(.End)
+    assert r.sel() == text.Sel.at(7)
+    r.hit(.Left, CTRL)
+    assert r.sel() == text.Sel.at(4)
+    r.hit(.Right, SHIFT)
+    r.hit(.Right, ui.Mods { cmd: true, shift: true })
+    assert r.sel() == text.Sel { anchor: 4, caret: 7 }
+    r.hit(.Down)
+    assert r.sel() == text.Sel.at(13)
+    r.hit(.Home, SHIFT)
+    assert r.sel() == text.Sel { anchor: 13, caret: 8 }
+    r.hit(.Up)
+    r.hit(.End, CTRL)
+    assert r.sel() == text.Sel.at(18)
+    r.hit(.PageUp)
+    assert r.s.tabs[0].doc.buf.line_of(r.sel().caret) == 0
+    r.hit(.PageDown, SHIFT)
+    assert r.sel().to() == 18
+    r.hit(.Home, CTRL)
+    assert r.sel() == text.Sel.at(0)
+    r.ctrl('a')
+    assert r.sel() == text.Sel { anchor: 0, caret: 18 }
+}
+
+test "erasing, new lines, indenting and comments" {
+    let r = rig_of("one two\nthree")
+    r.hit(.Delete)
+    assert r.words() == "ne two\nthree"
+    r.hit(.Delete, CTRL)
+    assert r.words() == " two\nthree"
+    r.hit(.End)
+    r.hit(.Backspace)
+    r.hit(.Backspace, CTRL)
+    assert r.words() == " \nthree"
+    r.hit(.Down)
+    r.hit(.Tab)
+    assert r.words() == " \nt   hree"
+    r.hit(.Tab, SHIFT)
+    r.ctrl('/')
+    assert r.words() == " \n// t   hree"
+    r.ctrl('/')
+    r.hit(.End)
+    r.hit(.Enter)
+    r.hit(.Space)
+    r.turn(.Commit { text: "x" })
+    assert r.words() == " \nt   hree\n x"
+}
+
+test "copy, cut, paste, undo and redo" {
+    let r = rig_of("one two\nthree")
+    r.hit(.Right, ui.Mods { cmd: true, shift: true })
+    r.ctrl('c')
+    assert r.clip == "one"
+    r.hit(.End)
+    r.ctrl('v')
+    assert r.words() == "one twoone\nthree"
+    r.ctrl('x')
+    assert r.clip == "one twoone\n" && r.words() == "three"
+    r.ctrl('z')
+    r.ctrl('z')
+    assert r.words() == "one two\nthree"
+    r.ctrl('y')
+    assert r.words() == "one twoone\nthree"
+    r.ctrl_shift('z')
+    assert r.words() == "three"
+    r.ctrl('z')
+    assert r.words() == "one twoone\nthree"
+}
+
+test "the pointer places the caret, chooses by letters, words and lines" {
+    let r = rig_of("one two three\nfour 漢字 five\nsix")
+    let x = r.s.width_of(.Files) + 56.0
+    let y = TABS_H + CODE_TOP + 5.0
+    r.press(x + CELL * 5.2, y)
+    assert r.sel() == text.Sel.at(5)
+    // Each is one and a half letters wide here.
+    r.press(x + CELL * 7.2, y + CODE_ROW)
+    assert r.sel() == text.Sel.at(14 + 8)
+    r.turn(.Down { x: x + CELL * 1.1, y })
+    r.turn(.Move { x: x + CELL * 5.6, y: y + CODE_ROW })
+    r.turn(.Up { x: x + CELL * 5.6, y: y + CODE_ROW })
+    assert r.sel() == text.Sel { anchor: 1, caret: 14 + 5 }
+    assert r.s.hold == .None
+    r.turn(.Move { x: x + CELL, y })
+    assert r.sel() == text.Sel { anchor: 1, caret: 14 + 5 }
+}
+
+test "two presses take a word, three a line, and pulling goes on by them" {
+    let r = rig_of("one two three\nfour five\nsix")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Press { x: 56.0 + CELL * 5.0, y: CODE_TOP + 5.0, clicks: 2, keep: false }, mut c)
+    assert r.sel() == text.Sel { anchor: 4, caret: 7 }
+    on(mut r.s, .Pull { x: 56.0 + CELL * 9.0, y: CODE_TOP + 5.0 }, mut c)
+    assert r.sel() == text.Sel { anchor: 4, caret: 13 }
+    on(mut r.s, .Pull { x: 56.0 + CELL * 1.0, y: CODE_TOP + 5.0 }, mut c)
+    assert r.sel() == text.Sel { anchor: 7, caret: 0 }
+    on(mut r.s, .Release, mut c)
+    on(mut r.s, .Press { x: 56.0 + CELL * 5.0, y: CODE_TOP + 5.0, clicks: 3, keep: false }, mut c)
+    assert r.sel() == text.Sel { anchor: 0, caret: 14 }
+    on(mut r.s, .Pull { x: 56.0, y: CODE_TOP + CODE_ROW + 5.0 }, mut c)
+    assert r.sel() == text.Sel { anchor: 0, caret: 24 }
+}
+
+priv fn long_text(n: u64) -> str {
+    let out: str = ""
+    for i in 0..n { out.push("line $i\n") }
+    out
+}
+
+test "it scrolls with the wheel, the bar and the caret, and never past its ends" {
+    let r = rig_of(long_text(500))
+    let mid = r.s.width_of(.Files) + 200.0
+    r.turn(.Wheel { x: mid, y: 300.0, dy: 440.0 })
+    assert r.s.tabs[0].top == 440.0
+    r.turn(.Wheel { x: mid, y: 300.0, dy: -9000.0 })
+    assert r.s.tabs[0].top == 0.0
+    r.turn(.Wheel { x: mid, y: 300.0, dy: 900_000.0 })
+    let most = r.s.tabs[0].most(r.s.code_h())
+    assert r.s.tabs[0].top == most
+    // Typing brings the caret back into sight.
+    r.turn(.Commit { text: "x" })
+    assert r.s.tabs[0].y_of(0) >= 0.0 && r.s.tabs[0].top < 40.0
+    r.hit(.End, CTRL)
+    let y = r.s.tabs[0].y_of(500)
+    assert y > 0.0 && y + CODE_ROW <= r.s.code_h()
+    // The bar, from its top to its bottom.
+    let bar = r.s.width_of(.Files) + r.s.mid_w() - 6.0
+    r.hit(.Home, CTRL)
+    r.turn(.Down { x: bar, y: TABS_H + 6.0 })
+    assert r.s.hold is .Some(.Bar(_))
+    r.turn(.Move { x: bar - 90.0, y: r.s.h })
+    assert r.s.tabs[0].top == most
+    r.turn(.Up { x: bar, y: r.s.h })
+    assert r.s.hold == .None && r.sel() == text.Sel.at(0)
+}
+
+test "a long line scrolls sideways with the caret" {
+    let wide_: str = ""
+    for _ in 0u64..60 { wide_.push("word word ") }
+    let r = rig_of(wide_)
+    r.hit(.End)
+    let t = r.s.tabs[0]
+    assert t.left > 0.0
+    assert t.x_of(600.0) < r.s.mid_w()
+    r.hit(.Home)
+    assert r.s.tabs[0].left == 0.0
+}
+
+test "Ctrl+F finds, Enter and F3 go on, Escape gives the keyboard back" {
+    let r = rig_of("Cat, cat\nconcat\nCAT")
+    r.ctrl('f')
+    r.turn(.Commit { text: "cat" })
+    if r.s.find is .Some(f) { assert f.query.text == "cat" && f.hits.len() == 4 } else { assert false }
+    assert r.sel() == text.Sel { anchor: 0, caret: 3 }
+    r.hit(.Enter)
+    assert r.sel() == text.Sel { anchor: 5, caret: 8 }
+    r.hit(.F { n: 3 })
+    assert r.sel().from() == 12
+    r.hit(.Enter, SHIFT)
+    assert r.sel().from() == 5
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .FindWord, mut c)
+    if r.s.find is .Some(f) { assert f.hits.len() == 3 }
+    on(mut r.s, .FindCase, mut c)
+    if r.s.find is .Some(f) { assert f.hits.len() == 1 }
+    r.hit(.Escape)
+    assert r.s.find.is_none()
+    r.turn(.Commit { text: "dog" })
+    assert r.words() == "Cat, dog\nconcat\nCAT"
+}
+
+test "what is found follows the text" {
+    let r = rig_of("cat\ncat")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .FindOpen, mut c)
+    on(mut r.s, .FindText("cat"), mut c)
+    r.s.tabs[0].doc.place(0, false)
+    on(mut r.s, .Typed("cat "), mut c)
+    let assert .Some(f) = r.s.find
+    assert f.hits.len() == 3 && f.hits[2] == text.Hit { from: 8, to: 11 }
+}
+
+test "letters that are put together show in the line and are written once" {
+    let r = rig_of("ab")
+    r.hit(.Right)
+    r.turn(.Preedit { text: "नम", cursor_start: 6, cursor_end: 6 })
+    assert r.s.composing == "नम" && r.words() == "ab"
+    r.turn(.Commit { text: "नमस्ते" })
+    assert r.s.composing.is_empty()
+    assert r.words() == "aनमस्तेb"
+    r.hit(.Left)
+    r.hit(.Backspace)
+    assert r.words() == "aनमb" || r.words() == "aनस्तेb"
+    r.ctrl('z')
+    assert r.words() == "aनमस्तेb"
+}
+
+test "the caret blinks only while nothing happens" {
+    let r = rig_of("ab")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Blink, mut c)
+    assert r.s.lit
+    on(mut r.s, .Blink, mut c)
+    assert !r.s.lit
+    r.hit(.Right)
+    assert r.s.lit
+}

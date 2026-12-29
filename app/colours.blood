@@ -1,0 +1,114 @@
+/// Remembers where a text's colours stand: what the lexer knew at the start of every sixteenth line or so. After an edit only
+/// the lines from there to where it knows the same again are read once more.
+namespace scarlet
+
+const MARK_EVERY: u64 = 16
+/// A longer line is not coloured: nobody wrote it by hand.
+const PLAIN_FROM: u64 = 5000
+
+/// What the lexer knew before line `line`.
+struct Mark { line: u64, lexer: syntax.Lexer }
+
+pub struct Colours {
+    priv marks: Vec<Mark>
+    /// So many marks are right for the text as it is. Those after them were right before an edit, and are again as soon as
+    /// the lexer comes to one of them knowing the same.
+    priv sure: u64 = 1
+    priv lines: u64
+}
+
+/// For a file called `name`.
+pub fn Colours.new(name: str, lines: u64) -> Colours { Colours { marks: [Mark { line: 0, lexer: syntax.start(language_of(name)) }], lines } }
+
+/// The name of the language the lexer knows best for it.
+pub fn language_of(name: str) -> str {
+    let parts = name.split(".")
+    let end = parts[parts.len() - 1].clone()
+    match end {
+        "h" | "hh" | "ino" | "java" | "cs" | "go" | "zig" | "dart" | "php" | "css" | "scss" | "less" | "lua" | "rb" | "ex" | "scala" => "generic"
+        "ini" | "conf" | "cfg" | "properties" | "env" | "lock" => "toml"
+        "ps1" | "bat" | "cmd" => "shell"
+        "Dockerfile" | "Makefile" | "bashrc" | "zshrc" | "gitignore" => "shell"
+        _ => end
+    }
+}
+
+/// The text of `b` changed in `t`.
+pub fn Colours.edited(mut c: Colours, t: text.Touched, lines: u64) {
+    let was = c.lines
+    c.lines = lines
+    let out: Vec<Mark> = []
+    let sure: u64 = 0
+    for i in 0..c.marks.len() {
+        let m = c.marks[i]
+        if m.line <= t.head && i < c.sure {
+            out.push(Mark { line: m.line, lexer: m.lexer })
+            sure += 1
+            continue
+        }
+        // A mark behind the edit moved with its line. Of two broken places only the marks after the last one hang together.
+        if m.line + t.tail <= was { continue }
+        if i >= c.sure && c.marks[c.sure - 1].line > t.head { break }
+        out.push(Mark { line: m.line + lines - was, lexer: m.lexer })
+    }
+    c.marks = out
+    c.sure = std.num.max(sure, 1)
+}
+
+/// Reads on until line `to` is known, but at most `most` lines. False when there is more to read.
+pub fn Colours.reach(mut c: Colours, b: text.Buffer, to: u64, most: u64) -> bool {
+    let line = c.marks[c.sure - 1].line
+    let lexer = c.marks[c.sure - 1].lexer
+    let goal = std.num.min(to, c.lines - 1)
+    if line + MARK_EVERY > goal { return true }
+    let end = std.num.min(goal, line + most)
+    let part = b.slice(b.line_start(line), b.line_start(end))
+    let at: u64 = 0
+    let spans: Vec<syntax.Span> = []
+    let from = line
+    while line < end {
+        let stop = part.find_from("\n", at) ?? part.len()
+        lex(mut lexer, part[at..stop], mut spans)
+        at = std.num.min(stop + 1, part.len())
+        line += 1
+        while c.sure < c.marks.len() && c.marks[c.sure].line < line { let _ = c.marks.remove(c.sure) ?? break }
+        if c.sure < c.marks.len() && c.marks[c.sure].line == line {
+            if c.marks[c.sure].lexer == lexer {
+                // It knows what it knew before the edit: so it does from here on.
+                c.sure = c.marks.len()
+                return c.reach(b, to, if most > line - from { most - (line - from) } else { 0 })
+            }
+            c.marks[c.sure].lexer = lexer
+            c.sure += 1
+        } else if line >= c.marks[c.sure - 1].line + MARK_EVERY {
+            c.marks.insert(c.sure, Mark { line, lexer }) ?? {}
+            c.sure += 1
+        }
+    }
+    end == goal
+}
+
+/// Colours one line, without its end.
+pub fn lex(mut lexer: syntax.Lexer, line: str, mut spans: Vec<syntax.Span>) {
+    spans.clear()
+    if line.len() > PLAIN_FROM {
+        spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain })
+        return
+    }
+    syntax.lex_line(mut lexer, if line.ends_with("\r") { line[0..line.len() - 1] } else { line }, mut spans)
+}
+
+/// The lexer as it stands before `line`. One that wasn't reached yet begins as if the text did.
+pub fn Colours.before(c: Colours, b: text.Buffer, line: u64) -> syntax.Lexer {
+    let (lo, hi) = (0u64, c.sure)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c.marks[mid].line <= line { lo = mid } else { hi = mid }
+    }
+    let m = c.marks[lo]
+    if line - m.line > MARK_EVERY * 4 { return c.marks[0].lexer }
+    let lexer = m.lexer
+    let spans: Vec<syntax.Span> = []
+    for l in m.line..line { lex(mut lexer, b.line(l), mut spans) }
+    lexer
+}

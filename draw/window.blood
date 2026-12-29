@@ -17,9 +17,10 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         }
         if left > 0.0 { draw_edge(mut v, s, .Files, left) }
         if right > 0.0 { draw_edge(mut v, s, .Agent, s.w - right) }
+        if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
         if s.menu is .Some((x, y)) { menu(mut v, look, s, x, y, [Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }]) }
         draw_tip(mut v, look, s)
-        keys(mut v)
+        keys(mut v, s)
     }
 }
 
@@ -44,14 +45,19 @@ priv fn draw_edge(mut v: ui.View<Msg>, s: State, side: Side, x: f32) {
 fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 
 /// The keys that work anywhere in the window. Ctrl comes as `cmd` everywhere but on the Mac.
-priv fn keys(mut v: ui.View<Msg>) {
+priv fn keys(mut v: ui.View<Msg>, s: State) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(ch('f'), ctrl, .FindOpen)
+    v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
+    v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
+    if s.find.is_some() || s.menu.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
 }
 
 /// The strip of tabs, over the red that comes down from the top.
 priv fn draw_tabs(mut v: ui.View<Msg>, look: Look, s: State) {
-    v.row("tabs", ui.Box { h: px(42.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(WASH), to: ink(BACK), vertical: true }) }) }) { v =>
+    v.row("tabs", ui.Box { h: px(TABS_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(WASH), to: ink(BACK), vertical: true }) }) }) { v =>
         icon(mut v, look, "files", .PanelLeft, if s.files.shown { "Hide the files" } else { "Show the files" }, .Toggle(.Files))
         v.row("open", ui.Box { h: .Fill, gap: 4.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>
             for i in 0..s.tabs.len() {
@@ -75,15 +81,28 @@ priv fn draw_nothing(mut v: ui.View<Msg>, look: Look, s: State) {
 }
 
 priv fn draw_status(mut v: ui.View<Msg>, s: State) {
-    v.row("status", ui.Box { h: px(26.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
+    v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         let st = type_of(12.0, REGULAR, FAINT)
         if s.has_tab() {
             let d = s.tabs[s.at].doc
             let line = d.buf.line_of(d.sel.caret)
-            word(mut v, "at", "Ln ${line + 1}, Col ${d.buf.column_of(d.sel.caret) + 1}", st)
+            word(mut v, "at", "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}", st)
+            let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
+            if !many.is_empty() { word(mut v, "many", "${count(many)} chosen", st) }
             v.space()
             word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
             word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
         }
     }
+}
+
+/// Letters, as people count them; of a very long text only that it is long.
+priv fn count(t: str) -> str {
+    if t.len() >= 100_000 { return "Over 100,000" }
+    let (i, n) = (0u64, 0u64)
+    while i < t.len() {
+        i = text.after(t, i)
+        n += 1
+    }
+    "$n"
 }
