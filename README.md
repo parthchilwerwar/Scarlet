@@ -218,14 +218,3 @@ Every push to `main` is checked, tested and built on Windows, and a script then 
 Both were measured on the same Linux computer in the cloud, without a graphics card; the middle of seven rounds.
 On Linux 9.3 MB of Scarlet's size is a graphics library that Windows doesn't need.
 VS Code does far more: extensions, a debugger, work on other computers. [How this was measured, and what it doesn't say](docs/compare-vscode.md).
-
-## What is missing
-
-- **Not tried yet on Windows:** an everyday PC with a graphics card, two screens, typing Hindi or Japanese. The builds run on GitHub's computers.
-- **The agent** changes files that exist; it can't make, delete or rename any. So far it was tested with a stand-in service only.
-- **Not there yet:** settings, extensions, a debugger, and push, pull or branches outside the terminal.
-- **Files** over 50 MB open read-only and show their first part. Only UTF-8 text is shown. Deleting a file is for good.
-- **On Linux** joined letters, as in नमस्ते, are drawn one by one.
-- **Screen readers:** buttons, fields and lists have names, but it was never tried with one.
-
-Found something else? [Open an issue](https://github.com/parthchilwerwar/Scarlet/issues).
