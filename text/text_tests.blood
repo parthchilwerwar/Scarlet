@@ -1,0 +1,310 @@
+/// The text engine against a plain string, and what each key does.
+namespace scarlet.text
+
+/// Letters of one to four bytes, joined ones, line ends of both sorts.
+priv const BITS: [str; 16] = ["a", "b ", "\n", "\r\n", "    ", "\t", "é", "e\u{301}", "नमस्ते", "👩‍💻", "{", "}", "word", "漢字", "\"", "// "]
+
+priv fn some_text(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(BITS[t.pick(16)]) }
+    out
+}
+priv fn spot(mut t: std.Tape, s: str) -> u64 { s.floor_char_boundary(t.pick(s.len() + 1)) }
+
+/// Everything the buffer says about itself, found again the slow way.
+priv fn agrees(b: Buffer, s: str) -> bool {
+    if b.to_str() != s || b.len() != s.len() { return false }
+    let line: u64 = 0
+    let at: u64 = 0
+    loop {
+        let end = s.find_from("\n", at) ?? s.len()
+        let stop = if end < s.len() && end > at && s.byte(end - 1) == '\r' { end - 1 } else { end }
+        if b.line_start(line) != at || b.line_end(line) != stop || b.line_of(at) != line || b.line_of(stop) != line || b.line(line) != s[at..stop] { return false }
+        if end == s.len() { break }
+        at = end + 1
+        line += 1
+    }
+    b.lines() == line + 1
+}
+
+test "random edits give the same text as a plain string, and undoing them all gives the first one" (seed: u64, mut t: std.Tape) {
+    let plain = some_text(mut t, 40)
+    let first = plain.clone()
+    let d = Doc.new(plain)
+    let texts: Vec<str> = []
+    for _ in 0u64..40 {
+        let n = 1 + t.pick(3)
+        let edits: Vec<Edit> = []
+        let from: u64 = 0
+        for _ in 0..n {
+            let a = std.num.max(from, spot(mut t, plain))
+            let b = std.num.max(a, spot(mut t, plain))
+            // Mostly small ones, as in life.
+            if b > a + 40 && t.pick(4) > 0 { b = plain.floor_char_boundary(a + 40) }
+            if b < a { b = a }
+            edits.push(Edit { from: a, to: b, text: some_text(mut t, 5) })
+            from = b
+        }
+        texts.push(plain.clone())
+        let next: str = ""
+        let at: u64 = 0
+        for e in edits {
+            next.push(plain[at..e.from])
+            next.push(e.text)
+            at = e.to
+        }
+        next.push(plain[at..])
+        plain = next
+        d.apply(d.rev(), edits, Sel.at(0), .Other)?
+        assert agrees(d.buf, plain)
+    }
+    let last = plain.clone()
+    let n = texts.len()
+    for k in 0..n {
+        assert d.undo_once()
+        assert d.text() == texts[n - 1 - k]
+    }
+    assert !d.undo_once()
+    assert d.text() == first
+    assert !d.is_changed()
+    while d.redo_once() {}
+    assert d.text() == last
+    assert agrees(d.buf, last)
+}
+
+test "random keys never split a character, and undoing everything gives the start" (seed: u64, mut t: std.Tape) {
+    let start = some_text(mut t, 60)
+    let d = Doc.new(start)
+    for _ in 0u64..120 {
+        let keep = t.pick(3) == 0
+        match t.pick(24) {
+            0 => d.go(.Left, keep)
+            1 => d.go(.Right, keep)
+            2 => d.go(.Up, keep)
+            3 => d.go(.Down, keep)
+            4 => d.go(.WordLeft, keep)
+            5 => d.go(.WordRight, keep)
+            6 => d.go(.Home, keep)
+            7 => d.go(.End, keep)
+            8 => d.go(.PageUp(3), keep)
+            9 => d.go(.PageDown(3), keep)
+            10 => d.backspace()
+            11 => d.backspace(.Word)
+            12 => d.delete()
+            13 => d.delete(.Word)
+            14 => d.newline()
+            15 => d.indent_in()
+            16 => d.indent_out()
+            17 => d.toggle_comment("//")
+            18 => { let _ = d.undo_once() }
+            19 => { let _ = d.redo_once() }
+            20 => { let _ = d.cut() }
+            21 => d.paste(some_text(mut t, 6))
+            _ => d.type_text(BITS[t.pick(16)])
+        }
+        assert d.buf.is_boundary(d.sel.caret) && d.buf.is_boundary(d.sel.anchor)
+        let s = d.text()
+        assert agrees(d.buf, s)
+    }
+    while d.undo_once() {}
+    assert d.text() == start
+}
+
+test "a large text is cut into blocks and stays right" (seed: u64, mut t: std.Tape) {
+    let plain: str = ""
+    for i in 0u64..200 { plain.push("line $i ${BITS[t.pick(16)]} = नमस्ते\n") }
+    let d = Doc.new(plain)
+    for _ in 0u64..4 {
+        let a = spot(mut t, plain)
+        let b = plain.floor_char_boundary(std.num.min(a + t.pick(6000), plain.len()))
+        let new = some_text(mut t, 400)
+        d.apply(d.rev(), [Edit { from: a, to: b, text: new.clone() }], Sel.at(a), .Other)?
+        plain = "${plain[..a]}$new${plain[b..]}"
+        assert d.text() == plain
+    }
+    assert agrees(d.buf, plain)
+}
+
+test "many edits at once give the same text as one by one" {
+    let plain: str = ""
+    for _ in 0u64..100 { plain.push("one two\n") }
+    let d = Doc.new(plain)
+    let edits: Vec<Edit> = []
+    for h in d.buf.find_all(Query { text: "two" }, 1000) { edits.push(Edit { from: h.from, to: h.to, text: "three" }) }
+    assert edits.len() == 100
+    d.apply(d.rev(), edits, Sel.at(0), .Other)?
+    assert d.text() == plain.replace("two", "three")
+    let _ = d.undo_once()
+    assert d.text() == plain
+}
+
+test "an edit for an older text, or with bad places, changes nothing" {
+    let d = Doc.new("aéb")
+    d.apply(0, [Edit { from: 0, to: 1, text: "x" }], Sel.at(1), .Other)?
+    assert (try d.apply(0, [Edit { from: 0, to: 1, text: "y" }], Sel.at(1), .Other)).err() is .Some(.Stale)
+    assert (try d.apply(1, [Edit { from: 2, to: 2, text: "y" }], Sel.at(1), .Other)).err() is .Some(.Places)
+    assert (try d.apply(1, [Edit { from: 0, to: 9, text: "y" }], Sel.at(1), .Other)).err() is .Some(.Places)
+    assert (try d.apply(1, [Edit { from: 1, to: 3, text: "y" }, Edit { from: 0, to: 0, text: "y" }], Sel.at(1), .Other)).err() is .Some(.Places)
+    assert d.text() == "xéb" && d.rev() == 1
+}
+
+priv fn typed(mut d: Doc, s: str) { for c in s.chars() {
+    let one: str = ""
+    std.text.push_char(mut one, c)
+    d.type_text(one)
+} }
+
+test "typing is undone word by word" {
+    let d = Doc.new("")
+    typed(mut d, "let total = 5")
+    assert d.text() == "let total = 5"
+    let seen: Vec<str> = []
+    while d.undo_once() { seen.push(d.text()) }
+    assert seen == ["let total = ", "let total ", "let ", ""]
+    let _ = d.redo_once()
+    assert d.text() == "let "
+    assert d.sel == Sel.at(4)
+}
+
+test "erasing joins too, and a move of the caret begins a new step" {
+    let d = Doc.new("one two")
+    d.go(.Bottom, false)
+    for _ in 0u64..3 { d.backspace() }
+    assert d.text() == "one "
+    let _ = d.undo_once()
+    assert d.text() == "one two"
+    typed(mut d, "a")
+    d.go(.Left, false)
+    d.go(.Right, false)
+    typed(mut d, "b")
+    let _ = d.undo_once()
+    assert d.text() == "one twoa"
+}
+
+test "the saved text is known again after undo" {
+    let d = Doc.new("a")
+    d.go(.End, false)
+    typed(mut d, "b")
+    assert d.is_changed()
+    d.mark_saved()
+    typed(mut d, "c")
+    assert d.is_changed()
+    let _ = d.undo_once()
+    assert d.text() == "ab" && !d.is_changed()
+    let _ = d.undo_once()
+    assert d.text() == "a" && d.is_changed()
+}
+
+test "brackets and quotes" {
+    let d = Doc.new("")
+    typed(mut d, "f(\"a\")")
+    assert d.text() == "f(\"a\")" && d.sel.caret == 6
+    typed(mut d, " (")
+    d.backspace()
+    assert d.text() == "f(\"a\") "
+    let e = Doc.new("don")
+    e.go(.End, false)
+    typed(mut e, "'t")
+    assert e.text() == "don't"
+    let g = Doc.new("pick me")
+    g.select(Sel { anchor: 0, caret: 4 })
+    typed(mut g, "(")
+    assert g.text() == "(pick) me" && g.sel == Sel { anchor: 1, caret: 5 }
+}
+
+test "Enter keeps the indentation and the file's line ends" {
+    let d = Doc.new("fn a() {}\r\nb\r\n")
+    assert d.crlf
+    d.place(8, false)
+    d.newline()
+    assert d.text() == "fn a() {\r\n    \r\n}\r\nb\r\n"
+    assert d.sel.caret == 14
+    typed(mut d, "x")
+    d.newline()
+    assert d.buf.line(2) == "    "
+    d.paste("1\n2")
+    assert d.text().contains("1\r\n2")
+}
+
+test "indent, outdent and comments work on every chosen line" {
+    let d = Doc.new("a\n\n  b\nc")
+    d.select(Sel { anchor: 0, caret: 5 })
+    d.toggle_comment("//")
+    assert d.text() == "// a\n\n//   b\nc"
+    d.toggle_comment("//")
+    assert d.text() == "a\n\n  b\nc"
+    d.indent = Indent { width: 4 }
+    d.indent_in()
+    assert d.text() == "    a\n\n      b\nc"
+    d.indent_out()
+    d.indent_out()
+    assert d.text() == "a\n\nb\nc"
+}
+
+test "words, columns and wide characters" {
+    let d = Doc.new("let नमस्ते = \"漢字\";\n\tx")
+    d.go(.WordRight, false)
+    assert d.sel.caret == 3
+    d.go(.WordRight, false)
+    assert d.buf.slice(4, d.sel.caret) == "नमस्ते"
+    d.go(.WordLeft, false)
+    assert d.sel.caret == 4
+    assert column_in("漢字x", 6) == 4
+    assert column_in("\tx", 1) == TAB
+    assert byte_at("漢字x", 3.2) == 6
+    assert byte_at("漢字x", 0.4) == 0
+    assert d.buf.column_of(d.buf.len()) == TAB + 1
+}
+
+test "a family is one character" {
+    let d = Doc.new("👩‍💻e\u{301}\r\nx")
+    d.go(.Right, false)
+    assert d.sel.caret == 11
+    d.go(.Right, false)
+    assert d.sel.caret == 14
+    d.go(.Right, false)
+    assert d.sel.caret == 16
+    d.go(.Left, false)
+    assert d.sel.caret == 14
+    d.backspace()
+    assert d.text() == "👩‍💻\r\nx"
+}
+
+test "up and down keep their column" {
+    let d = Doc.new("abcdef\nab\nabcdef")
+    d.place(5, false)
+    d.go(.Down, false)
+    assert d.sel.caret == 9
+    d.go(.Down, false)
+    assert d.sel.caret == 15
+    d.go(.Down, false)
+    assert d.sel.caret == 16
+    d.go(.Top, true)
+    assert d.sel == Sel { anchor: 16, caret: 0 }
+}
+
+test "finding" (seed: u64, mut t: std.Tape) {
+    let b = Buffer.new("Cat cat concat\ncat's CAT")
+    assert b.find_all(Query { text: "cat" }, 99).len() == 5
+    assert b.find_all(Query { text: "cat", case: true }, 99).len() == 3
+    assert b.find_all(Query { text: "cat", word: true }, 99).len() == 4
+    assert Buffer.new("École école").find_all(Query { text: "ÉCOLE" }, 99) == [Hit { from: 0, to: 6 }, Hit { from: 7, to: 13 }]
+    // Across blocks: every place a plain search finds, and no other.
+    let s: str = ""
+    for _ in 0u64..3000 { s.push(["ab", "a", "b", "é", "\n"][t.pick(5)]) }
+    let want: Vec<Hit> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let k = s.find_from("aba", at) ?? break
+        want.push(Hit { from: k, to: k + 3 })
+        at = k + 3
+    }
+    assert Buffer.new(s).find_all(Query { text: "aba" }, 9999) == want
+    assert Buffer.new(s).find_all(Query { text: "aba", case: true }, 9999) == want
+}
+
+test "the indentation of a file is found" {
+    assert Doc.new("a:\n  b:\n    c\n  d").indent == Indent { width: 2 }
+    assert Doc.new("a\n\tb\n\t\tc").indent.tabs
+    assert Doc.new("plain").indent == Indent {}
+}

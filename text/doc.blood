@@ -1,0 +1,269 @@
+/// A text being edited: what it says, what is chosen, and what was done to it. Every change, whether typed, undone or made by
+/// the AI, goes through `Doc.apply`.
+namespace scarlet.text
+
+/// What is chosen, from where it was begun to where the caret stands. The two are the same when nothing is.
+@derive(Copy, Eq, Show)
+pub struct Sel { pub anchor: u64 = 0, pub caret: u64 = 0 }
+
+pub fn Sel.at(x: u64) -> Sel { Sel { anchor: x, caret: x } }
+pub fn Sel.from(s: Sel) -> u64 { std.num.min(s.anchor, s.caret) }
+pub fn Sel.to(s: Sel) -> u64 { std.num.max(s.anchor, s.caret) }
+pub fn Sel.is_empty(s: Sel) -> bool { s.anchor == s.caret }
+
+/// Put `text` in place of what stands from `from` to `to`.
+@derive(Eq, Show)
+pub struct Edit { pub from: u64, pub to: u64, pub text: str }
+
+/// What a change was for: a run of typing or erasing is undone word by word, anything else as a whole.
+@derive(Copy, Eq, Show)
+pub enum Why { Typing, Erasing, Other }
+
+/// Why a change was not made. Nothing was touched then.
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    /// It was meant for an earlier text.
+    Stale
+    /// Its places lie outside the text, inside a character, over each other or out of order.
+    Places
+}
+
+/// How deep indentation is, and of what.
+@derive(Copy, Eq, Show)
+pub struct Indent { pub tabs: bool = false, pub width: u64 = 4 }
+
+/// One thing to undo: the edits that made it, those that take it back, and what was chosen before and after.
+struct Step { there: Vec<Edit>, back: Vec<Edit>, before: Sel, after: Sel, why: Why, id: u64 }
+
+pub struct Doc {
+    pub buf: Buffer
+    pub sel: Sel
+    /// Where up and down aim: a column, in cells. None while the caret moves sideways.
+    pub goal: Option<u64> = .None
+    pub indent: Indent
+    /// What Enter puts in: as most lines of the file end.
+    pub crlf: bool
+    /// Counts every change, also those that undo others.
+    priv rev: u64 = 0
+    priv undo: Vec<Step> = []
+    priv redo: Vec<Step> = []
+    /// Names each state of the text, to know the saved one again.
+    priv ids: u64 = 0
+    priv base: u64 = 0
+    priv saved: u64 = 0
+    /// Whether the next letter may join the last step.
+    priv open: bool = false
+    priv held: u64 = 0
+    /// The first line changed since it was last asked for.
+    priv touched: Option<u64> = .Some(0)
+}
+
+/// Undo may hold this many bytes of text; the oldest steps go first.
+const UNDO_BYTES: u64 = 67_108_864
+
+pub fn Doc.new(text: str) -> Doc {
+    let ends = std.bytes.count_byte(text, '\n')
+    let pairs: u64 = 0
+    let at: u64 = 0
+    // A look at the start is enough to know how a file ends its lines.
+    for _ in 0u64..200 {
+        let i = text.find_from("\r\n", at) ?? break
+        pairs += 1
+        at = i + 2
+    }
+    Doc { buf: Buffer.new(text), sel: Sel {}, indent: indent_of(text), crlf: pairs * 2 > std.num.min(ends, 200) }
+}
+
+pub fn Doc.rev(d: Doc) -> u64 { d.rev }
+pub fn Doc.text(d: Doc) -> str { d.buf.to_str() }
+/// How Enter ends a line here.
+pub fn Doc.ending(d: Doc) -> str { if d.crlf { "\r\n" } else { "\n" } }
+
+priv fn Doc.state(d: Doc) -> u64 { if d.undo.is_empty() { d.base } else { d.undo[d.undo.len() - 1].id } }
+/// Whether there is something to save.
+pub fn Doc.is_changed(d: Doc) -> bool { d.state() != d.saved }
+/// The text as it is now lies on the disk.
+pub fn Doc.mark_saved(mut d: Doc) {
+    d.saved = d.state()
+    d.open = false
+}
+/// The text is not what lies on the disk, whatever is undone.
+pub fn Doc.mark_unsaved(mut d: Doc) { d.saved = std.u64.MAX }
+
+pub fn Doc.can_undo(d: Doc) -> bool { !d.undo.is_empty() }
+pub fn Doc.can_redo(d: Doc) -> bool { !d.redo.is_empty() }
+
+/// The first line that changed since the last call, for whoever colours lines.
+pub fn Doc.take_touched(mut d: Doc) -> Option<u64> { std.mem.replace(mut d.touched, .None) }
+
+/// The one way to change the text. `rev` is the text the edits were made for; their places are in that text, in order and
+/// apart. `after` is what is chosen then, in the new text.
+pub fn Doc.apply(mut d: Doc, rev: u64, edits: Vec<Edit>, after: Sel, why: Why) fails { Refused } {
+    if rev != d.rev { fail .Stale }
+    if edits.is_empty() { return }
+    let before = d.sel
+    let back = d.put(edits)?
+    d.sel = Sel { anchor: d.buf.snap(after.anchor), caret: d.buf.snap(after.caret) }
+    d.goal = .None
+    for s in d.redo { d.held -= s.weight() }
+    d.redo.clear()
+    d.ids += 1
+    if d.open && !(why is .Other) && d.join(edits, back, why) { return }
+    let step = Step { there: edits.clone(), back, before, after: d.sel, why, id: d.ids }
+    d.held += step.weight()
+    d.undo.push(step)
+    d.open = !(why is .Other)
+    while d.held > UNDO_BYTES && d.undo.len() > 1 {
+        let old = d.undo.remove(0) ?? break
+        d.held -= old.weight()
+        d.base = old.id
+    }
+}
+
+priv fn Step.weight(s: Step) -> u64 {
+    let n: u64 = 64
+    for e in s.there { n += e.text.len() }
+    for e in s.back { n += e.text.len() }
+    n
+}
+
+/// Checks the edits and makes them. Answers those that take them back, in places of the new text.
+priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
+    let end: u64 = 0
+    for e in edits {
+        if e.from > e.to || e.from < end { fail .Places }
+        if !d.buf.is_boundary(e.from) || !d.buf.is_boundary(e.to) { fail .Places }
+        end = e.to
+    }
+    let back: Vec<Edit> = Vec.with_capacity(edits.len())
+    // How far what comes after the edits so far has moved, as two counts: neither goes below zero.
+    let (more, less) = (0u64, 0u64)
+    for e in edits {
+        let at = e.from + more - less
+        back.push(Edit { from: at, to: at + e.text.len(), text: d.buf.slice(e.from, e.to) })
+        more += e.text.len()
+        less += e.to - e.from
+    }
+    let line = d.buf.line_of(edits[0].from)
+    d.touched = .Some(if d.touched is .Some(t) { std.num.min(t, line) } else { line })
+    if edits.len() <= 32 {
+        // From the last to the first, so that the places of the others stay right.
+        for k in 0..edits.len() {
+            let e = edits[edits.len() - 1 - k]
+            d.buf.replace(e.from, e.to, e.text)
+        }
+    } else {
+        let all: str = ""
+        let at: u64 = 0
+        for e in edits {
+            all.push(d.buf.slice(at, e.from))
+            all.push(e.text)
+            at = e.to
+        }
+        all.push(d.buf.slice(at, d.buf.len()))
+        d.buf = Buffer.new(all)
+    }
+    d.rev += 1
+    back
+}
+
+/// Adds a letter, or the loss of one, to the last step where it goes on with the same word.
+priv fn Doc.join(mut d: Doc, edits: Vec<Edit>, back: Vec<Edit>, why: Why) -> bool {
+    let n = d.undo.len()
+    if n == 0 || edits.len() != 1 || d.undo[n - 1].there.len() != 1 || d.undo[n - 1].why != why { return false }
+    if d.undo[n - 1].id == d.saved { return false }
+    let e = edits[0]
+    let gone = back[0].text.clone()
+    let there = d.undo[n - 1].there[0].clone()
+    let taken = d.undo[n - 1].back[0].clone()
+    if why is .Typing {
+        // The last step put its text at `taken.from`; this one goes on inside or behind it, where the caret was left.
+        if e.from != e.to || e.from != d.undo[n - 1].after.caret || e.from < taken.from || e.from > taken.to { return false }
+        let so_far = there.text
+        let k = e.from - taken.from
+        if k > 0 && is_space(so_far.byte(k - 1)) && !e.text.is_empty() && !is_space(e.text.byte(0)) { return false }
+        d.undo[n - 1].there[0] = Edit { from: there.from, to: there.to, text: "${so_far[0..k]}${e.text}${so_far[k..]}" }
+        d.undo[n - 1].back[0] = Edit { from: taken.from, to: taken.to + e.text.len(), text: taken.text }
+        d.held += e.text.len()
+    } else {
+        if !e.text.is_empty() || !there.text.is_empty() || e.from == e.to { return false }
+        let edge = if gone.is_empty() { false } else { is_space(gone.byte(0)) }
+        let was = if taken.text.is_empty() { false } else { is_space(taken.text.byte(if e.to == taken.from { 0 } else { taken.text.len() - 1 })) }
+        if was && !edge { return false }
+        if e.to == taken.from {
+            d.undo[n - 1].there[0] = Edit { from: e.from, to: there.to, text: "" }
+            d.undo[n - 1].back[0] = Edit { from: e.from, to: e.from, text: "$gone${taken.text}" }
+        } else if e.from == taken.from {
+            d.undo[n - 1].there[0] = Edit { from: there.from, to: there.to + (e.to - e.from), text: "" }
+            d.undo[n - 1].back[0] = Edit { from: taken.from, to: taken.from, text: "${taken.text}$gone" }
+        } else { return false }
+        d.held += gone.len()
+    }
+    d.undo[n - 1].after = d.sel
+    d.undo[n - 1].id = d.ids
+    true
+}
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// The next letter begins a step of its own.
+pub fn Doc.settle(mut d: Doc) { d.open = false }
+
+pub fn Doc.undo_once(mut d: Doc) -> bool {
+    let s = d.undo.pop() ?? return false
+    let _ = d.put(s.back) ?? return false
+    d.sel = s.before
+    d.goal = .None
+    d.open = false
+    d.redo.push(s)
+    true
+}
+
+pub fn Doc.redo_once(mut d: Doc) -> bool {
+    let s = d.redo.pop() ?? return false
+    let _ = d.put(s.there) ?? return false
+    d.sel = s.after
+    d.goal = .None
+    d.open = false
+    d.undo.push(s)
+    true
+}
+
+/// Where `at` lies after `edits`, which were made in order. What stood at an edit's start stays before it.
+pub fn moved(at: u64, edits: Vec<Edit>) -> u64 {
+    let (more, less) = (0u64, 0u64)
+    for e in edits {
+        if at <= e.from { break }
+        if at < e.to { return e.from + more - less + std.num.min(at - e.from, e.text.len()) }
+        more += e.text.len()
+        less += e.to - e.from
+    }
+    at + more - less
+}
+
+/// The indentation a file uses: tabs where more lines begin with one, else the smallest step seen often enough.
+priv fn indent_of(text: str) -> Indent {
+    let (tabs, spaces) = (0u64, 0u64)
+    let steps: [u64; 9] = [0; 9]
+    let last: u64 = 0
+    let n: u64 = 0
+    let at: u64 = 0
+    while n < 2000 && at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        if text.byte(at) == '\t' { tabs += 1 } else {
+            let k: u64 = 0
+            while at + k < end && text.byte(at + k) == ' ' { k += 1 }
+            if at + k < end && text.byte(at + k) != '\r' {
+                if k > 0 { spaces += 1 }
+                let by = if k > last { k - last } else { 0 }
+                if by >= 2 && by <= 8 { steps[by] += 1 }
+                last = k
+            }
+        }
+        at = end + 1
+        n += 1
+    }
+    if tabs > spaces { return Indent { tabs: true, width: 4 } }
+    let best: u64 = 4
+    for w in [2u64, 8, 3] { if steps[w] > steps[best] { best = w } }
+    Indent { tabs: false, width: best }
+}

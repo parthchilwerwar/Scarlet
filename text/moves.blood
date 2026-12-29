@@ -1,0 +1,228 @@
+/// Where the caret goes. All of it reads the text and changes only what is chosen.
+namespace scarlet.text
+
+/// A way for the caret to go. Pages are as many lines as the window shows.
+@derive(Copy, Eq, Show)
+pub enum Move { Left, Right, WordLeft, WordRight, Up, Down, PageUp(u64), PageDown(u64), Home, End, Top, Bottom }
+
+/// Moves the caret; with `keep` what was chosen grows or shrinks with it.
+pub fn Doc.go(mut d: Doc, m: Move, keep: bool) {
+    d.settle()
+    let s = d.sel
+    // Without Shift, left and right first let go of what is chosen, at that end of it.
+    if !keep && !s.is_empty() && m is .Left | .Right {
+        d.place(if m is .Left { s.from() } else { s.to() }, false)
+        return
+    }
+    let at = s.caret
+    match m {
+        .Up => d.climb(1, false, keep)
+        .Down => d.climb(1, true, keep)
+        .PageUp(n) => d.climb(n, false, keep)
+        .PageDown(n) => d.climb(n, true, keep)
+        _ => {
+            let to = match m {
+                .Left => d.buf.left_of(at)
+                .Right => d.buf.right_of(at)
+                .WordLeft => d.buf.word_left(at)
+                .WordRight => d.buf.word_right(at)
+                .Home => d.buf.home_of(at)
+                .End => d.buf.line_end(d.buf.line_of(at))
+                .Bottom => d.buf.len()
+                _ => 0
+            }
+            d.place(to, keep)
+        }
+    }
+}
+
+/// Puts the caret at `at`; with `keep` everything from where the choice began to there is chosen.
+pub fn Doc.place(mut d: Doc, at: u64, keep: bool) {
+    let x = d.buf.snap(at)
+    d.sel = Sel { anchor: if keep { d.sel.anchor } else { x }, caret: x }
+    d.goal = .None
+    d.settle()
+}
+
+pub fn Doc.select(mut d: Doc, s: Sel) {
+    d.sel = Sel { anchor: d.buf.snap(s.anchor), caret: d.buf.snap(s.caret) }
+    d.goal = .None
+    d.settle()
+}
+pub fn Doc.select_all(mut d: Doc) { d.select(Sel { anchor: 0, caret: d.buf.len() }) }
+
+priv fn Doc.climb(mut d: Doc, by: u64, down: bool, keep: bool) {
+    let line = d.buf.line_of(d.sel.caret)
+    let goal = d.goal ?? d.buf.column_of(d.sel.caret)
+    let last = d.buf.lines() - 1
+    // Past the first line lies its start, past the last its end.
+    let to = if !down && line == 0 { 0 } else if down && line == last { d.buf.len() } else {
+        d.buf.at_column(if down { std.num.min(line + by, last) } else if line > by { line - by } else { 0 }, goal)
+    }
+    d.place(to, keep)
+    d.goal = .Some(goal)
+}
+
+// One character
+
+/// A line longer than this is read in parts.
+const NEAR: u64 = 4096
+
+/// The character before `at`, as people count them: `é` is one, however it is written, and so is a line end.
+pub fn Buffer.left_of(b: Buffer, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let line = b.line_of(at)
+    let from = b.line_start(line)
+    if at == from {
+        return b.line_end(line - 1)
+    }
+    if at > b.line_end(line) { return b.line_end(line) }
+    if at - from > NEAR { from = b.snap(at - NEAR) }
+    let s = b.slice(from, at)
+    from + std.text.prev_grapheme(s, s.len())
+}
+
+pub fn Buffer.right_of(b: Buffer, at: u64) -> u64 {
+    if at >= b.len() { return b.len() }
+    let line = b.line_of(at)
+    let end = b.line_end(line)
+    if at >= end { return b.line_start(line + 1) }
+    let s = b.slice(at, b.snap(std.num.min(end, at + NEAR)))
+    at + std.text.next_grapheme(s, 0)
+}
+
+/// `at`, or the start of the character it is inside of.
+pub fn Buffer.whole(b: Buffer, at: u64) -> u64 {
+    let x = b.snap(at)
+    let end = b.line_end(b.line_of(x))
+    if x > end { return end }
+    if x == end || x == 0 { return x }
+    let l = b.left_of(x)
+    if b.right_of(l) > x { l } else { x }
+}
+
+// Words
+
+@derive(Copy, Eq)
+enum Sort { Space, Word, Mark }
+priv fn sort_of(c: std.text.Char) -> Sort {
+    if std.text.is_whitespace(c) { .Space } else if c == '_' || std.text.is_alphanumeric(c) || is_mark_of_letter(c) { .Word } else { .Mark }
+}
+/// Signs that belong to the letter before them, as the vowels of Hindi do: they are no letters themselves.
+priv fn is_mark_of_letter(c: std.text.Char) -> bool { c >= 0x300 && std.text.char_width(c) == 0 || c >= 0x900 && c <= 0xdff && !std.text.is_alphanumeric(c) && c != 0x964 && c != 0x965 }
+
+/// The end of the word at or after `at`; at the end of a line, the start of the next.
+pub fn Buffer.word_right(b: Buffer, at: u64) -> u64 {
+    let line = b.line_of(at)
+    let end = b.line_end(line)
+    if at >= end { return if line + 1 < b.lines() { b.line_start(line + 1) } else { b.len() } }
+    let s = b.slice(at, end)
+    let i = skip(s, 0, .Space)
+    if i == s.len() { return end }
+    at + skip(s, i, sort_of(std.text.decode_char(s, i).c))
+}
+
+/// The start of the word before `at`; at the start of a line, the end of the one before.
+pub fn Buffer.word_left(b: Buffer, at: u64) -> u64 {
+    let line = b.line_of(at)
+    let from = b.line_start(line)
+    if at == from { return if line == 0 { 0 } else { b.line_end(line - 1) } }
+    let s = b.slice(from, std.num.min(at, b.line_end(line)))
+    from + word_before(s)
+}
+priv fn word_before(s: str) -> u64 {
+    // The start of the last run that is no space.
+    let (i, best) = (0u64, 0u64)
+    while i < s.len() {
+        let k = sort_of(std.text.decode_char(s, i).c)
+        if !(k is .Space) { best = i }
+        i = skip(s, i, k)
+    }
+    best
+}
+priv fn skip(s: str, from: u64, k: Sort) -> u64 {
+    let i = from
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        if sort_of(c.c) != k { break }
+        i += c.len
+    }
+    i
+}
+
+/// The word that `at` is in or beside: what a double click takes.
+pub fn Buffer.word_at(b: Buffer, at: u64) -> Sel {
+    let line = b.line_of(at)
+    let from = b.line_start(line)
+    let s = b.line(line)
+    let x = std.num.min(at - from, s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let k = sort_of(std.text.decode_char(s, i).c)
+        let end = skip(s, i, k)
+        // Between a word and something else the word is meant.
+        let more = end == x && end < s.len() && !(k is .Word)
+        if x <= end && !more { return Sel { anchor: from + i, caret: from + end } }
+        i = end
+    }
+    Sel.at(from + x)
+}
+
+/// The first character that is no space; from there, the very start of the line.
+pub fn Buffer.home_of(b: Buffer, at: u64) -> u64 {
+    let line = b.line_of(at)
+    let from = b.line_start(line)
+    let to = from + blank(b.line(line))
+    if at == to { from } else { to }
+}
+/// How many bytes of spaces and tabs `s` begins with.
+pub fn blank(s: str) -> u64 {
+    let k: u64 = 0
+    while k < s.len() && (s.byte(k) == ' ' || s.byte(k) == '\t') { k += 1 }
+    k
+}
+
+// Columns, counted in cells of the code font: for drawing, for clicks, and to go straight up and down
+
+pub const TAB: u64 = 4
+
+/// How many cells a character takes at column `col`.
+pub fn cells(g: str, col: u64) -> u64 {
+    if g == "\t" { return TAB - col % TAB }
+    if g.len() == 1 { return 1 }
+    std.num.max(std.text.grapheme_width(g), 1)
+}
+
+/// The column of byte `at` of the line `s`.
+pub fn column_in(s: str, at: u64) -> u64 {
+    let (i, col) = (0u64, 0u64)
+    while i < s.len() && i < at {
+        let n = after(s, i)
+        col += cells(s[i..n], col)
+        i = n
+    }
+    col
+}
+/// The next character of `s` after the one at `i`. Plain letters need no tables.
+pub fn after(s: str, i: u64) -> u64 {
+    if s.byte(i) < 128 && (i + 1 == s.len() || s.byte(i + 1) < 128) { i + 1 } else { std.text.next_grapheme(s, i) }
+}
+
+/// The byte of the line `s` that lies nearest to column `col`, which may lie between two.
+pub fn byte_at(s: str, col: f32) -> u64 {
+    let (i, c) = (0u64, 0u64)
+    while i < s.len() {
+        let n = after(s, i)
+        let w = cells(s[i..n], c)
+        if c.to_f32() + w.to_f32() * 0.5 > col { return i }
+        c += w
+        i = n
+    }
+    i
+}
+
+pub fn Buffer.column_of(b: Buffer, at: u64) -> u64 {
+    let line = b.line_of(at)
+    column_in(b.line(line), at - b.line_start(line))
+}
+pub fn Buffer.at_column(b: Buffer, line: u64, col: u64) -> u64 { b.line_start(line) + byte_at(b.line(line), col.to_f32()) }

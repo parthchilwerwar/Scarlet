@@ -1,0 +1,90 @@
+/// Finding words in a text.
+namespace scarlet.text
+
+/// What to look for. Without `case`, `A` is `a`; with `word`, only where no letter stands beside it.
+@derive(Eq)
+pub struct Query { pub text: str, pub case: bool = false, pub word: bool = false }
+
+/// A place where it stands.
+@derive(Copy, Eq, Show)
+pub struct Hit { pub from: u64, pub to: u64 }
+
+/// Every place, in order and apart, but at most `most`.
+pub fn Buffer.find_all(b: Buffer, q: Query, most: u64) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    if q.text.is_empty() || most == 0 { return out }
+    // Letters like É have a small and a large form too, but only the plain ones have a fast search.
+    let slow = !q.case && (std.text.lower(q.text) != std.text.ascii_lower_str(q.text) || std.text.upper(q.text) != std.text.ascii_upper_str(q.text))
+    let want: Vec<std.text.Char> = []
+    if slow { for c in q.text.chars() { want.push(std.text.fold_char(c)) } }
+    // A match may reach into the next blocks.
+    let more = if slow { want.len() * 4 } else { q.text.len() }
+    let free: u64 = 0
+    for i in 0..b.blocks.len() {
+        let start = b.starts[i]
+        let end = b.starts[i + 1]
+        let far = b.snap(std.num.min(end + more, b.len()))
+        let s: str = b.blocks[i].clone()
+        s.push(b.slice(end, far))
+        let at = if free > start { free - start } else { 0 }
+        while at < end - start {
+            let k: u64 = 0
+            let stop: u64 = 0
+            if slow {
+                let .Some(h) = fold_from(s, want, at, end - start) else { break }
+                k = h.from
+                stop = h.to
+            } else {
+                k = if q.case { s.find_from(q.text, at) ?? break } else { std.text.find_fold_from(s, q.text, at) ?? break }
+                stop = k + q.text.len()
+            }
+            if k >= end - start { break }
+            if q.word && !b.is_word(start + k, start + stop) {
+                at = k + std.text.decode_char(s, k).len
+                continue
+            }
+            out.push(Hit { from: start + k, to: start + stop })
+            if out.len() >= most { return out }
+            at = stop
+            free = start + stop
+        }
+    }
+    out
+}
+/// The first place before `until` where the letters of `want` follow each other, large or small.
+priv fn fold_from(s: str, want: Vec<std.text.Char>, from: u64, until: u64) -> Option<Hit> {
+    let i = from
+    while i < until {
+        let (k, n) = (i, 0u64)
+        while n < want.len() && k < s.len() {
+            let c = std.text.decode_char(s, k)
+            if std.text.fold_char(c.c) != want[n] { break }
+            k += c.len
+            n += 1
+        }
+        if n == want.len() { return .Some(Hit { from: i, to: k }) }
+        i += std.text.decode_char(s, i).len
+    }
+    .None
+}
+
+priv fn Buffer.is_word(b: Buffer, from: u64, to: u64) -> bool {
+    let (l, r) = (b.snap(if from > 4 { from - 4 } else { 0 }), b.snap(std.num.min(to + 4, b.len())))
+    let before = b.slice(l, from)
+    let behind = b.slice(to, r)
+    let ok = before.is_empty() || !is_letter(std.text.decode_char(before, before.floor_char_boundary(before.len() - 1)).c)
+    ok && (behind.is_empty() || !is_letter(std.text.decode_char(behind, 0).c))
+}
+priv fn is_letter(c: std.text.Char) -> bool { c == '_' || std.text.is_alphanumeric(c) }
+
+/// The first hit at or after `at`, or the very first; `back` for the last one before it, or the very last.
+pub fn hit_from(hits: Vec<Hit>, at: u64, back: bool) -> Option<u64> {
+    if hits.is_empty() { return .None }
+    let n = hits.len()
+    if back {
+        for k in 0..n { if hits[n - 1 - k].from < at { return .Some(n - 1 - k) } }
+        return .Some(n - 1)
+    }
+    for i in 0..n { if hits[i].from >= at { return .Some(i) } }
+    .Some(0)
+}

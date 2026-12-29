@@ -1,0 +1,49 @@
+/// How long the text engine takes on a file of 100,000 lines. `blood bench -k text`
+namespace scarlet.text
+
+fn big_file() -> str {
+    let out: str = ""
+    for i in 0u64..100_000 { out.push("    let value_$i = compute(index, \"some words\", $i);\n") }
+    out
+}
+
+/// One letter typed in the middle, with its place looked up first, as a key press does.
+pub fn bench_text_type_letter(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    d.place(d.buf.line_start(50_000) + 10, false)
+    while b.step() { d.type_text("x") }
+    d.rev()
+}
+
+/// Enter and taking it back, at the start of the file, where most lies behind the edit.
+pub fn bench_text_enter_and_undo(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    d.place(d.buf.line_end(3), false)
+    while b.step() {
+        d.newline()
+        let _ = d.undo_once()
+    }
+    d.rev()
+}
+
+/// The sixty lines a window shows.
+pub fn bench_text_read_screen(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    let n: u64 = 0
+    while b.step() { for l in 70_000u64..70_060 { n += d.buf.line(l).len() } }
+    n
+}
+
+pub fn bench_text_find(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    let n: u64 = 0
+    while b.step() { n += d.buf.find_all(Query { text: "value_99999" }, 1000).len() }
+    n
+}
+
+pub fn bench_text_open(mut b: std.perf.Bencher) -> u64 {
+    let s = big_file()
+    let n: u64 = 0
+    while b.step() { n += Doc.new(s).buf.lines() }
+    n
+}

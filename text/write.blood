@@ -1,0 +1,253 @@
+/// What the keys do to the text: typing, erasing, indenting, comments. Each builds edits and hands them to `Doc.apply`.
+namespace scarlet.text
+
+priv const PAIRS: [(str, str); 6] = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'"), ("`", "`")]
+priv fn closer_of(t: str) -> str {
+    for (a, b) in PAIRS { if t == a { return b.clone() } }
+    ""
+}
+priv fn is_closer(t: str) -> bool {
+    for (_, b) in PAIRS { if t == b { return true } }
+    false
+}
+
+/// Makes one edit for the text as it is now. The places come from the text itself, so it can't be refused.
+priv fn Doc.make(mut d: Doc, from: u64, to: u64, move text: str, after: Sel, why: Why) {
+    d.apply(d.rev(), [Edit { from, to, text }], after, why) ?? {}
+}
+
+/// Puts `t` in place of what is chosen: for pasting, and for text that needs no thought.
+pub fn Doc.insert(mut d: Doc, t: str, why: Why = .Other) {
+    let s = d.sel
+    if t.is_empty() && s.is_empty() { return }
+    d.make(s.from(), s.to(), t.clone(), Sel.at(s.from() + t.len()), if s.is_empty() { why } else { .Other })
+}
+
+/// A letter from the keyboard. An opening bracket or quote brings its other half, or is put around what is chosen; a closing
+/// one that already stands there is only stepped over.
+pub fn Doc.type_text(mut d: Doc, t: str) {
+    let s = d.sel
+    let close = closer_of(t)
+    if !s.is_empty() {
+        if close.is_empty() {
+            d.insert(t)
+            return
+        }
+        let edits: Vec<Edit> = [Edit { from: s.from(), to: s.from(), text: t.clone() }, Edit { from: s.to(), to: s.to(), text: close }]
+        d.apply(d.rev(), edits, Sel { anchor: s.anchor + t.len(), caret: s.caret + t.len() }, .Other) ?? {}
+        return
+    }
+    let at = s.caret
+    let next = d.next_byte(at)
+    if is_closer(t) && next == t.byte(0) {
+        d.sel = Sel.at(at + 1)
+        d.goal = .None
+        return
+    }
+    let quote = close == t
+    let free = next == 0 || is_space(next) || next == ')' || next == ']' || next == '}' || next == ',' || next == ';'
+    // After a letter a quote is an apostrophe or ends something.
+    if close.is_empty() || !free || (quote && d.after_word(at)) {
+        d.insert(t, .Typing)
+        return
+    }
+    d.make(at, at, "$t$close", Sel.at(at + t.len()), .Typing)
+}
+
+/// The byte at `at`, or 0 at the end of the text.
+priv fn Doc.next_byte(d: Doc, at: u64) -> u8 { if at < d.buf.len() { d.buf.byte(at) } else { 0 } }
+priv fn Doc.last_byte(d: Doc, at: u64) -> u8 { if at > 0 { d.buf.byte(at - 1) } else { 0 } }
+priv fn Doc.after_word(d: Doc, at: u64) -> bool {
+    let b = d.last_byte(at)
+    b >= 128 || std.text.is_ascii_alpha(b) || (b >= '0' && b <= '9') || b == '_' || b == '"' || b == '\'' || b == '`' || b == '\\'
+}
+
+/// Enter: a new line indented like this one, one step deeper after an opening bracket; between two brackets, two lines.
+pub fn Doc.newline(mut d: Doc) {
+    let s = d.sel
+    let (from, to) = (s.from(), s.to())
+    let line = d.buf.line_of(from)
+    let start = d.buf.line_start(line)
+    let before = d.buf.slice(start, from)
+    let lead: str = before[0..blank(before)].clone()
+    let last = before.trim()
+    let opens = last.ends_with("{") || last.ends_with("(") || last.ends_with("[") || last.ends_with(":")
+    let next = d.next_byte(to)
+    let shuts = next == '}' || next == ')' || next == ']'
+    let end = d.ending()
+    if !opens {
+        d.make(from, to, "$end$lead", Sel.at(from + end.len() + lead.len()), .Other)
+        return
+    }
+    let deep = "$lead${d.unit()}"
+    let text = if shuts && !last.ends_with(":") { "$end$deep$end$lead" } else { "$end$deep" }
+    d.make(from, to, move text, Sel.at(from + end.len() + deep.len()), .Other)
+}
+
+/// One step of indentation.
+pub fn Doc.unit(d: Doc) -> str {
+    if d.indent.tabs { return "\t" }
+    let out: str = ""
+    for _ in 0..d.indent.width { out.push(" ") }
+    out
+}
+
+/// How much one press takes away.
+@derive(Copy, Eq, Show)
+pub enum Reach { Char, Word }
+
+pub fn Doc.backspace(mut d: Doc, r: Reach = .Char) {
+    let s = d.sel
+    if !s.is_empty() {
+        d.insert("")
+        return
+    }
+    let at = s.caret
+    if at == 0 { return }
+    if r is .Word {
+        d.make(d.buf.word_left(at), at, "", Sel.at(d.buf.word_left(at)), .Other)
+        return
+    }
+    let b = d.last_byte(at)
+    let next = d.next_byte(at)
+    // Both halves of an empty pair go together.
+    if (b == '(' && next == ')') || (b == '[' && next == ']') || (b == '{' && next == '}') || ((b == '"' || b == '\'' || b == '`') && next == b) {
+        d.make(at - 1, at + 1, "", Sel.at(at - 1), .Other)
+        return
+    }
+    // In the indentation, back to the last stop.
+    let start = d.buf.line_start(d.buf.line_of(at))
+    let from = d.buf.left_of(at)
+    if b == ' ' && !d.indent.tabs && blank(d.buf.slice(start, at)) == at - start {
+        let over = (at - start) % d.indent.width
+        let want = if over == 0 { d.indent.width } else { over }
+        let k: u64 = 0
+        while k < want && d.last_byte(at - k) == ' ' { k += 1 }
+        from = at - k
+    }
+    d.make(from, at, "", Sel.at(from), .Erasing)
+}
+
+pub fn Doc.delete(mut d: Doc, r: Reach = .Char) {
+    let s = d.sel
+    if !s.is_empty() {
+        d.insert("")
+        return
+    }
+    let at = s.caret
+    let to = if r is .Word { d.buf.word_right(at) } else { d.buf.right_of(at) }
+    if to > at { d.make(at, to, "", Sel.at(at), if r is .Word { .Other } else { .Erasing }) }
+}
+
+/// The lines that are chosen. One that is only touched at its very start doesn't count.
+pub fn Doc.chosen_lines(d: Doc) -> (u64, u64) {
+    let a = d.buf.line_of(d.sel.from())
+    let b = d.buf.line_of(d.sel.to())
+    if b > a && d.sel.to() == d.buf.line_start(b) { (a, b - 1) } else { (a, b) }
+}
+
+/// Makes edits that lie at the starts of lines, and keeps chosen what was chosen.
+priv fn Doc.edit_lines(mut d: Doc, edits: Vec<Edit>) {
+    if edits.is_empty() { return }
+    let s = d.sel
+    // Something put in right where the caret stands pushes it along, unless a choice begins there.
+    let caret = moved_right(s.caret, edits)
+    let after = if s.is_empty() { Sel.at(caret) } else if s.anchor < s.caret { Sel { anchor: moved(s.anchor, edits), caret } } else { Sel { anchor: moved_right(s.anchor, edits), caret: moved(s.caret, edits) } }
+    d.apply(d.rev(), edits, after, .Other) ?? {}
+}
+priv fn moved_right(at: u64, edits: Vec<Edit>) -> u64 {
+    let x = moved(at, edits)
+    for e in edits { if e.from == at && e.to == at { return x + e.text.len() } }
+    x
+}
+
+/// Tab: with lines chosen, they all go one step in; else spaces up to the next stop, or a tab.
+pub fn Doc.indent_in(mut d: Doc) {
+    let (a, b) = d.chosen_lines()
+    if d.sel.is_empty() || (a == b && !(d.sel.from() == d.buf.line_start(a) && d.sel.to() >= d.buf.line_end(a))) {
+        if d.indent.tabs {
+            d.insert("\t")
+            return
+        }
+        let col = d.buf.column_of(d.sel.from())
+        let t: str = ""
+        for _ in 0..d.indent.width - col % d.indent.width { t.push(" ") }
+        d.insert(t)
+        return
+    }
+    let unit = d.unit()
+    let edits: Vec<Edit> = []
+    for l in a..b + 1 {
+        let at = d.buf.line_start(l)
+        if d.buf.line_end(l) > at { edits.push(Edit { from: at, to: at, text: unit.clone() }) }
+    }
+    d.edit_lines(edits)
+}
+
+/// Shift+Tab: the chosen lines, or the one with the caret, go one step out.
+pub fn Doc.indent_out(mut d: Doc) {
+    let (a, b) = d.chosen_lines()
+    let edits: Vec<Edit> = []
+    for l in a..b + 1 {
+        let at = d.buf.line_start(l)
+        let s = d.buf.line(l)
+        let n: u64 = 0
+        if s.starts_with("\t") { n = 1 } else { while n < d.indent.width && n < s.len() && s.byte(n) == ' ' { n += 1 } }
+        if n > 0 { edits.push(Edit { from: at, to: at + n, text: "" }) }
+    }
+    d.edit_lines(edits)
+}
+
+/// Puts `mark` before the chosen lines, or takes it away where all of them have it.
+pub fn Doc.toggle_comment(mut d: Doc, mark: str) {
+    if mark.is_empty() { return }
+    let (a, b) = d.chosen_lines()
+    let lead: u64 = std.u64.MAX
+    let all = true
+    for l in a..b + 1 {
+        let s = d.buf.line(l)
+        let k = blank(s)
+        if k == s.len() { continue }
+        lead = std.num.min(lead, k)
+        if !s[k..].starts_with(mark) { all = false }
+    }
+    if lead == std.u64.MAX { return }
+    let edits: Vec<Edit> = []
+    for l in a..b + 1 {
+        let s = d.buf.line(l)
+        let k = blank(s)
+        if k == s.len() { continue }
+        let at = d.buf.line_start(l)
+        if all {
+            let n = k + mark.len()
+            edits.push(Edit { from: at + k, to: at + n + (if n < s.len() && s.byte(n) == ' ' { 1u64 } else { 0 }), text: "" })
+        } else { edits.push(Edit { from: at + lead, to: at + lead, text: "$mark " }) }
+    }
+    d.edit_lines(edits)
+}
+
+/// What Ctrl+C takes: what is chosen, or the whole line with its end.
+pub fn Doc.copied(d: Doc) -> str {
+    let s = d.sel
+    if !s.is_empty() { return d.buf.slice(s.from(), s.to()) }
+    let l = d.buf.line_of(s.caret)
+    "${d.buf.line(l)}${d.ending()}"
+}
+/// Ctrl+X: the same, taken away.
+pub fn Doc.cut(mut d: Doc) -> str {
+    let out = d.copied()
+    let s = d.sel
+    if s.is_empty() {
+        let l = d.buf.line_of(s.caret)
+        let from = d.buf.line_start(l)
+        let to = if l + 1 < d.buf.lines() { d.buf.line_start(l + 1) } else { d.buf.len() }
+        if to > from { d.make(from, to, "", Sel.at(from), .Other) }
+    } else { d.insert("") }
+    out
+}
+
+/// Ctrl+V. Line ends become those of this file.
+pub fn Doc.paste(mut d: Doc, t: str) {
+    let plain = if t.contains("\r") { t.replace("\r\n", "\n") } else { t.clone() }
+    d.insert(if d.crlf { plain.replace("\n", "\r\n") } else { plain })
+}

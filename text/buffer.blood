@@ -1,0 +1,207 @@
+/// The text of one file, in blocks of about 2 KB, each knowing how many bytes and line ends come before it.
+/// Finding a line or a place is a search in those counts; an edit rewrites one block. Nothing here knows files or windows.
+///
+/// A line ends with `\n`; a `\r` just before it belongs to the end, not to the line. Both stay in the text as they were.
+namespace scarlet.text
+
+const BLOCK: u64 = 2048
+const MOST: u64 = 4096
+const LEAST: u64 = 512
+
+pub struct Buffer {
+    priv blocks: Vec<str>
+    /// Bytes and line ends before each block, and at the end those of the whole text: one more than there are blocks.
+    priv starts: Vec<u64>
+    priv tops: Vec<u64>
+}
+
+pub fn Buffer.new(text: str) -> Buffer {
+    let b = Buffer { blocks: cut(text), starts: [0], tops: [0] }
+    b.count_all()
+    b
+}
+
+/// Bytes in the whole text.
+pub fn Buffer.len(b: Buffer) -> u64 { b.starts[b.blocks.len()] }
+/// Lines in it: one more than there are line ends.
+pub fn Buffer.lines(b: Buffer) -> u64 { b.tops[b.blocks.len()] + 1 }
+
+/// Cuts `text` into blocks, never inside a character.
+priv fn cut(text: str) -> Vec<str> {
+    let n = text.len()
+    if n <= MOST { return [text.clone()] }
+    let out: Vec<str> = Vec.with_capacity(n / BLOCK + 1)
+    let at: u64 = 0
+    while at < n {
+        let end = if n - at <= MOST { n } else { text.floor_char_boundary(at + BLOCK) }
+        out.push(text[at..end].clone())
+        at = end
+    }
+    out
+}
+
+/// Counts all blocks.
+priv fn Buffer.count_all(mut b: Buffer) {
+    let (at, top) = (0u64, 0u64)
+    for x in b.blocks {
+        at += x.len()
+        top += std.bytes.count_byte(x, '\n')
+        b.starts.push(at)
+        b.tops.push(top)
+    }
+}
+
+/// Counts the `new` blocks that took the place of `old` ones at `i`; what comes after them only moves.
+priv fn Buffer.count_new(mut b: Buffer, i: u64, old: u64, new: u64) {
+    let starts = std.mem.take(mut b.starts)
+    let tops = std.mem.take(mut b.tops)
+    let (was, was_top) = (starts[i + old], tops[i + old])
+    let (at, top) = (starts[i], tops[i])
+    if old == new {
+        b.starts = starts
+        b.tops = tops
+        for k in i..i + new {
+            at += b.blocks[k].len()
+            top += std.bytes.count_byte(b.blocks[k], '\n')
+            b.starts[k + 1] = at
+            b.tops[k + 1] = top
+        }
+        for k in i + new + 1..b.starts.len() {
+            b.starts[k] = b.starts[k] + at - was
+            b.tops[k] = b.tops[k] + top - was_top
+        }
+        return
+    }
+    b.starts = Vec.with_capacity(starts.len() + new)
+    b.tops = Vec.with_capacity(starts.len() + new)
+    for k in 0..i + 1 {
+        b.starts.push(starts[k])
+        b.tops.push(tops[k])
+    }
+    for k in i..i + new {
+        at += b.blocks[k].len()
+        top += std.bytes.count_byte(b.blocks[k], '\n')
+        b.starts.push(at)
+        b.tops.push(top)
+    }
+    for k in i + old + 1..starts.len() {
+        b.starts.push(starts[k] + at - was)
+        b.tops.push(tops[k] + top - was_top)
+    }
+}
+
+/// The last `i` with `counts[i] <= x`, short of the closing count.
+priv fn last_at_most(counts: Vec<u64>, x: u64) -> u64 {
+    let (lo, hi) = (0u64, counts.len() - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if counts[mid] <= x { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// What stands from `from` to `to`.
+pub fn Buffer.slice(b: Buffer, from: u64, to: u64) -> str {
+    let out: str = ""
+    if from >= to { return out }
+    let i = last_at_most(b.starts, from)
+    while i < b.blocks.len() && b.starts[i] < to {
+        let s = b.starts[i]
+        let x = std.num.max(from, s) - s
+        let y = std.num.min(to, b.starts[i + 1]) - s
+        out.push(b.blocks[i][x..y])
+        i += 1
+    }
+    out
+}
+
+pub fn Buffer.to_str(b: Buffer) -> str { b.slice(0, b.len()) }
+
+/// The byte at `at`, which has to be inside the text.
+pub fn Buffer.byte(b: Buffer, at: u64) -> u8 {
+    let i = last_at_most(b.starts, at)
+    b.blocks[i].byte(at - b.starts[i])
+}
+
+/// Whether `at` lies in the text or at its end, and not inside a character.
+pub fn Buffer.is_boundary(b: Buffer, at: u64) -> bool {
+    if at >= b.len() { return at == b.len() }
+    let i = last_at_most(b.starts, at)
+    b.blocks[i].is_char_boundary(at - b.starts[i])
+}
+
+/// `at`, or the nearest place before it that is not inside a character and lies in the text.
+pub fn Buffer.snap(b: Buffer, at: u64) -> u64 {
+    let x = std.num.min(at, b.len())
+    while !b.is_boundary(x) { x -= 1 }
+    x
+}
+
+/// Where line `line` begins. Past the last line: the end of the text.
+pub fn Buffer.line_start(b: Buffer, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    if line >= b.lines() { return b.len() }
+    // The end of the line before it is the `line`th one: in the last block that has fewer before it.
+    let i = last_at_most(b.tops, line - 1)
+    let left = line - b.tops[i]
+    let s = b.blocks[i]
+    let at: u64 = 0
+    loop {
+        if s.byte(at) == '\n' { left -= 1 }
+        at += 1
+        if left == 0 { break }
+    }
+    b.starts[i] + at
+}
+
+/// Where the words of line `line` stop: before its `\n` or `\r\n`.
+pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
+    if line + 1 >= b.lines() { return b.len() }
+    let from = b.line_start(line)
+    let end = b.line_start(line + 1) - 1
+    if end > from && b.byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+/// Line `line` without its end.
+pub fn Buffer.line(b: Buffer, line: u64) -> str { b.slice(b.line_start(line), b.line_end(line)) }
+
+/// The line that `at` is in.
+pub fn Buffer.line_of(b: Buffer, at: u64) -> u64 {
+    let x = std.num.min(at, b.len())
+    let i = last_at_most(b.starts, x)
+    b.tops[i] + std.bytes.count_byte(b.blocks[i][0..x - b.starts[i]], '\n')
+}
+
+/// Puts `text` in place of what stands from `from` to `to`. Both have to be boundaries. Only `Doc` calls
+/// this: everybody else goes through `Doc.apply`, which can be undone.
+pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: str) {
+    let i = last_at_most(b.starts, from)
+    let j = if to == from { i } else { last_at_most(b.starts, to - 1) }
+    let whole: str = b.blocks[i][0..from - b.starts[i]].clone()
+    whole.push(text)
+    whole.push(b.blocks[j][to - b.starts[j]..])
+    // Small rests join the block after them, so that many deletions don't leave crumbs.
+    if whole.len() < LEAST && j + 1 < b.blocks.len() {
+        j += 1
+        whole.push(b.blocks[j])
+    }
+    if i == j && whole.len() <= MOST {
+        b.blocks[i] = whole
+        b.count_new(i, 1, 1)
+    } else {
+        let new = cut(whole)
+        if new.len() == j - i + 1 {
+            for k in 0..new.len() { b.blocks[i + k] = new[k].clone() }
+        } else {
+            let old = std.mem.take(mut b.blocks)
+            let all: Vec<str> = Vec.with_capacity(old.len() + new.len())
+            let k: u64 = 0
+            for x in move old {
+                if k < i || k > j { all.push(x) } else if k == i { for y in new { all.push(y.clone()) } }
+                k += 1
+            }
+            b.blocks = all
+        }
+        b.count_new(i, j - i + 1, new.len())
+    }
+}
