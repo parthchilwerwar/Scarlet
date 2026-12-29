@@ -1,0 +1,140 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  BLOOD_SHA256: "99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb"
+  LLVM_VERSION: "21.1.8"
+  LLVM_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+  LLVM_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+
+jobs:
+  windows:
+    name: Check, test and build on Windows x86-64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep line endings as they are
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Find the MSVC build tools and the Windows SDK
+        run: |
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ([string]::IsNullOrWhiteSpace($vs)) { throw "No Visual Studio with the C++ tools." }
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $before = [System.Collections.Generic.HashSet[string]]::new([string[]]($env:PATH -split ';'), [System.StringComparer]::OrdinalIgnoreCase)
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($p in ($env:PATH -split ';')) { if ($p -and -not $before.Contains($p)) { $p | Out-File $env:GITHUB_PATH -Encoding utf8 -Append } }
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir") {
+            $x = [Environment]::GetEnvironmentVariable($v)
+            if ($x) { "$v=$x" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+
+      - name: Restore Blood and LLVM
+        id: tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            C:\tools\llvm
+            C:\tools\blood
+          key: win-tools-${{ env.BLOOD_SHA256 }}-${{ env.LLVM_SHA256 }}
+
+      - name: Install the pinned Blood and LLVM, by checksum
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          function Get-Pinned($url, $sha, $to) {
+            curl.exe -fsSL --retry 3 --retry-delay 5 -o $to $url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+            $got = (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $sha) { throw "Wrong checksum for ${url}: $got" }
+          }
+          New-Item -ItemType Directory -Force C:\tools\llvm, C:\tools\blood | Out-Null
+          $llvm = Join-Path $env:RUNNER_TEMP $env:LLVM_ARCHIVE
+          Get-Pinned "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$env:LLVM_ARCHIVE" $env:LLVM_SHA256 $llvm
+          tar.exe -xf $llvm --strip-components=1 -C C:\tools\llvm
+          if ($LASTEXITCODE -ne 0) { throw "LLVM could not be unpacked." }
+          $blood = Join-Path $env:RUNNER_TEMP "blood.zip"
+          Get-Pinned "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip" $env:BLOOD_SHA256 $blood
+          tar.exe -xf $blood -C C:\tools\blood
+          if ($LASTEXITCODE -ne 0) { throw "Blood could not be unpacked." }
+
+      - name: Put them on the PATH
+        run: |
+          "C:\tools\blood\bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\tools\llvm\bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_CC=C:\tools\llvm\bin\clang.exe" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Versions
+        run: |
+          blood --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          clang --version
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Release build
+        run: |
+          blood build --release -o scarlet.exe scarlet.main
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "scarlet.exe: {0:N2} MB" -f ((Get-Item scarlet.exe).Length / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Pack
+        run: |
+          New-Item -ItemType Directory -Force dist\Scarlet | Out-Null
+          Copy-Item scarlet.exe, README.md dist\Scarlet
+          Copy-Item -Recurse fonts, licenses dist\Scarlet
+          Compress-Archive -Path dist\Scarlet -DestinationPath dist\scarlet-windows-x86_64.zip
+          $sum = (Get-FileHash dist\scarlet-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sum  scarlet-windows-x86_64.zip" | Out-File dist\SHA256SUMS.txt -Encoding ascii
+
+      # The runner has no graphics card. Windows can draw with its software one, but Blood may refuse it: this step says
+      # what happened and never hides it, and the rest of the build doesn't hang on it.
+      - name: Picture, if the runner's graphics allow it
+        id: shot
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          Push-Location $env:RUNNER_TEMP
+          & "$env:GITHUB_WORKSPACE\dist\Scarlet\scarlet.exe" --shot "$env:GITHUB_WORKSPACE\dist\shot.png"
+          $code = $LASTEXITCODE
+          Pop-Location
+          "Picture: exit code $code" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($code -ne 0) { Write-Warning "No picture on this runner (exit code $code)."; exit 1 }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scarlet-windows-x86_64
+          path: |
+            dist/scarlet-windows-x86_64.zip
+            dist/SHA256SUMS.txt
+            dist/shot.png
+          if-no-files-found: warn
