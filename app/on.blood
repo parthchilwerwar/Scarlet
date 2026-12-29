@@ -14,6 +14,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
+        .Git(x) => s.on_git(move x, mut c)
         other => s.on_rest(other, mut c)
     }
     for i in 0..s.tabs.len() {
@@ -24,6 +25,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
     }
     if s.has_tab() { s.settle(mut c) }
+    s.ask_marks()
     s.fit_shell()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
@@ -34,7 +36,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.h = h
             s.scale = scale
             // Somebody may have worked on the files elsewhere, also where changes can't be watched.
-            if focused && !s.focused && !s.root.is_empty() { s.look_at("") }
+            if focused && !s.focused && !s.root.is_empty() {
+                s.look_at("")
+                s.look_git()
+            }
             s.focused = focused
         }
         .Toggle(side) => {
@@ -59,7 +64,8 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.tip = Tip { label: label.clone(), x, top, bottom, n }
             c.after(std.time.millis(450), .TipNow(n))
         }
-        .TipOut(label) => if s.tip.label == label { s.hush() }
+        // What it says may have changed under the pointer, so its place counts too.
+        .TipOut { label, x, top } => if s.tip.label == label || (s.tip.x == x && s.tip.top == top) { s.hush() }
         .TipNow(n) => if s.tip.n == n && !s.tip.label.is_empty() { s.tip.shown = true }
         .MenuOpen { x, y, of } => {
             s.menu = .Some(Menu { x, y, of: of.clone() })
@@ -129,7 +135,10 @@ priv fn short_of(t: str, most: u64) -> u64 {
 }
 /// False when some colours are still missing: a part at a time, so that the window never waits for a long text.
 priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
-    if t.doc.take_touched() is .Some(x) { t.colours.edited(x, t.doc.buf.lines()) }
+    if t.doc.take_touched() is .Some(x) {
+        t.colours.edited(x, t.doc.buf.lines())
+        t.move_marks(x)
+    }
     t.top = std.f64.clamp(t.top, 0.0, t.most(h))
     let (first, last) = (t.line_at(0.0), t.line_at(h) + 1)
     for l in first..last { t.widest = std.num.max(t.widest, t.doc.buf.line_end(l) - t.doc.buf.line_start(l)) }

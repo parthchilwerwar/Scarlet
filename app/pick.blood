@@ -67,12 +67,22 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "See what is sent", msg: .Chat(.Show) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
+    let (changed, _, _) = s.changes()
     if s.shells.shown && s.has_shell() {
         out.push(Command { name: "Clear the terminal", msg: .Shell(.Clear) })
         out.push(Command { name: "End this terminal", msg: .Shell(.EndHere) })
     }
+    if s.git.now.is_some() {
+        out.push(Command { name: if s.git.shown && s.files.shown { "Back to the files" } else { "List the changes" }, msg: .Git(.Show) })
+        out.push(Command { name: "Stage all changes", msg: .Git(.PutAll(true)) })
+        out.push(Command { name: "Unstage all changes", msg: .Git(.PutAll(false)) })
+        if s.can_commit() { out.push(Command { name: "Commit", msg: .Git(.Commit) }) }
+        if s.has_tab() { if !s.tabs[s.at].marks.is_empty() {
+            out.push(Command { name: if s.tabs[s.at].compared { "Hide what changed" } else { "Show what changed" }, msg: .Git(.Compare) })
+            if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
+        } }
+    }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
-    let (changed, _, _) = s.changes()
     if changed > 0 {
         for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
@@ -102,6 +112,8 @@ pub fn key_of(name: str) -> str {
         "Ask the agent" => "Ctrl+L"
         "Hide the terminals" | "Show the terminals" => "Ctrl+`"
         "New terminal" => "Ctrl+Shift+`"
+        "List the changes" | "Back to the files" => "Ctrl+Shift+G"
+        "Show what changed" | "Hide what changed" => "Ctrl+Alt+G"
         "Change these lines" => "Ctrl+K"
         "Next change" => "F7"
         "Previous change" => "Shift+F7"

@@ -4,12 +4,19 @@ namespace scarlet
 fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.col("files", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(TABS_H), gap: 2.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
-            line(mut v, "t", if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill, type_of(14.0, HALF, TEXT))
+            let listed = s.git.shown
+            line(mut v, "t", if listed { "Changes" } else if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill, type_of(14.0, HALF, TEXT))
+            if s.git.now.is_some() { icon(mut v, look, "git", .Branch, if listed { "Back to the files" } else { "List the changes" }, .Git(.Show), 28.0, 16.0, listed) }
+            if listed { return }
             if !s.folder.is_empty() { icon(mut v, look, "new", .Plus, "New file", .Files(.New { dir: s.here(), folder: false })) }
             icon(mut v, look, "open", .FolderOpen, "Open folder", .Files(.Choose))
         }
         if s.folder.is_empty() {
             empty(mut v, look, "none", w, .FolderOpen, "No folder open", "Its files will be listed here.") { _v => }
+            return
+        }
+        if s.git.shown {
+            draw_listed(mut v, look, s)
             return
         }
         if s.naming is .Some(n) { draw_naming(mut v, look, n) }
@@ -36,8 +43,10 @@ priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u
         v.on_click(.Files(.Row(r.rel.clone())))
         if r.dir { sign(mut v, look, "o", if r.open { .ChevronDown } else { .ChevronRight }, 14.0, 11.0, FAINT) } else { v.spacer("o", px(14.0), px(1.0)) }
         sign(mut v, look, "i", if !r.dir { .File } else if r.open { .FolderOpen } else { .Folder }, 16.0, 15.0, if open_here { BLOOD } else { FAINT })
+        let kind = s.git.kinds.get_cloned(r.rel)
         // Left out by Git: there, but fainter.
-        line(mut v, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if r.ignored { 0x6b6062 } else { DIM }))
+        line(mut v, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if kind is .Some(k) { colour_of(k) } else if r.ignored { 0x6b6062 } else { DIM }))
+        if kind is .Some(k) { draw_kind(mut v, look, k, r.dir) }
     }
     let (rel, dir) = (r.rel.clone(), r.dir)
     v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }

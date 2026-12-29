@@ -128,6 +128,10 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
     defer std.sync.Channel.release(move shell_asks)
     let shell_news: std.sync.Channel<ShellNews> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move shell_news)
+    let git_asks: std.sync.Channel<project.GitAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move git_asks)
+    let git_news: std.sync.Channel<project.GitNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move git_news)
     // The number of the reply that is still wanted; 0 for none.
     let wanted = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move wanted) }
@@ -144,11 +148,13 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let seeker = fork { seek_on(asks, answers, window) }
         let speaker = fork { provide { agent.Curl(env.clone()) } { talk_on(questions, replies, to.url, agent.Key.new(key), wanted, window) } }
         let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
-        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, shell_asks, shell_news, wanted, window)
+        let keeper = fork { git_on(git_asks, git_news, env, window) }
+        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, shell_asks, shell_news, git_asks, git_news, wanted, window)
         window.with { mut w => w = 0 }
         wanted.with { mut w => w = 0 }
         std.sync.Channel.close(questions)
         std.sync.Channel.close(shell_asks)
+        std.sync.Channel.close(git_asks)
         // What was sent is still done: the last thing is to keep what was open.
         std.sync.Channel.close(jobs)
         let _ = disk.join()
@@ -158,11 +164,12 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.F
         let _ = eyes.join()
         let _ = speaker.join()
         let _ = runner.join()
+        let _ = keeper.join()
     }
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, wanted: std.sync.Mutex<u64>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, wanted: std.sync.Mutex<u64>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -208,6 +215,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
                 if s.focused && ((s.typing && s.has_tab()) || s.chat.writing) { sh.every("blink", std.time.millis(530), .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
+                // Git's own folder isn't watched. A look at a few of its files is cheap.
+                if real && s.focused && s.no != 0 { sh.every("git", std.time.millis(2000), .Git(.Look)) }
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
@@ -261,6 +270,10 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 } } }
                 if std.mem.replace(mut more, n) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, .Chat(.Heard(m))) { mut s, move m, mut c => on(mut s, move m, mut c) } } else if more.is_none() { break }
             }
+            loop {
+                let .Some(n) = try_recv(git_news) else { break }
+                let _ = r.send(mut s, ui.app.MAIN, .Git(.Heard(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            }
             // What programs print is read for a while in every frame, so that a loud one can't stop the window.
             let since = std.time.Timer.start()
             loop {
@@ -273,6 +286,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 }
             }
             s.show_shells()
+            for a in std.mem.replace(mut s.git.asks, []) { let _ = git_asks.try_send(a.clone()) }
             for a in std.mem.replace(mut s.shells.asks, []) { let _ = shell_asks.try_send(a.clone()) }
             wanted.with { mut w => w = s.wanted() }
             for a in std.mem.replace(mut s.chat.asks, []) { let _ = questions.try_send(a.clone()) }

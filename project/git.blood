@@ -1,0 +1,269 @@
+/// What Git knows about the open folder. It is read with Blood's own `git` package, which changes nothing. What changes something is
+/// done by the installed program, and only after a button was pressed: with a list of words, never through a shell.
+namespace scarlet.project
+
+@derive(Copy, Eq, Show)
+pub enum Kind { New, Changed, Gone, Clash }
+
+/// A file that isn't what it was at the last commit. `rel` is seen from the open folder, so it can begin with "../".
+/// `staged`: what the next commit takes of it; `open`: what it doesn't take yet.
+@derive(Eq, Show)
+pub struct Change { pub rel: str, pub staged: Option<Kind>, pub open: Option<Kind> }
+
+/// How the folder stands.
+@derive(Eq, Show)
+pub struct RepoState {
+    pub branch: str
+    /// There is no commit yet.
+    pub first: bool
+    pub changes: Vec<Change>
+    /// There are so many more.
+    pub more: u64
+    /// Git's own words for the commit that ends a merge; "" when there is none on its way.
+    pub words: str
+}
+
+/// Lines `from` to `to` of a text are not what they were at the last commit: there stood `gone`.
+@derive(Eq, Show)
+pub struct Mark { pub from: u64, pub to: u64, pub gone: str }
+
+pub enum GitAsk {
+    /// How does it stand? Without `sure` only when something happened to Git itself: a cheap look, for a clock.
+    Look { no: u64, root: str, sure: bool }
+    /// What changed in this text of the file `rel`?
+    Marks { no: u64, root: str, tab: u64, rev: u64, rel: str, text: str }
+    Do { no: u64, root: str, deed: Deed }
+}
+@derive(Eq, Show)
+pub enum Deed { Stage(Vec<str>), Unstage(Vec<str>), Commit(str) }
+
+pub enum GitNews {
+    /// None: the folder isn't in a repository.
+    Stands { no: u64, now: Option<RepoState> }
+    /// `known`: the last commit has the file. If not, all of it is marked.
+    Marks { no: u64, tab: u64, rev: u64, known: bool, marks: Vec<Mark> }
+    Done { no: u64, deed: Deed, why: str }
+}
+
+/// More changes are not listed, and longer texts not compared.
+pub const CHANGES_MOST: u64 = 5000
+pub const COMPARED_MOST: u64 = 3_000_000
+
+/// What the worker keeps from one question to the next.
+pub struct Eye {
+    /// What Git's own files looked like at the last look.
+    priv seen: str = ""
+    /// Texts of the last commit: the commit and the file, and what it held.
+    priv past: Vec<(str, Option<str>)> = []
+}
+
+pub fn Eye.new() -> Eye { Eye {} }
+
+/// `env` is what the installed program gets to see.
+pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process } {
+    match move a {
+        .Look { no, root, sure } => {
+            let now = signs_of(root)
+            if !sure && now == e.seen { return [] }
+            e.seen = now
+            [GitNews.Stands { no, now: state_of(root) }]
+        }
+        .Marks { no, root, tab, rev, rel, text } => {
+            let old = e.at_commit(root, rel)
+            [GitNews.Marks { no, tab, rev, known: old.is_some(), marks: marks_between(old ?? "", text) }]
+        }
+        .Do { no, root, deed } => {
+            let why = act(root, deed, env)
+            e.seen = signs_of(root)
+            [GitNews.Done { no, deed, why }, GitNews.Stands { no, now: state_of(root) }]
+        }
+    }
+}
+
+/// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
+priv fn signs_of(root: str) -> str needs { std.sys.Fs } {
+    let .Some(r) = (try git.discover(root)).ok() else { return "none" }
+    let out = "at ${head_of(r)} ${std.sys.Fs.read_text(std.path.join(r.git_dir, "HEAD")) ?? ""}"
+    if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
+    out.push(if std.sys.Fs.exists(std.path.join(r.git_dir, "MERGE_HEAD")) ?? false { " merge" } else { "" })
+    out
+}
+/// The commit that HEAD is at; "" when there is none.
+priv fn head_of(r: git.Repo) -> str needs { std.sys.Fs } { ((try git.refs.resolve_head(r)).ok() ?? .None).map({ move x => x.to_hex() }) ?? "" }
+
+/// None when there is no repository, or none that can be read.
+/// `ends`: a text that differs from Git's only by its line ends has not changed.
+fn state_of(root: str, ends: bool = loose_ends()) -> Option<RepoState> needs { std.sys.Fs } {
+    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
+    let at = head_of(r)
+    let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? (if at.len() > 8 { at[0..8].clone() } else { "no branch" })
+    let out = RepoState { branch, first: at.is_empty(), changes: [], more: 0, words: "" }
+    let same: std.Set<str> = if ends { only_ends(r, all) } else { std.Set.new() }
+    for x in all {
+        let staged: Option<Kind> = match x.index {
+            .Unchanged => .None
+            .Added => .Some(.New)
+            .Deleted => .Some(.Gone)
+            _ => .Some(.Changed)
+        }
+        let open: Option<Kind> = if !(x.conflict is .None) { .Some(.Clash) } else {
+            match x.worktree {
+                .Unchanged | .Ignored => .None
+                .Added | .Untracked => .Some(.New)
+                .Deleted => .Some(.Gone)
+                _ => .Some(.Changed)
+            }
+        }
+        if open == .Some(.Clash) { staged = .None }
+        if open == .Some(.Changed) && same.contains(x.path) { open = .None }
+        if staged.is_none() && open.is_none() { continue }
+        let rel = seen_from(r.prefix, x.path)
+        out.changes.push(Change { rel, staged, open })
+    }
+    out.changes.sort_by_key { x => x.rel.clone() }
+    // A file that was taken out of Git but is still there comes twice.
+    for i in 1..std.num.max(out.changes.len(), 1) { if i < out.changes.len() { if out.changes[i].rel == out.changes[i - 1].rel {
+        let twin = out.changes.remove(i) ?? continue
+        if twin.staged.is_some() { out.changes[i - 1].staged = twin.staged }
+        if twin.open.is_some() { out.changes[i - 1].open = twin.open }
+    } } }
+    if out.changes.len() > CHANGES_MOST {
+        out.more = out.changes.len() - CHANGES_MOST
+        out.changes.truncate(CHANGES_MOST)
+    }
+    if std.sys.Fs.exists(std.path.join(r.git_dir, "MERGE_HEAD")) ?? false {
+        for l in (std.sys.Fs.read_text(std.path.join(r.git_dir, "MERGE_MSG")) ?? "").split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
+            out.words = std.text.trim(l)
+            break
+        } }
+    }
+    .Some(out)
+}
+
+/// On Windows Git usually keeps LF and writes CRLF to the disk. Blood's reader doesn't know that.
+priv fn loose_ends() -> bool { std.path.host_flavor() is .Windows }
+/// Those of the files that differ in nothing else.
+priv fn only_ends(r: git.Repo, all: Vec<git.status.Entry>) -> std.Set<str> needs { std.sys.Fs } {
+    let out: std.Set<str> = std.Set.new()
+    let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
+    let store = (try git.object.Store.open(r)).ok() ?? return out
+    for x in all { if x.worktree is .Modified {
+        let file = std.path.join(r.root, x.path)
+        let oid = ix.entry_oid(ix.find(std.bytes.of_str(x.path)) ?? continue) ?? continue
+        let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? continue
+        if size > COMPARED_MOST { continue }
+        // What can't be read, or isn't text, stays in the list.
+        let was = (try store.read_blob(oid)).ok() ?? continue
+        let old = (try std.text.from_utf8(was)).ok() ?? continue
+        let now = (try std.sys.Fs.read_text(file)).ok() ?? continue
+        if now.replace("\r\n", "\n") == old { out.insert(x.path.clone()) }
+    } }
+    out
+}
+
+/// The path `rel` of a repository, seen from its folder `prefix`, which is "" or ends with "/".
+fn seen_from(prefix: str, rel: str) -> str {
+    let (at, up) = (prefix.clone(), "")
+    while !at.is_empty() && !rel.starts_with(at) {
+        let bare = at[0..at.len() - 1]
+        let n = std.text.rfind(bare, "/") ?? std.u64.MAX
+        at = if n == std.u64.MAX { "" } else { bare[0..n + 1].clone() }
+        up.push("../")
+    }
+    "$up${rel[at.len()..]}"
+}
+
+/// What the file `rel` held at the last commit. None when it wasn't in it, or isn't a text.
+fn Eye.at_commit(mut e: Eye, root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let head = head_of(r)
+    if head.is_empty() { return .None }
+    let key = "$head ${r.root} ${r.prefix}$rel"
+    for (k, x) in e.past { if k == key { return x.clone() } }
+    let found = (try held(r, rel)).ok()
+    if e.past.len() >= 16 { e.past.clear() }
+    e.past.push((key, found.clone()))
+    found
+}
+priv fn held(r: git.Repo, rel: str) -> str needs { std.sys.Fs } fails { git.Error, std.sys.IoError, std.Malformed } {
+    let store = git.object.Store.open(r)?
+    let tree = store.peel_to_tree(git.refs.resolve_head(r)? ?? fail git.Error.RefNotFound)?
+    let x = store.read_tree_path(tree, "${r.prefix}$rel")?
+    if store.read_header(x.oid)?.size > COMPARED_MOST { fail git.Error.ObjectTooLarge { size: 0 } }
+    std.text.from_utf8(store.read_blob(x.oid)?)?
+}
+
+/// What has to be marked in `new`. Git often keeps lines that end with LF for files that end theirs with CRLF: that alone is no change.
+fn marks_between(old: str, new: str) -> Vec<Mark> {
+    let was = if new.contains("\r\n") && !old.contains("\r\n") { old.replace("\n", "\r\n") } else { old.clone() }
+    let out: Vec<Mark> = []
+    let (at, line) = (0u64, 0u64)
+    // Turned round: what is there now is what would be taken away to have the old lines back.
+    for b in scarlet.text.blocks_between(new, was) {
+        line += std.bytes.count_byte(new[at..b.from], '\n')
+        let to = line + scarlet.text.lines_in(new[b.from..b.to])
+        out.push(Mark { from: line, to, gone: b.text.clone() })
+        at = b.from
+    }
+    out
+}
+
+/// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
+fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+    if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
+    let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
+    for args in words_for(deed, first) {
+        let c = std.sys.command("git")
+        c.args = args.clone()
+        c.cwd = root.clone()
+        // Nobody is there to answer a question. And a repository is found by where we are, whatever the surroundings say.
+        let own: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
+        for x in env { if !(["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_PREFIX=", "GIT_TERMINAL_PROMPT="].any({ p => x.upper().starts_with(p) })) { own.push(x.clone()) } }
+        c.env = .Some(own)
+        c.timeout_ns = 300_000_000_000
+        let why = try {
+            let _ = std.sys.Process.run(c)?
+            ""
+        } catch {
+            std.sys.Nonzero { output } => {
+                let said = std.text.trim(if output.stderr.trim().is_empty() { output.stdout } else { output.stderr })
+                if said.is_empty() { "It ended without a word." } else if said.len() > 600 { "${said[0..said.floor_char_boundary(600)]}…" } else { said }
+            }
+            std.sys.IoError { kind, .. } => if kind is .NotFound { "Is Git installed? It wasn't found." } else { why(kind) }
+        }
+        if !why.is_empty() { return why }
+    }
+    ""
+}
+
+/// Git calls a conflict settled when the file is staged, whatever is in it.
+priv fn unsettled(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    let file = std.path.join(root, rel)
+    let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? return false
+    if size > COMPARED_MOST { return false }
+    let words = "\n${std.sys.Fs.read_text(file) ?? ""}"
+    words.contains("\n<<<<<<< ") && words.contains("\n>>>>>>> ")
+}
+
+/// The words for the program. Many paths are told in several calls, for Windows takes only 32,000 letters at once.
+fn words_for(deed: Deed, first: bool) -> Vec<Vec<str>> {
+    // A name is a name, whatever stars and colons are in it.
+    let (rels, start): (Vec<str>, Vec<str>) = match deed {
+        .Commit(m) => return [["commit", "--quiet", "-m", m.clone()]]
+        .Stage(rels) => (rels.clone(), ["--literal-pathspecs", "add", "--all", "--"])
+        .Unstage(rels) => (rels.clone(), if first { ["--literal-pathspecs", "rm", "--cached", "--force", "-r", "--quiet", "--"] } else { ["--literal-pathspecs", "reset", "--quiet", "--"] })
+    }
+    let out: Vec<Vec<str>> = []
+    let size = std.u64.MAX
+    for x in rels {
+        if size > 20_000 {
+            out.push(start.clone())
+            size = 0
+        }
+        let last = out.len() - 1
+        out[last].push(x.clone())
+        size += x.len() + 3
+    }
+    out
+}

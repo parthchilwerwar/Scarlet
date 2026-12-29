@@ -209,3 +209,25 @@ priv fn hear_shell(mut x: Slot, news: std.sync.Channel<ShellNews>) -> bool needs
     let _ = news.try_send(.Over { id: x.id, how: if code == 0 || x.since.elapsed_ns() > 3_000_000_000 { "" } else { "The shell ended at once, with number $code." } })
     true
 }
+
+/// Reads what Git knows, and has the installed program do what was asked. Of several questions how it stands only the last is answered,
+/// so that a long copy into the folder doesn't make it look a thousand times.
+fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project.GitNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Process } {
+    let eye = project.Eye.new()
+    let owed: Option<project.GitAsk> = .None
+    loop {
+        let next: Option<project.GitAsk> = if asks.len() == 0 && owed.is_some() { std.mem.take(mut owed) } else { (try asks.recv()).ok() }
+        let .Some(a) = next else { return }
+        if asks.is_closed() && !(a is .Do { .. }) { continue }
+        if a is .Look { sure, .. } { if asks.len() > 0 {
+            if sure || owed.is_none() { owed = .Some(a) }
+            continue
+        } }
+        let told = false
+        for n in eye.answer(a, env) {
+            told = true
+            let _ = news.try_send(n.clone())
+        }
+        if told { wake(window) }
+    }
+}

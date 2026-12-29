@@ -1,0 +1,226 @@
+/// Git, in real repositories that the installed program makes in a temporary folder.
+namespace scarlet.project
+
+priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("git")
+    c.cwd = dir.clone()
+    c.args = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
+    for x in args { c.args.push(x.clone()) }
+    let _ = std.sys.Process.run(c)?
+}
+priv fn put(dir: str, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = join(dir, rel)
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? dir)?
+    std.sys.Fs.write(to, std.bytes.of_str(words))?
+}
+/// "M." is staged, ".M" is not; "N" new, "D" gone, "C" a conflict.
+priv fn told(r: Option<RepoState>) -> str {
+    let .Some(x) = r else { return "none" }
+    let out = "${x.branch}${if x.first { " first" } else { "" }}${if x.words.is_empty() { "" } else { " (${x.words})" }}:"
+    for c in x.changes { out.push(" ${letter(c.staged)}${letter(c.open)} ${c.rel}") }
+    out
+}
+priv fn letter(k: Option<Kind>) -> str {
+    match k {
+        .None => "."
+        .Some(.New) => "N"
+        .Some(.Changed) => "M"
+        .Some(.Gone) => "D"
+        .Some(.Clash) => "C"
+    }
+}
+/// What the installed program needs to make commits here, whatever this computer says about its user.
+priv fn who() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() { out.push("$k=$v") } }
+    for x in ["GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=commit.gpgsign", "GIT_CONFIG_VALUE_0=false"] { out.push(x.clone()) }
+    out
+}
+
+test "a repository with no commits: what is new can be staged, taken back and committed" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            assert told(state_of(d)) == "none"
+            run_git(d, ["init", "-q", "-b", "main"])?
+            assert told(state_of(d)) == "main first:"
+            put(d, "a.txt", "one\ntwo\n")?
+            put(d, "in/b c.txt", "x\n")?
+            put(d, ".gitignore", "*.log\n")?
+            put(d, "x.log", "no\n")?
+            assert told(state_of(d)) == "main first: .N .gitignore .N a.txt .N in/b c.txt"
+            assert act(d, .Stage(["a.txt", "in/b c.txt"]), who()) == ""
+            assert told(state_of(d)) == "main first: .N .gitignore N. a.txt N. in/b c.txt"
+            // Changed after it was staged: it still can be taken back, and the file stays as it is.
+            put(d, "a.txt", "one\ntwo\nthree\n")?
+            assert act(d, .Unstage(["a.txt"]), who()) == ""
+            assert told(state_of(d)) == "main first: .N .gitignore .N a.txt N. in/b c.txt"
+            assert std.sys.Fs.read_text(join(d, "a.txt"))? == "one\ntwo\nthree\n"
+            let e = Eye {}
+            assert e.at_commit(d, "a.txt").is_none()
+            assert act(d, .Commit("-m \"first\" $(no) `shell`"), who()) == ""
+            assert told(state_of(d)) == "main: .N .gitignore .N a.txt"
+            assert e.at_commit(d, "in/b c.txt") == .Some("x\n") && e.at_commit(d, "a.txt").is_none()
+            // Nothing staged: Git says why it won't.
+            assert act(d, .Commit("again"), who()) != ""
+        }?
+    }
+}
+
+test "a conflict is told as one, and staging it ends it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            run_git(d, ["init", "-q", "-b", "main"])?
+            put(d, "a.txt", "one\ntwo\nthree\n")?
+            put(d, "b.txt", "same\n")?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            run_git(d, ["checkout", "-q", "-b", "other"])?
+            put(d, "a.txt", "one\nTHEIRS\nthree\n")?
+            put(d, "c.txt", "new\n")?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "theirs"])?
+            run_git(d, ["checkout", "-q", "main"])?
+            put(d, "a.txt", "one\nOURS\nthree\n")?
+            run_git(d, ["commit", "-q", "-a", "-m", "ours"])?
+            assert told(state_of(d)) == "main:"
+            let merged: Option<()> = try run_git(d, ["merge", "-q", "other"])
+            assert merged.is_none()
+            assert told(state_of(d)) == "main (Merge branch 'other'): .C a.txt N. c.txt"
+            let now = std.sys.Fs.read_text(join(d, "a.txt"))?
+            assert now.contains("<<<<<<<")
+            // The marks are about the last commit here: what the merge put in is new.
+            let e = Eye {}
+            assert e.at_commit(d, "a.txt") == .Some("one\nOURS\nthree\n")
+            assert !marks_between("one\nOURS\nthree\n", now).is_empty()
+            // Not as long as its marks are in it.
+            assert act(d, .Stage(["a.txt"]), who()).starts_with("a.txt still has the marks")
+            assert told(state_of(d)) == "main (Merge branch 'other'): .C a.txt N. c.txt"
+            put(d, "a.txt", "one\nBOTH\nthree\n")?
+            assert act(d, .Stage(["a.txt"]), who()) == ""
+            assert told(state_of(d)) == "main (Merge branch 'other'): M. a.txt N. c.txt"
+            assert act(d, .Commit("Merge branch 'other'"), who()) == ""
+            assert told(state_of(d)) == "main:"
+        }?
+    }
+}
+
+test "changed, staged and changed again, deleted; a folder inside a repository; and a cheap look sees a new branch" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            run_git(d, ["init", "-q", "-b", "main"])?
+            for x in ["a.txt", "gone.txt", "in/deep/c.txt", "*.txt"] { put(d, x, "one\n")? }
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            put(d, "a.txt", "two\n")?
+            assert act(d, .Stage(["a.txt"]), who()) == ""
+            put(d, "a.txt", "three\n")?
+            std.sys.Fs.remove(join(d, "gone.txt"))?
+            put(d, "in/deep/c.txt", "two\n")?
+            put(d, "in/new.txt", "x\n")?
+            put(d, "*.txt", "star\n")?
+            assert told(state_of(d)) == "main: .M *.txt MM a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
+            // From the folder below, paths begin there.
+            let below = join(d, "in/deep")
+            assert told(state_of(below)) == "main: .M ../../*.txt MM ../../a.txt .D ../../gone.txt .N ../new.txt .M c.txt"
+            let e = Eye {}
+            assert e.at_commit(below, "c.txt") == .Some("one\n")
+            // A star in a name is a star: nothing else is staged with it.
+            assert act(below, .Stage(["../../*.txt", "../../gone.txt"]), who()) == ""
+            assert told(state_of(d)) == "main: M. *.txt MM a.txt D. gone.txt .M in/deep/c.txt .N in/new.txt"
+            assert act(d, .Unstage(["*.txt", "gone.txt", "a.txt"]), who()) == ""
+            assert told(state_of(d)) == "main: .M *.txt .M a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
+            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).len() == 1
+            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).is_empty()
+            run_git(d, ["checkout", "-q", "-b", "side/way"])?
+            let news = e.answer(.Look { no: 1, root: d.clone(), sure: false }, who())
+            assert news.len() == 1
+            if news[0] is .Stands { now, .. } { assert told(now).starts_with("side/way: ") } else { assert false }
+            // Not on a branch at all.
+            run_git(d, ["checkout", "-q", "--detach"])?
+            assert state_of(d).map({ move x => x.branch.len() }) == .Some(8)
+        }?
+    }
+}
+
+test "line ends alone are no change where Git writes others, and a file only taken out of Git comes once" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            run_git(d, ["init", "-q", "-b", "main"])?
+            put(d, "a.txt", "one\ntwo\n")?
+            put(d, "b.txt", "one\ntwo\n")?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            put(d, "a.txt", "one\r\ntwo\r\n")?
+            put(d, "b.txt", "one\r\ntwo!\r\n")?
+            assert told(state_of(d, true)) == "main: .M b.txt"
+            assert told(state_of(d, false)) == "main: .M a.txt .M b.txt"
+            run_git(d, ["rm", "-q", "--cached", "a.txt"])?
+            assert told(state_of(d, false)) == "main: DN a.txt .M b.txt"
+        }?
+    }
+}
+
+test "what isn't a repository, or a broken one, is no reason to stop" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            assert act(d, .Commit("x"), who()) != ""
+            run_git(d, ["init", "-q", "-b", "main"])?
+            put(d, "a.txt", "one\n")?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            put(d, ".git/index", "broken")?
+            assert state_of(d).is_none()
+            put(d, ".git/HEAD", "ref: refs/heads/../../x\n")?
+            let e = Eye {}
+            assert e.at_commit(d, "a.txt").is_none()
+            let _ = signs_of(d)
+        }?
+    }
+}
+
+test "marks say which lines are new, changed or gone" {
+    let old = "a\nb\nc\nd\n"
+    assert marks_between(old, old).is_empty()
+    assert marks_between(old, "a\nx\ny\nc\nd\n") == [Mark { from: 1, to: 3, gone: "b\n" }]
+    assert marks_between(old, "a\nb\nd\n") == [Mark { from: 2, to: 2, gone: "c\n" }]
+    assert marks_between(old, "a\nb\nc\nd\ne") == [Mark { from: 4, to: 5, gone: "" }]
+    assert marks_between(old, "a\nb\nc\n") == [Mark { from: 3, to: 3, gone: "d\n" }]
+    assert marks_between("", "a\n") == [Mark { from: 0, to: 1, gone: "" }]
+    // Lines that only end in another way are the same ones.
+    assert marks_between(old, "a\r\nb\r\nc\r\nd\r\n").is_empty()
+    assert marks_between(old, "a\r\nB\r\nc\r\nd\r\n") == [Mark { from: 1, to: 2, gone: "b\r\n" }]
+}
+
+test "marks put back give the old text" (seed: u64, mut t: std.Tape) {
+    let words = ["a", "b", "", "c"]
+    let (old, new) = ("", "")
+    for _ in 0..t.pick(12) { old.push("${words[t.pick(4)]}\n") }
+    for _ in 0..t.pick(12) { new.push("${words[t.pick(4)]}\n") }
+    if t.pick(3) == 0 { new.push("end") }
+    let ls = new.split("\n")
+    let (out, at) = ("", 0u64)
+    for m in marks_between(old, new) {
+        assert m.from >= at && m.to >= m.from
+        for i in at..m.from { out.push("${ls[i]}\n") }
+        out.push(m.gone)
+        at = m.to
+    }
+    for i in at..ls.len() { out.push("${ls[i]}${if i + 1 < ls.len() { "\n" } else { "" }}") }
+    assert out == old
+}
+
+test "many paths are told in several calls" {
+    let rels: Vec<str> = []
+    for i in 0u64..3000 { rels.push("some/folder/with/a/long/name/file_$i.txt") }
+    let calls = words_for(.Stage(rels), false)
+    assert calls.len() > 5
+    let n: u64 = 0
+    for c in calls {
+        assert c[3] == "--"
+        n += c.len() - 4
+        let size: u64 = 0
+        for x in c { size += x.len() + 3 }
+        assert size < 25_000
+    }
+    assert n == 3000 && words_for(.Stage([]), false).is_empty()
+}

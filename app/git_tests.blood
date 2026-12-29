@@ -1,0 +1,257 @@
+/// Git in the window, with real repositories in a temporary folder: from the keys to the installed program and back.
+namespace scarlet
+
+struct GitDesk { k: Desk, eye: project.Eye, dir: str, env: Vec<str> }
+
+/// The installed program, with nothing of this computer's own settings.
+priv fn GitDesk.git(g: GitDesk, args: Vec<str>) needs { std.sys.Process } {
+    let c = std.sys.command("git")
+    c.cwd = g.dir.clone()
+    c.args = args.clone()
+    c.env = .Some(g.env.clone())
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    if done.is_none() { assert args[0] == "merge" }
+}
+/// A repository with a commit of `a.rs`, `in/b.rs` and `old.txt`, open in the window.
+priv fn git_desk(dir: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let env: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.starts_with("GIT_") { env.push("$k=$v") } }
+    for x in ["GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$dir/none"] { env.push(x.clone()) }
+    let g = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: dir.clone(), env }
+    g.git(["init", "-q", "-b", "main"])
+    std.sys.Fs.make_dir_all("$dir/in")?
+    g.puts("a.rs", "one\ntwo\nthree\nfour\n")?
+    g.puts("in/b.rs", "b\n")?
+    g.puts("old.txt", "old\nwords\n")?
+    g.git(["add", "."])
+    g.git(["commit", "-q", "-m", "start"])
+    g.tells(.Files(.Open(dir.clone())))
+    g
+}
+priv fn GitDesk.puts(g: GitDesk, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("${g.dir}/$rel", std.bytes.of_str(words))? }
+priv fn GitDesk.tells(mut g: GitDesk, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
+    g.k.tells(m)
+    g.settle()
+}
+priv fn GitDesk.key(mut g: GitDesk, c: u8, mods: ui.Mods) needs { std.sys.Fs, std.sys.Process } {
+    g.k.r.hit(ch(c), mods)
+    g.settle()
+}
+/// Lets both workers finish.
+priv fn GitDesk.settle(mut g: GitDesk) needs { std.sys.Fs, std.sys.Process } {
+    loop {
+        g.k.settle()
+        if g.k.r.s.git.asks.is_empty() { return }
+        for a in std.mem.replace(mut g.k.r.s.git.asks, []) { for n in g.eye.answer(a.clone(), g.env) { g.k.tells(.Git(.Heard(n.clone()))) } }
+    }
+}
+/// The folder changed behind the window's back, as its watcher would tell.
+priv fn GitDesk.touched(mut g: GitDesk, rels: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    let no = g.k.r.s.no
+    g.tells(.Files(.Got(.Touched { no, rels: rels.clone() })))
+}
+/// What the list shows, one word for each row.
+priv fn GitDesk.list(g: GitDesk) -> str {
+    let out: str = ""
+    let .Some(r) = g.k.r.s.git.now else { return "none" }
+    for x in g.k.r.s.git_rows() {
+        out.push(match x {
+            .Head { part, n } => match part {
+                .Clash => "Clash=$n "
+                .Staged => "Staged=$n "
+                .Open => "Open=$n "
+            }
+            .File { nth, .. } => "${r.changes[nth].rel} "
+        })
+    }
+    std.text.trim(out)
+}
+priv fn GitDesk.marks(g: GitDesk) -> str {
+    let out: str = ""
+    for m in g.k.tab().marks { out.push("${m.from}-${m.to}:${m.gone.replace("\n", "/")} ") }
+    std.text.trim(out)
+}
+
+test "what changed is seen in the tree and beside the lines, also while typing" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            assert (if g.k.r.s.git.now is .Some(x) { x.branch == "main" } else { false }) && g.list() == ""
+            g.puts("a.rs", "one\nTWO\nthree\nfour\n")?
+            g.puts("in/new.rs", "n\n")?
+            g.touched(["a.rs", "in/new.rs"])
+            let kinds = g.k.r.s.git.kinds
+            assert kinds.get_cloned("a.rs") == .Some(.Changed) && kinds.get_cloned("in") == .Some(.New) && kinds.get_cloned("in/new.rs") == .Some(.New) && kinds.get_cloned("in/b.rs").is_none()
+            g.tells(.Files(.Row("a.rs")))
+            assert g.marks() == "1-2:two/" && g.k.tab().in_git
+            // The marks go with their lines at once, before Git was asked again.
+            g.k.type_in("zero\n")
+            assert g.marks() == "2-3:two/"
+            g.settle()
+            assert g.marks() == "0-1: 2-3:two/"
+            g.key('z', ui.Mods { cmd: true })
+            assert g.marks() == "1-2:two/"
+            // Shown between the lines: a row more, and the text is what it was.
+            let y = g.k.tab().y_of(2)
+            g.key('g', ui.Mods { cmd: true, opt: true })
+            assert g.k.tab().compared && g.k.tab().y_of(2) == y + CODE_ROW && g.k.text() == "one\nTWO\nthree\nfour\n"
+            g.k.type_in("x")
+            g.settle()
+            assert g.k.text() == "xone\nTWO\nthree\nfour\n" && g.marks() == "0-2:one/two/"
+            g.key('g', ui.Mods { cmd: true, opt: true })
+            assert g.k.tab().y_of(2) == y
+            // A new file is new as a whole.
+            g.tells(.Git(.Open("in/new.rs")))
+            assert g.marks() == "0-1:" && !g.k.tab().in_git && g.k.tab().compared
+        }?
+    }
+}
+
+test "files are staged and committed from the list, and only as they are on the disk" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.tells(.Files(.Row("a.rs")))
+            g.k.type_in("zero\n")
+            g.settle()
+            g.puts("b.txt", "new\n")?
+            g.touched(["b.txt"])
+            g.key('g', ui.Mods { cmd: true, shift: true })
+            assert g.k.r.s.git.shown && g.list() == "Open=1 b.txt"
+            // What is typed goes to the message now.
+            g.k.type_in("Add b")
+            assert g.k.r.s.git.message == "Add b" && !g.k.r.s.can_commit()
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.list() == "Open=1 b.txt"
+            // Not saved: Git would take the text from before.
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            assert g.k.r.s.git.busy.is_empty() && g.list() == "Open=1 b.txt" && g.k.r.s.note.is_some()
+            g.tells(.Files(.Save))
+            assert g.list() == "Open=2 a.rs b.txt"
+            g.tells(.Git(.PutAll(true)))
+            assert g.list() == "Staged=2 a.rs b.txt"
+            g.tells(.Git(.Put { rel: "a.rs", take: false }))
+            assert g.list() == "Staged=1 b.txt Open=1 a.rs" && g.k.r.s.can_commit()
+            g.k.r.turn(.Focus { id: commit_id() })
+            g.k.r.hit(.Enter)
+            assert g.k.r.s.git.busy == "Committing" && !g.k.r.s.can_commit()
+            g.settle()
+            assert g.list() == "Open=1 a.rs" && g.k.r.s.git.message.is_empty() && g.k.r.s.git.busy.is_empty()
+            assert g.marks() == "0-1:"
+            g.git(["commit", "-q", "-a", "-m", "all"])
+            // Nobody told the window. The clock's look finds it.
+            g.tells(.Git(.Look))
+            assert g.list() == "" && g.marks() == ""
+        }?
+    }
+}
+
+test "a merge with a conflict is ended here" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.git(["checkout", "-q", "-b", "other"])
+            g.puts("a.rs", "one\nTHEIRS\nthree\nfour\n")?
+            g.git(["commit", "-q", "-a", "-m", "theirs"])
+            g.git(["checkout", "-q", "main"])
+            g.puts("a.rs", "one\nOURS\nthree\nfour\n")?
+            g.git(["commit", "-q", "-a", "-m", "ours"])
+            g.git(["merge", "-q", "other"])
+            g.touched(["a.rs"])
+            assert g.list() == "Clash=1 a.rs" && g.k.r.s.git.message == "Merge branch 'other'" && !g.k.r.s.can_commit()
+            assert g.k.r.s.git.kinds.get_cloned("a.rs") == .Some(.Clash)
+            // Not by the button for all, and not with the marks in it.
+            g.tells(.Git(.PutAll(true)))
+            assert g.list() == "Clash=1 a.rs" && g.k.r.s.note.is_none()
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            assert g.list() == "Clash=1 a.rs" && g.k.r.s.note.is_some()
+            g.puts("a.rs", "one\nBOTH\nthree\nfour\n")?
+            g.touched(["a.rs"])
+            g.tells(.Git(.Message("Both of them")))
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            assert g.list() == "Staged=1 a.rs" && g.k.r.s.git.message == "Both of them" && g.k.r.s.can_commit()
+            g.tells(.Git(.Commit))
+            assert g.list() == "" && g.k.r.s.git.message.is_empty()
+        }?
+    }
+}
+
+test "a deleted file is shown as it was, and its page goes when it is back" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            std.sys.Fs.remove("$d/old.txt")?
+            g.touched(["old.txt"])
+            g.tells(.Git(.Show))
+            g.tells(.Git(.Open("old.txt")))
+            assert g.k.names() == "old.txt " && g.marks() == "0-0:old/words/"
+            assert g.k.tab().hunks == [Hunk { first: 0, line: 0, rows: 2, to: 0 }]
+            // There is nothing to write in.
+            g.k.type_in("x")
+            g.key('s', ui.Mods { cmd: true })
+            assert g.k.text() == "" && !std.sys.Fs.exists("$d/old.txt")?
+            g.tells(.Git(.Open("old.txt")))
+            assert g.k.r.s.tabs.len() == 1
+            g.git(["checkout", "-q", "--", "old.txt"])
+            g.touched(["old.txt"])
+            assert g.k.r.s.tabs.is_empty() && g.list() == ""
+        }?
+    }
+}
+
+test "answers for another text or another folder are dropped, and without a repository there is no list" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.tells(.Files(.Row("a.rs")))
+            let (no, id, rev) = (g.k.r.s.no, g.k.tab().id, g.k.tab().doc.rev())
+            let some: Vec<project.Mark> = [project.Mark { from: 3, to: 4, gone: "" }]
+            g.k.tells(.Git(.Heard(.Marks { no, tab: id, rev: rev + 1, known: true, marks: some.clone() })))
+            g.k.tells(.Git(.Heard(.Marks { no: no + 1, tab: id, rev, known: true, marks: some.clone() })))
+            g.k.tells(.Git(.Heard(.Marks { no, tab: 999, rev, known: true, marks: some.clone() })))
+            assert g.marks() == ""
+            g.k.tells(.Git(.Heard(.Stands { no: no + 1, now: .None })))
+            assert g.k.r.s.git.now.is_some()
+            g.tells(.Git(.Show))
+            assert g.k.r.s.git.shown
+            g.k.tells(.Git(.Heard(.Stands { no, now: .None })))
+            assert !g.k.r.s.git.shown
+            g.tells(.Git(.Show))
+            assert !g.k.r.s.git.shown
+            g.tells(.Git(.Commit))
+            assert g.k.r.s.git.busy.is_empty()
+        }?
+    }
+}
+
+test "marks stay within the text whatever is typed before Git answers" (seed: u64, mut t: std.Tape) {
+    let s = State {}
+    let tab = Tab.new("a.rs", "a\nb\nc\nd\ne\nf\n")
+    tab.id = 1
+    tab.marks = [project.Mark { from: 0, to: 1, gone: "x\n" }, project.Mark { from: 2, to: 2, gone: "y\nz\n" }, project.Mark { from: 4, to: 6, gone: "" }]
+    tab.marked = tab.doc.buf.lines()
+    tab.in_git = true
+    tab.compared = t.pick(2) == 0
+    tab.measure()
+    s.tabs.push(move tab)
+    let r = rig(s)
+    r.turn(.Focus { id: code_id() })
+    for _ in 0..12 {
+        match t.pick(6) {
+            0 => r.turn(.Commit { text: "\n" })
+            1 => r.turn(.Commit { text: "one\ntwo\n" })
+            2 => r.hit(.Backspace)
+            3 => r.hit(.Down, ui.Mods { shift: t.pick(2) == 0 })
+            4 => r.hit(.Up, ui.Mods { shift: t.pick(2) == 0 })
+            _ => r.ctrl('z')
+        }
+        let lines = r.s.tabs[0].doc.buf.lines()
+        let last: u64 = 0
+        assert r.s.tabs[0].marked == lines
+        for m in r.s.tabs[0].marks {
+            assert m.from >= last && m.to >= m.from && m.to <= lines
+            last = m.to
+        }
+    }
+}

@@ -370,6 +370,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.names = []
             s.pick = .None
             s.chat_for()
+            s.git_for()
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
             s.at = 0
@@ -401,6 +402,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
             s.tabs[i].doc.mark_saved_at(point)
+            s.look_git()
             if s.tabs[i].again {
                 s.tabs[i].again = false
                 s.save(i, false)
@@ -446,7 +448,10 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.look_at(rel)
         }
         .NotDone { what, why } => s.tell(what, why)
-        .Touched { no, rels } => if no == s.no { s.touched(rels) }
+        .Touched { no, rels } => if no == s.no {
+            s.touched(rels)
+            s.look_git()
+        }
         .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
         .Heads { dir, heads } => s.heard_heads(dir, heads)
         .Fetched { path, text: x } => s.heard_talk(path, x)
@@ -474,7 +479,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
     }
 }
 /// Chooses a part of the text and scrolls to it.
-priv fn State.choose(mut s: State, i: u64, from: u64, to: u64) {
+fn State.choose(mut s: State, i: u64, from: u64, to: u64) {
     let b = s.tabs[i].doc.buf
     let (a, z) = (b.snap(std.num.min(from, b.len())), b.snap(std.num.min(to, b.len())))
     s.tabs[i].doc.select(text.Sel { anchor: a, caret: z })

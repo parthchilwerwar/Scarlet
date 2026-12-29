@@ -3,8 +3,9 @@
 namespace scarlet
 
 /// Where a proposed change is drawn: the lines it takes away, and `rows` new ones before line `line`, which may be one past the last.
+/// When a file is compared with the last commit it is the other way round: the rows are what is gone, and the lines from `line` to `to` are new.
 @derive(Copy, Eq, Show)
-pub struct Hunk { pub first: u64, pub line: u64, pub rows: u64 }
+pub struct Hunk { pub first: u64, pub line: u64, pub rows: u64, pub to: u64 = 0 }
 
 @derive(Copy)
 pub enum ReviewMsg {
@@ -56,8 +57,9 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
     t.doc.followed = !t.blocks.is_empty() || t.quick.is_some()
     t.measure()
 }
-priv fn Tab.measure(mut t: Tab) {
+fn Tab.measure(mut t: Tab) {
     t.hunks = []
+    if t.compared && t.blocks.is_empty() { for m in t.marks { t.hunks.push(Hunk { first: m.from, line: m.from, rows: text.lines_in(m.gone), to: m.to }) } }
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
 }
 /// Brings the places of the proposed changes up to date with the text. Those whose lines were changed are gone.
@@ -146,7 +148,11 @@ fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
             for i in 0..s.tabs.len() { if !s.tabs[i].blocks.is_empty() { s.tabs[i].decide(yes) { _k => true } } }
             c.focus(code_id())
         }
-        .Go(way) => s.jump(way, mut c)
+        // Without proposals the keys go through what changed since the last commit.
+        .Go(way) => if s.changes().0 > 0 { s.jump(way, mut c) } else {
+            s.go_mark(way)
+            c.focus(code_id())
+        }
         .Open(id) => if s.tab_of(id) is .Some(i) {
             s.show(i, mut c)
             if !s.tabs[i].blocks.is_empty() { s.go_to(i, 0) }

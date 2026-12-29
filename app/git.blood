@@ -1,0 +1,312 @@
+/// Git in the window: how the folder stands, which lines are new, and what the next commit takes. The agent has no part in it.
+namespace scarlet
+
+pub struct Git {
+    /// None while the folder isn't in a repository.
+    pub now: Option<project.RepoState> = .None
+    /// What the tree shows: for a file its change, for a folder the gravest one in it.
+    pub kinds: std.Map<str, project.Kind> = std.Map.new()
+    /// The number of the last answer. The marks beside the lines are asked for anew after each.
+    pub turn: u64 = 0
+    /// The left panel lists the changes, not the files.
+    pub shown: bool = false
+    pub top: f32 = 0.0
+    pub message: str = ""
+    /// What is being done: "" when nothing is.
+    pub busy: str = ""
+    pub asks: Vec<project.GitAsk> = []
+}
+
+/// The parts of the list.
+@derive(Copy, Eq, Show)
+pub enum Part { Clash, Staged, Open }
+@derive(Copy, Eq, Show)
+pub enum GitRow { Head { part: Part, n: u64 }, File { nth: u64, part: Part } }
+
+pub enum GitMsg {
+    /// The clock: has Git done something?
+    Look
+    Heard(project.GitNews)
+    /// The list of changes, or the files again.
+    Show
+    Message(str)
+    Commit
+    /// One file goes into the next commit, or stays out of it; or all of them.
+    Put { rel: str, take: bool }
+    PutAll(bool)
+    Open(str)
+    /// The open file with what was taken out of it, or without.
+    Compare
+    Roll(f32)
+}
+
+/// The box over the list: the message and its button.
+pub const COMMIT_H: f32 = 92.0
+
+pub fn commit_id() -> ui.Id { ui.key("window").child("all").child("files").child("commit").child("q").child("f") }
+
+fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Look => if !s.root.is_empty() { s.git.asks.push(.Look { no: s.no, root: s.root.clone(), sure: false }) }
+        .Heard(n) => s.heard_git(move n)
+        .Show => {
+            s.menu = .None
+            s.git.shown = !(s.git.shown && s.files.shown) && s.git.now.is_some()
+            s.files.shown = true
+            s.naming = .None
+            if s.git.shown { c.focus(commit_id()) } else { s.go_home(mut c) }
+        }
+        .Message(x) => s.git.message = x
+        .Commit => if s.can_commit() { s.does_git("Committing", .Commit(std.text.trim(s.git.message))) }
+        .Put { rel, take } => s.does_git(if take { "Staging" } else { "Unstaging" }, if take { .Stage([rel]) } else { .Unstage([rel]) })
+        .PutAll(take) => {
+            let rels: Vec<str> = []
+            // A conflict is settled file by file.
+            if s.git.now is .Some(r) { for x in r.changes { if (if take { x.open.is_some() && x.open != .Some(.Clash) } else { x.staged.is_some() }) { rels.push(x.rel.clone()) } } }
+            if !rels.is_empty() { s.does_git(if take { "Staging" } else { "Unstaging" }, if take { .Stage(rels) } else { .Unstage(rels) }) }
+        }
+        .Open(rel) => s.open_change(rel, mut c)
+        .Compare => {
+            s.menu = .None
+            if s.has_tab() {
+                let i = s.at
+                let on = !s.tabs[i].compared
+                s.tabs[i].stay { mut t => t.compared = on }
+            }
+        }
+        .Roll(dy) => s.git.top = std.f32.clamp(s.git.top + dy, 0.0, std.f32.max((s.git_rows().len() + 2).to_f32() * TREE_ROW + TABS_H + COMMIT_H - s.h, 0.0))
+    }
+}
+
+/// Asks how it stands, for something happened to the files.
+fn State.look_git(mut s: State) { if !s.root.is_empty() { s.git.asks.push(.Look { no: s.no, root: s.root.clone(), sure: true }) } }
+/// Another folder is open.
+fn State.git_for(mut s: State) {
+    s.git = Git {}
+    for i in 0..s.tabs.len() {
+        s.tabs[i].marks = []
+        s.tabs[i].asked = Asked {}
+        s.tabs[i].asking = false
+    }
+    s.look_git()
+}
+priv fn State.does_git(mut s: State, what: str, move deed: project.Deed) {
+    s.hush()
+    // What it said about the last one is settled, or will be said again.
+    if s.note is .Some(n) { if n.what.starts_with("Git didn't") { s.note = .None } }
+    if !s.git.busy.is_empty() || s.git.now.is_none() { return }
+    // Git takes what is on the disk. Without a word the last changes would be missing.
+    if deed is .Stage(rels) { for t in s.tabs { if !t.path.is_empty() && t.doc.is_changed() { if project.rel_of(s.root, t.path) is .Some(rel) { if rels.contains(rel) {
+        s.tell("${t.name} isn't saved", "Git takes what is on the disk. Save it, then stage it.")
+        return
+    } } } } }
+    s.git.busy = what.clone()
+    s.git.asks.push(.Do { no: s.no, root: s.root.clone(), deed })
+}
+pub fn State.can_commit(s: State) -> bool {
+    let .Some(r) = s.git.now else { return false }
+    if !s.git.busy.is_empty() || s.git.message.trim().is_empty() { return false }
+    let any = !r.words.is_empty()
+    for x in r.changes {
+        if x.open == .Some(.Clash) { return false }
+        any = any || x.staged.is_some()
+    }
+    any
+}
+
+priv fn State.heard_git(mut s: State, move n: project.GitNews) {
+    match move n {
+        .Stands { no, now } => if no == s.no {
+            let words = if s.git.now is .Some(r) { r.words.clone() } else { "" }
+            let new = if now is .Some(r) { r.words.clone() } else { "" }
+            // Git's own words for a merge, as long as nobody wrote others.
+            if s.git.message == words || s.git.message.is_empty() { s.git.message = new }
+            s.git.now = now
+            s.git.turn += 1
+            s.git.kinds = kinds_of(s.git.now)
+            if s.git.now.is_none() { s.git.shown = false }
+            s.lay_ghosts()
+        }
+        .Marks { no, tab, rev, known, marks } => if no == s.no {
+            let .Some(i) = s.tab_of(tab) else { return }
+            s.tabs[i].asking = false
+            // For a text that has changed since. It is asked again.
+            if s.tabs[i].doc.rev() != rev { return }
+            s.tabs[i].in_git = known
+            // One that Git leaves out isn't new, though it doesn't have it.
+            let of_git = known || (project.rel_of(s.root, s.tabs[i].path).map({ move x => s.git.kinds.contains_str(x) }) ?? false)
+            s.tabs[i].stay { mut t =>
+                t.marks = if of_git { marks.clone() } else { [] }
+                t.marked = t.doc.buf.lines()
+            }
+            if s.tabs[i].to_mark {
+                s.tabs[i].to_mark = false
+                if i == s.at && !s.tabs[i].marks.is_empty() { s.at_line(s.tabs[i].marks[0].from) }
+            }
+        }
+        .Done { no, deed, why } => if no == s.no {
+            s.git.busy = ""
+            if !why.is_empty() { s.tell(if deed is .Commit(_) { "Git didn't commit" } else { "Git didn't do that" }, why) } else if deed is .Commit(_) { s.git.message = "" }
+        }
+    }
+}
+
+priv fn rank(k: project.Kind) -> u64 {
+    match k {
+        .Gone => 0
+        .New => 1
+        .Changed => 2
+        .Clash => 3
+    }
+}
+/// What the tree shows for each path that something is to be said of.
+fn kinds_of(now: Option<project.RepoState>) -> std.Map<str, project.Kind> {
+    let out: std.Map<str, project.Kind> = std.Map.new()
+    let .Some(r) = now else { return out }
+    for x in r.changes {
+        if x.rel.starts_with("../") { continue }
+        let k = x.open ?? x.staged ?? .Changed
+        out.insert(x.rel.clone(), k)
+        if k is .Gone { k = .Changed }
+        let dir = project.folder_of(x.rel)
+        while !dir.is_empty() {
+            if out.get_cloned(dir) is .Some(was) { if rank(was) >= rank(k) { break } }
+            out.insert(dir.clone(), k)
+            dir = project.folder_of(dir)
+        }
+    }
+    out
+}
+
+/// The list as it is drawn: what has to be settled first, then what the next commit takes, then the rest.
+pub fn State.git_rows(s: State) -> Vec<GitRow> {
+    let out: Vec<GitRow> = []
+    let .Some(r) = s.git.now else { return out }
+    for part in [Part.Clash, Part.Staged, Part.Open] {
+        let at = out.len()
+        out.push(.Head { part, n: 0 })
+        for nth in 0..r.changes.len() {
+            let x = r.changes[nth]
+            let clash = x.open == .Some(.Clash)
+            if match part { .Clash => clash, .Staged => x.staged.is_some(), .Open => x.open.is_some() && !clash } { out.push(.File { nth, part }) }
+        }
+        let n = out.len() - at - 1
+        if n == 0 { out.truncate(at) } else { out[at] = .Head { part, n } }
+    }
+    out
+}
+
+/// A file from the list, with what changed in it.
+priv fn State.open_change(mut s: State, rel: str, mut c: ui.Cmds<Msg>) {
+    s.menu = .None
+    if rel.starts_with("../") {
+        s.tell("${project.name_of(rel)} is outside this folder", "Open the folder that it is in to see it.")
+        return
+    }
+    if s.is_gone(rel) {
+        let there: Option<u64> = .None
+        for i in 0..s.tabs.len() { if s.tabs[i].ghost == rel { there = .Some(i) } }
+        if there is .Some(i) {
+            s.show(i, mut c)
+            return
+        }
+        // There is nothing left of it here: an empty page, and on it what it held.
+        s.next_id += 1
+        let t = Tab.new(project.name_of(rel), "")
+        t.id = s.next_id
+        t.ghost = rel.clone()
+        t.compared = true
+        t.doc.locked = true
+        let to = if s.has_tab() { s.at + 1 } else { 0 }
+        s.tabs.insert(to, move t) ?? {}
+        s.show(to, mut c)
+        return
+    }
+    let new = s.tab_at(project.join(s.root, rel)).is_none()
+    s.open_file(project.join(s.root, rel), mut c)
+    s.tabs[s.at].compared = true
+    s.tabs[s.at].to_mark = new || s.tabs[s.at].marks.is_empty()
+    s.tabs[s.at].measure()
+    if !s.tabs[s.at].to_mark { s.at_line(s.tabs[s.at].marks[0].from) }
+}
+
+priv fn State.is_gone(s: State, rel: str) -> bool { if s.git.now is .Some(r) { r.changes.any({ x => x.rel == rel && (x.open ?? x.staged ?? .Changed) == .Gone }) } else { false } }
+/// A deleted file that is back, or whose end is committed, needs no page any more.
+priv fn State.lay_ghosts(mut s: State) {
+    let i: u64 = 0
+    while i < s.tabs.len() {
+        if s.tabs[i].ghost.is_empty() || s.is_gone(s.tabs[i].ghost) { i += 1 } else {
+            let _ = s.tabs.remove(i) ?? return
+            if s.at > 0 && (s.at > i || s.at >= s.tabs.len()) { s.at -= 1 }
+            if s.tabs.is_empty() { s.find = .None }
+        }
+    }
+}
+
+/// Has the marks of the open text brought up to date. Only one question about a text is on its way at a time.
+fn State.ask_marks(mut s: State) {
+    if s.git.now.is_none() || !s.has_tab() { return }
+    let t = s.tabs[s.at]
+    let want = Asked { rev: t.doc.rev(), turn: s.git.turn }
+    if t.asking || t.asked == want || !(t.page is .Text) || t.doc.buf.len() > project.COMPARED_MOST { return }
+    let rel = if !t.ghost.is_empty() { t.ghost.clone() } else if t.path.is_empty() { return } else { project.rel_of(s.root, t.path) ?? return }
+    s.git.asks.push(.Marks { no: s.no, root: s.root.clone(), tab: t.id, rev: want.rev, rel, text: t.doc.text() })
+    s.tabs[s.at].asking = true
+    s.tabs[s.at].asked = want
+}
+
+/// Puts the caret at the next marked lines, or at the ones before; round at the ends.
+fn State.go_mark(mut s: State, way: Way) {
+    if !s.has_tab() || s.tabs[s.at].marks.is_empty() { return }
+    let ms = s.tabs[s.at].marks
+    let here = s.tabs[s.at].doc.buf.line_of(s.tabs[s.at].doc.sel.caret)
+    let to = if way is .Ahead { ms[0].from } else { ms[ms.len() - 1].from }
+    if way is .Ahead { for m in ms { if m.from > here {
+        to = m.from
+        break
+    } } } else { for m in ms { if m.from < here { to = m.from } } }
+    s.at_line(to)
+}
+priv fn State.at_line(mut s: State, line: u64) {
+    let b = s.tabs[s.at].doc.buf
+    let at = b.line_start(std.num.min(line, b.lines() - 1))
+    s.choose(s.at, at, at)
+}
+
+/// Lines that are new and lines that are gone since the last commit.
+pub fn Tab.marked_lines(t: Tab) -> (u64, u64) {
+    let (more, less) = (0u64, 0u64)
+    for m in t.marks {
+        more += m.to - m.from
+        less += text.lines_in(m.gone)
+    }
+    (more, less)
+}
+
+/// Changes something about what is drawn between the lines, and keeps what is in sight where it is.
+fn Tab.stay(mut t: Tab, change: (mut Tab) -> ()) {
+    let l = t.line_at(0.0)
+    let y = t.y_of(l)
+    change(mut t)
+    t.measure()
+    if t.top > 0.0 { t.top += (t.y_of(l) - y).to_f64() }
+}
+
+/// Moves the marks with the text, until the new ones are there: `x` says which lines were left alone.
+fn Tab.move_marks(mut t: Tab, x: text.Touched) {
+    if t.marks.is_empty() { return }
+    let now = t.doc.buf.lines()
+    let end = t.marked - std.num.min(x.tail, t.marked)
+    // Where the one before ends: several can be hit by the same change.
+    let last: u64 = 0
+    for i in 0..t.marks.len() {
+        let (a, z) = (t.marks[i].from, t.marks[i].to)
+        a = if a <= x.head { a } else if a >= end { a + now - t.marked } else { x.head }
+        z = if z <= x.head { z } else if z >= end { z + now - t.marked } else { now - std.num.min(x.tail, now) }
+        t.marks[i].from = std.num.clamp(a, last, now)
+        t.marks[i].to = std.num.clamp(z, t.marks[i].from, now)
+        last = t.marks[i].to
+    }
+    t.marked = now
+    if t.compared { t.measure() }
+}

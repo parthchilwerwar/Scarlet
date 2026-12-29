@@ -32,6 +32,29 @@ pub fn pretend(name: str) -> State {
             on(mut s, .Typed("x"), mut c)
             s.tabs[0].clash = .Some(project.Content.Text { text: "", stamp: project.stamp_of("") })
         }
+        "git" | "terminal" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            let changes: Vec<project.Change> = [
+                project.Change { rel: "Cargo.toml", staged: .Some(.Changed), open: .None }
+                project.Change { rel: "docs/plan.md", staged: .None, open: .Some(.Gone) }
+                project.Change { rel: "src/main.rs", staged: .None, open: .Some(.Changed) }
+                project.Change { rel: "src/scan.rs", staged: .Some(.New), open: .None }
+            ]
+            on(mut s, .Git(.Heard(.Stands { no: s.no, now: .Some(project.RepoState { branch: "sizes", first: false, changes, more: 0, words: "" }) })), mut c)
+            let marks: Vec<project.Mark> = [project.Mark { from: 2, to: 4, gone: "fn main() {\n" }, project.Mark { from: 8, to: 9, gone: "" }]
+            on(mut s, .Git(.Heard(.Marks { no: s.no, tab: 1, rev: s.tabs[0].doc.rev(), known: true, marks })), mut c)
+            if name == "git" {
+                on(mut s, .Git(.Show), mut c)
+                on(mut s, .Git(.Message("Sort by size")), mut c)
+                on(mut s, .Git(.Compare), mut c)
+            } else {
+                on(mut s, .Shell(.New), mut c)
+                on(mut s, .Shell(.Heard(.Began { id: s.shells.all[0].id, name: "bash" })), mut c)
+                let words = "$$ cargo test\r\n\u{1b}[1;32m   Compiling\u{1b}[0m disk-size v0.1.0\r\n\u{1b}[1;32m    Finished\u{1b}[0m test profile in 0.61s\r\ntest sorts_by_size ... \u{1b}[32mok\u{1b}[0m\r\n\r\ntest result: \u{1b}[32mok\u{1b}[0m. 1 passed; 0 failed\r\n$$ "
+                on(mut s, .Shell(.Heard(.Out { id: s.shells.all[0].id, bytes: std.bytes.of_str(words) })), mut c)
+            }
+        }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => s.tabs[0].page = .Binary(48_213)
         "large" => {

@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Talks to the fake service with a made-up key, and looks for that key everywhere it must not be: in the command line of every
-# program, in what the programs we start are given, in what the app prints, in its own folder and in the project.
-# tools/key-check.sh      (needs ./scarlet, Xvfb and xdotool; Linux only)
+# program, in what the programs we start are given, in what the app prints, in its own folder and in the project. A terminal and a hook
+# that Git runs at a commit write down what they are given, too.
+# tools/key-check.sh      (needs ./scarlet, git, Xvfb and xdotool; Linux only)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 key="sk-check-$RANDOM$RANDOM$RANDOM"
 dir=$(mktemp -d)
 mkdir -p "$dir/project/src" "$dir/state"
 printf 'fn main() {}\n' > "$dir/project/src/main.rs"
+git -C "$dir/project" init -q -b main
+git -C "$dir/project" config user.name T
+git -C "$dir/project" config user.email t@example.com
+git -C "$dir/project" config commit.gpgsign false
+printf '#!/bin/sh\nenv > "%s/state/hook"\n' "$dir" > "$dir/project/.git/hooks/pre-commit"
+chmod +x "$dir/project/.git/hooks/pre-commit"
 FAKE_AI_KEY=$key python3 tools/fake-ai.py > "$dir/url" & server=$!
 trap 'kill $server 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -s "$dir/url" ] && break; sleep 0.1; done
@@ -34,6 +41,10 @@ watch_programs & eyes=$!
 talk "$key" endless right
 talk "$key" locked locked
 talk "$key-wrong" good wrong
+# "+" behind "Not staged", then the message; and after that a terminal.
+SCARLET_AI_KEY=$key XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" SETTLE=2 bash tools/drive.sh "$dir/commit.png" 1280x800 -- \
+    "key ctrl+shift+g" "sleep 0.5" "mousemove 226 148 click 1" "sleep 1" "mousemove 100 59 click 1" "type first" "key Return" "sleep 1" \
+    "key ctrl+grave" "sleep 1.5" "type env > $dir/state/shell" "key Return" "sleep 1" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
 touch "$dir/done"; wait $eyes || true
 
 grep -rlF -- "$key" "$dir/state" "$dir/project" "$dir/said" >> "$dir/found" 2>/dev/null || true
@@ -41,5 +52,6 @@ seen=$(sort -u "$dir/curls" 2>/dev/null | wc -l)
 kept=$(find "$dir/state" -name '*.jsonl' | wc -l)
 echo "curl was seen $seen times, $kept talks were kept; what is left is in $dir"
 [ "$seen" -ge 1 ] && [ "$kept" -ge 1 ] || { echo "The check didn't reach the service, so it says nothing."; exit 1; }
+[ -s "$dir/state/hook" ] && [ -s "$dir/state/shell" ] || { echo "The hook or the terminal didn't write anything, so that part says nothing."; exit 1; }
 if [ -s "$dir/found" ]; then echo "THE KEY WAS FOUND:"; sort "$dir/found" | uniq -c; exit 1; fi
 echo "The key was nowhere to be found."

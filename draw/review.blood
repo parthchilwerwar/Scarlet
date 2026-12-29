@@ -24,8 +24,15 @@ priv fn draw_counts(mut v: ui.View<Msg>, more: u64, less: u64, size: f32) {
 fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
     let left = t.gutter()
     let before: u64 = 0
+    // Compared with the last commit the rows between the lines are what is gone.
+    let past = t.blocks.is_empty()
+    let (rows, lines) = if past { (GONE, ADDED) } else { (ADDED, GONE) }
     for nth in 0..t.hunks.len() {
         let k = t.hunks[nth]
+        if past && k.to > k.line {
+            let (a, z) = (std.f32.max(t.y_of(k.line), 0.0), std.f32.min(t.y_of(k.to - 1) + CODE_ROW, h))
+            if z > a { box(mut v, 0.0, a, w, z - a, ink(lines, 0.045)) }
+        }
         let gone = k.line - k.first
         let top = t.y_of(k.first)
         let mid = row_y(t, k.line + before)
@@ -34,11 +41,11 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
         if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, 0.05)) }
         if k.rows == 0 { continue }
         let (a, z) = (std.f32.max(mid, 0.0), std.f32.min(mid + k.rows.to_f32() * CODE_ROW, h))
-        if z > a { box(mut v, 0.0, a, w, z - a, ink(ADDED, 0.045)) }
+        if z > a { box(mut v, 0.0, a, w, z - a, ink(rows, 0.045)) }
         let lexer = t.colours.before(t.doc.buf, k.first)
         // A very long one is told in one colour: reading all of it for every picture would take too long.
         let plain = k.rows > 600
-        let ls = t.blocks[nth].text.split("\n")
+        let ls = (if past { t.marks[nth].gone } else { t.blocks[nth].text }).split("\n")
         let spans: Vec<syntax.Span> = []
         for i in 0..k.rows {
             let y = mid + i.to_f32() * CODE_ROW
@@ -59,7 +66,8 @@ fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
     for k in t.hunks {
         let mid = row_y(t, k.line + before)
         before += k.rows
-        for (words, rgb, from, n) in [("−", GONE, t.y_of(k.first), k.line - k.first), ("+", ADDED, mid, k.rows)] {
+        let past = t.blocks.is_empty()
+        for (words, rgb, from, n) in [("−", GONE, if past { mid } else { t.y_of(k.first) }, if past { k.rows } else { k.line - k.first }), ("+", ADDED, if past { t.y_of(k.line) } else { mid }, if past { k.to - k.line } else { k.rows })] {
             // Only those in sight.
             let first = if from < 0.0 - CODE_ROW { ((0.0 - from) / CODE_ROW).to_u64() } else { 0 }
             for i in first..n {
@@ -73,6 +81,7 @@ fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
 
 /// Accept and Reject at each change in sight. The one that the keys are about has the main button.
 fn draw_hunk_deeds(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
+    if t.blocks.is_empty() { return }
     let here = t.block_here()
     let before: u64 = 0
     for nth in 0..t.hunks.len() {

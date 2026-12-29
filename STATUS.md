@@ -15,11 +15,12 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 7. Picker: files, commands, search | done on Linux | 9 more tests, one of them with late answers in random order: old results never replace new ones; on a real project of 10,000 files (68 MB) a whole search takes 67 ms on its worker, a letter typed costs the window 0.15 ms and a batch of results 0.07 ms; real window driven there with keys only |
 | 8. Chat | done on Linux | 22 more tests: 13 of the service, six of them through the real curl against `tools/fake-ai.py`, and 9 from the keys to the question and the kept talk; `tools/key-check.sh`: the key is in no command line, not in what curl is given, not in output, app folder or project; real window driven: sending, Shift+Enter, `@`, Stop, Retry, models, nobody there, wrong key, typing and saving in the editor while a reply streams in |
 | 9. AI edits with review | done on Linux | 19 more tests: every refusal, on the pure function and through the whole app; mixed choices in random order against the text made by hand; undo; 25 steps; Stop; Ctrl+K. After every one of them the files on the (pretend) disk are looked at. Real window driven against `tools/fake-ai.py`: three proposals in two files, one accepted, one rejected, saved, undone; checksums of the project's files were the same until Ctrl+S; a model that never stops asking, one without tools |
+| 10. Terminal and Git | done on Linux | 20 more tests. Terminals: 6, one with a real `/bin/sh` that ends with the window, and what it started too. Git: 14, in temporary repositories made by the real `git`: without a commit, with a conflict, in a folder below, names with stars and spaces, a broken one; marks after random edits (1,500 runs). Real window driven: two terminals, copy, paste, `vi`, 3,000,000 lines in 3.1 s; staging, committing, a conflict settled and merged, a hook that says no, a commit made in the terminal seen in the list; `tools/key-check.sh` now has a terminal and a commit hook write down what they are given: no key |
 
 With prompt 9 this is version 1, but for Windows.
 
 ## Next
-10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
+11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -31,10 +32,12 @@ With prompt 9 this is version 1, but for Windows.
 | 7 | 3.30 MB | 0.42 MB |
 | 8 | 4.22 MB | 0.42 MB |
 | 9 | 4.52 MB | 0.42 MB |
+| 10 | 6.72 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
+Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`). 2.9 MB are left below the 10 MB.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -120,7 +123,32 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Not there yet: proposing new files, deleting or renaming them. The model is told to say so in words.
 - `diff` needs a grant for calls *from* C (`allow_callbacks`) in `package.blood`, though it has no C in it and nobody calls it that way.
 
+## Terminals
+- `app/shells.blood` has the state, `shells_on` in `workers.blood` runs all of them on one thread. It starts PowerShell (`pwsh`, else
+  `powershell`, else `cmd`) on Windows and `$SHELL` elsewhere, in the project's folder. When the window ends they are killed with what they started.
+- The variables with the key are taken out of what a shell is given. A program in it can't write to the clipboard (OSC 52 is dropped).
+- Most keys go to the shell. The window keeps Ctrl+Shift+letter (but C and V), Ctrl+Alt+letter, Ctrl+Tab and Ctrl+backtick.
+- Output is read until 8 ms of a frame are used, and the worker waits when six pieces lie unread. So Ctrl+C stops loud programs at once.
+- `State.home` is where the keyboard goes back to when a menu closes: the text, the agent's box or a terminal.
+- `ui.terminal` needs grants for `http` and `tls` in `package.blood`, for links and pictures. Nothing here calls that, and none of it is in the program.
+- The agent has no way to a terminal or to Git: neither is among its tools.
+
+## Git
+- `project/git.blood` reads with Blood's `git` package on a thread of its own (`git_on`). Everything is compared with the last commit.
+- Only staging, unstaging and committing change something. They run the installed `git` with a list of words, never through a shell; paths
+  are taken literally (`--literal-pathspecs`), nothing is asked (`GIT_TERMINAL_PROMPT=0`), and the key isn't among its variables, so hooks don't see it.
+- Looks: after opening, saving, changes on the disk, coming back to the window, and own deeds. Besides, a cheap one every two seconds sees
+  what others did to Git (HEAD, index, merge). `.git` itself isn't watched.
+- Marks move with the lines while typing (`Tab.move_marks`), until the worker has compared again. One question for each tab at a time.
+- The diff view is the editor: what is gone stands between the lines as rows that can't be edited, like proposals. Proposals go before it.
+- Said instead of done: staging a file that isn't saved, and staging one that still has `<<<<<<<` and `>>>>>>>` in it.
+- On Windows a file that differs only by its line ends isn't listed, because Git usually turns them there (`autocrlf`) and Blood's reader
+  doesn't know it. Who changes only line ends there doesn't see it in the list.
+- Not there: push, pull, changing branches, single lines, amending, discarding. The terminal does them.
+
 ## Traps
+- A hint has to go by its place too, not only by its words: the words of a button can change under the pointer.
+- `with_temp_dir` is in `std.r#test`. A test that runs the real `git` sets its name, address and `GIT_CONFIG_GLOBAL` itself.
 - On Linux a letter with Alt alone comes as typed text, on Windows as a key. Keys with a letter need Ctrl; Ctrl+Alt works on both.
   Tests without a window don't show this: they send the key.
 - `View.measure_text` *guesses* the width of words it sees for the first time, and draws again once it knows. Who keeps a layout must not keep
@@ -155,4 +183,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Windows. Nothing has run there yet. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
   the scaling of a second screen, `--speed`.
 - Ollama and any real service: only the fake one was asked. On Windows also: `curl.exe` that comes with it.
+- Terminals and Git on Windows: PowerShell, ending what it started, `git.exe`, line ends, no black window flashing up. The question before
+  pasting several lines into a terminal was not looked at.
+- Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
 - Text composition was tested with made-up events only, not with a real input method.

@@ -12,7 +12,7 @@ pub enum Msg {
     EdgeTo { x: f32, y: f32 }
     /// The pointer rests on something that has a name.
     TipOver { label: str, x: f32, top: f32, bottom: f32 }
-    TipOut(str)
+    TipOut { label: str, x: f32, top: f32 }
     TipNow(u64)
     MenuOpen { x: f32, y: f32, of: MenuOf }
     Files(FilesMsg)
@@ -21,6 +21,7 @@ pub enum Msg {
     Review(ReviewMsg)
     Quick(QuickMsg)
     Shell(ShellMsg)
+    Git(GitMsg)
     Close
     /// A tab, by its place in the strip.
     Tab(u64)
@@ -106,6 +107,10 @@ pub const WINDOW_MIN: ui.Size = ui.Size { w: 900.0, h: 600.0 }
 
 struct Tip { label: str, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown: bool = false, n: u64 = 0 }
 
+/// What a tab last asked Git about: its text, and the state of the repository, by their numbers.
+@derive(Copy, Eq)
+pub struct Asked { pub rev: u64 = 0, pub turn: u64 = 0 }
+
 /// An open file.
 pub struct Tab {
     pub name: str
@@ -136,6 +141,19 @@ pub struct Tab {
     /// So many were given up because their lines were changed.
     pub dropped: u64 = 0
     pub quick: Option<Quick> = .None
+    /// The lines that are not as they were at the last commit, for a text of `marked` lines. 
+    pub marks: Vec<project.Mark> = []
+    pub marked: u64 = 0
+    pub asked: Asked = Asked {}
+    pub asking: bool = false
+    /// The last commit has the file. In a new one every line is new, which the marks beside them don't say.
+    pub in_git: bool = false
+    /// What was taken out since is shown between the lines.
+    pub compared: bool = false
+    /// The caret is to go to the first mark when there are any.
+    pub to_mark: bool = false
+    /// The file that was deleted and is shown here as it was; "" for any other.
+    pub ghost: str = ""
     /// How far the text is scrolled, in points. A long file has more of them than an `f32` can tell apart.
     pub top: f64 = 0.0
     pub left: f32 = 0.0
@@ -232,6 +250,7 @@ pub struct State {
     /// A clock that never goes back, in nanoseconds.
     pub clock: u64 = 1
     pub shells: Shells = Shells {}
+    pub git: Git = Git {}
 }
 
 // The code's measures
