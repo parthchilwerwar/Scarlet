@@ -136,11 +136,13 @@ pub fn Doc.apply(mut d: Doc, rev: u64, edits: Vec<Edit>, after: Sel, why: Why) f
     d.held += step.weight()
     d.undo.push(step)
     d.open = !(why is .Other)
-    while d.held > UNDO_BYTES && d.undo.len() > 1 {
-        let old = d.undo.remove(0) ?? break
-        d.held -= old.weight()
-        d.base = old.id
+    let n = 0u64
+    while d.held > UNDO_BYTES && n + 1 < d.undo.len() {
+        d.held -= d.undo[n].weight()
+        d.base = d.undo[n].id
+        n += 1
     }
+    if n > 0 { d.undo = d.undo[n..].to_vec() }
 }
 
 priv fn Step.weight(s: Step) -> u64 {

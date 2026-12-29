@@ -167,14 +167,9 @@ test "a real shell runs in the folder, sees no key, and ends with the window, an
         let pids = all.split(" pids ")
         let ws = pids[pids.len() - 1].split(" ")
         assert ws.len() >= 2 && ws[0].len() > 1
-        // The one that the shell started is swept up by the system, a moment later.
-        let left = true
-        for _ in 0u64..100 {
-            left = false
-            for p in ws[0..2] { if std.sys.Fs.exists("/proc/$p/stat") ?? false { left = true } }
-            if !left { break }
-            std.sys.Clock.sleep(std.time.millis(20))
-        }
-        assert !left
+        // The one that the shell started is swept up by the system, a moment later. This ends as soon as both are gone.
+        let c = std.sys.command("timeout")
+        c.args = ["10", "sh", "-c", "while [ -e /proc/$$1 ] || [ -e /proc/$$2 ]; do sleep 0.02; done", "wait", ws[0].clone(), ws[1].clone()]
+        assert (try std.sys.Process.run(c)).ok().is_some()
     }
 }
