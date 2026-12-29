@@ -13,7 +13,8 @@
   <a href="#bring-your-own-ai">Your own AI</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#how-it-is-built">How it is built</a> ·
-  <a href="#size-and-speed">Size and speed</a>
+  <a href="#size-and-speed">Size and speed</a> ·
+  <a href="#contributing">Contributing</a>
 </p>
 
 <!-- video -->
@@ -222,3 +223,17 @@ Every push to `main` is checked, tested and built on Windows, and a script then 
 Both were measured on the same Linux computer in the cloud, drawing with the processor; the middle of seven rounds. On Linux, 9.3 MB of
 Scarlet's size is a graphics library; Windows brings its own. The two have different goals: VS Code offers extensions, a debugger and remote work,
 Scarlet is about being small and quick. [All numbers and how they were measured](docs/compare-vscode.md).
+
+## Contributing
+
+Everyone is welcome to help Scarlet grow. Report a bug or share an idea in the [issues](https://github.com/parthchilwerwar/Scarlet/issues),
+or send a change:
+
+1. Fork the repository and make a branch.
+2. Make your change. [`AGENTS.md`](AGENTS.md) shows how the code is organised.
+3. Run `blood check`, `blood lint` and `blood test`.
+4. Open a pull request that says what it changes and why.
+
+### Contributors
+
+- [**parthchilwerwar**](https://github.com/parthchilwerwar), creator of Scarlet
