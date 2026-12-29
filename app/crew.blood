@@ -1,0 +1,210 @@
+/// The agents that the person made, as the window knows them: which there are, which one answers, and the form for one of them.
+namespace scarlet
+
+pub struct Crew {
+    /// In the order they were made.
+    pub all: Vec<agent.Persona> = []
+    pub form: Option<Form> = .None
+}
+
+/// One of them as it is being written.
+pub struct Form {
+    /// 0 for a new one.
+    pub id: u64 = 0
+    pub name: str = ""
+    pub model: str = ""
+    pub orders: text.Doc
+    /// How it was when the form was opened.
+    priv was: agent.Persona
+}
+priv fn Form.of(p: agent.Persona) -> Form { Form { id: p.id, name: p.name.clone(), model: p.model.clone(), orders: text.Doc.new(p.orders), was: p.clone() } }
+pub fn Form.persona(f: Form) -> agent.Persona { agent.Persona { id: f.id, name: f.name.clone(), orders: f.orders.text(), model: f.model.clone() }.tidy() }
+priv fn Form.is_changed(f: Form) -> bool { f.persona() != f.was.tidy() }
+
+pub enum CrewMsg {
+    /// The list of them.
+    Menu
+    /// This one answers from now on; 0 is ours.
+    Take(u64)
+    New
+    Edit(u64)
+    Name(str)
+    Model(str)
+    /// The models there are, for the form.
+    Models
+    /// The keyboard to a part of the form.
+    To(FormPart)
+    Save
+    Delete(u64)
+}
+@derive(Copy, Eq, Show)
+pub enum FormPart { Name, Model, Orders }
+
+/// Where the form lies in the window, and how many rows its instructions have.
+@derive(Copy)
+pub struct FormAt { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub rows: u64 }
+const FORM_W: f32 = 600.0
+const FORM_ROWS: u64 = 14
+/// Above the names of the first two fields.
+const FORM_HEAD: f32 = 64.0
+/// All of it but the rows of the instructions.
+const FORM_REST: f32 = 262.0
+pub fn State.form_at(s: State) -> FormAt {
+    let w = std.f32.min(FORM_W, s.w - 40.0)
+    let rows = std.num.min(((s.h - 40.0 - FORM_REST) / BOX_ROW).to_u64(), FORM_ROWS)
+    let h = FORM_REST + rows.to_f32() * BOX_ROW
+    FormAt { x: std.f32.round((s.w - w) * 0.5), y: std.f32.round(std.f32.max((s.h - h) * 0.35, 20.0)), w, h, rows }
+}
+
+/// Where the keyboard goes in the form.
+fn name_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("who").child("a").child("name").child("f") }
+priv fn model_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("who").child("b").child("model").child("f") }
+fn orders_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("box").child("box").child("keys") }
+
+/// The one with this number. None is ours, also for one that is gone.
+pub fn State.persona(s: State, id: u64) -> Option<agent.Persona> {
+    for p in s.crew.all { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+/// The one of the person's own that answers in this chat.
+pub fn State.who(s: State) -> Option<agent.Persona> { s.persona(s.chat.talk.who) }
+/// The model that answers: the agent's own, or else the one that is chosen in the panel.
+pub fn State.model(s: State) -> str {
+    if s.who() is .Some(p) { if !p.model.is_empty() { return p.model } }
+    s.chat.service.model.clone()
+}
+
+/// What keeps the form from being kept; "" when nothing does.
+pub fn State.lacks(s: State, f: Form) -> str {
+    let p = f.persona()
+    if p.name.is_empty() { return "Give it a name." }
+    for x in s.crew.all { if x.id != p.id && x.name.lower() == p.name.lower() { return "There is already one by this name." } }
+    if p.orders.is_empty() { return "Say what it should do." }
+    if p.orders.len() > agent.ORDERS_MOST { return "The instructions are ${p.orders.len() - agent.ORDERS_MOST} bytes too long." }
+    ""
+}
+
+fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Menu => if !s.chat.busy {
+            s.agent.shown = true
+            s.look_for_crew()
+            on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Crew }, mut c)
+        }
+        .Take(id) => {
+            s.menu = .None
+            if !s.chat.busy && s.chat.talk.who != id {
+                s.chat.talk.who = id
+                s.keep_talk()
+            }
+            c.focus(ask_id())
+        }
+        .New => s.open_form(agent.Persona { id: 0, name: "", orders: "" }, mut c)
+        .Edit(id) => if s.persona(id) is .Some(p) { s.open_form(p, mut c) }
+        .Name(x) => if std.mem.take(mut s.crew.form) is .Some(f) {
+            f.name = x
+            s.crew.form = .Some(f)
+        }
+        .Model(x) => {
+            // From the list, or typed.
+            if std.mem.take(mut s.crew.form) is .Some(f) {
+                f.model = x
+                s.crew.form = .Some(f)
+            }
+            if s.menu.is_some() {
+                s.menu = .None
+                c.focus(orders_id())
+            }
+        }
+        .Models => {
+            s.chat.asks.push(.Models)
+            let at = s.form_at()
+            on(mut s, .MenuOpen { x: at.x + at.w * 0.5 + 7.0, y: at.y + FORM_HEAD + 68.0, of: .Kinds }, mut c)
+        }
+        .To(x) => c.focus(match x { .Name => name_id(), .Model => model_id(), .Orders => orders_id() })
+        .Save => s.save_form(mut c)
+        .Delete(id) => if s.persona(id).is_some() { s.ask(.Persona(id), mut c) }
+    }
+}
+priv fn State.open_form(mut s: State, move p: agent.Persona, mut c: ui.Cmds<Msg>) {
+    s.menu = .None
+    s.pick = .None
+    s.chat.hint = .None
+    s.agent.shown = true
+    s.hush()
+    let new = p.id == 0
+    s.crew.form = .Some(Form.of(p))
+    c.focus(if new { name_id() } else { orders_id() })
+}
+/// Leaves the form, but asks first when something in it would be lost.
+fn State.leave_form(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(f) = s.crew.form else { return }
+    if f.is_changed() { s.ask(.Form, mut c) } else { s.shut_form(mut c) }
+}
+fn State.shut_form(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.crew.form = .None
+    s.composing = ""
+    s.home = .Ask
+    c.focus(ask_id())
+}
+fn State.save_form(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(f) = s.crew.form else { return }
+    if !s.lacks(f).is_empty() {
+        c.focus(if f.persona().name.is_empty() { name_id() } else { orders_id() })
+        return
+    }
+    let p = f.persona()
+    if p.id == 0 {
+        // A number of its own, also after others were deleted: an old chat may still name one of those.
+        p.id = std.num.max(s.now, 1)
+        for x in s.crew.all { p.id = std.num.max(p.id, x.id + 1) }
+        s.crew.all.push(p.clone())
+        if !s.chat.busy {
+            s.chat.talk.who = p.id
+            s.keep_talk()
+        }
+    } else { for i in 0..s.crew.all.len() { if s.crew.all[i].id == p.id { s.crew.all[i] = p.clone() } } }
+    s.hold(p, false)
+    s.shut_form(mut c)
+}
+/// After the question.
+fn State.delete_persona(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
+    let .Some(p) = s.persona(id) else { return }
+    s.crew.all.retain { x => x.id != id }
+    if s.chat.talk.who == id {
+        s.chat.talk.who = 0
+        s.keep_talk()
+    }
+    s.hold(p, true)
+    s.shut_form(mut c)
+}
+/// The model is chosen for whoever answers: an agent with a model of its own gets this one.
+fn State.take_model(mut s: State, name: str) {
+    if s.who() is .Some(p) { if !p.model.is_empty() {
+        for i in 0..s.crew.all.len() { if s.crew.all[i].id == p.id { s.crew.all[i].model = name.clone() } }
+        s.hold(agent.Persona { model: name.clone(), ..p }, false)
+        return
+    } }
+    s.chat.service.model = name.clone()
+}
+
+// Each is kept in a file of its own in the app's folder, so that two windows don't undo what the other wrote
+
+priv fn State.crew_dir(s: State) -> str { if s.shelf.is_empty() { "" } else { std.path.join(s.shelf, "agents") } }
+fn State.look_for_crew(mut s: State) { if !s.shelf.is_empty() { s.jobs.push(.Heads { dir: s.crew_dir(), most: 200 }) } }
+priv fn State.hold(mut s: State, p: agent.Persona, gone: bool) {
+    if s.shelf.is_empty() { return }
+    s.jobs.push(.Hold { path: std.path.join(s.crew_dir(), "${p.id}.jsonl"), what: p.name.clone(), text: if gone { .None } else { .Some(p.kept()) } })
+}
+/// False when these are other files.
+fn State.heard_crew(mut s: State, dir: str, heads: Vec<(str, str)>) -> bool {
+    if s.shelf.is_empty() || dir != s.crew_dir() { return false }
+    let all: Vec<agent.Persona> = []
+    for (name, line) in heads {
+        let id = std.num.parse_u64(name[0..name.len() - 6]) ?? 0
+        if agent.persona_in(id, line) is .Some(p) { all.push(p) }
+    }
+    all.sort_by { a, b => a.id.cmp(b.id) }
+    s.crew.all = all
+    true
+}

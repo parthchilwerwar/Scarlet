@@ -46,3 +46,19 @@ test "an edit at the top of a long text reads only a few lines again" {
     assert c.reach(d.buf, 2000, 20)
     assert c.sure == c.marks.len()
 }
+
+/// How bright it is, and what lies over it with some of its strength. Colours are mixed as light.
+priv fn shine(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+priv fn laid(c: ui.Color, top: ui.Color) -> ui.Color { ui.Color { r: c.r + (top.r - c.r) * top.a, g: c.g + (top.g - c.g) * top.a, b: c.b + (top.b - c.b) * top.a, a: 1.0 } }
+
+test "all that stands in the text can be read where the light is brightest, also in lines that come and go" {
+    let base = ground(TABS_H + CODE_TOP)
+    let tones: Vec<syntax.Tone> = [.Keyword, .StringLit, .Comment, .Number, .Type, .Function, .Property, .Addition, .Deletion, .Plain]
+    for back in [base, laid(base, white(BAND_HERE)), laid(base, ink(GONE, BAND_GONE)), laid(base, ink(ADDED, BAND_ADDED))] {
+        for t in tones { assert (shine(ink(tone(t))) + 0.05) / (shine(back) + 0.05) >= 4.5 }
+        assert (shine(ink(NUMBERS)) + 0.05) / (shine(back) + 0.05) >= 4.5
+    }
+    // It dies away: below its end there is nothing of it, and it never gets brighter on the way.
+    assert shine(ground(700.0)) == shine(ink(BACK))
+    for y in 1u64..700 { assert shine(ground(y.to_f32())) <= shine(ground(y.to_f32() - 1.0)) + 0.000001 }
+}

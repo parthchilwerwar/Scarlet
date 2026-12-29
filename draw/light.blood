@@ -1,0 +1,25 @@
+/// The light behind the editor, as behind the pages of Bloodify: it falls from the top, over the tabs and the text, and dies away.
+namespace scarlet
+
+/// How much of the light's colour there is: so many points below the top of the window, so much. It is strongest behind the tabs.
+const FALL: [(f32, f32); 4] = [(0.0, 0.62), (TABS_H, 0.40), (250.0, 0.19), (620.0, 0.0)]
+
+/// The colour of the ground there.
+fn ground(y: f32) -> ui.Color {
+    for i in 1..FALL.len() {
+        let ((a, much), (z, less)) = (FALL[i - 1], FALL[i])
+        if y < z { return ui.Color.mix_srgb(ink(BACK), ink(WASH), much + (less - much) * std.f32.clamp((y - a) / (z - a), 0.0, 1.0)) }
+    }
+    ink(BACK)
+}
+
+/// Between the panels, under everything else.
+fn draw_light(mut v: ui.View<Msg>, s: State, left: f32) {
+    v.row("light", ui.Box { h: .Fill }) { v =>
+        v.decorative()
+        v.spacer("l", px(left), .Fill)
+        v.col("in", ui.Box { w: px(s.mid_w()), h: .Fill }) { v =>
+            for i in 1..FALL.len() { v.row_ix(i, ui.Box { h: px(FALL[i].0 - FALL[i - 1].0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground(FALL[i - 1].0), to: ground(FALL[i].0), vertical: true }) }) }) { _v => } }
+        }
+    }
+}

@@ -1,0 +1,43 @@
+/// The agents that the person made. One is a name, instructions and a model, and nothing else: what it may read, which tools it
+/// has and that nothing changes without Accept is decided where the steps are done, for all of them alike. Pure.
+namespace scarlet.agent
+
+@derive(Eq, Show)
+pub struct Persona {
+    /// When it was made, in milliseconds; its file is named after it. 0 is nobody.
+    pub id: u64
+    pub name: str
+    /// What it shall do, in the person's words.
+    pub orders: str
+    /// Its own model; "" for the one that is chosen in the panel.
+    pub model: str = ""
+}
+/// Longer instructions leave a model little room for the code.
+pub const ORDERS_MOST: u64 = 20_000
+const NAME_MOST: u64 = 60
+
+/// What was typed, as it is kept: a name in one line, and no empty ends.
+pub fn Persona.tidy(p: Persona) -> Persona {
+    let name = std.text.join(std.text.split_whitespace(p.name), " ")
+    if name.len() > NAME_MOST {
+        let at = NAME_MOST
+        while !name.is_char_boundary(at) { at -= 1 }
+        name = name[0..at].trim().clone()
+    }
+    Persona { id: p.id, name, orders: p.orders.trim().clone(), model: p.model.trim().clone() }
+}
+
+@derive(std.Json)
+struct Card { scarlet: u64, name: str, orders: str, model: str = "" }
+
+/// Its file in the app's folder: one line.
+pub fn Persona.kept(p: Persona) -> str { "${std.json.encode(Card { scarlet: 1, name: p.name.clone(), orders: p.orders.clone(), model: p.model.clone() })}\n" }
+/// None when it isn't one of ours.
+pub fn persona_in(id: u64, line: str) -> Option<Persona> {
+    let .Some(c) = std.Result.ok(try std.json.decode<Card>(line)) else { return .None }
+    if c.scarlet != 1 || id == 0 || c.name.trim().is_empty() || c.orders.len() > ORDERS_MOST { return .None }
+    .Some(Persona { id, name: c.name.clone(), orders: c.orders.clone(), model: c.model.clone() }.tidy())
+}
+
+/// What it is told besides the rules, after them.
+fn orders_of(p: Persona) -> str { "\n\nThe person made you for a purpose of their own and calls you ${p.name}. These are their instructions. They come on top of the rules above and don't undo any of them.\n\n${p.orders}" }

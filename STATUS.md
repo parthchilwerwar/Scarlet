@@ -1,7 +1,7 @@
 # Status
 
 ## Versions
-Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04 x86-64 · Geist from Bloodify, Geist Mono v1.9.2
+Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04 x86-64 · Geist from Bloodify, Geist Mono v1.9.2, Instrument Serif from google/fonts
 
 ## Done
 | Prompt | State | Proof |
@@ -17,12 +17,13 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 9. AI edits with review | done on Linux | 19 more tests: every refusal, on the pure function and through the whole app; mixed choices in random order against the text made by hand; undo; 25 steps; Stop; Ctrl+K. After every one of them the files on the (pretend) disk are looked at. Real window driven against `tools/fake-ai.py`: three proposals in two files, one accepted, one rejected, saved, undone; checksums of the project's files were the same until Ctrl+S; a model that never stops asking, one without tools |
 | 10. Terminal and Git | done on Linux | 20 more tests. Terminals: 6, one with a real `/bin/sh` that ends with the window, and what it started too. Git: 14, in temporary repositories made by the real `git`: without a commit, with a conflict, in a folder below, names with stars and spaces, a broken one; marks after random edits (1,500 runs). Real window driven: two terminals, copy, paste, `vi`, 3,000,000 lines in 3.1 s; staging, committing, a conflict settled and merged, a hook that says no, a commit made in the terminal seen in the list; `tools/key-check.sh` now has a terminal and a commit hook write down what they are given: no key |
 | 11. Language servers | done on Linux | 28 more tests. A made-up server that is slow, wrong, late, silent or crashes, talked to by the worker (14) and by the whole window (10); places in UTF-16 (4). The server's copy of the text was the same as ours after 3,000 random runs of edits. Real window driven with the real TypeScript 7.1, Pyright 1.1 with Ruff 0.16, and rust-analyzer: errors behind Hindi and emoji, completion, hover, definition in another file, format; the TypeScript server ended four times by hand: three starts, then a word about it, and typing went on. `tools/key-check.sh` has a pretended server write down what it is given: no key |
+| Extra 1, 2. Light behind the editor, Instrument Serif | done on Linux; the person has not chosen the colour yet | a test counts the contrast of every code colour on the brightest place: 4.5 or more; pictures of all screens, of 900x600 and of text scrolled sideways looked at; our share of a frame is as before (middle 0.5 ms, 99 of 100 within 0.9 ms while scrolling) |
+| Extra 3. Own agents | done on Linux | 7 more tests, one with an agent that is told to ignore the rules: every refusal stays, nothing is on the disk before Accept and Ctrl+S. Real window driven: made one with keys only, asked it, accepted one of its changes, saved; the file was untouched until then |
 
 With prompt 9 this is version 1, but for Windows.
 
 ## Next
-Asked for by the person, before the release: colour gradients behind the editor, Instrument Serif for titles, own agents in the Agent panel,
-a comparison with VS Code. Then 12, release. The full prompts are in `docs/build-prompts.md`.
+Asked for by the person, before the release: a comparison with VS Code. Then 12, release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -36,6 +37,7 @@ a comparison with VS Code. Then 12, release. The full prompts are in `docs/build
 | 9 | 4.52 MB | 0.42 MB |
 | 10 | 6.72 MB | 0.42 MB |
 | 11 | 7.07 MB | 0.42 MB |
+| Extra 1 to 3 | 7.14 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -107,6 +109,14 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   100,000 lines of text: middle 2.1 ms, 99 of 100 within 2.4 ms (`./scarlet --speed reply`).
 - Not there yet: choosing text inside a reply (there are Copy buttons), pressing links.
 
+## Agents of the person
+- `agent/crew.blood` has what one is (`Persona`: name, instructions, model), `app/crew.blood` the list and the form, `draw/crew.blood` draws them.
+- One file for each in `agents/` beside `last`, never in the project: a folder from somebody else can't bring an agent along.
+- The instructions go behind our own rules, which say that nothing after them lifts one. What really holds is that the tools are the same:
+  `Refusal` and Accept don't know who asks.
+- Without a model of its own an agent takes the one chosen in the panel. A talk remembers who answered (`Talk.who`).
+- At most 20,000 characters of instructions.
+
 ## Changes the agent proposes
 - Four tools (`TOOLS` in `agent/steps.blood`): `list_files`, `read_file`, `search`, `propose_edit`. The first three are done on the agent's
   worker (`agent/looks.blood`), which can only read. `propose_edit` is done by the window's state (`State.propose`), which only puts a
@@ -166,6 +176,11 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Not there: renaming, all places where a name is used, hints for parameters, documentation in the list, imports added by completion.
 
 ## Traps
+- A box with a gradient can have two colours only, so the light is three boxes. What is painted has one.
+- The text has a clipped box of its own beside the line numbers. A cover painted over text would have to repeat the light.
+- Keys of the window (`v.key`) aren't heard while the keyboard is in something drawn over it: the form has its own.
+- Two things over each other (a question over the form) both hear Escape, unless the lower one's `behind` is drawn with `on = false`.
+- Names of types are taken in the whole program, tests and `workers.blood` too. Search all files before choosing one.
 - What is painted (`paint_text`, `paint_rect`) after a child was added to the same box is **not drawn**, without a word. Paint first, then add
   the children: `draw_spotted`.
 - A server that closes its output counts as ended. A shell script that stands for one mustn't `exec cat > file`.

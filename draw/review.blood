@@ -20,9 +20,9 @@ priv fn draw_counts(mut v: ui.View<Msg>, more: u64, less: u64, size: f32) {
 
 // In the text
 
-/// The ground of the lines that would go, and the lines that would come. The first go under the text, so this is called before it.
-fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
-    let left = t.gutter()
+/// The ground of the lines that would go and of those that would come, and the text of the latter.
+fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
+    let out: Vec<Row> = []
     let before: u64 = 0
     // Compared with the last commit the rows between the lines are what is gone.
     let past = t.blocks.is_empty()
@@ -31,17 +31,17 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
         let k = t.hunks[nth]
         if past && k.to > k.line {
             let (a, z) = (std.f32.max(t.y_of(k.line), 0.0), std.f32.min(t.y_of(k.to - 1) + CODE_ROW, h))
-            if z > a { box(mut v, 0.0, a, w, z - a, ink(lines, 0.045)) }
+            if z > a { box(mut v, 0.0, a, w, z - a, ink(lines, BAND_ADDED)) }
         }
         let gone = k.line - k.first
         let top = t.y_of(k.first)
         let mid = row_y(t, k.line + before)
         before += k.rows
         if mid + k.rows.to_f32() * CODE_ROW <= 0.0 || (if gone > 0 { top } else { mid }) >= h { continue }
-        if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, 0.05)) }
+        if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, BAND_GONE)) }
         if k.rows == 0 { continue }
         let (a, z) = (std.f32.max(mid, 0.0), std.f32.min(mid + k.rows.to_f32() * CODE_ROW, h))
-        if z > a { box(mut v, 0.0, a, w, z - a, ink(rows, 0.045)) }
+        if z > a { box(mut v, 0.0, a, w, z - a, ink(rows, if past { BAND_GONE } else { BAND_ADDED })) }
         let lexer = t.colours.before(t.doc.buf, k.first)
         // A very long one is told in one colour: reading all of it for every picture would take too long.
         let plain = k.rows > 600
@@ -52,14 +52,15 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
             if y >= h { break }
             let l = if ls[i].ends_with("\r") { ls[i][0..ls[i].len() - 1].clone() } else { ls[i].clone() }
             if plain { spans = [syntax.Span { start: 0, end: l.len(), tone: .Plain }] } else { lex(mut lexer, l, mut spans) }
-            if y > 0.0 - CODE_ROW { write_line(mut v, t, l, spans, y, left, w) }
+            if y > 0.0 - CODE_ROW { out.push(Row { words: l, spans: spans.clone(), y }) }
         }
     }
+    out
 }
 /// Where the row `row` of the picture is, counted with the proposed lines.
 priv fn row_y(t: Tab, row: u64) -> f32 { (CODE_TOP.to_f64() + row.to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
 
-/// The minus and plus beside the lines. They lie over text that is scrolled sideways.
+/// The minus and plus beside the lines.
 fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
     let x = t.gutter() - 15.0
     let before: u64 = 0

@@ -106,8 +106,8 @@ priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32) -> Flow
         }
         .Table(rows) => table_flow(mut v, mut f, rows, left, room - left)
         .Heading(n) => {
-            let size: f32 = if n == 1 { 17.0 } else if n == 2 { 15.5 } else { 14.0 }
-            word_flow(mut v, mut f, p.runs, left, room - left, size, HALF, TEXT, SAY_ROW + 2.0)
+            let (size, face, row): (f32, u8, f32) = if n == 1 { (24.0, TITLES, 30.0) } else if n == 2 { (20.0, TITLES, 26.0) } else { (14.0, HALF, SAY_ROW + 2.0) }
+            word_flow(mut v, mut f, p.runs, left, room - left, size, face, TEXT, row)
         }
         .Words => word_flow(mut v, mut f, p.runs, left, room - left, SAY, REGULAR, if p.quote { DIM } else { TEXT }, SAY_ROW)
     }
@@ -129,8 +129,8 @@ priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32) -> Flow
 priv fn word_flow(mut v: ui.View<Msg>, mut f: Flow, runs: Vec<agent.Run>, left: f32, room: f32, size: f32, face: u8, rgb: u32, row: f32) {
     let x: f32 = 0.0
     for r in runs {
-        let pt = if r.code { size - 1.0 } else { size }
-        let font = if r.code { ui.Font.sized(pt, MONO) } else { ui.Font.sized(pt, if r.bold { HALF } else if r.em && face == REGULAR { MEDIUM } else { face }) }
+        let pt = if !r.code { size } else if face == TITLES { size * 0.72 } else { size - 1.0 }
+        let font = if r.code { ui.Font.sized(pt, MONO) } else { ui.Font.sized(pt, if face == TITLES { face } else if r.bold { HALF } else if r.em && face == REGULAR { MEDIUM } else { face }) }
         // The words that stand together in one line are painted together.
         let (said, from): (str, f32) = ("", x)
         let i: u64 = 0

@@ -1,11 +1,12 @@
 /// The open text. Only what can be seen is drawn.
 namespace scarlet
 
+/// Each of them can be read on the light, also in lines that would come or go: `colours_tests` counts it out.
 fn tone(t: syntax.Tone) -> u32 {
     match t {
-        .Keyword => BRIGHT
+        .Keyword => 0xff5068
         .StringLit => 0xf2b8a0
-        .Comment => 0x8a7b7e
+        .Comment => 0x9f9194
         .Number | .Constant => AMBER
         .Type => 0xffd7c2
         .Function => 0xff8a96
@@ -16,17 +17,26 @@ fn tone(t: syntax.Tone) -> u32 {
     }
 }
 
+/// The numbers of the lines.
+const NUMBERS: u32 = 0x9a8d8f
+/// How strong the ground of a line that would go is, of one that would come, and of the one with the caret.
+const BAND_GONE: f32 = 0.04
+const BAND_ADDED: f32 = 0.03
+const BAND_HERE: f32 = 0.055
+/// A line of the picture, with its colours.
+struct Row { words: str, spans: Vec<syntax.Span>, y: f32 }
+
 fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let (w, h) = (s.mid_w(), s.code_h())
     let b = t.doc.buf
-    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
         let sel = t.doc.sel
         let here = b.line_of(sel.caret)
         let first = t.line_at(0.0)
         let end = std.num.min(t.line_at(h) + 1, b.lines())
         let left = t.gutter()
-        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(0.055)) }
-        draw_hunks(mut v, t, w, h)
+        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(BAND_HERE)) }
+        let rows: Vec<Row> = draw_hunks(mut v, t, w, h)
         let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
         let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
@@ -48,17 +58,15 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 let (a, z) = (t.x_of(t.doc.widths.column_in(shown, at)), t.x_of(t.doc.widths.column_in(shown, ends)))
                 box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
             }
-            write_line(mut v, t, shown, spans, y, left, w)
+            rows.push(Row { words: shown.clone(), spans: spans.clone(), y })
             if i == here && s.typing && s.lit && s.focused {
                 let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
                 if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
         }
         let signs = draw_faults(mut v, t, first, end, w)
-        // The numbers lie over text that is scrolled sideways.
-        if t.left > 0.0 { box(mut v, 0.0, 0.0, left - 6.0, h, ink(BACK)) }
         for i in first..end {
-            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
+            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { NUMBERS }), font: ui.Font.aligned(13.0, MONO, .Right) })
         }
         draw_marks(mut v, t, h)
         draw_hunk_signs(mut v, t, h)
@@ -66,6 +74,12 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         if t.thumb(h) is .Some((at, long)) {
             let held = s.hold is .Some(.Bar(_))
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 8.0, y: at + 2.0, w: 5.0, h: long - 4.0 }, fill: if held { ink(BLOOD) } else { white(0.3) }, radius: 2.5 })
+        }
+        // The text has a box of its own, which ends at the numbers: scrolled sideways it goes on behind them, unseen.
+        let from = left - 6.0
+        v.row("lines", ui.Box { h: .Fill, pad: ui.Insets { left: from, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+            v.decorative()
+            v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v => for r in rows { write_line(mut v, t, r, from, left, w) } }
         }
         unseen(mut v, "keys", "Code editor", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         let held = s.hold.is_some()
@@ -98,17 +112,19 @@ priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
 priv fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32) {
     let a = t.doc.widths.column_in(l, std.num.max(from, start) - start)
     let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len())) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
-    let x = std.f32.max(t.gutter() + a * CELL - t.left, 0.0)
+    let x = std.f32.max(t.gutter() + a * CELL - t.left, t.gutter() - 6.0)
     let z = std.f32.min(t.gutter() + b * CELL - t.left, w)
     if z > x { box(mut v, x, y, z - x, CODE_ROW, fill) }
 }
 
 /// Writes one line. Letters of the code font go in runs; every other character stands where its measured width
-/// puts it, so that the caret, a click and the picture always agree.
-priv fn write_line(mut v: ui.View<Msg>, t: Tab, l: str, spans: Vec<syntax.Span>, y: f32, left: f32, w: f32) {
+/// puts it, so that the caret, a click and the picture always agree. The box it is painted in begins at `from`.
+priv fn write_line(mut v: ui.View<Msg>, t: Tab, r: Row, from: f32, left: f32, w: f32) {
+    let l = r.words
+    let y = r.y
     let font = ui.Font.sized(14.0, MONO)
     let (i, col) = (0u64, 0.0f32)
-    for p in spans {
+    for p in r.spans {
         let color = ink(tone(p.tone))
         while i < p.end {
             let x = t.x_of(col)
@@ -121,14 +137,14 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, l: str, spans: Vec<syntax.Span>,
             }
             if n > i {
                 let part = l[i..n]
-                if x + (n - i).to_f32() * CELL > left - 8.0 && !(p.tone is .Space) { let _ = v.paint_text(part, ui.PaintText { at: ui.Rect { x, y, w: (n - i).to_f32() * CELL + 8.0, h: CODE_ROW }, color, font }) }
+                if x + (n - i).to_f32() * CELL > left - 8.0 && !(p.tone is .Space) { let _ = v.paint_text(part, ui.PaintText { at: ui.Rect { x: x - from, y, w: (n - i).to_f32() * CELL + 8.0, h: CODE_ROW }, color, font }) }
                 col += (n - i).to_f32()
                 i = n
                 continue
             }
             n = text.after(l, i)
             let wide_ = t.doc.widths.of(l[i..n], col)
-            if c != '\t' && x > left - 24.0 { let _ = v.paint_text(l[i..n], ui.PaintText { at: ui.Rect { x, y, w: wide_ * CELL + 200.0, h: CODE_ROW }, color, font }) }
+            if c != '\t' && x > left - 24.0 { let _ = v.paint_text(l[i..n], ui.PaintText { at: ui.Rect { x: x - from, y, w: wide_ * CELL + 200.0, h: CODE_ROW }, color, font }) }
             col += wide_
             i = n
         }

@@ -10,12 +10,15 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let low = ask_h(mut v, s, w) + changed_h(s)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
-            line(mut v, "t", if s.chat.talk.title.is_empty() { "Agent" } else { s.chat.talk.title }, .Fill, type_of(14.0, HALF, TEXT))
+            title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
             icon(mut v, look, "talks", .History, "Earlier chats", .MenuOpen { x: s.w - MENU_W - 8.0, y: 40.0, of: .Talks })
             icon(mut v, look, "new", .Plus, "New chat", .Chat(.New))
         }
         if s.chat.talk.said.is_empty() {
-            empty(mut v, look, "none", w, .Spark, "Ask about your code", "It reads this project only, and changes nothing without your Accept.") { _v => }
+            let who = s.who()
+            empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, "${if who.is_some() { "It follows your instructions. " } else { "" }}It reads this project only, and changes nothing without your Accept.") { v =>
+                if who is .Some(p) { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } else { pill(mut v, look, "new", "New agent", .Crew(.New), .Some(.Plus)) }
+            }
         } else { draw_talk(mut v, look, s, w, s.h - 42.0 - low) }
         draw_changed(mut v, look, s, w)
         draw_box(mut v, look, s, w)
@@ -160,7 +163,8 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     }
     if x.end is .Open {
         if ps.all.is_empty() && x.steps.is_empty() {
-            let name = if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model }
+            let model = s.model()
+            let name = if model.is_empty() { "the model" } else { model }
             let _ = v.paint_text(if s.chat.thinks { "Thinking" } else { "Waiting for $name" }, ui.PaintText { at: ui.Rect { x: left, y: y + 2.0, w: in_, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) })
         }
         return
@@ -226,8 +230,7 @@ priv fn chip_rows(mut v: ui.View<Msg>, gs: Vec<Going>, room: f32) -> Vec<(u64, u
 }
 
 /// What is written, with the letters that are being put together in their place.
-priv fn written(s: State) -> (str, u64) {
-    let d = s.chat.words
+priv fn written(s: State, d: text.Doc) -> (str, u64) {
     let all = d.text()
     let at = d.sel.caret
     if s.composing.is_empty() || !s.chat.writing { return (all, at) }
@@ -239,7 +242,7 @@ fn ask_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 {
     let room = w - 24.0 - 20.0
     let gs = going(s)
     let chips = chip_rows(mut v, gs, room).len().to_f32()
-    let (all, _) = written(s)
+    let (all, _) = written(s, s.chat.words)
     let rows = std.num.min(rows_of(mut v, all, room - 4.0, say_font()).len(), BOX_ROWS).to_f32()
     12.0 + 10.0 + (if chips > 0.0 { chips * (CHIP_H + 6.0) + 2.0 } else { 0.0 }) + rows * BOX_ROW + 8.0 + 32.0 + 10.0 + 24.0 + 6.0
 }
@@ -248,25 +251,19 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let room = w - 24.0 - 20.0
     let ch = s.chat
     v.col("ask", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 6.0 } }) { v =>
-        v.col("card", ui.Box { pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(if ch.writing { 0.2 } else { 0.0 })) }) }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(if ch.writing && s.crew.form.is_none() { 0.2 } else { 0.0 })) }) }) { v =>
             let gs = going(s)
             let rows = chip_rows(mut v, gs, room)
             for (a, z) in rows {
                 v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, gs[i], room)) } }
             }
             if !rows.is_empty() { gap(mut v, "g", 2.0) }
-            draw_words(mut v, look, s, room)
+            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: "Ask anything, @ adds a file", label: "Ask the agent" })
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
-                let name = if ch.service.model.is_empty() { "Choose a model" } else { ch.service.model }
-                let st = type_of(12.0, MEDIUM, DIM)
-                let fits = std.f32.min(wide(mut v, name, st), room - 160.0)
-                v.row("model", ui.Box { w: px(fits + 34.0), h: px(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
-                    v.on_click(.Chat(.Models))
-                    line(mut v, "t", name, px(fits), st)
-                    sign(mut v, look, "i", .ChevronDown, 16.0, 11.0, FAINT)
-                }
+                // Beside them are the sign before and the button after.
+                draw_choosers(mut v, look, s, room - 28.0 - 88.0 - 16.0)
                 v.space()
                 let waits = ch.words.text().trim().is_empty() || ch.chips.any { x => x.waiting }
                 if ch.busy { pill(mut v, look, "stop", "Stop", .Chat(.Stop), .Some(.Stop)) } else { pill(mut v, look, "send", "Send", .Chat(.Send), .Some(.Send), if waits { .Resting } else { .Main }) }
@@ -302,19 +299,35 @@ priv fn draw_chip(mut v: ui.View<Msg>, look: Look, g: Going, i: u64, w: f32) {
     }
 }
 
+/// A box to write in: how many rows it has, where it lies in the window, and what it says while it is empty.
+struct Paper {
+    least: u64
+    most: u64
+    x: f32
+    y: f32
+    /// `y` is its foot, for it grows upwards.
+    up: bool = false
+    hint: str
+    label: str
+    /// It belongs to the form, where Enter begins a line.
+    form: bool = false
+}
+
 /// The text being written: it grows by rows, and from then on shows those around the caret.
-priv fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32, p: Paper) {
     let ch = s.chat
+    // While the form is open, only what is in it is written in.
+    let live = ch.writing && p.form == s.crew.form.is_some()
     let font = say_font()
-    let (all, caret) = written(s)
+    let (all, caret) = written(s, d)
     let rows = rows_of(mut v, all, room - 4.0, font)
     let here: u64 = 0
     for i in 0..rows.len() { if rows[i].0 <= caret { here = i } }
-    let n = std.num.min(rows.len(), BOX_ROWS)
+    let n = std.num.min(rows.len(), p.most)
     let first = if here < n { 0 } else { here + 1 - n }
-    let sel = ch.words.sel
-    v.stack("box", ui.Box { h: px(n.to_f32() * BOX_ROW), style: v.style(ui.Style { clip_children: true }) }) { v =>
-        if all.is_empty() { let _ = v.paint_text("Ask anything, @ adds a file", ui.PaintText { at: ui.Rect { x: 2.0, y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
+    let sel = d.sel
+    v.stack("box", ui.Box { h: px(std.num.max(n, p.least).to_f32() * BOX_ROW), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        if all.is_empty() { let _ = v.paint_text(p.hint, ui.PaintText { at: ui.Rect { x: 2.0, y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
         let caret_x: f32 = 2.0
         for k in 0..n {
             let (a, z) = rows[first + k]
@@ -327,21 +340,21 @@ priv fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
             if z > a { let _ = v.paint_text(all[a..z], ui.PaintText { at: ui.Rect { x: 2.0, y, w: room + 20.0, h: BOX_ROW }, color: ink(TEXT), font }) }
             if first + k == here {
                 caret_x = 2.0 + v.measure_text(all[a..caret], font)
-                if ch.writing && !s.composing.is_empty() {
+                if live && !s.composing.is_empty() {
                     let l = 2.0 + v.measure_text(all[a..std.num.max(caret - s.composing.len(), a)], font)
                     box(mut v, l, y + BOX_ROW - 2.0, caret_x - l, 1.0, ink(AMBER))
                 }
-                if ch.writing && s.lit && s.focused { box(mut v, caret_x - 0.5, y + 2.0, 2.0, BOX_ROW - 4.0, ink(BRIGHT)) }
+                if live && s.lit && s.focused { box(mut v, caret_x - 0.5, y + 2.0, 2.0, BOX_ROW - 4.0, ink(BRIGHT)) }
             }
         }
-        look.spot.with { mut r => r = ui.Rect { x: s.w - s.width_of(.Agent) + 22.0 + caret_x, y: s.h - 90.0 - (n - (here - first)).to_f32() * BOX_ROW, w: 2.0, h: BOX_ROW } }
-        unseen(mut v, "keys", "Ask the agent", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
-        v.on_input { move e => box_input(e, s, rows, first, here, caret_x) }
+        if live { look.spot.with { mut r => r = ui.Rect { x: p.x + caret_x, y: p.y + (here - first).to_f32() * BOX_ROW - (if p.up { n.to_f32() * BOX_ROW } else { 0.0 }), w: 2.0, h: BOX_ROW } } }
+        unseen(mut v, "keys", p.label, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        v.on_input { move e => box_input(e, s, rows, first, here, caret_x, p.form) }
     }
 }
 
 /// `rows` are where the lines break, of which the one at `first` is the uppermost in sight and the caret is in the one at `here`.
-priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64, here: u64, caret_x: f32) -> ui.Reply<Msg> {
+priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64, here: u64, caret_x: f32, form: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
     let keep = e.mods.shift
     match e.kind {
@@ -351,15 +364,16 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
         .Composing { text, .. } => .Send(.Composing(text.clone()))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => {
-            if s.chat.hint is .Some(h) { if !h.items.is_empty() { match key {
+            if s.chat.hint is .Some(h) { if !h.items.is_empty() && !form { match key {
                 .Up => return .Send(.Chat(.HintMove(-1)))
                 .Down => return .Send(.Chat(.HintMove(1)))
                 .Enter | .Tab => return .Send(.Chat(.HintTake(h.at)))
                 _ => {}
             } } }
             match key {
-                .Escape => if s.menu.is_some() || s.sheet.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
-                .Enter => if keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
+                .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
+                .Enter => if form && word { .Send(.Crew(.Save)) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
+                .Tab if form && keep => .Send(.Crew(.To(.Model)))
                 .Space => if word { .Pass } else { .Send(.Typed(" ")) }
                 .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
                 .Delete => .Send(.Delete(if word { .Word } else { .Char }))
@@ -428,7 +442,7 @@ fn draw_sheet(mut v: ui.View<Msg>, look: Look, s: State, x: Sheet) {
     float(mut v, "sheet", std.f32.round((s.w - w) * 0.5), 50.0, w, h + 90.0) { v =>
         v.col("in", ui.Box { h: .Fill }) { v =>
             v.row("head", ui.Box { h: px(52.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { v =>
-                word(mut v, "t", "What is sent", type_of(15.0, HALF, TEXT))
+                word(mut v, "t", "What is sent", type_of(24.0, TITLES, TEXT))
                 line(mut v, "n", "about ${short(tokens)} tokens to ${agent.host_of(s.chat.service.url)}", .Fill, type_of(12.5, REGULAR, FAINT))
                 icon(mut v, look, "x", .Close, "Close", .Close)
             }

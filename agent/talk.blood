@@ -62,6 +62,8 @@ pub struct Talk {
     /// Its file in the app's folder.
     pub id: str = ""
     pub title: str = ""
+    /// The agent of the person's own that answers here; 0 is ours.
+    pub who: u64 = 0
     pub said: Vec<Said> = []
 }
 
@@ -143,28 +145,29 @@ pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey |
 // Kept in the app's folder: a line about the talk, then one for each message
 
 @derive(std.Json)
-struct Head { scarlet: u64, title: str }
+struct Head { scarlet: u64, title: str, who: u64 = 0 }
 @derive(std.Json)
 struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [] }
 
 pub fn Talk.kept(t: Talk) -> str {
-    let out = "${std.json.encode(Head { scarlet: 1, title: t.title.clone() })}\n"
+    let out = "${std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who })}\n"
     for x in t.said {
         let end = match x.end { .Whole => "", .Failed(.Full) => "full", .Open | .Stopped => "stopped", .Failed(_) => "cut" }
         out.push("${std.json.encode(Row { mine: x.mine, text: x.text.clone(), extras: x.extras.clone(), end, steps: x.steps.clone() })}\n")
     }
     out
 }
-/// The title in the first line of a kept talk.
-pub fn title_in(line: str) -> Option<str> {
-    let .Some(h) = std.Result.ok(try std.json.decode<Head>(line)) else { return .None }
-    if h.scarlet == 1 { .Some(h.title.clone()) } else { .None }
+priv fn head_in(line: str) -> Option<Head> {
+    let h = (try std.json.decode<Head>(line)).ok()?
+    if h.scarlet == 1 { .Some(h) } else { .None }
 }
+/// The title in the first line of a kept talk.
+pub fn title_in(line: str) -> Option<str> { head_in(line).map({ move h => h.title }) }
 /// None when it isn't one of ours. A line that can't be read is left out.
 pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     let rows = kept.split("\n")
-    let title = title_in(rows[0])?
-    let out = Talk { id: id.clone(), title }
+    let h = head_in(rows[0])?
+    let out = Talk { id: id.clone(), title: h.title, who: h.who }
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }

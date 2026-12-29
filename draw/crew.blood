@@ -1,0 +1,92 @@
+/// The person's own agents: which one answers, and the form for one of them.
+namespace scarlet
+
+/// Who can answer, and what can be done about them.
+fn crew_choices(s: State) -> Vec<Choice> {
+    let who = s.who()
+    let here = if who is .Some(p) { p.id } else { 0u64 }
+    let out: Vec<Choice> = [Choice { label: "Agent", msg: .Crew(.Take(0)), sign: if here == 0 { .Some(.Check) } else { .None } }]
+    let most = std.num.max(((s.h - 160.0) / 30.0).to_u64(), 1)
+    for p in s.crew.all { if out.len() < most { out.push(Choice { label: p.name.clone(), msg: .Crew(.Take(p.id)), sign: if p.id == here { .Some(.Check) } else { .None } }) } }
+    out.push(Choice { label: "New agent", msg: .Crew(.New), sign: .Some(.Plus), line: true })
+    if who is .Some(p) {
+        out.push(Choice { label: "Edit ${p.name}", msg: .Crew(.Edit(p.id)), sign: .Some(.Pencil) })
+        out.push(Choice { label: "Delete ${p.name}", msg: .Crew(.Delete(p.id)), sign: .Some(.Trash), grave: true })
+    }
+    out
+}
+
+/// A word that opens a list, in the box of the panel.
+priv fn chooser(mut v: ui.View<Msg>, look: Look, key: str, label: str, told: str, w: f32, still: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: px(w), h: px(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(clear()), hover_bg: .Some(if still { clear() } else { white(0.09) }) }) }) { v =>
+        if !still { v.on_click(msg) }
+        line(mut v, "t", label, px(w - 34.0), type_of(12.0, MEDIUM, if still { FAINT } else { DIM }))
+        if !still { sign(mut v, look, "i", .ChevronDown, 16.0, 11.0, FAINT) }
+    }
+    tip(mut v, told, v.hover_within(v.scope_id().child(key)))
+}
+/// Who answers, and with which model, side by side in `room`.
+fn draw_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+    let st = type_of(12.0, MEDIUM, DIM)
+    let name = if s.who() is .Some(p) { p.name } else { "Agent" }
+    let model = s.model()
+    let shown = if model.is_empty() { "Model" } else { model.clone() }
+    let (a, b) = (wide(mut v, name, st) + 35.0, wide(mut v, shown, st) + 35.0)
+    if a + b > room {
+        a = std.f32.min(a, std.f32.max(room * 0.45, room - b))
+        b = room - a
+    }
+    chooser(mut v, look, "who", name, "Who answers: $name", a, s.chat.busy, .Crew(.Menu))
+    chooser(mut v, look, "model", shown, if model.is_empty() { "Choose a model. Until then the first one there is answers" } else { "Model: $model" }, b, s.chat.busy, .Chat(.Models))
+}
+
+fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
+    behind(mut v, 0.6, "under", s.ask.is_none() && s.menu.is_none())
+    let at = s.form_at()
+    let lack = s.lacks(f)
+    float(mut v, "form", at.x, at.y, at.w, at.h) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 18.0 } }) { v =>
+            v.key(ch('s'), ui.Mods { cmd: true }, .Crew(.Save))
+            v.key(.Enter, ui.Mods { cmd: true }, .Crew(.Save))
+            v.row("head", ui.Box { h: px(44.0), align: .Center }) { v =>
+                title(mut v, "t", if f.id == 0 { "New agent" } else { "Edit agent" }, .Fill, 28.0)
+                icon(mut v, look, "x", .Close, "Close", .Close)
+            }
+            gap(mut v, "g", 6.0)
+            v.row("who", ui.Box { h: px(58.0), gap: 14.0 }) { v =>
+                v.col("a", ui.Box {}) { v =>
+                    named(mut v, "Name")
+                    field(mut v, look, "name", "Reviewer", f.name, .None, { mut v =>
+                        v.on_key(.Tab, ui.Mods {}, .Crew(.To(.Model)))
+                        v.on_key(.Enter, ui.Mods {}, .Crew(.To(.Model)))
+                    }) { move x => .Crew(.Name(x)) }
+                }
+                v.col("b", ui.Box {}) { v =>
+                    named(mut v, "Model")
+                    field(mut v, look, "model", "The one chosen in the panel", f.model, .None, { mut v =>
+                        v.on_key(.Tab, ui.Mods {}, .Crew(.To(.Orders)))
+                        v.on_key(.Enter, ui.Mods {}, .Crew(.To(.Orders)))
+                        v.on_key(.Tab, ui.Mods { shift: true }, .Crew(.To(.Name)))
+                        icon(mut v, look, "list", .ChevronDown, "Models there are", .Crew(.Models), 26.0, 12.0)
+                    }) { move x => .Crew(.Model(x)) }
+                }
+            }
+            gap(mut v, "g2", 12.0)
+            named(mut v, "Instructions")
+            v.col("box", ui.Box { pad: ui.Insets.xy(9.0, 8.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(if s.chat.writing { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
+                draw_words(mut v, look, s, f.orders, at.w - 68.0, Paper { least: at.rows, most: at.rows, x: at.x + 34.0, y: at.y + FORM_HEAD + 103.0, hint: "Read what I changed. Name every mistake, the worst one first.", label: "Instructions", form: true })
+            }
+            gap(mut v, "g3", 8.0)
+            line(mut v, "note", "Goes to ${if agent.is_here(s.chat.service.url) { "the model on this computer" } else { agent.host_of(s.chat.service.url) }} with every question. It still needs your Accept to change anything.", .Fill, type_of(12.0, REGULAR, FAINT))
+            v.space()
+            v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
+                if f.id != 0 { pill(mut v, look, "gone", "Delete", .Crew(.Delete(f.id)), .Some(.Trash)) }
+                line(mut v, "lack", lack, .Fill, type_of(12.5, REGULAR, DIM))
+                pill(mut v, look, "back", "Cancel", .Close)
+                pill(mut v, look, "yes", "Save", .Crew(.Save), .None, if lack.is_empty() { .Main } else { .Resting })
+            }
+        }
+    }
+}
+/// What the field under it is for.
+priv fn named(mut v: ui.View<Msg>, words: str) { v.row("l$words", ui.Box { h: px(24.0) }) { v => line(mut v, "t", words, .Fill, type_of(12.0, MEDIUM, DIM)) } }

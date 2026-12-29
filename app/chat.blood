@@ -55,7 +55,7 @@ pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
 /// What the agent may do with the next question, after `used` steps.
 pub fn State.hands(s: State, used: u64) -> agent.Hands {
-    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.chat.service.model) { .None } else if used >= agent.STEPS_MOST { .Closed } else { .Open }
+    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else { .Open }
 }
 
 pub enum ChatMsg {
@@ -142,7 +142,7 @@ priv fn State.here_extra(s: State) -> Option<agent.Extra> {
 pub fn State.outgoing(s: State) -> (u64, u64) {
     let files = s.chat.chips.len()
     let h = s.hands(0)
-    let n = agent.rules(h).len() + (if h is .None { 0u64 } else { agent.TOOLS.len() }) + s.chat.past + s.chat.words.buf.len()
+    let n = agent.rules(h, s.who()).len() + (if h is .None { 0u64 } else { agent.TOOLS.len() }) + s.chat.past + s.chat.words.buf.len()
     for x in s.chat.chips { n += x.extra.text.len() + 60 }
     if s.has_tab() {
         let d = s.tabs[s.at].doc
@@ -195,15 +195,23 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             }
         }
         .Put(at, keep) => {
-            s.chat.words.place(at, keep)
+            let d = s.take_words()
+            d.place(at, keep)
+            s.put_words(d)
             s.lit = true
             s.fresh = true
             s.hinted()
         }
-        .PutWord(at) => s.chat.words.select(s.chat.words.buf.word_at(at))
+        .PutWord(at) => {
+            let d = s.take_words()
+            d.select(d.buf.word_at(at))
+            s.put_words(d)
+        }
         .Point { from, to, x, keep, clicks } => {
             if clicks > 0 { s.chat.held = true }
-            if clicks == 3 { s.chat.words.select_all() } else { s.wishes.push(.Place { row: s.chat.words.buf.slice(from, to), from, x, keep, word: clicks == 2 }) }
+            let d = s.take_words()
+            if clicks == 3 { d.select_all() } else { s.wishes.push(.Place { row: d.buf.slice(from, to), from, x, keep, word: clicks == 2 }) }
+            s.put_words(d)
         }
         .LetGo => s.chat.held = false
         .Send => s.send(mut c)
@@ -218,7 +226,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         }
         .New => {
             s.stop()
-            s.put_talk(agent.Talk {})
+            s.put_talk(agent.Talk { who: s.chat.talk.who })
             s.menu = .None
             s.agent.shown = true
             s.jobs_for_list()
@@ -272,7 +280,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Models }, mut c)
         }
         .Model(name) => {
-            s.chat.service.model = name
+            s.take_model(name)
             s.menu = .None
             c.focus(ask_id())
         }
@@ -286,7 +294,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Show => {
             let t = if s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0 { s.chat.talk.clone() } else { s.next_talk() }
             s.hush()
-            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0))) })
+            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who())) })
         }
         .Turn(dy) => {
             let .Some(x) = std.mem.take(mut s.sheet) else { return }
@@ -329,16 +337,33 @@ priv fn State.show_copied(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
     c.after(std.time.millis(1500), .Chat(.CopiedOff(id)))
 }
 
+/// What is written in the box that has the keyboard: the instructions for an agent while their form is open, or the next message.
+/// It is taken out, and has to be put back.
+priv fn State.take_words(mut s: State) -> text.Doc {
+    if std.mem.take(mut s.crew.form) is .Some(f) {
+        let d = std.mem.replace(mut f.orders, text.Doc.new(""))
+        s.crew.form = .Some(f)
+        return d
+    }
+    std.mem.replace(mut s.chat.words, text.Doc.new(""))
+}
+priv fn State.put_words(mut s: State, move d: text.Doc) {
+    if std.mem.take(mut s.crew.form) is .Some(f) {
+        f.orders = d
+        s.crew.form = .Some(f)
+    } else { s.chat.words = d }
+}
+
 /// Text goes into the box, and what is known about it is brought up to date.
 fn State.write_ask(mut s: State, m: Msg) {
-    let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
+    let d = s.take_words()
     match m {
         .Typed(x) => {
             s.composing = ""
             d.insert(x, .Typing)
         }
         .Composing(x) => s.composing = x.clone()
-        .Pasted(x) => if x.len() > PASTE_MOST {
+        .Pasted(x) => if x.len() > PASTE_MOST && s.crew.form.is_none() {
             let words = x.replace("\r\n", "\n")
             if words.len() > EXTRA_MOST { s.tell("That is too much to paste here", "More than 200 KB at once is more than a model reads well.") } else { s.chat.chips.push(Chip { pasted: true, extra: agent.Extra { name: "pasted text", text: words } }) }
         } else { d.paste(x) }
@@ -354,7 +379,7 @@ fn State.write_ask(mut s: State, m: Msg) {
         .All => d.select_all()
         _ => {}
     }
-    s.chat.words = d
+    s.put_words(d)
     s.lit = true
     s.fresh = true
     if !(m is .Copy | .Paste | .Composing(_)) { s.hinted() }
@@ -366,7 +391,7 @@ fn State.hinted(mut s: State) {
     let was = if s.chat.hint is .Some(h) { if h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
     s.chat.hint = .None
     let sel = s.chat.words.sel
-    if !sel.is_empty() || s.root.is_empty() { return }
+    if !sel.is_empty() || s.root.is_empty() || s.crew.form.is_some() { return }
     let b = s.chat.words.buf
     let from = b.snap(sel.caret - std.num.min(sel.caret, 120))
     let before = b.slice(from, sel.caret)
@@ -451,7 +476,7 @@ priv fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
-    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.chat.service.model.clone(), hands: s.hands(s.chat.talk.used()) })
+    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who() })
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
     s.chat.parts.push(agent.Parts.new())
     s.weigh()
@@ -478,7 +503,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         .Models { names, trouble } => {
             s.chat.models = names
             if trouble is .Some(t) {
-                if s.menu is .Some(m) { if m.of is .Models { s.menu = .None } }
+                if s.menu is .Some(m) { if m.of is .Models | .Kinds { s.menu = .None } }
                 let (what, why) = t.words(s.chat.service)
                 s.tell(what, why)
             }
@@ -575,7 +600,7 @@ priv fn plain_parts(words: str, mut next: u64) -> agent.Parts {
 
 // Talks are kept in the app's own folder, one file for each
 
-priv fn State.keep_talk(mut s: State) {
+fn State.keep_talk(mut s: State) {
     if s.chat.dir.is_empty() || s.chat.talk.id.is_empty() || s.chat.talk.said.is_empty() { return }
     s.jobs.push(.Keep { path: std.path.join(s.chat.dir, "${s.chat.talk.id}.jsonl"), text: s.chat.talk.kept() })
 }
@@ -604,7 +629,7 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
 /// Another folder was opened: its own talks belong to it.
 fn State.chat_for(mut s: State) {
     s.stop()
-    s.put_talk(agent.Talk {})
+    s.put_talk(agent.Talk { who: s.chat.talk.who })
     s.chat.chips = []
     s.chat.hint = .None
     s.chat.without = ""

@@ -89,7 +89,8 @@ pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
 /// What the window asks for.
 pub enum Ask {
     /// The next part of the talk `no`. Without a model the first one that the service has is taken.
-    Say { no: u64, talk: Talk, model: str, hands: Hands }
+    /// `by` is the agent of the person's own that answers, if it is one.
+    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None }
     /// Looks into the project for a step.
     See { look: Look, step: Step }
     /// The text of a file that isn't open, for a change to it.
@@ -125,7 +126,7 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
             .Ok(names) => tell(.Models { names, trouble: .None })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
-        .Say { no, talk, model, hands } => {
+        .Say { no, talk, model, hands, by } => {
             if model.is_empty() {
                 match look_for_models(url, key, on) {
                     .Ok(names) => {
@@ -149,7 +150,7 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
             loop {
                 let r = Reader {}
                 let thought = false
-                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands) }, on) { bytes =>
+                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands, by) }, on) { bytes =>
                     let text: str = ""
                     r.feed(bytes, mut text)
                     if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {

@@ -180,6 +180,22 @@ test "a talk is kept and comes back" {
     assert talk_in("7", part[0..part.len() - 9]).map({ move x => x.said.len() }) == .Some(2)
 }
 
+test "an agent of the person's own is kept in one line, and a talk remembers who answers" {
+    let p = Persona { id: 7, name: "Re \"view\"", orders: "a\nनमस्ते\n\t\\end", model: "m:7b" }
+    assert p.kept().split("\n").len() == 2 && persona_in(7, p.kept()) == .Some(p.clone())
+    for line in ["", "{}", "{\"scarlet\":2,\"name\":\"a\",\"orders\":\"b\"}", "{\"scarlet\":1,\"name\":\" \",\"orders\":\"b\"}"] { assert persona_in(7, line).is_none() }
+    assert Persona { id: 1, name: " a \n b ", orders: " x " }.tidy() == Persona { id: 1, name: "a b", orders: "x" }
+    let long = Persona { id: 1, name: "ठ".repeat(50), orders: "x" }.tidy()
+    assert long.name.len() == 60 && persona_in(1, long.kept()) == .Some(long)
+    let t = Talk { id: "1", title: "t", who: 7, said: [Said { mine: true, text: "x" }] }
+    let .Some(back) = talk_in("1", t.kept()) else { fail std.NotFound {} }
+    assert back == t
+    // One from before there were any.
+    assert talk_in("1", "{\"scarlet\":1,\"title\":\"t\"}\n").map({ move x => x.who }) == .Some(0)
+    // What the person reads before sending has the instructions in it.
+    assert sent_words(t, .Open, .Some(p.clone())).contains("\t\\end") && !sent_words(t, .Open).contains("नमस्ते")
+}
+
 test "files that may hold secrets are known by their names" {
     for x in [".env", "a/.env.local", "prod.env", "keys/server.pem", "C:\\u\\.ssh\\config", "id_ed25519", "x/ID_RSA", ".npmrc", "terraform.tfstate"] { assert is_secret(x) }
     for x in ["env.rs", ".env.example", "src/key.rs", "id_rsa.pub", "keyboard.ts", "README.md", ""] { assert !is_secret(x) }

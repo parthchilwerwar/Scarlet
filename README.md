@@ -32,6 +32,9 @@ For trying it without any: `python3 tools/fake-ai.py` prints an address to use.
 | F8, Shift+F8 | next and previous problem |
 | Ctrl+Alt+F | format the file |
 
+**Your own agents.** The name beside the model in the Agent panel opens the list: "New agent" asks for a name, instructions and a model.
+They have the same tools and limits as the built-in one, and they need your Accept too.
+
 The agent only proposes: nothing is in your text before Accept, and nothing is on the disk before Ctrl+S. It can't use the terminals or Git.
 Errors, completion and the rest need a language server, which Scarlet doesn't install:
 

@@ -11,6 +11,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
         .Chat(x) => s.on_chat(move x, mut c)
+        .Crew(x) => s.on_crew(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
@@ -86,6 +87,9 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.sheet.is_some() { s.sheet = .None } else if s.menu.is_some() { s.menu = .None } else if s.pick.is_some() {
                 s.pick = .None
                 s.asks.push(.Nothing)
+            } else if s.crew.form.is_some() {
+                s.leave_form(mut c)
+                return
             } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
             s.go_home(mut c)
         }
@@ -114,7 +118,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat.

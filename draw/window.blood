@@ -6,6 +6,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
     let _ = v.width()
     v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
         let (left, right) = (s.width_of(.Files), s.width_of(.Agent))
+        draw_light(mut v, s, left)
         v.row("all", ui.Box { h: .Fill }) { v =>
             if left > 0.0 { draw_files(mut v, look, s, left) }
             v.col("mid", ui.Box { h: .Fill }) { v =>
@@ -30,6 +31,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.note is .Some(n) { draw_note(mut v, look, s, n) }
         if s.chat.hint is .Some(h) { if right > 0.0 { draw_hint(mut v, look, s, h) } }
         if s.sheet is .Some(x) { draw_sheet(mut v, look, s, x) }
+        if s.crew.form is .Some(f) { draw_form(mut v, look, s, f) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
         if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), if m.of is .Server { SERVER_W } else { MENU_W }) }
         if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
@@ -80,6 +82,8 @@ fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 /// The keys that work anywhere in the window. Ctrl comes as `cmd` everywhere but on the Mac.
 priv fn keys(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
+    // The form has its own.
+    if s.crew.form.is_some() && s.ask.is_none() { return }
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
@@ -119,9 +123,9 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
 }
 
-/// The strip of tabs, over the red that comes down from the top.
+/// The strip of tabs, over the light that comes down from the top.
 priv fn draw_tabs(mut v: ui.View<Msg>, look: Look, s: State) {
-    v.row("tabs", ui.Box { h: px(TABS_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(WASH), to: ink(BACK), vertical: true }) }) }) { v =>
+    v.row("tabs", ui.Box { h: px(TABS_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
         icon(mut v, look, "files", .PanelLeft, if s.files.shown { "Hide the files" } else { "Show the files" }, .Toggle(.Files))
         let p = s.strip()
         v.row("open", ui.Box { h: .Fill, gap: TAB_GAP, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>

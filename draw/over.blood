@@ -17,7 +17,18 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
         }
         .Models => if s.chat.models.is_empty() { [Choice { label: "Looking for models", msg: .Close }] } else {
             let out: Vec<Choice> = []
-            for m in s.chat.models { if out.len() < std.num.max(((s.h - 60.0) / 30.0).to_u64(), 1) { out.push(Choice { label: m.clone(), msg: .Chat(.Model(m.clone())), sign: if m == s.chat.service.model { .Some(.Check) } else { .None } }) } }
+            for m in s.chat.models { if out.len() < std.num.max(((s.h - 60.0) / 30.0).to_u64(), 1) { out.push(Choice { label: m.clone(), msg: .Chat(.Model(m.clone())), sign: if m == s.model() { .Some(.Check) } else { .None } }) } }
+            out
+        }
+        .Crew => crew_choices(s)
+        .Kinds => {
+            let had = if s.crew.form is .Some(f) { f.model.clone() } else { "" }
+            let out: Vec<Choice> = [Choice { label: "The one chosen in the panel", msg: .Crew(.Model("")), sign: if had.is_empty() { .Some(.Check) } else { .None } }]
+            if s.chat.models.is_empty() { out.push(Choice { label: "Looking for models", msg: .Close, line: true, quiet: true }) }
+            for i in 0..std.num.min(s.chat.models.len(), std.num.max(((s.h - 260.0) / 30.0).to_u64(), 1)) {
+                let m = s.chat.models[i].clone()
+                out.push(Choice { label: m.clone(), msg: .Crew(.Model(m.clone())), sign: if m == had { .Some(.Check) } else { .None }, line: i == 0 })
+            }
             out
         }
         .Talks => if s.chat.earlier.is_empty() { [Choice { label: "No earlier chats", msg: .Close }] } else {
@@ -63,20 +74,22 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
     behind(mut v, 0.6)
     let unsaved: Vec<str> = []
     for t in s.tabs { if t.is_unsaved() { unsaved.push(t.name.clone()) } }
-    let (title, words, yes, no) = match a {
+    let (name, words, yes, no) = match a {
         .Tab(id) => ("Save ${if s.tab_of(id) is .Some(i) { s.tabs[i].name.clone() } else { "it" }}?", "What you changed is lost if you don't save it.", "Save", "Don't save")
         .All => if unsaved.len() == 1 { ("Save ${unsaved[0]}?", "What you changed is lost if you don't save it.", "Save", "Don't save") } else {
             ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
         }
         .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
+        .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
+        .Form => ("Save this agent?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
     }
-    let grave = a is .Delete { .. }
-    let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 168.0 } else { 146.0 }
+    let grave = a is .Delete { .. } | .Persona(_)
+    let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 178.0 } else { 156.0 }
     float(mut v, "ask", (s.w - ASK_W) * 0.5, std.f32.round(s.h * 0.3), ASK_W, high) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { v =>
             v.row("head", ui.Box { gap: 10.0, align: .Center }) { v =>
-                sign(mut v, look, "i", if grave { .Trash } else { .File }, 20.0, 18.0, if grave { BRIGHT } else { DIM })
-                line(mut v, "t", title, .Fill, type_of(15.0, HALF, TEXT))
+                sign(mut v, look, "i", if grave { .Trash } else if a is .Form { .Spark } else { .File }, 20.0, 18.0, if grave { BRIGHT } else { DIM })
+                title(mut v, "t", name, .Fill, 24.0)
             }
             lines(mut v, "w", words, type_of(13.0, REGULAR, DIM))
             v.space()

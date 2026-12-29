@@ -1,6 +1,8 @@
 /// Colours, type and the small parts every screen is made of. Many of them follow Bloodify's kit (MIT, see licenses/bloodify).
 namespace scarlet
 
+/// Instrument Serif, for titles.
+const TITLES: u8 = 16
 const REGULAR: u8 = 17
 const MEDIUM: u8 = 18
 const HALF: u8 = 19
@@ -15,8 +17,8 @@ const FAINT: u32 = 0x8b7f81
 /// Blood: what is chosen or active, and the main button. Nothing else.
 const BLOOD: u32 = 0xe0122f
 const BRIGHT: u32 = 0xff3550
-/// The top of the tab strip.
-const WASH: u32 = 0x4a0612
+/// The light behind the editor.
+const WASH: u32 = 0x5e0716
 /// What came in and what went out.
 const ADDED: u32 = 0x5fd08a
 const GONE: u32 = 0xff6b7a
@@ -59,6 +61,9 @@ fn line(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, st: ui.Style) {
 /// The same, as wide as its words. (Text that hugs its measured width can break in two for a fraction of a point.)
 fn word(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { line(mut v, key, words, px(wide(mut v, words, st)), st) }
 fn wide(mut v: ui.View<Msg>, words: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(words, st.font)) + 2.0 }
+
+/// A title. Its letters are thin, so it is never small.
+fn title(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, size: f32 = 22.0) { line(mut v, key, words, w, type_of(size, TITLES, TEXT)) }
 
 /// Several lines of text.
 fn lines(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { v.text_box(key, words, .Fill, .Hug, v.style(st)) }
@@ -159,9 +164,11 @@ fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (m
     }
 }
 
-/// Behind anything that waits for an answer: a press there takes it away.
-fn behind(mut v: ui.View<Msg>, dark: f32) {
-    v.col("behind", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ink(0x050304, dark)) }) }) { v =>
+/// Behind anything that waits for an answer: a press there takes it away. When something else lies over it, `on` is false:
+/// then that one has the word.
+fn behind(mut v: ui.View<Msg>, dark: f32, key: str = "behind", on: bool = true) {
+    v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ink(0x050304, dark)) }) }) { v =>
+        if !on { return }
         unseen(mut v, "b", "Close", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Close)
         v.key(.Escape, ui.Mods {}, .Close)
     }
@@ -176,6 +183,8 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
     behind(mut v, 0.0)
     let h: f32 = 12.0
     for c in items { h += if c.line { 39.0 } else { 30.0 } }
+    // When one has a sign, the words of all begin after it.
+    let signed = items.any { c => c.sign.is_some() }
     float(mut v, "menu", std.f32.clamp(x0, 8.0, s.w - w - 8.0), std.f32.clamp(y0, 8.0, std.f32.max(s.h - h - 8.0, 8.0)), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
             for i in 0..items.len() {
@@ -183,7 +192,7 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
                 if c.line { v.col_at("l", i, ui.Box { h: px(9.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => divider(mut v, "r") } }
                 v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(clear()), hover_bg: .Some(if c.quiet { clear() } else { white(0.1) }) }) }) { v =>
                     if !c.quiet { v.on_click(c.msg.clone()) }
-                    if c.sign is .Some(x) { sign(mut v, look, "i", x, 18.0, 15.0, if c.grave { BRIGHT } else { DIM }) }
+                    if c.sign is .Some(x) { sign(mut v, look, "i", x, 18.0, 15.0, if c.grave { BRIGHT } else { DIM }) } else if signed { v.spacer("i", px(18.0), px(18.0)) }
                     line(mut v, "t", c.label, .Fill, type_of(if c.quiet { 12.0 } else { 13.0 }, REGULAR, if c.quiet { FAINT } else { TEXT }))
                     let k = if c.keys.is_empty() { key_of(c.label) } else { c.keys.clone() }
                     if !k.is_empty() { word(mut v, "k", k, type_of(12.0, REGULAR, FAINT)) }
@@ -194,11 +203,11 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
 }
 
 /// What to show where there is nothing yet: a sign, a few words and what can be done.
-fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, title: str, words: str, body: (mut ui.View<Msg>) -> ()) {
+fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { v =>
         v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
         gap(mut v, "g", 4.0)
-        centered(mut v, "t", title, room - 40.0, type_of(14.0, HALF, TEXT))
+        centered(mut v, "t", name, room - 32.0, type_of(if room > 420.0 { 40.0 } else { 27.0 }, TITLES, TEXT))
         centered(mut v, "w", words, room - 40.0, type_of(13.0, REGULAR, FAINT))
         gap(mut v, "g2", 6.0)
         body(mut v)

@@ -39,6 +39,8 @@ pub enum Job {
     Forget { no: u64 }
     /// Keeps something of the app's own: the folder and the tabs for the next start, or a talk with the agent.
     Keep { path: str, text: str }
+    /// The same for something that the person wrote and would miss, so a failure is told; `what` is its name. No text takes it away.
+    Hold { path: str, what: str, text: Option<str> }
     /// A file of the open folder, to be sent along with a question.
     Take { no: u64, rel: str }
     /// The names of the `most` last files in the app's folder `dir`, the newest first, and the first line of each.
@@ -155,6 +157,13 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             std.sys.Fs.write_atomic(path, text) ?? {}
             []
         }
+        .Hold { path, what, text } => try {
+            if text is .Some(x) {
+                if (try std.path.parent(path)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+                std.sys.Fs.write_atomic(path, x)?
+            } else { std.sys.Fs.remove(path)? }
+            []
+        } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "$what was not ${if text.is_some() { "kept" } else { "deleted" }}", why: why(kind) }] }
         .Take { no, rel } => if no != d.no { [] } else { [News.Taken { no, content: content_of(join(d.root, rel)), rel }] }
         .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
