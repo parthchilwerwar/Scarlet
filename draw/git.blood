@@ -21,6 +21,16 @@ fn draw_kind(mut v: ui.View<Msg>, look: Look, k: project.Kind, dir: bool) {
     }
 }
 
+/// The same in words, for screen readers.
+fn say_kind(k: project.Kind) -> str {
+    match k {
+        .New => "new"
+        .Gone => "deleted"
+        .Clash => "conflict"
+        .Changed => "changed"
+    }
+}
+
 /// The branch and how many files changed. It opens the list of them.
 fn draw_branch(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(r) = s.git.now else { return }
@@ -46,6 +56,8 @@ fn draw_marked(mut v: ui.View<Msg>, t: Tab) {
         v.on_click(.Git(.Compare))
         draw_counts(mut v, more, less, 12.0)
     }
+    v.describe_label(if t.compared { "Hide what changed" } else { "Show what changed" })
+    holds(mut v, say_counts(more, less))
     tip(mut v, if t.compared { "Hide what changed" } else { "Show what changed" }, hot)
 }
 
@@ -116,6 +128,11 @@ priv fn draw_part(mut v: ui.View<Msg>, look: Look, part: Part, n: u64, i: u64) {
         word(mut v, "n", "$n", type_of(12.0, REGULAR, FAINT))
         if part is .Clash { v.spacer("a", px(24.0), px(1.0)) } else { icon(mut v, look, "a", if part is .Staged { .Minus } else { .Plus }, if part is .Staged { "Unstage all" } else { "Stage all" }, .Git(.PutAll(part is .Open)), 24.0, 12.0) }
     }
+    v.describe_label("${match part {
+        .Clash => "Conflicts"
+        .Staged => "Staged"
+        .Open => "Not staged"
+    }}, ${agent.count_of(n, "file")}")
 }
 
 priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change, part: Part, i: u64) {
@@ -134,4 +151,6 @@ priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change
         let take = !(part is .Staged)
         icon(mut v, look, "a", if take { .Plus } else { .Minus }, if part is .Clash { "Settled: stage it" } else if take { "Stage" } else { "Unstage" }, .Git(.Put { rel: x.rel.clone(), take }), 24.0, 12.0)
     }
+    v.describe_label(x.rel)
+    chosen(mut v, here, say_kind(kind))
 }

@@ -48,6 +48,9 @@ priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u
         line(mut v, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if kind is .Some(k) { colour_of(k) } else if r.ignored { 0x6b6062 } else { DIM }))
         if kind is .Some(k) { draw_kind(mut v, look, k, r.dir) }
     }
+    v.describe_label(r.name)
+    let state = if s.git.kinds.get_cloned(r.rel) is .Some(k) { say_kind(k) } else if r.ignored { "left out by Git" } else { "" }
+    v.describe((if on { ui.SELECTED } else { ui.SELECTABLE }) | (if r.dir && r.open { ui.EXPANDED } else { 0u8 }), if r.dir { "${if r.open { "open folder" } else { "folder" }}${if state.is_empty() { "" } else { ", $state" }}" } else { state })
     let (rel, dir) = (r.rel.clone(), r.dir)
     v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }
 }
