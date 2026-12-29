@@ -54,8 +54,8 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 
 - Code must stay easy to read on the light: every code colour and the line numbers have a contrast of 4.5 or more where it is
   brightest, also in added and removed lines. A test in `app/colours_tests.blood` counts it out. The light is in `draw/light.blood` only.
-- Type: Instrument Serif for titles (`title` in the kit), Geist for the interface, Geist Mono for code. Titles 20 pt or more,
-  never for text to read or press; interface 12 to 14 pt, code 14 pt on 22 pt rows.
+- Type: Instrument Serif for titles (`title` in the kit), Geist for the interface, Geist Mono for code. Titles are small and quiet: 17 pt in
+  the panels, 20 in questions and forms, 28 at most. Never for text to read or press; interface 12 to 14 pt, code 14 pt on 22 pt rows.
 - Radius 8 for rows and tabs, 10 for cards, capsules for buttons. Hover is thin white, never a border.
 - Red already means "active", so errors need an icon and words too. Added lines are green, removed lines are red with a minus.
 - Icons: Bloodify uses Apple's symbols (`system_symbol`). Off the Mac those turn into rough characters: a folder is a
