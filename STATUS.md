@@ -7,7 +7,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Prompt | State | Proof |
 |---|---|---|
 | 1. Check the starter | done on Linux | check, lint, 1 test; `--shot` and a real window under Xvfb, clicked and typed into |
-| 2. Windows | done on GitHub's computers, **not yet on a PC of a person** | https://github.com/parthchilwerwar/Scarlet/actions/runs/52561313331: check, lint and all 185 tests; the release build; `tools/try-windows.ps1` drives the real window: opening, typing, saving, PowerShell, a change from outside, the window for choosing a folder, closing. Pictures looked at |
+| 2. Windows | done on GitHub's computers, **not yet on a PC of a person** | https://github.com/parthchilwerwar/Scarlet/actions/runs/52563169827: check, lint and all 185 tests; the release build and the zip (4.0 MB, unpacked 8.04 MB); `tools/try-windows.ps1` drives the real window: opening, typing, saving, PowerShell, a change from outside, the agent with the made-up service through `curl.exe`, one Accept, the list of changes in Git, the window for choosing a folder, closing. Pictures looked at |
 | 3. Look and frame | done on Linux | 7 tests: hiding, pulling, limits at random sizes, tooltips, typing, all 28 signs; pictures at 900x600, 1280x800 and 1920x1080 looked at; real window driven: tooltip, Ctrl+Alt+B, pulling an edge |
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
@@ -248,11 +248,11 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 
 ## Not tested
 - On Windows: saving over a file that another program holds.
-- Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
+- Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, colour emoji (नमस्ते was seen joined, 👋 in one colour),
   the scaling of a second screen, `--speed`.
 - A real screen reader. Only what it would be given was read.
 - A change of the scale while the program runs: the toolkit reads it once on Linux.
-- Ollama and any real service: only the fake one was asked. On Windows also: `curl.exe` that comes with it.
+- Ollama and any real service: only the fake one was asked, on Windows too, there through its own `curl.exe`. HTTPS from Scarlet on Windows.
 - Terminals and Git on Windows: ending what a shell started, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.
 - Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
