@@ -1,4 +1,4 @@
-/// Where the key for the agent's service is kept: in the Credential Manager of Windows. Blood's own store knows only the Mac's.
+/// Where the key for the agent's service is kept: in the Credential Manager of Windows.
 namespace scarlet
 
 /// Windows allows these calls from any thread, and each of ours has its own memory.
@@ -9,34 +9,31 @@ shareable extern service WinKeys {
     fn delete_key(name: [u8]) -> i32 = "scarlet_key_delete"
 }
 
-priv fn key_failure(n: i32) -> ui.desktop.CredentialError { if n == 1 { .NotFound } else if n == 2 { .AccessDenied } else { .Failed } }
+priv fn key_failure(n: i32) -> agent.SafeError { if n == 1 { .NotThere } else if n == 2 { .Refused } else { .Failed } }
 
 /// The most that Windows takes.
 const KEY_MOST: u64 = 2560
 
-layer Vault: ui.desktop.CredentialHost needs { WinKeys } {
-    fn get(service_name: str, account: str) -> Vec<u8> fails { ui.desktop.CredentialError } {
-        ui.desktop.validate_credential_key(service_name, account)?
-        if !(std.os.target() is .Windows) { fail .Unsupported }
+layer Vault: agent.Safe needs { WinKeys } {
+    fn get(name: str) -> Vec<u8> fails { agent.SafeError } {
+        if !(std.os.target() is .Windows) { fail .NoStore }
         let room = std.bytes.Bytes.zeroed(KEY_MOST)
         let n = 0u64
-        let r = WinKeys.read_key("$service_name:$account", mut room.slice_mut(0, KEY_MOST), mut n)
+        let r = WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n)
         let out = if r == 0 && n <= KEY_MOST { room.view_of()[0..n].to_vec() } else { [] }
         for i in 0..KEY_MOST { room.set(i, 0) }
         if r != 0 { fail key_failure(r) }
         out
     }
-    fn set(service_name: str, account: str, secret: [u8]) fails { ui.desktop.CredentialError } {
-        ui.desktop.validate_credential_key(service_name, account)?
-        if secret.is_empty() || secret.len() > KEY_MOST { fail .InvalidSecret }
-        if !(std.os.target() is .Windows) { fail .Unsupported }
-        let r = WinKeys.write_key("$service_name:$account", secret)
+    fn put(name: str, secret: [u8]) fails { agent.SafeError } {
+        if secret.is_empty() || secret.len() > KEY_MOST { fail .Refused }
+        if !(std.os.target() is .Windows) { fail .NoStore }
+        let r = WinKeys.write_key(name, secret)
         if r != 0 { fail key_failure(r) }
     }
-    fn delete(service_name: str, account: str) fails { ui.desktop.CredentialError } {
-        ui.desktop.validate_credential_key(service_name, account)?
-        if !(std.os.target() is .Windows) { fail .Unsupported }
-        let r = WinKeys.delete_key("$service_name:$account")
+    fn forget(name: str) fails { agent.SafeError } {
+        if !(std.os.target() is .Windows) { fail .NoStore }
+        let r = WinKeys.delete_key(name)
         if r != 0 { fail key_failure(r) }
     }
 }

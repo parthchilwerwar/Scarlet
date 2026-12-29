@@ -1,4 +1,4 @@
-/// The key between two starts. It is given to the system's own store (`ui.desktop.CredentialHost`), one for each address, and
+/// The key between two starts. It is given to the system's own store, one for each address, and
 /// never written into a file. Tests put a store in memory there.
 namespace scarlet.agent
 
@@ -14,27 +14,37 @@ pub enum Kept {
     Forgotten
 }
 
-priv const VAULT: str = "Scarlet"
-/// The computer it is for, with its door when that is an unusual one. A key for one address is never tried at another.
-priv fn vault_name(url: str) -> str { url.lower().split("/")[if url.contains("://") { 2 } else { 0 }].clone() }
+/// Why the store did not do it.
+@derive(Copy, Eq, Show)
+pub enum SafeError { NotThere, Refused, Failed, NoStore }
 
-pub fn stored_key(url: str) -> Key needs { ui.desktop.CredentialHost } {
-    let held = (try ui.desktop.CredentialHost.get(VAULT, vault_name(url))).ok() ?? []
+/// The system's store for secrets. `name` is what stands there for the person to see.
+pub service Safe {
+    fn get(name: str) -> Vec<u8> fails { SafeError }
+    fn put(name: str, secret: [u8]) fails { SafeError }
+    fn forget(name: str) fails { SafeError }
+}
+
+/// The computer it is for, with its door when that is an unusual one. A key for one address is never tried at another.
+fn vault_name(url: str) -> str { "Scarlet:${url.lower().split("/")[if url.contains("://") { 2 } else { 0 }]}" }
+
+pub fn stored_key(url: str) -> Key needs { Safe } {
+    let held = (try Safe.get(vault_name(url))).ok() ?? []
     let k = Key.new(std.text.from_utf8_lossy(held))
     std.Vec.zeroize(mut held)
     k
 }
 /// An empty one is forgotten.
-pub fn keep_key(k: Key, url: str) -> Kept needs { ui.desktop.CredentialHost } {
+pub fn keep_key(k: Key, url: str) -> Kept needs { Safe } {
     if k.is_empty() {
-        let _ = (try ui.desktop.CredentialHost.delete(VAULT, vault_name(url))).ok()
+        let _ = (try Safe.forget(vault_name(url))).ok()
         return .Forgotten
     }
     try {
-        ui.desktop.CredentialHost.set(VAULT, vault_name(url), std.bytes.of_str(k.words))?
+        Safe.put(vault_name(url), std.bytes.of_str(k.words))?
         Kept.Stored
     } catch {
-        ui.desktop.CredentialError.Unsupported => Kept.ForNow
-        ui.desktop.CredentialError.AccessDenied | ui.desktop.CredentialError.Failed | ui.desktop.CredentialError.InvalidKey | ui.desktop.CredentialError.InvalidSecret | ui.desktop.CredentialError.NotFound => Kept.Refused
+        SafeError.NoStore => Kept.ForNow
+        SafeError.Refused | SafeError.Failed | SafeError.NotThere => Kept.Refused
     }
 }

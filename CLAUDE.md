@@ -18,7 +18,7 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 
 ## Fixed decisions
 - Blood is pinned to 0.0.26. Do not upgrade unless asked; releases break code.
-- Dependencies: Blood's own packages only (`ui`, `ui.app`, `ui.desktop`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
+- Dependencies: Blood's own packages only (`ui`, `ui.app`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
   `ui.terminal`, `jsonrpc`, `md`). Ask before anything else.
 - Target: a release program under 10 MB with its fonts. Say so when a change adds more than 500 KB.
 - No extension marketplace, collaboration, debugger or settings screen in version 1.

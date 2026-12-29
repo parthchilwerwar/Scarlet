@@ -3,6 +3,7 @@
 #include <wincred.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 enum { DONE = 0, NOT_THERE = 1, REFUSED = 2, FAILED = 3 };
 
@@ -17,7 +18,7 @@ static int32_t why(void) {
 
 // `name` is UTF-8 without a zero at its end.
 static int wide(const uint8_t *name, size_t n, wchar_t out[600]) {
-    if (n == 0 || n > 500) return 0;
+    if (n == 0 || n > 500 || memchr(name, 0, n) != NULL) return 0;
     int k = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)name, (int)n, out, 599);
     out[k > 0 ? k : 0] = 0;
     return k > 0;
