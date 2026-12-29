@@ -1,0 +1,29 @@
+/// Menus without the pointer.
+namespace scarlet
+
+test "the arrow keys walk through a menu, past what can't be chosen and round at the ends" {
+    let some: Vec<Choice> = [Choice { label: "none yet", msg: .Close, quiet: true }, Choice { label: "a", msg: .Close }, Choice { label: "b", msg: .Close }]
+    assert next_choice(some, .None, true) == .Some(1)
+    assert next_choice(some, .None, false) == .Some(2)
+    assert next_choice(some, .Some(1), true) == .Some(2)
+    assert next_choice(some, .Some(2), true) == .Some(1)
+    assert next_choice(some, .Some(1), false) == .Some(2)
+    assert next_choice([], .None, true) == .None
+    assert next_choice([Choice { label: "none yet", msg: .Close, quiet: true }], .None, true) == .None
+}
+
+test "Down and Enter take a line of a menu, Escape none" {
+    let r = rig(pretend("menu"))
+    r.hit(.Down)
+    r.hit(.Down)
+    let .Some(m) = r.s.menu else { return assert false }
+    assert m.at == .Some(1)
+    r.hit(.Up)
+    r.hit(.Enter)
+    let .Some(n) = r.s.naming else { return assert false }
+    assert n.dir == "src" && !n.folder && r.s.menu.is_none()
+    let q = rig(pretend("menu"))
+    q.hit(.Down)
+    q.hit(.Escape)
+    assert q.s.menu.is_none() && q.s.naming.is_none()
+}

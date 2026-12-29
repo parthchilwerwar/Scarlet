@@ -187,7 +187,19 @@ struct Choice { label: str, msg: Msg, sign: Option<Sign> = .None, line: bool = f
 
 const MENU_W: f32 = 236.0
 
-fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>, w: f32 = MENU_W) {
+/// The next line of a menu that can be chosen, down or up from `at`, and round at the ends.
+fn next_choice(items: Vec<Choice>, at: Option<u64>, down: bool) -> Option<u64> {
+    let n = items.len()
+    let i = at ?? (if down { std.num.max(n, 1) - 1 } else { 0 })
+    for _ in 0..n {
+        i = if down { (i + 1) % n } else { (i + n - 1) % n }
+        if !items[i].quiet { return .Some(i) }
+    }
+    .None
+}
+
+/// `at`: the line that the arrow keys went to. Enter takes it.
+fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>, at: Option<u64>, w: f32 = MENU_W) {
     behind(mut v, 0.0)
     let h: f32 = 12.0
     for c in items { h += if c.line { 39.0 } else { 30.0 } }
@@ -195,16 +207,21 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
     let signed = items.any { c => c.sign.is_some() }
     float(mut v, "menu", std.f32.clamp(x0, 8.0, s.w - w - 8.0), std.f32.clamp(y0, 8.0, std.f32.max(s.h - h - 8.0, 8.0)), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
+            if next_choice(items, at, true) is .Some(i) { v.key(.Down, ui.Mods {}, .MenuAt(i)) }
+            if next_choice(items, at, false) is .Some(i) { v.key(.Up, ui.Mods {}, .MenuAt(i)) }
+            if at is .Some(i) { if i < items.len() { v.key(.Enter, ui.Mods {}, items[i].msg.clone()) } }
             for i in 0..items.len() {
                 let c = items[i]
+                let here = at == .Some(i)
                 if c.line { v.col_at("l", i, ui.Box { h: px(9.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => divider(mut v, "r") } }
-                v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(clear()), hover_bg: .Some(if c.quiet { clear() } else { white(0.1) }) }) }) { v =>
+                v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if here { white(0.1) } else { clear() }), hover_bg: .Some(if c.quiet { clear() } else { white(0.1) }) }) }) { v =>
                     if !c.quiet { v.on_click(c.msg.clone()) }
                     if c.sign is .Some(x) { sign(mut v, look, "i", x, 18.0, 15.0, if c.grave { BRIGHT } else { DIM }) } else if signed { v.spacer("i", px(18.0), px(18.0)) }
                     line(mut v, "t", c.label, .Fill, type_of(if c.quiet { 12.0 } else { 13.0 }, REGULAR, if c.quiet { FAINT } else { TEXT }))
                     let k = if c.keys.is_empty() { key_of(c.label) } else { c.keys.clone() }
                     if !k.is_empty() { word(mut v, "k", k, type_of(12.0, REGULAR, FAINT)) }
                 }
+                if here { v.describe(ui.SELECTED, "") }
             }
         }
     }

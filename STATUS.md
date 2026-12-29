@@ -7,7 +7,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Prompt | State | Proof |
 |---|---|---|
 | 1. Check the starter | done on Linux | check, lint, 1 test; `--shot` and a real window under Xvfb, clicked and typed into |
-| 2. Windows | written, **never run**: needs the GitHub repository | `.github/workflows/windows.yml`; the Windows code generates from Linux; fonts are found beside the program (picture identical to the pixel from another folder) |
+| 2. Windows | **stopped by Blood itself, see "Windows" below. No zip yet** | `.github/workflows/windows.yml` runs. On Windows `blood check` and `blood lint` pass, and 18 tests that need no native code. The other tests and the release build are refused. Fonts are found beside the program (picture identical to the pixel from another folder) |
 | 3. Look and frame | done on Linux | 7 tests: hiding, pulling, limits at random sizes, tooltips, typing, all 28 signs; pictures at 900x600, 1280x800 and 1920x1080 looked at; real window driven: tooltip, Ctrl+Alt+B, pulling an edge |
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
@@ -20,10 +20,36 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Extra 1, 2. Light behind the editor, Instrument Serif | done on Linux; the person has not chosen the colour yet | a test counts the contrast of every code colour on the brightest place: 4.5 or more; pictures of all screens, of 900x600 and of text scrolled sideways looked at; our share of a frame is as before (middle 0.5 ms, 99 of 100 within 0.9 ms while scrolling) |
 | Extra 3. Own agents | done on Linux | 7 more tests, one with an agent that is told to ignore the rules: every refusal stays, nothing is on the disk before Accept and Ctrl+S. Real window driven: made one with keys only, asked it, accepted one of its changes, saved; the file was untouched until then |
 
+| Extra 4. Comparison with VS Code | done on Linux | `docs/compare-vscode.md`, seven rounds with `tools/compare.py` |
+| 12. Release | begun; the rest waits for a Windows build | Key: a box that hides it, one key for each address, the Credential Manager (`native/keys_windows.c`, **never run**). Names and states for screen readers: a test goes over 24 screens. Menus with the arrow keys; every command by name. 100, 150 and 200 percent looked at in the real window. First start without folder and key looked at. Icon in nine sizes (`tools/icon.js`). README. 183 tests |
+
 With prompt 9 this is version 1, but for Windows.
 
+## Windows
+Blood 0.0.26 refuses to build any program there that has the package `ui.desktop`, even one that does nothing with it:
+
+    refused external package `ui.desktop` (.../win/desktop_win.c): inline assembly keyword `__asm__` is not allowed on MSVC x86 targets
+
+- The smallest example: `tools/blood-on-windows.ps1`. The workflow runs it: https://github.com/parthchilwerwar/Scarlet/actions/runs/52524929160
+
+| A program that does nothing, with | On Windows |
+|---|---|
+| the package `ui.desktop` | **refused** |
+| the package `ui`, the window toolkit | builds |
+| a C file of its own that includes `windows.h` | builds |
+
+- Why: C code of a fetched package may hold no inline assembly on Windows, whatever it is for (`compiler/emit/native/probe/external.blood`, policy
+  `Strict`). The file itself has none, so it comes from the headers it includes. Probably `shlobj.h` and its like, which `ui` doesn't include:
+  not proven. In Blood's own repository the package counts as local, where harmless assembly is allowed, so their tests don't see it.
+- In the whole run nothing else was refused. Whether something else is wrong behind it can't be known before this is out of the way.
+- What we use of `ui.desktop`: the window for choosing a folder (`choose_folder` in `main.blood`) and the type of a key store (`CredentialHost`).
+- Nothing was done around it yet. The person decides. Ways: (1) take `ui.desktop` out and write the folder window as a small C file of our own beside
+  `native/keys_windows.c`; no rule of Blood is bent by that. (2) Tell Blood's authors and wait for a release; ours is pinned. (3) Copy the package
+  into this repository, where it counts as local: more code to keep, and it goes around a rule made for safety.
+
 ## Next
-Asked for by the person, before the release: a comparison with VS Code. Then 12, release. The full prompts are in `docs/build-prompts.md`.
+The person's word about "Windows" above. Then the rest of 12: the zip, two screens, measurements on a Windows PC, VS Code on the same one, the post.
+The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -38,6 +64,7 @@ Asked for by the person, before the release: a comparison with VS Code. Then 12,
 | 10 | 6.72 MB | 0.42 MB |
 | 11 | 7.07 MB | 0.42 MB |
 | Extra 1 to 3 | 7.14 MB | 0.49 MB |
+| Key, names, menus | 7.17 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -93,6 +120,8 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 ## The agent
 - Set up from outside: `SCARLET_AI_URL` (without it a local Ollama, `http://localhost:11434/v1`), `SCARLET_AI_MODEL` (without it the first
   one that the service names), `SCARLET_AI_KEY`. The window's state knows only *that* there is a key; the key is with the worker that asks.
+- "Set the key" (`app/keys.blood`) holds what is typed until Enter, shows dots, and gives it to that worker. `agent/vault.blood` puts it into the
+  system's store, one for each address. Without a store (Linux) it counts until the window closes. The key from the environment counts more.
 - `agent.Net` is the one way out: tests put something else there. The app's layer is `Curl`: address, key and message go in through its
   standard input, and the variables with the key are taken out of what curl is given. A key isn't sent over plain http to another computer.
 - `Reader` (`agent/wire.blood`) turns the bytes of a stream into words, wherever they are cut, and says how the reply ended (`End`,
@@ -175,7 +204,15 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Files over 2 MB are not given to servers.
 - Not there: renaming, all places where a name is used, hints for parameters, documentation in the list, imports added by completion.
 
+## Screen readers and keys
+- `v.describe_label` and `v.describe` belong to the thing closed last. `chosen` and `holds` in the kit do the usual ones. What only a colour, a letter or a
+  dot shows has to be said there too. `app/voice_tests.blood` fails for anything that can be pressed and has no name.
+- The toolkit has no way to say "text field" for boxes we draw ourselves: the code and the question to the agent are called buttons, with their text.
+- Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
+
 ## Traps
+- `xprop` was missing here at first, and setting the scale did nothing without a word: look at the sizes in the picture.
+- `blood lint` ends with an error for warnings too, and the workflow with it.
 - A box with a gradient can have two colours only, so the light is three boxes. What is painted has one.
 - The text has a clipped box of its own beside the line numbers. A cover painted over text would have to repeat the light.
 - Keys of the window (`v.key`) aren't heard while the keyboard is in something drawn over it: the form has its own.
@@ -217,8 +254,10 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 
 ## Not tested
 - The window for choosing a folder: it doesn't exist here. On Windows also: watching, saving over a file that another program holds.
-- Windows. Nothing has run there yet. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
+- Windows: no window has opened there yet. The Credential Manager has not been asked. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
   the scaling of a second screen, `--speed`.
+- A real screen reader. Only what it would be given was read.
+- A change of the scale while the program runs: the toolkit reads it once on Linux.
 - Ollama and any real service: only the fake one was asked. On Windows also: `curl.exe` that comes with it.
 - Terminals and Git on Windows: PowerShell, ending what it started, `git.exe`, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.

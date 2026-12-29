@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compares Scarlet with VS Code on Linux: time from the start to the text on the screen, opening large files, memory, size on disk.
 
-    tools/compare.py WORK_FOLDER VSCODE_FOLDER RUNS
+    tools/compare.py WORK_FOLDER VSCODE_FOLDER RUNS [EDITOR...]
+
+A run takes about a minute for each editor: "scarlet", "vscode" and "vscode, no AI, no extensions", or only those that are named.
 
 VSCODE_FOLDER is an unpacked package (`usr/share/code`). WORK_FOLDER has `project/src/{small,large,huge}.rs`, and for each editor a folder
 with its settings after one start, `scarlet-state`, `code-profile` and `code-bare-profile` (AI switched off). Every run gets a fresh copy of these.
@@ -22,6 +24,8 @@ EDITORS = {
     "vscode": {"at": (422, 130, 440, 340), "keeps": "code-profile", "run": CODE_RUN, "files": [CODE]},
     "vscode, no AI, no extensions": {"at": (422, 130, 440, 340), "keeps": "code-bare-profile", "run": [*CODE_RUN, "--disable-extensions"], "files": [CODE]},
 }
+
+if len(sys.argv) > 4: EDITORS = {n: EDITORS[n] for n in sys.argv[4:]}
 
 class Screen:
     def __init__(self, n):
@@ -109,7 +113,7 @@ def save(screen, path):
 def main():
     out = {n: {"start": [], "cold": [], "open": {"large": [], "huge": []}, "memory": {"small": [], "large": [], "huge": []}} for n in EDITORS}
     for run in range(RUNS):
-        for name in list(EDITORS)[run % 3:] + list(EDITORS)[:run % 3]:
+        for name in list(EDITORS)[run % len(EDITORS):] + list(EDITORS)[:run % len(EDITORS)]:
             e, o = EDITORS[name], out[name]
             for kind in ("start", "cold"):
                 screen = Screen(300 + run)

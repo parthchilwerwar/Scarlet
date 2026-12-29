@@ -1,7 +1,7 @@
 # The smallest example of what stops the Windows build with Blood 0.0.26. It works in a folder of its own and changes nothing here.
 #   pwsh tools/blood-on-windows.ps1
-# Three programs that do nothing. Two only have a package of Blood whose C code includes windows.h.
-# The third has no package, but a C file of its own that includes windows.h, for comparison.
+# Three programs that do nothing. "ui.desktop" has only that package, and does not build. For comparison: one with the package "ui", and one
+# without a package but with a C file of its own that includes windows.h. Both of these build. STATUS.md says why.
 $at = Join-Path ([IO.Path]::GetTempPath()) "blood-on-windows"
 $programs = [ordered]@{
     "own"        = 'ffi: Ffi { symbols: ["smallest_own"], windows: Link { c_sources: ["own.c"] } }'
