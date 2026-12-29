@@ -83,9 +83,9 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
 priv fn signs_of(root: str) -> str needs { std.sys.Fs } {
     let .Some(r) = (try git.discover(root)).ok() else { return "none" }
-    let out = "at ${head_of(r)} ${std.sys.Fs.read_text(std.path.join(r.git_dir, "HEAD")) ?? ""}"
+    let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
-    out.push(if std.sys.Fs.exists(std.path.join(r.git_dir, "MERGE_HEAD")) ?? false { " merge" } else { "" })
+    out.push(if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false { " merge" } else { "" })
     out
 }
 /// The commit that HEAD is at; "" when there is none.
@@ -132,8 +132,8 @@ fn state_of(root: str, ends: bool = loose_ends()) -> Option<RepoState> needs { s
         out.more = out.changes.len() - CHANGES_MOST
         out.changes.truncate(CHANGES_MOST)
     }
-    if std.sys.Fs.exists(std.path.join(r.git_dir, "MERGE_HEAD")) ?? false {
-        for l in (std.sys.Fs.read_text(std.path.join(r.git_dir, "MERGE_MSG")) ?? "").split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
+    if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false {
+        for l in (std.sys.Fs.read_text(in_dir(r.git_dir, "MERGE_MSG")) ?? "").split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
             out.words = std.text.trim(l)
             break
         } }
@@ -149,7 +149,7 @@ priv fn only_ends(r: git.Repo, all: Vec<git.status.Entry>) -> std.Set<str> needs
     let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
     let store = (try git.object.Store.open(r)).ok() ?? return out
     for x in all { if x.worktree is .Modified {
-        let file = std.path.join(r.root, x.path)
+        let file = in_dir(r.root, x.path)
         let oid = ix.entry_oid(ix.find(std.bytes.of_str(x.path)) ?? continue) ?? continue
         let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? continue
         if size > COMPARED_MOST { continue }
@@ -239,7 +239,7 @@ fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.
 
 /// Git calls a conflict settled when the file is staged, whatever is in it.
 priv fn unsettled(root: str, rel: str) -> bool needs { std.sys.Fs } {
-    let file = std.path.join(root, rel)
+    let file = in_dir(root, rel)
     let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? return false
     if size > COMPARED_MOST { return false }
     let words = "\n${std.sys.Fs.read_text(file) ?? ""}"

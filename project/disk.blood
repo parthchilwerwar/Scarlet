@@ -109,16 +109,8 @@ pub fn Ignores.hides(g: Ignores, rel: str, dir: bool) -> bool {
 pub fn join(root: str, rel: str) -> str {
     let out = root.clone()
     if rel.is_empty() { return out }
-    for part in rel.split("/") { out = std.path.join(out, part) }
+    for part in rel.split("/") { out = in_dir(out, part) }
     out
-}
-
-/// Where `path` lies in `root`. None when it lies elsewhere.
-pub fn rel_of(root: str, path: str) -> Option<str> {
-    let flavor = std.path.host_flavor()
-    if !std.path.is_under_in(flavor, path, root) { return .None }
-    let rel = std.path.relative(root, path)
-    .Some(if flavor is .Windows { rel.replace("\\", "/") } else { rel })
 }
 
 /// Does one job.
@@ -153,13 +145,13 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
         }
         .Keep { path, text } => {
             // What can't be kept is only missed at the next start.
-            if (try std.path.parent(path)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir) ?? {} }
+            if dir_of(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir) ?? {} }
             std.sys.Fs.write_atomic(path, text) ?? {}
             []
         }
         .Hold { path, what, text } => try {
             if text is .Some(x) {
-                if (try std.path.parent(path)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+                if dir_of(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
                 std.sys.Fs.write_atomic(path, x)?
             } else { std.sys.Fs.remove(path)? }
             []
@@ -216,7 +208,7 @@ priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
     while names.try_pop() is .Some(n) {
         if out.len() == most { break }
-        let text = std.sys.Fs.read_text(std.path.join(dir, n)) ?? ""
+        let text = std.sys.Fs.read_text(in_dir(dir, n)) ?? ""
         out.push((n, text.split("\n")[0].clone()))
     }
     out
@@ -225,7 +217,7 @@ priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
 priv fn Disk.open(mut d: Disk, no: u64, path: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = std.sys.Fs.resolve(path)?
     let file = std.sys.Fs.stat(full)?.kind is .File
-    let root = if file { std.path.parent(full) ?? full.clone() } else { full.clone() }
+    let root = if file { dir_of(full) ?? full.clone() } else { full.clone() }
     let was = std.mem.replace(mut d.root, root.clone())
     let had = std.mem.replace(mut d.ignores, Ignores.new())
     let entries = try { d.list("")? } catch {
@@ -294,7 +286,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
         if !fits { return .Clash { tab, content: now } }
     }
     try {
-        if (try std.path.parent(to)).ok() is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+        if dir_of(to) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
         std.sys.Fs.write_atomic(to, text)?
         .Saved { tab, point, stamp: stamp_of(text) }
     } catch { std.sys.IoError { kind, .. } => .NotSaved { tab, why: why(kind) } }
@@ -305,7 +297,7 @@ priv fn Disk.make(mut d: Disk, no: u64, rel: str, dir: bool) -> Vec<News> needs 
     let path = join(d.root, rel)
     if std.sys.Fs.exists(path)? { return [News.NotDone { what: "${name_of(rel)} was not made", why: "There already is something with that name." }] }
     if dir { std.sys.Fs.make_dir_all(path)? } else {
-        if (try std.path.parent(path)).ok() is .Some(p) { std.sys.Fs.make_dir_all(p)? }
+        if dir_of(path) is .Some(p) { std.sys.Fs.make_dir_all(p)? }
         // Only where nothing is: somebody may have been faster.
         let fd = std.sys.Fs.open(path, .CreateNew)?
         std.sys.Fs.close(move fd)?

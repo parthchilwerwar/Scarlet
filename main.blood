@@ -4,13 +4,13 @@ namespace scarlet
 /// Where the fonts are: beside the program, wherever that was started from; else in the project folder, for `blood run`.
 fn fonts_dir() -> str needs { std.sys.Fs, std.sys.Process } {
     let me = std.sys.Process.self_path() ?? ""
-    let beside = std.path.join(std.path.parent(me) ?? ".", "fonts")
+    let beside = project.in_dir(project.dir_of(me) ?? ".", "fonts")
     if std.sys.Fs.exists(beside) ?? false { beside } else { "fonts" }
 }
 
 fn set_type(mut sh: ui.Window, dir: str) needs { ui.WindowHost, std.sys.Stdio } {
     for (face, weight, file) in [(TITLES, 0u8, "instrument-serif"), (REGULAR, 0, "geist-regular"), (MEDIUM, 1, "geist-medium"), (HALF, 2, "geist-half"), (MONO, 0, "geist-mono-regular")] {
-        if !sh.font(face, std.path.join(dir, "$file.ttf"), weight) { std.sys.Stdio.eprintln("font not loaded: $file") }
+        if !sh.font(face, project.in_dir(dir, "$file.ttf"), weight) { std.sys.Stdio.eprintln("font not loaded: $file") }
     }
 }
 
@@ -187,8 +187,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let place = kept_path()
     let kept: str = ""
     if real {
-        s.shelf = std.path.parent(place) ?? ""
-        for x in (std.sys.Fs.read_text(std.path.join(s.shelf, "trusted")) ?? "").split("\n") { if !x.is_empty() { s.serve.trusted.push(x.clone()) } }
+        s.shelf = project.dir_of(place) ?? ""
+        for x in (std.sys.Fs.read_text(project.in_dir(s.shelf, "trusted")) ?? "").split("\n") { if !x.is_empty() { s.serve.trusted.push(x.clone()) } }
         s.chat.service = to.clone()
         s.look_for_crew()
         let none = ui.Cmds.new<Msg>()

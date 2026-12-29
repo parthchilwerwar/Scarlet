@@ -99,6 +99,32 @@ test "saving writes the text and nothing else is left behind" {
     }
 }
 
+/// What a save came to, in words, so that a failure says why.
+priv fn outcome(news: Vec<News>) -> str {
+    match news[0] {
+        .Saved { .. } => "saved"
+        .NotSaved { why, .. } => "not saved: $why"
+        .Clash { content, .. } => "clash: $content"
+        _ => "something else"
+    }
+}
+
+test "saving on a real disk: again and again, in a folder below, with other letters in the name, and with nothing left behind" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let k = Disk {}
+            for rel in ["a.txt", "in a/folder below/b.txt", "नमस्ते.txt"] {
+                let path = join(d, rel)
+                assert outcome(k.work(.Save { tab: 1, path: path.clone(), text: "one", known: .None, anyway: false, point: 1 })) == "saved"
+                assert outcome(k.work(.Save { tab: 1, path: path.clone(), text: "two\r\n", known: known("one"), anyway: false, point: 2 })) == "saved"
+                assert outcome(k.work(.Save { tab: 1, path: path.clone(), text: "", known: known("two\r\n"), anyway: false, point: 3 })) == "saved"
+                assert std.sys.Fs.read_text(path)? == ""
+            }
+            assert std.sys.Fs.list(d)?.len() == 3 && std.sys.Fs.list(join(d, "in a/folder below"))?.len() == 1
+        }?
+    }
+}
+
 test "a full disk or a held file leaves the old text whole" {
     provide { std.sys.MemFs } {
         a_project()?
@@ -184,6 +210,17 @@ test "ways inside the folder" {
     assert rel_of("/p", "/other/x").is_none()
     assert is_within("src/a", "src") && is_within("src", "src") && !is_within("srcs/a", "src")
     assert folder_of("a/b/c") == "a/b" && folder_of("a") == "" && name_of("a/b") == "b"
+}
+
+test "whole paths on Windows, and those of files in memory there" {
+    assert in_dir("C:\\my code", "a.txt", .Windows) == "C:\\my code\\a.txt" && in_dir("C:\\", "a.txt", .Windows) == "C:\\a.txt"
+    assert dir_of("C:\\my code\\a.txt", .Windows) == .Some("C:\\my code") && dir_of("C:\\my code/a.txt", .Windows) == .Some("C:\\my code")
+    assert title_of("C:\\my code", .Windows) == "my code" && title_of("\\\\box\\share\\x", .Windows) == "x" && title_of("C:\\", .Windows) == "C:\\"
+    assert rel_of("C:\\p", "C:\\p\\src\\main.rs", .Windows) == .Some("src/main.rs") && rel_of("C:\\p", "c:\\P\\src/main.rs", .Windows) == .Some("src/main.rs")
+    assert rel_of("C:\\p", "C:\\pq\\x", .Windows).is_none() && rel_of("C:\\p", "D:\\p\\x", .Windows).is_none()
+    assert in_dir("/p", "a.txt", .Windows) == "/p/a.txt" && dir_of("/p/a.txt", .Windows) == .Some("/p") && rel_of("/p", "/p/src/a", .Windows) == .Some("src/a")
+    // Elsewhere a backslash is a letter like any other.
+    assert title_of("/p/a\\b", .Posix) == "a\\b"
 }
 
 priv fn words(q: str) -> Ask { .Words { no: 3, root: "/p", query: scarlet.text.Query { text: q.clone() }, open: [] } }

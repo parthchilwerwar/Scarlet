@@ -10,7 +10,7 @@ priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.
 }
 priv fn put(dir: str, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let to = join(dir, rel)
-    std.sys.Fs.make_dir_all(std.path.parent(to) ?? dir)?
+    std.sys.Fs.make_dir_all(dir_of(to) ?? dir.clone())?
     std.sys.Fs.write(to, std.bytes.of_str(words))?
 }
 /// "M." is staged, ".M" is not; "N" new, "D" gone, "C" a conflict.
@@ -108,7 +108,7 @@ test "changed, staged and changed again, deleted; a folder inside a repository; 
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
             run_git(d, ["init", "-q", "-b", "main"])?
-            for x in ["a.txt", "gone.txt", "in/deep/c.txt", "*.txt"] { put(d, x, "one\n")? }
+            for x in ["a.txt", "gone.txt", "in/deep/c.txt", "[a].txt"] { put(d, x, "one\n")? }
             run_git(d, ["add", "."])?
             run_git(d, ["commit", "-q", "-m", "start"])?
             put(d, "a.txt", "two\n")?
@@ -117,18 +117,18 @@ test "changed, staged and changed again, deleted; a folder inside a repository; 
             std.sys.Fs.remove(join(d, "gone.txt"))?
             put(d, "in/deep/c.txt", "two\n")?
             put(d, "in/new.txt", "x\n")?
-            put(d, "*.txt", "star\n")?
-            assert told(state_of(d)) == "main: .M *.txt MM a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
+            put(d, "[a].txt", "star\n")?
+            assert told(state_of(d)) == "main: .M [a].txt MM a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
             // From the folder below, paths begin there.
             let below = join(d, "in/deep")
-            assert told(state_of(below)) == "main: .M ../../*.txt MM ../../a.txt .D ../../gone.txt .N ../new.txt .M c.txt"
+            assert told(state_of(below)) == "main: .M ../../[a].txt MM ../../a.txt .D ../../gone.txt .N ../new.txt .M c.txt"
             let e = Eye {}
             assert e.at_commit(below, "c.txt") == .Some("one\n")
-            // A star in a name is a star: nothing else is staged with it.
-            assert act(below, .Stage(["../../*.txt", "../../gone.txt"]), who()) == ""
-            assert told(state_of(d)) == "main: M. *.txt MM a.txt D. gone.txt .M in/deep/c.txt .N in/new.txt"
-            assert act(d, .Unstage(["*.txt", "gone.txt", "a.txt"]), who()) == ""
-            assert told(state_of(d)) == "main: .M *.txt .M a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
+            // Brackets in a name are brackets: `a.txt`, which they would mean to Git, is not staged with it.
+            assert act(below, .Stage(["../../[a].txt", "../../gone.txt"]), who()) == ""
+            assert told(state_of(d)) == "main: M. [a].txt MM a.txt D. gone.txt .M in/deep/c.txt .N in/new.txt"
+            assert act(d, .Unstage(["[a].txt", "gone.txt", "a.txt"]), who()) == ""
+            assert told(state_of(d)) == "main: .M [a].txt .M a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
             assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).len() == 1
             assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).is_empty()
             run_git(d, ["checkout", "-q", "-b", "side/way"])?

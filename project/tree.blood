@@ -11,6 +11,28 @@ pub struct Row { pub rel: str, pub name: str, pub depth: u64, pub dir: bool, pub
 
 pub struct Tree { pub rows: Vec<Row> = [] }
 
+// Whole paths, as the system writes them. Blood's `std.path.join` and the like know only `/`, on Windows too, so nobody else calls them.
+
+/// Files in memory have paths that begin with `/`, on Windows too.
+priv fn kind_of(host: std.path.PathFlavor, path: str) -> std.path.PathFlavor { if host is .Windows && !path.starts_with("/") { .Windows } else { .Posix } }
+/// The place of `name` in the folder `dir`.
+pub fn in_dir(dir: str, name: str, host: std.path.PathFlavor = std.path.host_flavor()) -> str { std.path.join_in(kind_of(host, dir), dir, name) }
+/// The folder that a file is in.
+pub fn dir_of(path: str, host: std.path.PathFlavor = std.path.host_flavor()) -> Option<str> { std.Result.ok(try std.path.parent_in(kind_of(host, path), path)) }
+/// The last name in a path, or all of it when it has none: `C:\\`.
+pub fn title_of(path: str, host: std.path.PathFlavor = std.path.host_flavor()) -> str { std.Result.ok(try std.path.file_name_in(kind_of(host, path), path)) ?? path.clone() }
+/// Where `path` lies in `root`, with `/`. None when it lies elsewhere.
+pub fn rel_of(root: str, path: str, host: std.path.PathFlavor = std.path.host_flavor()) -> Option<str> {
+    let kind = kind_of(host, root)
+    if !std.path.is_under_in(kind, path, root) { return .None }
+    // It begins with the root now, though on Windows perhaps in other capitals.
+    let (r, p) = if kind is .Windows { (root.replace("\\", "/"), path.replace("\\", "/")) } else { (root.clone(), path.clone()) }
+    let n = r.len()
+    while n > 0 && r.byte(n - 1) == '/' { n -= 1 }
+    while n < p.len() && p.byte(n) == '/' { n += 1 }
+    .Some(p[n..].clone())
+}
+
 pub fn under(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else { "$dir/$name" } }
 /// The folder that `rel` lies in; "" is the open folder itself.
 pub fn folder_of(rel: str) -> str { if (try rel.rfind("/")).ok() is .Some(i) { rel[0..i].clone() } else { "" } }

@@ -81,6 +81,9 @@ Keys "echo made > made.txt"; Keys "{ENTER}" 1500
 Look "terminal"
 Say (Until { Test-Path (Join-Path $one "made.txt") }) "the terminal runs a command in the folder"
 Keys "^``"
+# A file of another program, changed from outside, has to be seen.
+Set-Content (Join-Path $one "hello.txt") "from outside" -NoNewline
+Start-Sleep 2; Look "outside"
 
 Keys "^o" 500
 $dialog = Until { [Win]::Class() -eq "#32770" }

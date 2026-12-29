@@ -604,11 +604,11 @@ priv fn plain_parts(words: str, mut next: u64) -> agent.Parts {
 
 fn State.keep_talk(mut s: State) {
     if s.chat.dir.is_empty() || s.chat.talk.id.is_empty() || s.chat.talk.said.is_empty() { return }
-    s.jobs.push(.Keep { path: std.path.join(s.chat.dir, "${s.chat.talk.id}.jsonl"), text: s.chat.talk.kept() })
+    s.jobs.push(.Keep { path: project.in_dir(s.chat.dir, "${s.chat.talk.id}.jsonl"), text: s.chat.talk.kept() })
 }
 priv fn State.jobs_for_list(mut s: State) { if !s.chat.dir.is_empty() { s.jobs.push(.Heads { dir: s.chat.dir.clone(), most: 20 }) } }
 priv fn State.fetch(mut s: State, id: str) {
-    s.chat.fetching = std.path.join(s.chat.dir, "$id.jsonl")
+    s.chat.fetching = project.in_dir(s.chat.dir, "$id.jsonl")
     s.jobs.push(.Fetch { path: s.chat.fetching.clone() })
 }
 fn State.put_talk(mut s: State, move t: agent.Talk) {
@@ -638,7 +638,7 @@ fn State.chat_for(mut s: State) {
     s.chat.earlier = []
     s.chat.dir = ""
     if s.shelf.is_empty() { return }
-    s.chat.dir = std.path.join(s.shelf, "chats/${s.folder}-${std.hash.wyhash(std.bytes.of_str(s.root), 0) % 1_000_000_000}")
+    s.chat.dir = project.in_dir(project.in_dir(s.shelf, "chats"), "${s.folder}-${std.hash.wyhash(std.bytes.of_str(s.root), 0) % 1_000_000_000}")
     s.chat.fresh = true
     s.jobs_for_list()
 }
@@ -651,7 +651,7 @@ fn State.heard_heads(mut s: State, dir: str, heads: Vec<(str, str)>) {
 }
 fn State.heard_talk(mut s: State, path: str, words: str) {
     if path != s.chat.fetching || s.chat.busy { return }
-    let id = std.Result.ok(try std.path.file_name(path)) ?? ""
+    let id = project.title_of(path)
     if id.len() < 6 { return }
     if agent.talk_in(id[0..id.len() - 6].clone(), words) is .Some(t) { s.put_talk(t) } else { s.tell("This chat can't be read", "Its file is damaged or gone.") }
 }
