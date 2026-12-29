@@ -33,6 +33,7 @@ With prompt 9 this is version 1, but for Windows.
   In Blood's own repository the package counts as local, so their tests don't see it. Not told to Blood's authors yet: the person decides.
 - So `ui.desktop` is out, as the person agreed. `native/folder_windows.c` shows the window for choosing a folder, `native/keys_windows.c` asks the
   Credential Manager. Both are called from `folder.blood` and `keys.blood`.
+- Blood's programs need `vcruntime140.dll`, which a clean Windows may not have. The zip brings it along; the try looks that ours is the one used.
 - The workflow has two jobs side by side: check, lint and tests; and build, pack and try. The first takes about six minutes, the second about four.
 - `tools/try-windows.ps1` puts its pictures into the log too (`jpg:NAME:...`, base64), for whoever can read the log but can't fetch files.
 
@@ -54,7 +55,7 @@ The full prompts are in `docs/build-prompts.md`.
 | 11 | 7.07 MB | 0.42 MB |
 | Extra 1 to 3 | 7.14 MB | 0.49 MB |
 | Key, names, menus | 7.17 MB | 0.49 MB |
-| Without `ui.desktop` | 7.16 MB; on Windows 7.00 MB | 0.49 MB |
+| Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.

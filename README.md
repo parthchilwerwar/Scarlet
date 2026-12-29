@@ -24,7 +24,7 @@ Windows 10 or 11, 64 bit. There is nothing to install, and it needs about 8 MB.
 
 1. Open the newest green run of [the Windows workflow](https://github.com/parthchilwerwar/Scarlet/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess),
    go down to "Artifacts" and download `scarlet-windows-x86_64`. GitHub wants you to be signed in for that.
-2. Unpack the whole zip into a folder of its own. `fonts` has to stay beside `scarlet.exe`.
+2. Unpack the whole zip into a folder of its own. What is in it has to stay together.
 3. Start `scarlet.exe`, and choose a folder with Ctrl+O.
 
 The program isn't signed, so Windows may say "Windows protected your PC" at the first start: "More info", then "Run anyway". `SHA256SUMS.txt` has
@@ -108,5 +108,6 @@ started in 0.26 s where VS Code took 1.73 s, and used 156 MB of memory where VS 
 ## Licences
 
 `licenses/` has those of what is used here: Blood, Bloodify (MIT), whose look Scarlet follows, Geist, Geist Mono and Instrument Serif (Open Font License).
+The Windows zip also has `vcruntime140.dll`, which belongs to Microsoft and is shipped as their terms for Visual Studio allow.
 
 `STATUS.md` says what is done and what isn't tested, `AGENTS.md` how it is built. `blood test` runs the tests.

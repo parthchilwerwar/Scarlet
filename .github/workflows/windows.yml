@@ -75,14 +75,7 @@ jobs:
         run: |
           blood build --release -o scarlet.exe scarlet.main
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          "scarlet.exe: {0:N2} MB" -f ((Get-Item scarlet.exe).Length / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-
-      - name: It needs nothing that a clean Windows doesn't have
-        run: |
-          $needs = llvm-readobj --coff-imports scarlet.exe | Select-String '^\s+Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
-          "Needs: $($needs -join ', ')"
-          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|vcomp|ucrtbased|libgcc|libstdc)' }
-          if (-not $needs -or $missing) { throw "Not on every PC: $($missing -join ', ')" }
+          "scarlet.exe: {0:N2} MB" -f ((Get-Item scarlet.exe).Length / 1e6) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       # What is uploaded below becomes one zip: the folder to unpack and start from.
       - name: Pack
@@ -90,11 +83,20 @@ jobs:
           New-Item -ItemType Directory -Force dist\Scarlet | Out-Null
           Copy-Item scarlet.exe, README.md dist\Scarlet
           Copy-Item -Recurse fonts, licenses dist\Scarlet
+          # Blood's programs need this file of Microsoft's, and a clean Windows may not have it. It may be shipped beside a program.
+          $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC*.CRT\vcruntime140.dll") | Select-Object -First 1
+          if (-not $runtime) { throw "vcruntime140.dll is not in $env:VCToolsRedistDir" }
+          Copy-Item $runtime dist\Scarlet
+          # Whatever else it needs has to be a part of every Windows.
+          $needs = llvm-readobj --coff-imports scarlet.exe | Select-String '^\s+Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+          "Needs: $($needs -join ', ')"
+          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|vcomp|concrt|ucrtbased|lib)' -and -not (Test-Path "dist\Scarlet\$_") }
+          if (-not $needs -or $missing) { throw "Not on every PC: $($missing -join ', ')" }
           Push-Location dist\Scarlet
           $sums = Get-ChildItem -Recurse -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant(), ($_ | Resolve-Path -Relative).Substring(2).Replace("\", "/") }
           $sums | Out-File SHA256SUMS.txt -Encoding ascii
           Pop-Location
-          "All files: {0:N2} MB" -f ((Get-ChildItem -Recurse -File dist\Scarlet | Measure-Object Length -Sum).Sum / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "All files: {0:N2} MB" -f ((Get-ChildItem -Recurse -File dist\Scarlet | Measure-Object Length -Sum).Sum / 1e6) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       # The runner has no graphics card. Windows can draw with its software one, but Blood may refuse it: this step says
       # what happened and never hides it, and the rest of the build doesn't hang on it.

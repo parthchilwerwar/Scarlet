@@ -77,6 +77,9 @@ $there = Until { $p.Refresh(); $p.HasExited -or $p.MainWindowHandle -ne 0 } 30
 if ($p.HasExited) { Say $false "the window opens (the program ended with $($p.ExitCode))"; Read (Join-Path $Pictures "errors.txt"); exit 1 }
 Say $there "a window opens (after $($clock.ElapsedMilliseconds) ms)"
 Start-Sleep 2
+$p.Refresh()
+$runtime = ($p.Modules | Where-Object ModuleName -eq "vcruntime140.dll").FileName
+Say ($runtime -eq (Join-Path (Split-Path $Exe) "vcruntime140.dll")) "Microsoft's runtime comes from our own folder: $runtime"
 [Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 Start-Sleep -Milliseconds 500
 "In front: '$([Win]::Title())' ($([Win]::Class()))"
@@ -122,7 +125,7 @@ if ($dialog) {
     Say (Until { (Read $last).Contains("second") }) "the chosen folder is open"
 }
 $p.Refresh()
-"Memory: {0:N0} MB" -f ($p.PrivateMemorySize64 / 1MB)
+"Memory: {0:N0} MB" -f ($p.PrivateMemorySize64 / 1e6)
 Say (-not $p.HasExited) "it is still running"
 "What it keeps: $(Read $last)"
 $p.CloseMainWindow() | Out-Null
