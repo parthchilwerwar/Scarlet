@@ -1,0 +1,81 @@
+/// What each message does. Nothing here waits.
+namespace scarlet
+
+const CODE_ROW: f32 = 22.0
+/// Free room over the first line.
+const CODE_TOP: f32 = 12.0
+const GUTTER: f32 = 56.0
+
+pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Nothing | .Focus => {}
+        .Resized { w, h, scale, focused } => {
+            s.w = w
+            s.h = h
+            s.scale = scale
+            s.focused = focused
+        }
+        .Toggle(side) => {
+            if side is .Files { s.files.shown = !s.files.shown } else { s.agent.shown = !s.agent.shown }
+            s.edge = .None
+            s.held = .None
+            s.hush()
+        }
+        .EdgeOver(side) => s.edge = side
+        .EdgeHold(side) => s.held = side
+        .EdgeTo(x) => s.pull(x)
+        .TipOver { label, x, top, bottom } => {
+            if s.tip.label == label { return }
+            let n = s.tip.n + 1
+            s.tip = Tip { label: label.clone(), x, top, bottom, n }
+            c.after(std.time.millis(450), .TipNow(n))
+        }
+        .TipOut(label) => if s.tip.label == label { s.hush() }
+        .TipNow(n) => if s.tip.n == n && !s.tip.label.is_empty() { s.tip.shown = true }
+        .MenuOpen { x, y } => {
+            s.menu = .Some((x, y))
+            s.hush()
+        }
+        .Close => s.menu = .None
+        .Tab(i) => if i < s.tabs.len() { s.at = i }
+        .Quit => c.quit()
+        _ => if s.has_tab() { write(mut s.tabs[s.at], m, s.cell) }
+    }
+}
+
+/// No tooltip, and none on its way.
+priv fn State.hush(mut s: State) { s.tip = Tip { label: "", n: s.tip.n + 1 } }
+
+/// The held edge goes to `x`. Pulled far below its least width a panel hides, as in other editors; pulled back it returns.
+priv fn State.pull(mut s: State, x: f32) {
+    let .Some(side) = s.held else { return }
+    if side is .Files {
+        s.files.shown = x > FILES_MIN * 0.5
+        s.files.w = std.f32.clamp(x, FILES_MIN, std.f32.max(std.f32.min(FILES_MAX, s.w - s.width_of(.Agent) - MID_MIN), FILES_MIN))
+    } else {
+        let w = s.w - x
+        s.agent.shown = w > AGENT_MIN * 0.5
+        s.agent.w = std.f32.clamp(w, AGENT_MIN, std.f32.max(std.f32.min(AGENT_MAX, s.w - s.width_of(.Files) - MID_MIN), AGENT_MIN))
+    }
+}
+
+/// What is done to an open text.
+priv fn write(mut t: Tab, m: Msg, cell: f32) {
+    match m {
+        .Typed(x) => t.doc.type_text(x)
+        .Pasted(x) => t.doc.paste(x)
+        .Newline => t.doc.newline()
+        .Backspace(r) => t.doc.backspace(r)
+        .Delete(r) => t.doc.delete(r)
+        .Indent(deeper) => if deeper { t.doc.indent_in() } else { t.doc.indent_out() }
+        .Go(way, keep) => t.doc.go(way, keep)
+        .Place { x, y, keep } => {
+            let line = std.num.min((std.f32.max(y + t.top - CODE_TOP, 0.0) / CODE_ROW).to_u64(), t.doc.buf.lines() - 1)
+            let at = t.doc.buf.line_start(line) + text.byte_at(t.doc.buf.line(line), std.f32.max(x + t.left - GUTTER, 0.0) / cell)
+            t.doc.place(at, keep)
+        }
+        .Undo => { let _ = t.doc.undo_once() }
+        .Redo => { let _ = t.doc.redo_once() }
+        _ => {}
+    }
+}

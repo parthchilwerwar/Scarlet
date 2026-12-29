@@ -1,0 +1,130 @@
+/// The window without a screen: what keys and the pointer do to the panels.
+namespace scarlet
+
+struct Rig { w: ui.Scene<Msg>, s: State, now: u64 = 1_000_000_000 }
+
+/// A window of the usual size with `s` in it, drawn once.
+fn rig(move s: State) -> Rig {
+    let r = Rig { w: ui.Scene.open<Msg>(1024, s.w, s.h), s }
+    r.show()
+    r
+}
+priv fn Rig.show(mut r: Rig) {
+    let look = Look.new()
+    defer look.close()
+    let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+}
+/// One thing done to the window, and what it shows then.
+fn Rig.turn(mut r: Rig, ev: ui.Input) {
+    let look = Look.new()
+    defer look.close()
+    r.w.input_with(mut r.s, ev, { s, mut v => draw(mut v, look, s) }, { mut s, move m, move c =>
+        on(mut s, move m, mut c)
+        move c
+    })
+    r.show()
+}
+fn Rig.press(mut r: Rig, x: f32, y: f32) {
+    r.turn(.Down { x, y })
+    r.turn(.Up { x, y })
+}
+fn Rig.hit(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { r.turn(.Key { key, mods }) }
+fn Rig.ctrl(mut r: Rig, c: u8) { r.hit(ch(c), ui.Mods { cmd: true }) }
+fn Rig.ctrl_shift(mut r: Rig, c: u8) { r.hit(ch(c), ui.Mods { cmd: true, shift: true }) }
+fn Rig.ctrl_alt(mut r: Rig, c: u8) { r.hit(ch(c), ui.Mods { cmd: true, opt: true }) }
+
+test "Ctrl+B hides the files and brings them back, Ctrl+Alt+B the agent" {
+    let r = rig(pretend_state())
+    assert r.s.mid_w() == 1280.0 - 248.0 - 340.0
+    r.ctrl('b')
+    assert !r.s.files.shown && r.s.agent.shown && r.s.mid_w() == 1280.0 - 340.0
+    r.ctrl_alt('b')
+    assert !r.s.agent.shown && r.s.mid_w() == 1280.0
+    r.ctrl('b')
+    r.ctrl_alt('b')
+    assert r.s.mid_w() == 1280.0 - 248.0 - 340.0
+}
+
+test "the buttons in the tab strip do the same" {
+    let r = rig(pretend_state())
+    r.press(248.0 + 22.0, 21.0)
+    assert !r.s.files.shown
+    r.press(22.0, 21.0)
+    assert r.s.files.shown
+    r.press(1280.0 - 340.0 - 22.0, 21.0)
+    assert !r.s.agent.shown
+}
+
+test "panels are pulled at their edges, within limits, and hide when they are pushed shut" {
+    let r = rig(pretend_state())
+    r.turn(.Move { x: 249.0, y: 300.0 })
+    assert r.s.edge == .Some(.Files)
+    r.turn(.Down { x: 249.0, y: 300.0 })
+    r.turn(.Move { x: 320.0, y: 310.0 })
+    assert r.s.files.w == 320.0
+    r.turn(.Move { x: 1000.0, y: 310.0 })
+    assert r.s.files.w == FILES_MAX
+    r.turn(.Move { x: 130.0, y: 310.0 })
+    assert r.s.files.w == FILES_MIN && r.s.files.shown
+    r.turn(.Up { x: 130.0, y: 310.0 })
+    assert r.s.held == .None
+    // The pointer goes over the window without pulling anything.
+    r.turn(.Move { x: 600.0, y: 310.0 })
+    assert r.s.files.w == FILES_MIN && r.s.edge == .None
+    let x = 1280.0 - 340.0
+    r.turn(.Move { x, y: 300.0 })
+    r.turn(.Down { x, y: 300.0 })
+    r.turn(.Move { x: x - 100.0, y: 300.0 })
+    assert r.s.agent.w == 440.0
+    r.turn(.Move { x: 1270.0, y: 300.0 })
+    assert !r.s.agent.shown
+    r.turn(.Up { x: 1270.0, y: 300.0 })
+}
+
+test "the editor keeps its room at every size, whatever the panels were pulled to" (seed: u64, mut t: std.Tape) {
+    let s = pretend_state()
+    for _ in 0u64..20 {
+        s.w = 900.0 + t.pick(1100).to_f32()
+        s.files = Panel { shown: t.pick(4) > 0, w: 100.0 + t.pick(700).to_f32() }
+        s.agent = Panel { shown: t.pick(4) > 0, w: 100.0 + t.pick(900).to_f32() }
+        assert s.mid_w() >= MID_MIN
+        assert s.width_of(.Files) + s.width_of(.Agent) + s.mid_w() == s.w
+    }
+}
+
+test "a name shows only after the pointer has rested, and goes with it" {
+    let r = rig(pretend_state())
+    r.turn(.Move { x: 270.0, y: 21.0 })
+    assert r.s.tip.label == "Hide the files" && !r.s.tip.shown
+    r.turn(.Tick { now_ns: 5_000_000_000 })
+    r.turn(.Tick { now_ns: 6_000_000_000 })
+    assert r.s.tip.shown
+    r.turn(.Move { x: 600.0, y: 400.0 })
+    assert !r.s.tip.shown && r.s.tip.label.is_empty()
+}
+
+test "typing through the window edits the open text at the place that was pressed" {
+    let r = rig(pretend_state())
+    // The fourth letter of the first line.
+    r.press(248.0 + GUTTER + 3.0 * r.s.cell + 1.0, 42.0 + CODE_TOP + 8.0)
+    assert r.s.tabs[0].doc.sel.caret == 3
+    r.turn(.Commit { text: "x" })
+    assert r.s.tabs[0].doc.buf.line(0) == "usex std::fs;"
+    r.hit(.Enter)
+    assert r.s.tabs[0].doc.buf.line(1) == " std::fs;"
+}
+
+test "every sign is drawn, and stays inside its square" {
+    for x in SIGNS {
+        let pixels = draw_sign(Want { sign: x, rgb: 0xffffff, side: 32 })
+        let (full, edge) = (0u64, 0u64)
+        for i in 0u64..1024 {
+            if pixels[i * 4 + 3] > 0 {
+                full += 1
+                if i % 32 == 0 || i % 32 == 31 || i < 32 || i >= 992 { edge += 1 }
+            }
+        }
+        assert full > 40
+        assert edge == 0
+    }
+}

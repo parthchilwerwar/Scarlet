@@ -1,0 +1,64 @@
+/// The open text. Only the lines that can be seen are drawn.
+namespace scarlet
+
+fn tone(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => BRIGHT
+        .StringLit => 0xf2b8a0
+        .Comment => 0x7d6f72
+        .Number | .Constant => AMBER
+        .Type => 0xffd7c2
+        .Function => 0xff8a96
+        _ => TEXT
+    }
+}
+
+fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
+    let font = ui.Font.sized(14.0, MONO)
+    let b = t.doc.buf
+    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        let here = b.line_of(t.doc.sel.caret)
+        let lexer = syntax.start("rust")
+        let spans: Vec<syntax.Span> = []
+        let end = std.num.min(b.lines(), (s.h / CODE_ROW).to_u64() + 1)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: CODE_TOP + here.to_f32() * CODE_ROW, w: s.mid_w(), h: CODE_ROW }, fill: white(0.05) })
+        for i in 0..end {
+            let y = CODE_TOP + i.to_f32() * CODE_ROW
+            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y, w: GUTTER - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { FAINT }), font: ui.Font.aligned(13.0, MONO, .Right) })
+            spans.clear()
+            let l = b.line(i)
+            syntax.lex_line(mut lexer, l, mut spans)
+            for p in spans {
+                if p.tone is .Space { continue }
+                let _ = v.paint_text(l[p.start..p.end], ui.PaintText { at: ui.Rect { x: GUTTER + text.column_in(l, p.start).to_f32() * s.cell, y, w: (p.end - p.start).to_f32() * s.cell + 4.0, h: CODE_ROW }, color: ink(tone(p.tone)), font })
+            }
+        }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: GUTTER + b.column_of(t.doc.sel.caret).to_f32() * s.cell, y: CODE_TOP + 2.0 + here.to_f32() * CODE_ROW, w: 2.0, h: CODE_ROW - 4.0 }, fill: ink(BRIGHT) })
+        unseen(mut v, "keys", "Code editor", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        v.on_input { move e => code_input(e) }
+    }
+}
+
+priv fn code_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+    let word = e.mods.cmd || e.mods.ctrl
+    let keep = e.mods.shift
+    match e.kind {
+        .Text { text } => .Send(.Typed(text.clone()))
+        .Key { key, .. } => match key {
+            .Space => .Send(.Typed(" "))
+            .Tab => .Send(.Indent(!keep))
+            .Enter => .Send(.Newline)
+            .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
+            .Delete => .Send(.Delete(if word { .Word } else { .Char }))
+            .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
+            .Right => .Send(.Go(if word { .WordRight } else { .Right }, keep))
+            .Up => .Send(.Go(.Up, keep))
+            .Down => .Send(.Go(.Down, keep))
+            .Home => .Send(.Go(if word { .Top } else { .Home }, keep))
+            .End => .Send(.Go(if word { .Bottom } else { .End }, keep))
+            _ => .Pass
+        }
+        .Down { button: .Left, .. } => .Send(.Place { x: e.x, y: e.y, keep })
+        _ => .Pass
+    }
+}

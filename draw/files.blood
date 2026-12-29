@@ -1,0 +1,25 @@
+/// The left panel: the open folder.
+namespace scarlet
+
+fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    v.col("files", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
+        v.row("head", ui.Box { h: px(42.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
+            line(mut v, "t", if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill, type_of(14.0, HALF, TEXT))
+        }
+        if s.folder.is_empty() {
+            empty(mut v, look, "none", w, .FolderOpen, "No folder open", "Its files will be listed here.") { _v => }
+            return
+        }
+        v.col("tree", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+            for i in 0..s.names.len() {
+                let name = s.names[i]
+                let on = s.has_tab() && s.tabs[s.at].name == name
+                v.row_ix(i, ui.Box { h: px(28.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row_style(mut v, on) }) { v =>
+                    v.on_click(.Nothing)
+                    sign(mut v, look, "i", if name.contains(".") { .File } else { .Folder }, 16.0, 15.0, if on { BLOOD } else { FAINT })
+                    line(mut v, "n", name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+                }
+            }
+        }
+    }
+}

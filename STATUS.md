@@ -8,10 +8,11 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 |---|---|---|
 | 1. Check the starter | done on Linux | check, lint, 1 test; `--shot` and a real window under Xvfb, clicked and typed into |
 | 2. Windows | written, **never run**: needs the GitHub repository | `.github/workflows/windows.yml`; the Windows code generates from Linux; fonts are found beside the program (picture identical to the pixel from another folder) |
+| 3. Look and frame | done on Linux | 7 tests: hiding, pulling, limits at random sizes, tooltips, typing, all 28 signs; pictures at 900x600, 1280x800 and 1920x1080 looked at; real window driven: tooltip, Ctrl+Alt+B, pulling an edge |
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 
 ## Next
-3 look and frame · 5 editor · 6 files · 7 palette and search · 8 chat · 9 AI edits ·
+5 editor · 6 files · 7 palette and search · 8 chat · 9 AI edits ·
 10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -41,6 +42,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 
 ## Traps
 - Blood's test interpreter has a step limit. Large random tests need `blood test text --release --seeds N` besides.
+- Text broken over several lines always starts at the left, even with a centred font: `centered` in the kit breaks it itself.
+- After a change to `deps`: `blood pkg lock`, then look that every commit in `package.lock` is still the pinned one.
+- Signs are drawn when a frame first asks for them, so a picture needs a few frames (`main.blood` draws eight).
 - A `priv fn Type.name` is seen in its own file only; a `priv fn name` in the whole namespace.
 - `tools/setup.sh`, `fonts/` and `licenses/` were not among the uploaded files. They were made again here.
 - Ubuntu's `clang` is 18 and `ui` needs 19: `setup.sh` puts a `clang` that is 19 first on the PATH.

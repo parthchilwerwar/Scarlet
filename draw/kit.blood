@@ -1,0 +1,226 @@
+/// Colours, type and the small parts every screen is made of. Many of them follow Bloodify's kit (MIT, see licenses/bloodify).
+namespace scarlet
+
+const REGULAR: u8 = 17
+const MEDIUM: u8 = 18
+const HALF: u8 = 19
+const MONO: u8 = 22
+
+const BACK: u32 = 0x0a0708
+const SIDE: u32 = 0x070505
+const RAISED: u32 = 0x171213
+const TEXT: u32 = 0xf6f0f0
+const DIM: u32 = 0xb5aaac
+const FAINT: u32 = 0x8b7f81
+/// Blood: what is chosen or active, and the main button. Nothing else.
+const BLOOD: u32 = 0xe0122f
+const BRIGHT: u32 = 0xff3550
+/// The top of the tab strip.
+const WASH: u32 = 0x4a0612
+/// What came in and what went out.
+const ADDED: u32 = 0x5fd08a
+const GONE: u32 = 0xff6b7a
+const AMBER: u32 = 0xffb23e
+
+fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+/// White as thin as it looks: colours are blended as light, where a tenth of white is a third of the way up to it.
+fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, a * a) }
+fn clear() -> ui.Color { ui.Color.clear() }
+
+fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+fn type_of(size: f32, face: u8, rgb: u32) -> ui.Style { ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) } }
+
+/// What `draw` reads besides the state: the signs that have been drawn, and how many of the screen's pixels a point is.
+pub linear struct Look { signs: Signs, k: f32 = 1.0 }
+pub fn Look.new() -> Look { Look { signs: Signs.new() } }
+pub fn Look.close(move l: Look) {
+    let Look { signs, .. } = move l
+    Signs.close(move signs)
+}
+/// The nearest length that is a whole number of pixels.
+fn Look.snap(l: Look, x: f32) -> f32 { std.f32.round(x * l.k) / l.k }
+
+/// The room beside and above the text of a field `h` high. The toolkit makes the caret as high as what is left.
+fn in_field(x: f32, h: f32, size: f32) -> ui.Insets { ui.Insets.xy(x, std.f32.round((h - size * 1.25) * 0.5)) }
+
+/// Text on one line, cut with an ellipsis where it doesn't fit.
+fn line(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, st: ui.Style) {
+    v.text_box(key, words, w, px(std.f32.ceil(st.font.size_pt * 1.42)), v.style(st))
+}
+
+/// The same, as wide as its words. (Text that hugs its measured width can break in two for a fraction of a point.)
+fn word(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { line(mut v, key, words, px(wide(mut v, words, st)), st) }
+fn wide(mut v: ui.View<Msg>, words: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(words, st.font)) + 2.0 }
+
+/// Several lines of text.
+fn lines(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { v.text_box(key, words, .Fill, .Hug, v.style(st)) }
+
+/// Several lines, each in the middle of `room`. (The toolkit puts broken lines at the left, whatever the font says.)
+fn centered(mut v: ui.View<Msg>, key: str, words: str, room: f32, st: ui.Style) {
+    let rows: Vec<str> = [""]
+    for w in words.split(" ") {
+        let last = rows.len() - 1
+        let longer = if rows[last].is_empty() { w.clone() } else { "${rows[last]} $w" }
+        if !rows[last].is_empty() && wide(mut v, longer, st) > room { rows.push(w.clone()) } else { rows[last] = longer }
+    }
+    v.col(key, ui.Box { align: .Center }) { v => for i in 0..rows.len() { v.row_ix(i, ui.Box { w: .Hug }) { v => word(mut v, "l", rows[i], st) } } }
+}
+
+/// One of our signs, `size` points large in the middle of a square of `box`.
+fn sign(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, box: f32, size: f32, rgb: u32) {
+    let all = std.f32.round(box * look.k)
+    let part = std.f32.round(size * look.k)
+    // As even or as odd as its box, so that it stands in its middle on whole pixels.
+    if (all.to_u64() + part.to_u64()) % 2 == 1 { part += 1.0 }
+    let id = look.signs.get(Want { sign: what, rgb, side: part.to_u32() })
+    v.col(key, ui.Box { w: px(all / look.k), h: px(all / look.k), align: .Center, justify: .Center }) { v =>
+        v.decorative()
+        if !id.is_none() { v.image("i", ui.Size { w: part / look.k, h: part / look.k }, id) }
+    }
+}
+
+/// The words of a button that shows none, for screen readers.
+fn unseen(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, move msg: Msg) {
+    v.button_box(key, label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero(), ..st }), msg)
+}
+
+/// A button that is only a sign. `on` while what it switches is on.
+fn icon(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, label: str, move msg: Msg, box: f32 = 28.0, size: f32 = 16.0, on: bool = false) {
+    let hot = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: px(box), h: px(box) }) { v =>
+        unseen(mut v, "b", label, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, msg)
+        sign(mut v, look, "i", what, box, size, if on { if hot { BRIGHT } else { BLOOD } } else if hot { TEXT } else { DIM })
+        v.decorative()
+    }
+    tip(mut v, label, hot)
+}
+
+/// Has the node just closed say its name when the pointer rests on it. `hot` spares the messages once that is known.
+fn tip(mut v: ui.View<Msg>, label: str, hot: bool) {
+    v.on_input { move e => match e.kind {
+        .Move => if hot { .Pass } else { .Send(.TipOver { label: label.clone(), x: e.rect.x + e.rect.w * 0.5, top: e.rect.y, bottom: e.rect.y + e.rect.h }) }
+        .Leave => .Send(.TipOut(label.clone()))
+        _ => .Pass
+    } }
+}
+
+/// The key that does the same, for tooltips and menus.
+fn key_of(label: str) -> str {
+    match label {
+        "Hide the files" | "Show the files" => "Ctrl+B"
+        "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
+        "Undo" => "Ctrl+Z"
+        "Redo" => "Ctrl+Y"
+        "Send" => "Enter"
+        _ => ""
+    }
+}
+
+/// The main button of the screen, any other, and one that can't be pressed now.
+@derive(Copy, Eq)
+pub enum Weight { Main, Plain, Resting }
+
+/// A button with words in it.
+fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, move msg: Msg, what: Option<Sign> = .None, weight: Weight = .Plain) {
+    let strong = weight is .Main
+    let ready = !(weight is .Resting)
+    let fg = if !ready { FAINT } else if strong { 0xffffffu32 } else { TEXT }
+    let st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if !ready { white(0.07) } else if strong { ink(BLOOD) } else { white(0.09) })
+        hover_bg: .Some(if !ready { white(0.07) } else if strong { ink(BRIGHT) } else { white(0.15) })
+        pressed_bg: .Some(if !ready { white(0.07) } else if strong { ink(0xb80d24) } else { white(0.2) })
+    })
+    v.row(key, ui.Box { w: .Hug, h: px(32.0), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(15.0, 0.0), style: st }) { v =>
+        if ready { v.on_click(msg) }
+        if what is .Some(x) { sign(mut v, look, "i", x, 16.0, 14.0, fg) }
+        word(mut v, "t", label, type_of(13.0, HALF, fg))
+    }
+}
+
+/// The look of a row that can be chosen.
+fn row_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
+    v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(0.09) } else { clear() }), hover_bg: .Some(white(if on { 0.11 } else { 0.05 })), pressed_bg: .Some(white(0.12)) })
+}
+
+/// A field to write in.
+fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what: Option<Sign>, send: (move str) -> Msg) {
+    v.row(key, ui.Box { h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
+        if what is .Some(x) { sign(mut v, look, "i", x, 18.0, 14.0, FAINT) }
+        v.field("f", label, value, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
+    }
+}
+
+/// A thin line between two parts.
+fn divider(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.1)) }) }) }
+fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, px(h)) }
+
+/// Something that lies over the window, at a place of its own.
+fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: 12.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(0.1)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6, clip_children: true }) }) { v => body(mut v) }
+    }
+}
+
+/// Behind anything that waits for an answer: a press there takes it away.
+fn behind(mut v: ui.View<Msg>, dark: f32) {
+    v.col("behind", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ink(0x050304, dark)) }) }) { v =>
+        unseen(mut v, "b", "Close", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Close)
+        v.key(.Escape, ui.Mods {}, .Close)
+    }
+}
+
+/// One line of a menu.
+struct Choice { label: str, msg: Msg, sign: Option<Sign> = .None, line: bool = false, grave: bool = false }
+
+const MENU_W: f32 = 236.0
+
+fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>) {
+    behind(mut v, 0.0)
+    let h: f32 = 12.0
+    for c in items { h += if c.line { 39.0 } else { 30.0 } }
+    float(mut v, "menu", std.f32.clamp(x0, 8.0, s.w - MENU_W - 8.0), std.f32.clamp(y0, 8.0, std.f32.max(s.h - h - 8.0, 8.0)), MENU_W, h) { v =>
+        v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
+            for i in 0..items.len() {
+                let c = items[i]
+                if c.line { v.col_at("l", i, ui.Box { h: px(9.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => divider(mut v, "r") } }
+                v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(clear()), hover_bg: .Some(white(0.1)) }) }) { v =>
+                    v.on_click(c.msg.clone())
+                    if c.sign is .Some(x) { sign(mut v, look, "i", x, 18.0, 15.0, if c.grave { BRIGHT } else { DIM }) }
+                    line(mut v, "t", c.label, .Fill, type_of(13.0, REGULAR, TEXT))
+                    let k = key_of(c.label)
+                    if !k.is_empty() { word(mut v, "k", k, type_of(12.0, REGULAR, FAINT)) }
+                }
+            }
+        }
+    }
+}
+
+/// What to show where there is nothing yet: a sign, a few words and what can be done.
+fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, title: str, words: str, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { v =>
+        v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
+        gap(mut v, "g", 4.0)
+        centered(mut v, "t", title, room - 40.0, type_of(14.0, HALF, TEXT))
+        centered(mut v, "w", words, room - 40.0, type_of(13.0, REGULAR, FAINT))
+        gap(mut v, "g2", 6.0)
+        body(mut v)
+    }
+}
+
+fn draw_tip(mut v: ui.View<Msg>, look: Look, s: State) {
+    if !s.tip.shown || s.tip.label.is_empty() { return }
+    let keys = key_of(s.tip.label)
+    let st = type_of(12.0, MEDIUM, TEXT)
+    let w = wide(mut v, s.tip.label, st) + 20.0 + (if keys.is_empty() { 0.0 } else { wide(mut v, keys, st) + 10.0 })
+    let h: f32 = 28.0
+    let x = look.snap(std.f32.clamp(s.tip.x - w * 0.5, 6.0, s.w - w - 6.0))
+    let y = look.snap(if s.tip.bottom + h + 10.0 < s.h { s.tip.bottom + 6.0 } else { s.tip.top - h - 6.0 })
+    v.col("tip", ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+        v.decorative()
+        v.row("p", ui.Box { w: px(w), h: px(h), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x2b2224)), border_w: 1.0, border: .Some(white(0.12)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.5 }) }) { v =>
+            word(mut v, "t", s.tip.label, st)
+            if !keys.is_empty() { word(mut v, "k", keys, type_of(12.0, MEDIUM, DIM)) }
+        }
+    }
+}

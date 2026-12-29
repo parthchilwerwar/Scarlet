@@ -1,0 +1,98 @@
+/// What the window shows and what can happen to it. `on` changes it, `draw/` reads it.
+namespace scarlet
+
+/// Everything that can happen.
+pub enum Msg {
+    Nothing
+    Resized { w: f32, h: f32, scale: f32, focused: bool }
+    /// Panels: shown or not, and pulled wider at their edge.
+    Toggle(Side)
+    EdgeOver(Option<Side>)
+    EdgeHold(Option<Side>)
+    EdgeTo(f32)
+    /// The pointer rests on something that has a name.
+    TipOver { label: str, x: f32, top: f32, bottom: f32 }
+    TipOut(str)
+    TipNow(u64)
+    MenuOpen { x: f32, y: f32 }
+    Close
+    /// A tab, by its place in the strip.
+    Tab(u64)
+    /// Something done to the text of the open tab.
+    Typed(str)
+    Pasted(str)
+    Newline
+    Backspace(text.Reach)
+    Delete(text.Reach)
+    Indent(bool)
+    Go(text.Move, bool)
+    Place { x: f32, y: f32, keep: bool }
+    Undo
+    Redo
+    Focus
+    Quit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Side { Files, Agent }
+
+/// A panel beside the editor.
+@derive(Copy, Eq, Show)
+pub struct Panel { pub shown: bool = true, pub w: f32 }
+
+/// The narrowest and widest that a panel can be pulled, and what the editor always keeps.
+const FILES_MIN: f32 = 180.0
+const FILES_MAX: f32 = 480.0
+const AGENT_MIN: f32 = 280.0
+const AGENT_MAX: f32 = 640.0
+const MID_MIN: f32 = 300.0
+
+pub const WINDOW_MIN: ui.Size = ui.Size { w: 900.0, h: 600.0 }
+
+struct Tip { label: str, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown: bool = false, n: u64 = 0 }
+
+/// An open file.
+pub struct Tab {
+    pub name: str
+    pub doc: text.Doc
+    /// How far the text is scrolled, in points.
+    pub top: f32 = 0.0
+    pub left: f32 = 0.0
+}
+
+pub struct State {
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub scale: f32 = 1.0
+    pub focused: bool = true
+    pub files: Panel = Panel { w: 248.0 }
+    pub agent: Panel = Panel { w: 340.0 }
+    /// The edge under the pointer, and the one that is being pulled.
+    pub edge: Option<Side> = .None
+    pub held: Option<Side> = .None
+    pub tip: Tip = Tip { label: "" }
+    pub menu: Option<(f32, f32)> = .None
+    /// The open folder's name; "" while there is none.
+    pub folder: str = ""
+    pub names: Vec<str> = []
+    pub tabs: Vec<Tab> = []
+    pub at: u64 = 0
+    /// How wide a letter of the code font is; `draw` can measure it, `on` can't.
+    pub cell: f32 = 8.4
+}
+
+/// How wide a panel is drawn: as wide as it was pulled, but the editor keeps its room.
+pub fn State.width_of(s: State, side: Side) -> f32 {
+    if side is .Files {
+        if !s.files.shown { return 0.0 }
+        let other = if s.agent.shown { AGENT_MIN } else { 0.0 }
+        return std.f32.clamp(s.files.w, FILES_MIN, std.f32.max(s.w - other - MID_MIN, FILES_MIN))
+    }
+    if !s.agent.shown { return 0.0 }
+    std.f32.clamp(s.agent.w, AGENT_MIN, std.f32.max(s.w - s.width_of(.Files) - MID_MIN, AGENT_MIN))
+}
+
+/// Where the editor's column begins, and how wide it is.
+pub fn State.mid_w(s: State) -> f32 { s.w - s.width_of(.Files) - s.width_of(.Agent) }
+
+pub fn State.has_tab(s: State) -> bool { s.at < s.tabs.len() }
