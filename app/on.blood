@@ -15,6 +15,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Quick(x) => s.on_quick(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
         .Git(x) => s.on_git(move x, mut c)
+        .Serve(x) => s.on_serve(move x, mut c)
         other => s.on_rest(other, mut c)
     }
     for i in 0..s.tabs.len() {
@@ -26,6 +27,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     }
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
+    s.tend_offers()
+    s.tend_servers()
     s.fit_shell()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
@@ -72,6 +75,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.hush()
         }
         .Close => {
+            if s.ask.is_none() && s.menu.is_none() && s.pick.is_none() && s.sheet.is_none() && (s.serve.list.is_some() || s.serve.card.is_some()) {
+                s.serve.list = .None
+                s.serve.card = .None
+                return
+            }
             if s.ask.is_some() {
                 s.ask = .None
                 s.then = .None
@@ -96,6 +104,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
         .Quit => c.quit()
         .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
         _ => if s.chat.writing { s.write_ask(m) } else if s.has_tab() {
+            if s.list_takes(m) { return }
             s.menu = .None
             s.wake()
             s.write(m)
@@ -109,7 +118,7 @@ fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
 }
 
 /// The caret shows, from now for a whole beat.
-priv fn State.wake(mut s: State) {
+fn State.wake(mut s: State) {
     s.lit = true
     s.fresh = true
 }
@@ -318,6 +327,7 @@ priv fn State.write(mut s: State, m: Msg) {
         .Typed(x) => {
             s.composing = ""
             s.tabs[i].doc.type_text(x)
+            s.serve.typed = x.clone()
         }
         .Pasted(x) => s.tabs[i].doc.paste(x)
         .Newline => s.tabs[i].doc.newline()

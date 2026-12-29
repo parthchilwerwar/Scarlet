@@ -16,11 +16,13 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 8. Chat | done on Linux | 22 more tests: 13 of the service, six of them through the real curl against `tools/fake-ai.py`, and 9 from the keys to the question and the kept talk; `tools/key-check.sh`: the key is in no command line, not in what curl is given, not in output, app folder or project; real window driven: sending, Shift+Enter, `@`, Stop, Retry, models, nobody there, wrong key, typing and saving in the editor while a reply streams in |
 | 9. AI edits with review | done on Linux | 19 more tests: every refusal, on the pure function and through the whole app; mixed choices in random order against the text made by hand; undo; 25 steps; Stop; Ctrl+K. After every one of them the files on the (pretend) disk are looked at. Real window driven against `tools/fake-ai.py`: three proposals in two files, one accepted, one rejected, saved, undone; checksums of the project's files were the same until Ctrl+S; a model that never stops asking, one without tools |
 | 10. Terminal and Git | done on Linux | 20 more tests. Terminals: 6, one with a real `/bin/sh` that ends with the window, and what it started too. Git: 14, in temporary repositories made by the real `git`: without a commit, with a conflict, in a folder below, names with stars and spaces, a broken one; marks after random edits (1,500 runs). Real window driven: two terminals, copy, paste, `vi`, 3,000,000 lines in 3.1 s; staging, committing, a conflict settled and merged, a hook that says no, a commit made in the terminal seen in the list; `tools/key-check.sh` now has a terminal and a commit hook write down what they are given: no key |
+| 11. Language servers | done on Linux | 28 more tests. A made-up server that is slow, wrong, late, silent or crashes, talked to by the worker (14) and by the whole window (10); places in UTF-16 (4). The server's copy of the text was the same as ours after 3,000 random runs of edits. Real window driven with the real TypeScript 7.1, Pyright 1.1 with Ruff 0.16, and rust-analyzer: errors behind Hindi and emoji, completion, hover, definition in another file, format; the TypeScript server ended four times by hand: three starts, then a word about it, and typing went on. `tools/key-check.sh` has a pretended server write down what it is given: no key |
 
 With prompt 9 this is version 1, but for Windows.
 
 ## Next
-11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
+Asked for by the person, before the release: colour gradients behind the editor, Instrument Serif for titles, own agents in the Agent panel,
+a comparison with VS Code. Then 12, release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -33,6 +35,7 @@ With prompt 9 this is version 1, but for Windows.
 | 8 | 4.22 MB | 0.42 MB |
 | 9 | 4.52 MB | 0.42 MB |
 | 10 | 6.72 MB | 0.42 MB |
+| 11 | 7.07 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -146,7 +149,26 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   doesn't know it. Who changes only line ends there doesn't see it in the list.
 - Not there: push, pull, changing branches, single lines, amending, discarding. The terminal does them.
 
+## Language servers
+- `project/lsp.blood` is the protocol without any process: bytes in, bytes and news out. `project/serve.blood` runs the program and starts it
+  again, on a thread for each language. `app/serve.blood` has what the window knows, `draw/serve.blood` draws it. Tests put `Stage` in the
+  place of `Speak`, or talk to `Fake` directly.
+- Only programs on the PATH, never one inside the open folder: `tsc --lsp` (TypeScript 7), else `typescript-language-server`;
+  `pyright-langserver`, `basedpyright-langserver`, `pylsp`; `rust-analyzer`. Nothing is downloaded. What is missing is said in the status bar.
+- **A server can run code of the folder** (build scripts, plugins). So the first start in a folder is asked for, once. The folders are kept in
+  `trusted` beside `last`. "Stop it" takes the word back.
+- Texts go out with rising versions, as changes. An answer for an older text is dropped in the client, and once more in `State.is_now`.
+- A server that ends by itself is started again after a second, three times at most, and gets the open files again.
+- Errors and warnings only, no hints. They move with the text until the server has looked again (`text.stretched`).
+- The server may not change files: `workspace/applyEdit` is answered with no. Formatting is one `Doc.apply`, so Ctrl+Z takes it back.
+- Pyright can't format, so Python goes through `ruff format` when Ruff is installed.
+- Files over 2 MB are not given to servers.
+- Not there: renaming, all places where a name is used, hints for parameters, documentation in the list, imports added by completion.
+
 ## Traps
+- What is painted (`paint_text`, `paint_rect`) after a child was added to the same box is **not drawn**, without a word. Paint first, then add
+  the children: `draw_spotted`.
+- A server that closes its output counts as ended. A shell script that stands for one mustn't `exec cat > file`.
 - A hint has to go by its place too, not only by its words: the words of a button can change under the pointer.
 - `with_temp_dir` is in `std.r#test`. A test that runs the real `git` sets its name, address and `GIT_CONFIG_GLOBAL` itself.
 - On Linux a letter with Alt alone comes as typed text, on Windows as a key. Keys with a letter need Ctrl; Ctrl+Alt works on both.
@@ -186,4 +208,6 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Terminals and Git on Windows: PowerShell, ending what it started, `git.exe`, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.
 - Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
+- Language servers on Windows: npm's `.cmd` files go through `cmd.exe` there, without a window; that path was only read, never run.
+- Language servers in large projects, and with `node_modules` in them.
 - Text composition was tested with made-up events only, not with a real input method.

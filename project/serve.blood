@@ -1,0 +1,276 @@
+/// Runs language servers: programs that the person has installed. They are found where the system looks for programs, never in the open
+/// folder, and nothing is downloaded. Each has a thread of its own, so a slow one or one that crashes holds nobody up.
+namespace scarlet.project
+
+/// A server that is installed.
+@derive(Eq, Show)
+pub struct Program { pub name: str, pub path: str, pub args: Vec<str> }
+
+/// What a program is told, and whether it goes on.
+pub struct Turn { pub say: Vec<u8>, pub stay: bool }
+
+pub enum Tidied { NoTool, Not(str), Text(str) }
+
+pub shareable service Speak {
+    /// The servers for this language that are here, the best one first.
+    fn find(lang: Lang, root: str) -> Vec<Program>
+    /// Runs a server. `turn` gets what it printed, often nothing, and gives back what it is to be told. Ends when that says so, or with
+    /// the program, whose last words come back.
+    fn run(p: Program, root: str, turn: ([u8]) -> Turn) -> str
+    /// A Python text in good form. No server is needed for it, and the common one can't do it.
+    fn tidy(root: str, path: str, text: str) -> Tidied
+}
+
+/// How to get a server, for a terminal.
+pub fn how_to_get(l: Lang) -> str {
+    match l {
+        .TypeScript => "npm install -g typescript"
+        .Python => "npm install -g pyright"
+        .Rust => "rustup component add rust-analyzer"
+    }
+}
+pub fn lang_name(l: Lang) -> str { match l { .TypeScript => "TypeScript", .Python => "Python", .Rust => "Rust" } }
+
+/// The servers we know. TypeScript 7 has one of its own; for older ones there is a program that stands between.
+priv fn programs_for(l: Lang) -> Vec<(str, Vec<str>)> {
+    match l {
+        .TypeScript => [("tsc", ["--lsp", "--stdio"]), ("typescript-language-server", ["--stdio"])]
+        .Python => [("pyright-langserver", ["--stdio"]), ("basedpyright-langserver", ["--stdio"]), ("pylsp", [])]
+        .Rust => [("rust-analyzer", [])]
+    }
+}
+
+/// How long it waits for a word: while there is something going on, and else. And how many turns without a word make it calm.
+const BUSY_NS: u64 = 4_000_000
+const CALM_NS: u64 = 30_000_000
+const TURNS_BUSY: u64 = 250
+/// A program that takes nothing more, with so much waiting for it, is not alive.
+const UNHEARD_MOST: u64 = 64_000_000
+const LAST_WORDS: u64 = 4000
+
+/// The surroundings that the programs get, for what looks into them.
+priv fn map_of(env: Vec<str>) -> std.sys.EnvMap {
+    let out: Vec<(str, str)> = []
+    for x in env {
+        let n = std.text.find(x, "=") ?? 0
+        if n > 0 { out.push((x[0..n].clone(), x[n + 1..].clone())) }
+    }
+    std.sys.EnvMap.from(out) ?? std.sys.EnvMap.empty()
+}
+/// Where a program is, when it isn't one of the open folder.
+priv fn found(name: str, root: str, env: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = provide { std.sys.Env.Fixed(map_of(env)) } { std.sys.which(name, .AllowScripts) } else { return .None }
+    let flavor = std.path.host_flavor()
+    if !root.is_empty() && std.path.is_under_in(flavor, path, root) { return .None }
+    // Of what Windows can start only these two kinds.
+    if flavor is .Windows && !is_script(path) && !path.lower().ends_with(".exe") { return .None }
+    .Some(path)
+}
+priv fn is_script(path: str) -> bool { path.lower().ends_with(".cmd") || path.lower().ends_with(".bat") }
+
+/// The command that starts a program.
+priv fn command_for(path: str, args: Vec<str>, root: str, home: str, env: Vec<str>) -> std.sys.Command {
+    // npm's programs are scripts on Windows, and only its shell runs those. All of these words are our own but the path.
+    let script = std.path.host_flavor() is .Windows && is_script(path)
+    let cmd = if script {
+        let line = "\"$path\""
+        for a in args { line.push(" $a") }
+        provide { std.sys.Env.Fixed(map_of(env)) } { std.sys.shell_command(line) }
+    } else {
+        let c = std.sys.command(path)
+        c.args = args.clone()
+        c
+    }
+    // That shell looks for programs in the folder where it is, first of all.
+    cmd.cwd = if script { home.clone() } else { root.clone() }
+    let all = env.clone()
+    all.push("NoDefaultCurrentDirectoryInExePath=1")
+    cmd.env = .Some(all)
+    cmd
+}
+
+/// `env` is what the programs get to see: all but the key.
+pub layer Programs(move env: Vec<str>, move home: str): Speak needs { std.sys.Process, std.sys.Fs } {
+    fn find(lang: Lang, root: str) -> Vec<Program> {
+        let out: Vec<Program> = []
+        for (name, args) in programs_for(lang) { if found(name, root, env) is .Some(path) { out.push(Program { name: name.clone(), path, args: args.clone() }) } }
+        out
+    }
+    fn run(p: Program, root: str, turn: ([u8]) -> Turn) -> str {
+        let child = try { std.sys.spawn_io(command_for(p.path, p.args, root, home, env), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { kind, .. } => return "${p.name} could not be started. ${why(kind)}" }
+        let (unsaid, last) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        let quiet: u64 = 0
+        let over = false
+        loop {
+            let got = std.bytes.Bytes.new()
+            if !over {
+                let wait = if unsaid.len() > 0 { 1_000_000 } else if quiet < TURNS_BUSY { BUSY_NS } else { CALM_NS }
+                over = try { child.read_stdout_within(mut got, wait)? == 0 } catch {
+                    std.sys.IoError { kind: .TimedOut, .. } => false
+                    std.sys.IoError { .. } => true
+                }
+            }
+            let _ = (try child.read_stderr_within(mut last, if over { 200_000_000 } else { 0 })).ok()
+            if last.len() > LAST_WORDS * 2 { last.consume(last.len() - LAST_WORDS) }
+            let t = turn(got.view_of())
+            quiet = if got.len() > 0 || !t.say.is_empty() { 0 } else { quiet + 1 }
+            unsaid.push_bytes(t.say)
+            while unsaid.len() > 0 && !over {
+                let n = (try child.write_some(unsaid.view_of())).ok() ?? 0
+                if n == 0 { break }
+                unsaid.consume(n)
+            }
+            if !t.stay {
+                child.close_stdin()
+                let _ = (try child.wait_within(300_000_000)).ok()
+                child.abort()
+                return ""
+            }
+            if over || unsaid.len() > UNHEARD_MOST {
+                child.abort()
+                return if over { last_words(std.text.from_utf8_lossy(last.view_of())) } else { "It didn't listen any more." }
+            }
+        }
+    }
+    fn tidy(root: str, path: str, text: str) -> Tidied {
+        let .Some(tool) = found("ruff", root, env) else { return .NoTool }
+        let cmd = command_for(tool, ["format", "--stdin-filename", path.clone(), "-"], root, home, env)
+        cmd.timeout_ns = 10_000_000_000
+        let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { kind, .. } => return .Not(why(kind)) }
+        // One that stops listening has a reason, which comes out below.
+        let _ = (try child.write_all(std.bytes.of_str(text))).ok()
+        child.close_stdin()
+        try {
+            let out = child.close()?
+            if out.status is .Code { code: 0 } { .Text(out.stdout.clone()) } else { .Not(last_words(out.stderr)) }
+        } catch { std.sys.IoError { kind, .. } => .Not(why(kind)) }
+    }
+}
+
+/// The line that says what went wrong, out of all that a program complained about. Programs written in JavaScript tell where in them it was, too.
+pub fn last_words(all: str) -> str {
+    let out: str = ""
+    for l in all.split("\n") {
+        let t = std.text.trim(l)
+        if t.is_empty() || t.starts_with("at ") || t.starts_with("Node.js v") { continue }
+        // An error is worth more than what comes after it.
+        if out.is_empty() || !out.lower().contains("error") || t.lower().contains("error") { out = t }
+    }
+    if out.contains("Unknown compiler option") { return "This TypeScript is too old: from version 7 on it has a server." }
+    if out.is_empty() { "It ended without a word." } else if out.len() > 300 { "${out[0..out.floor_char_boundary(300)]}…" } else { out }
+}
+
+/// How often one that crashed is started again before the person has to do it.
+const AGAIN_MOST: u64 = 3
+/// How long it is left alone before that.
+pub const PAUSE_NS: u64 = 1_000_000_000
+
+/// Has the server of one language, for as long as somebody can ask. With every ask comes the number of the folder, which goes back
+/// with the news.
+pub fn tend(lang: Lang, asks: std.sync.Channel<(u64, LangAsk)>, pause: u64, tell: (u64, LangNews) -> ()) needs { Speak, std.sys.Clock } {
+    let next: Option<(u64, LangAsk)> = .None
+    loop {
+        let one = std.mem.replace(mut next, .None)
+        if one.is_none() { one = (try asks.recv()).ok() }
+        let .Some((no, a)) = move one else { return }
+        match move a {
+            .Look(root) => tell(no, .Stand(if Speak.find(lang, root).is_empty() { .Missing } else { .There }))
+            .Start(root) => next = serve(lang, no, root, asks, pause, tell)
+            .Stop => tell(no, .Stand(.Off))
+            .About { q, tab, .. } => tell(no, .Nothing { q, tab, why: "" })
+            .Text { .. } | .Saved(_) | .Shut(_) | .Touched(_) => {}
+        }
+        if asks.is_closed() { return }
+    }
+}
+
+/// Until it is to stop, or crashed too often. Gives back what it was asked that isn't for this server.
+priv fn serve(lang: Lang, no: u64, root: str, asks: std.sync.Channel<(u64, LangAsk)>, pause: u64, tell: (u64, LangNews) -> ()) -> Option<(u64, LangAsk)> needs { Speak, std.sys.Clock } {
+    let c = Client.new(lang)
+    let next: Option<(u64, LangAsk)> = .None
+    let clock = std.time.Timer.start()
+    let (tries, k) = (0u64, 0u64)
+    tell(no, .Stand(.Starting))
+    loop {
+        let all = Speak.find(lang, root)
+        if all.is_empty() {
+            tell(no, .Stand(.Missing))
+            return .None
+        }
+        if k >= all.len() { k = 0 }
+        c.begin(root)
+        let words = Speak.run(all[k], root) { got =>
+            c.hear(got)
+            c.tick(clock.elapsed_ns())
+            next = hand_over(mut c, no, asks, tell)
+            for n in c.take_news() { tell(no, n) }
+            let stay = next.is_none() && !asks.is_closed() && c.odd.is_empty()
+            if !stay && c.odd.is_empty() { c.leave() }
+            Turn { say: c.take_out(), stay }
+        }
+        if next.is_some() || asks.is_closed() { return move next }
+        // One that can't even begin isn't the right one, when there is another.
+        if !c.ready && k + 1 < all.len() {
+            k += 1
+            continue
+        }
+        if tries == AGAIN_MOST {
+            tell(no, .Stand(.Broken(if c.odd.is_empty() { words } else { c.odd.clone() })))
+            return .None
+        }
+        tries += 1
+        c.ready = false
+        tell(no, .Stand(.Again(tries)))
+        // What is asked meanwhile isn't lost: the files are given to the next one.
+        let since = std.time.Timer.start()
+        while since.elapsed_ns() < pause {
+            if asks.is_closed() { return .None }
+            if asks.recv_timeout(std.num.min(pause, 50_000_000)).ok() is .Some(x) {
+                next = hand(mut c, no, [x], tell)
+                for n in c.take_news() { tell(no, n) }
+                if next.is_some() { return move next }
+            }
+        }
+    }
+}
+
+/// Gives the server all that was asked meanwhile. Comes back with the first thing that isn't for it.
+priv fn hand_over(mut c: Client, no: u64, asks: std.sync.Channel<(u64, LangAsk)>, tell: (u64, LangNews) -> ()) -> Option<(u64, LangAsk)> needs { Speak } {
+    let all: Vec<(u64, LangAsk)> = []
+    while asks.try_recv().ok() is .Some(x) { all.push(x) }
+    hand(mut c, no, move all, tell)
+}
+priv fn hand(mut c: Client, no: u64, move all: Vec<(u64, LangAsk)>, tell: (u64, LangNews) -> ()) -> Option<(u64, LangAsk)> needs { Speak } {
+    // Of texts of one file that come one after the other only the last counts.
+    let stale: Vec<bool> = []
+    for i in 0..all.len() {
+        let old = false
+        if all[i].1 is .Text { tab, .. } { for j in i + 1..all.len() {
+            if all[j].1 is .Text { tab: t, .. } { if t == tab { old = true } }
+            if old || !(all[j].1 is .Text { .. }) { break }
+        } }
+        stale.push(old)
+    }
+    let i: u64 = 0
+    for (n, a) in move all {
+        i += 1
+        if stale[i - 1] { continue }
+        if n != no || a is .Look(_) | .Start(_) | .Stop { return .Some((n, a)) }
+        if c.lang is .Python && c.ready && !c.can.forms { if a is .About { q, tab, rev, what: .Form { .. } } {
+            if c.as_is(tab, rev) is .Some((path, text)) {
+                match Speak.tidy(c.root, path, text) {
+                    .NoTool => tell(no, .Nothing { q, tab, why: "Pyright leaves the form of a text alone. Scarlet takes Ruff for it: pip install ruff" })
+                    .Not(why) => tell(no, .Nothing { q, tab, why })
+                    .Text(new) => {
+                        let edits: Vec<scarlet.text.Edit> = []
+                        for x in scarlet.text.blocks_between(text, new) { edits.push(scarlet.text.Edit { from: x.from, to: x.to, text: x.text.clone() }) }
+                        tell(no, .Form { q, tab, rev, edits })
+                    }
+                }
+            }
+            continue
+        } }
+        c.take(move a)
+    }
+    .None
+}

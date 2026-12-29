@@ -25,7 +25,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0 }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -222,6 +222,7 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
         if place.from is .Some(from) {
             if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.choose(i, from, place.caret) }
         }
+        if place.point is .Some(p) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_point(i, p) } }
         return
     }
     s.next_id += 1
@@ -371,6 +372,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.pick = .None
             s.chat_for()
             s.git_for()
+            s.serve_for()
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
             s.at = 0
@@ -403,6 +405,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tabs[i].base = .Some(stamp)
             s.tabs[i].doc.mark_saved_at(point)
             s.look_git()
+            s.saved_for_server(tab)
             if s.tabs[i].again {
                 s.tabs[i].again = false
                 s.save(i, false)
@@ -448,8 +451,9 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.look_at(rel)
         }
         .NotDone { what, why } => s.tell(what, why)
-        .Touched { no, rels } => if no == s.no {
+        .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
+            s.touched_for_servers(rels, gone)
             s.look_git()
         }
         .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
@@ -465,6 +469,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].take(text)
             s.tabs[i].page = .Text
             if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
+            if s.tabs[i].place.point is .Some(p) { s.to_point(i, p) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
@@ -477,6 +482,11 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
         .Failed(why) => s.tabs[i].page = .Failed(why)
     }
+}
+/// To where a server says something is.
+priv fn State.to_point(mut s: State, i: u64, p: text.Point) {
+    let at = s.tabs[i].doc.buf.byte_of(p)
+    s.choose(i, at, at)
 }
 /// Chooses a part of the text and scrolls to it.
 fn State.choose(mut s: State, i: u64, from: u64, to: u64) {

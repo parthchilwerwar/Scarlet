@@ -37,6 +37,14 @@ fn seek_on(asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<projec
     }
 }
 
+/// Has the server of one language.
+fn serve_on(nth: u64, asks: std.sync.Channel<(u64, project.LangAsk)>, news: std.sync.Channel<(u64, u64, project.LangNews)>, window: std.sync.Mutex<u64>) needs { Bell, project.Speak, std.sys.Clock } {
+    project.tend(LANGS[nth], asks, project.PAUSE_NS) { no, n =>
+        let _ = news.try_send((nth, no, n.clone()))
+        wake(window)
+    }
+}
+
 /// How long a burst of changes may last, as when Git changes the branch, and how often the inbox is looked at.
 const BURST_MS: u64 = 120
 const ROUND_MS: u64 = 250
@@ -68,7 +76,9 @@ priv fn watch_folder(no: u64, root: str, inbox: std.sync.Channel<(u64, str)>, ne
         let rels: Vec<str> = []
         for e in out { if project.rel_of(root, e.path) is .Some(rel) { if !rels.contains(rel) { rels.push(rel) } } }
         if w.take_overflow(mut lost) > 0 { rels = [] } else if rels.is_empty() { continue }
-        let _ = news.try_send(.Touched { no, rels })
+        let gone: Vec<str> = []
+        for x in rels { if !(std.sys.Fs.exists(project.join(root, x)) ?? true) { gone.push(x.clone()) } }
+        let _ = news.try_send(.Touched { no, rels, gone })
         wake(window)
     }
 }

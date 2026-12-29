@@ -1,0 +1,377 @@
+/// Language servers in the window: from the keys to a made-up server and back, with everything it could do wrong.
+namespace scarlet
+
+/// The window with its worker and a server for TypeScript, which says something only when it is let.
+struct LangDesk { k: Desk, client: project.Client, fake: project.Fake, up: bool = false, there: bool = true, told: Vec<str> = [] }
+
+/// `/p` with `a.ts`, `b.ts` and `n.rs`, and `a.ts` open. The folder isn't trusted yet.
+priv fn lang_desk(words: str) -> LangDesk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.write("/p/a.ts", std.bytes.of_str(words))?
+    std.sys.Fs.write("/p/b.ts", std.bytes.of_str("export const नाम = 1;\nexport class Ring {}\n"))?
+    std.sys.Fs.write("/p/n.rs", std.bytes.of_str("fn main() {}\n"))?
+    let g = LangDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, client: project.Client.new(.TypeScript, .Posix), fake: project.Fake.new() }
+    g.tells(.Files(.Open("/p")))
+    g.tells(.Files(.Row("a.ts")))
+    g
+}
+priv fn LangDesk.tells(mut g: LangDesk, move m: Msg) needs { std.sys.Fs } {
+    g.k.tells(m)
+    g.pump()
+}
+/// Lets the workers do all there is to do.
+priv fn LangDesk.pump(mut g: LangDesk) needs { std.sys.Fs } {
+    loop {
+        g.k.settle()
+        if g.k.r.s.serve.asks.is_empty() { return }
+        for (nth, no, a) in std.mem.replace(mut g.k.r.s.serve.asks, []) {
+            if nth != 0 {
+                if a is .Look(_) { g.news(nth, no, .Stand(.Missing)) }
+                continue
+            }
+            match a {
+                .Look(_) => {
+                    g.told.push("look")
+                    g.news(0, no, .Stand(if g.there { .There } else { .Missing }))
+                }
+                .Start(root) => {
+                    g.told.push("start")
+                    g.client = project.Client.new(.TypeScript, .Posix)
+                    g.fake.uris = []
+                    g.fake.versions = []
+                    g.fake.texts = []
+                    g.up = true
+                    g.news(0, no, .Stand(.Starting))
+                    g.client.begin(root)
+                }
+                .Stop => {
+                    g.told.push("stop")
+                    g.up = false
+                    g.news(0, no, .Stand(.Off))
+                }
+                other => if g.up { g.client.take(other.clone()) }
+            }
+            g.speak(no)
+        }
+    }
+}
+priv fn LangDesk.news(mut g: LangDesk, nth: u64, no: u64, move x: project.LangNews) { g.k.tells(.Serve(.Heard { nth, no, news: x })) }
+/// They talk until both have nothing more to say.
+priv fn LangDesk.speak(mut g: LangDesk, no: u64) {
+    loop {
+        let out = g.client.take_out()
+        g.fake.hear(out)
+        let back = g.fake.take_out()
+        g.client.hear(back)
+        assert g.fake.odd == ""
+        let all = g.client.take_news()
+        for x in move all { g.news(0, no, x) }
+        if out.len() == 0 && back.len() == 0 { return }
+    }
+}
+priv fn LangDesk.types(mut g: LangDesk, words: str) needs { std.sys.Fs } {
+    g.k.type_in(words)
+    g.pump()
+}
+priv fn LangDesk.hits(mut g: LangDesk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } {
+    g.k.r.hit(key, mods)
+    g.pump()
+}
+/// The pointer goes there and rests.
+priv fn LangDesk.rests(mut g: LangDesk, line: u64, col: f32) needs { std.sys.Fs } {
+    let (x, y) = g.spot_of(line, col)
+    g.k.r.turn(.Move { x, y })
+    g.k.r.turn(.Move { x: x + 1.0, y })
+    if g.k.r.s.serve.rest != 0 {
+        g.k.r.s.clock = g.k.r.s.serve.rest
+        g.tells(.Serve(.Rested))
+    }
+}
+priv fn LangDesk.spot_of(g: LangDesk, line: u64, col: f32) -> (f32, f32) {
+    let at = g.k.r.w.rect_of(code_id()) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    (at.x + g.k.tab().gutter() + CELL * col, at.y + g.k.tab().y_of(line) + CODE_ROW * 0.5)
+}
+/// Starts it in this folder, and puts the caret there.
+priv fn LangDesk.begins(mut g: LangDesk, at: u64) needs { std.sys.Fs } {
+    g.tells(.Serve(.Start))
+    g.k.r.turn(.Focus { id: code_id() })
+    g.k.r.s.tabs[g.k.r.s.at].doc.place(at, false)
+}
+/// What the list shows, the chosen one with a star.
+priv fn LangDesk.offers(g: LangDesk) -> str {
+    let out: str = ""
+    let .Some(l) = g.k.r.s.serve.list else { return "none" }
+    for i in 0..l.rows.len() { out.push("${l.all[l.rows[i]].label}${if i == l.at { "*" } else { "" }} ") }
+    std.text.trim(out)
+}
+/// What the card says.
+priv fn LangDesk.card(g: LangDesk) -> str {
+    let out: str = ""
+    let .Some(c) = g.k.r.s.serve.card else { return "none" }
+    for (_, ps) in c.faults { for p in ps.all { for x in p.runs { out.push("!${x.text} ") } } }
+    for p in c.parts.all { for x in p.runs { out.push("${x.text} ") } }
+    std.text.trim(out)
+}
+priv const RINGS: str = "[{\"label\":\"radius\",\"kind\":5,\"detail\":\"number\"},{\"label\":\"area\",\"kind\":2},{\"label\":\"grow\",\"kind\":2}]"
+
+test "a server is started only when it is there and the person says so, and that is kept" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let a = 1;\n")?
+        assert g.told == ["look"] && g.k.r.s.asks_to_start() == .Some(.TypeScript)
+        let assert .Some(yes) = g.k.r.w.rect_of(ui.key("window").child("starting").child("panel").child("in").child("yes"))
+        // Another file of the same language doesn't make it look again.
+        g.tells(.Files(.Row("b.ts")))
+        assert g.told == ["look"]
+        g.k.r.s.shelf = "/shelf"
+        g.k.r.press(yes.x + 5.0, yes.y + 5.0)
+        g.pump()
+        assert g.told == ["look", "start"] && g.k.r.s.serve.all[0].stand is .Ready(_)
+        assert g.fake.uris.len() == 2 && std.sys.Fs.read_text("/shelf/trusted")? == "/p\n"
+        // For Rust there is none here, which is no reason to ask.
+        g.tells(.Files(.Row("n.rs")))
+        assert g.k.r.s.asks_to_start().is_none() && g.k.r.s.serve.all[2].stand is .Missing
+        // Stopping it takes the word back.
+        g.tells(.Files(.Row("a.ts")))
+        g.tells(.Serve(.Stop))
+        assert g.told == ["look", "start", "stop"] && std.sys.Fs.read_text("/shelf/trusted")? == "" && g.k.r.s.asks_to_start().is_none()
+    }
+}
+
+test "the server always has the text that is on the screen, and only of open files" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let a = 1;\n")?
+        g.begins(0)
+        g.types("नमस्ते ")
+        g.types("x")
+        g.hits(.Enter)
+        g.hits(ch('z'), ui.Mods { cmd: true })
+        assert g.fake.texts[0].to_str() == g.k.text() && g.k.text().starts_with("नमस्ते ")
+        assert g.fake.uris == ["file:///p/a.ts"]
+        g.tells(.Files(.Row("b.ts")))
+        assert g.fake.uris == ["file:///p/a.ts", "file:///p/b.ts"]
+        g.tells(.Files(.SaveAll))
+        assert g.fake.count("textDocument/didSave") == 1
+        let b = g.k.tab().id
+        g.tells(.Files(.CloseTab(b)))
+        assert g.fake.uris == ["file:///p/a.ts"]
+        // Another folder ends it, and what it still says about the old one is not heard.
+        let no = g.k.r.s.no
+        std.sys.Fs.make_dir_all("/q")?
+        g.tells(.Files(.Open("/q")))
+        assert g.told == ["look", "start", "stop"] && g.k.r.s.serve.all[0].stand is .Off
+        g.news(0, no, .Stand(.Ready(project.Can {})))
+        assert g.k.r.s.serve.all[0].stand is .Off
+    }
+}
+
+test "the list opens with a point or a letter, follows what is typed, and Enter takes the chosen one" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("ring\nend\n")?
+        g.fake.says = [("textDocument/completion", RINGS)]
+        g.begins(4)
+        g.types(".")
+        assert g.offers() == "area* grow radius"
+        g.hits(.Down)
+        g.hits(.Up)
+        g.hits(.Up)
+        assert g.offers() == "area grow radius*"
+        g.types("a")
+        assert g.offers() == "area* radius"
+        let asked = g.fake.count("textDocument/completion")
+        g.types("r")
+        // All of them are known already.
+        assert g.offers() == "area*" && g.fake.count("textDocument/completion") == asked
+        g.hits(.Enter)
+        assert g.k.text() == "ring.area\nend\n" && g.offers() == "none"
+        // It is one step back.
+        g.hits(ch('z'), ui.Mods { cmd: true })
+        assert g.k.text() == "ring.ar\nend\n"
+    }
+}
+
+test "Escape, another place and a full word close the list, and Tab, a click and Ctrl+Space work" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("ring\nend\n")?
+        g.fake.says = [("textDocument/completion", RINGS)]
+        g.begins(4)
+        g.types(".")
+        g.hits(.Escape)
+        assert g.offers() == "none" && g.k.text() == "ring.\nend\n"
+        g.hits(.Space, ui.Mods { cmd: true })
+        assert g.offers() == "area* grow radius"
+        g.hits(.Left)
+        assert g.offers() == "none"
+        g.hits(.Right)
+        g.types("g")
+        assert g.offers() == "grow*"
+        g.hits(.Tab)
+        assert g.k.text() == "ring.grow\nend\n"
+        g.types("\n")
+        g.types("gro")
+        assert g.offers() == "grow*"
+        // Written out it needs no taking: Enter begins a line.
+        g.types("w")
+        g.hits(.Enter)
+        assert g.k.text() == "ring.grow\ngrow\n\nend\n"
+        // Numbers and signs open nothing.
+        g.types("1")
+        g.types("2")
+        g.types(" ")
+        g.types("(")
+        assert g.offers() == "none"
+        g.types("a")
+        let assert .Some(row) = g.k.r.w.rect_of(ui.key("window").child("offers").child("panel").child("list").index(1))
+        g.k.r.press(row.x + 30.0, row.y + 5.0)
+        g.pump()
+        assert g.k.text() == "ring.grow\ngrow\n12 (radius)\nend\n"
+    }
+}
+
+test "an answer that comes late is not shown for another text, place or file" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("ring\nend\n")?
+        g.fake.says = [("textDocument/completion", RINGS), ("textDocument/hover", "{\"contents\":\"late\"}"), ("textDocument/definition", "{\"uri\":\"file:///p/b.ts\",\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":1}}}")]
+        g.begins(4)
+        g.fake.slow = true
+        g.types(".")
+        // Typing goes on meanwhile.
+        g.types(" ")
+        g.types("x")
+        assert g.k.text() == "ring. x\nend\n" && g.offers() == "none"
+        let no = g.k.r.s.no
+        g.types(" ")
+        g.fake.wakes()
+        g.speak(no)
+        assert g.offers() == "none" && g.card() == "none"
+        g.fake.slow = true
+        g.hits(ch('h'), ui.Mods { cmd: true, opt: true })
+        g.hits(.F { n: 12 })
+        g.types("y")
+        g.fake.wakes()
+        g.speak(no)
+        assert g.card() == "none" && g.k.names() == "a.ts* "
+        // Asked in one file, answered in another.
+        g.fake.slow = true
+        g.hits(.F { n: 12 })
+        g.tells(.Files(.Row("b.ts")))
+        g.fake.wakes()
+        g.speak(no)
+        assert g.k.tab().doc.sel.caret == 0
+    }
+}
+
+test "problems are drawn under their words, move with them, and go when they are changed" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let a = नाम;\nlet b = 2;\n")?
+        g.begins(0)
+        g.fake.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":11}},\"severity\":1,\"source\":\"ts\",\"message\":\"Nobody knows this name.\"},{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":5}},\"severity\":2,\"message\":\"It is not used.\"}]}}")
+        let no = g.k.r.s.no
+        g.speak(no)
+        assert g.k.tab().count_faults() == (1, 1)
+        let f = g.k.tab().faults[0].1.clone()
+        assert g.k.text()[f.from..f.to] == "नाम"
+        g.types("// x")
+        g.hits(.Enter)
+        let moved = g.k.tab().faults[0].1.clone()
+        assert g.k.text()[moved.from..moved.to] == "नाम"
+        // From one to the next and round.
+        g.hits(.F { n: 8 })
+        assert g.k.tab().doc.sel.caret == moved.from && g.card() == "!Nobody knows this name. (ts)"
+        g.hits(.F { n: 8 })
+        assert g.card() == "!It is not used."
+        g.hits(.F { n: 8 })
+        assert g.card() == "!Nobody knows this name. (ts)"
+        g.hits(.F { n: 8 }, ui.Mods { shift: true })
+        assert g.card() == "!It is not used."
+        g.hits(.Escape)
+        assert g.card() == "none"
+        // The server ends: nobody stands for them any more.
+        g.tells(.Serve(.Stop))
+        assert g.k.tab().faults.is_empty()
+    }
+}
+
+test "the pointer resting on a word shows what it is, and the card goes with it" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let ring = 1;\n\nend\n")?
+        g.fake.says = [("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```ts\\nlet ring: number\\n```\\nA **ring**.\"}}")]
+        g.begins(0)
+        g.rests(0, 5.0)
+        assert g.card() == "let ring: number A  ring ." && g.fake.count("textDocument/hover") == 1
+        // On the same word nothing is asked again.
+        g.rests(0, 6.0)
+        assert g.fake.count("textDocument/hover") == 1
+        // Over the card it stays.
+        g.tells(.Serve(.OnCard(true)))
+        g.tells(.Serve(.Out))
+        g.tells(.Serve(.Rested))
+        assert g.card() != "none"
+        g.tells(.Serve(.OnCard(false)))
+        g.rests(0, 60.0)
+        assert g.card() == "none"
+        g.rests(0, 5.0)
+        assert g.card() != "none"
+        g.types("x")
+        assert g.card() == "none"
+        // Where there is nothing to say, a key says so and the pointer doesn't.
+        g.fake.says = []
+        g.rests(0, 5.0)
+        assert g.card() == "none"
+        g.hits(ch('h'), ui.Mods { cmd: true, opt: true })
+        assert g.card() == "There is nothing to say about this."
+        g.hits(.Left)
+        assert g.card() == "none"
+    }
+}
+
+test "F12 and a press with Ctrl go to where a name comes from, also in another file" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("import { Ring } from './b';\nnew Ring();\n")?
+        g.fake.says = [("textDocument/definition", "[{\"targetUri\":\"file:///p/b.ts\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":20}},\"targetSelectionRange\":{\"start\":{\"line\":0,\"character\":16},\"end\":{\"line\":0,\"character\":17}}}]")]
+        g.begins(10)
+        g.hits(.F { n: 12 })
+        // The letters before it are three bytes each.
+        assert g.k.tab().name == "b.ts" && g.k.tab().doc.sel.caret == "export const नाम".len()
+        g.tells(.Files(.Row("a.ts")))
+        // Tests can't hold a key while they press, so this is what the press sends.
+        let (x, y) = (g.k.tab().gutter() + CELL * 5.0, g.k.tab().y_of(1) + 9.0)
+        g.tells(.Serve(.GoAt { x, y }))
+        assert g.k.tab().name == "b.ts" && g.fake.count("textDocument/definition") == 2
+        g.fake.says = []
+        g.hits(.F { n: 12 })
+        assert g.card() == "Nobody knows where this comes from."
+    }
+}
+
+test "formatting is one step, keeps the caret at its word and the ends of the lines" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let  a=1;\r\nlet b;\r\n")?
+        g.fake.says = [("textDocument/formatting", "[{\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":5}},\"newText\":\"\"},{\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":7}},\"newText\":\" =\\n \"}]")]
+        g.begins(11 + 4)
+        g.hits(ch('f'), ui.Mods { cmd: true, opt: true })
+        assert g.k.text() == "let a =\r\n 1;\r\nlet b;\r\n"
+        assert g.k.text()[g.k.tab().doc.sel.caret..].starts_with("b;")
+        g.hits(ch('z'), ui.Mods { cmd: true })
+        assert g.k.text() == "let  a=1;\r\nlet b;\r\n"
+        g.fake.says = []
+        g.hits(ch('f'), ui.Mods { cmd: true, opt: true })
+        assert g.card() == "There is nothing to change."
+    }
+}
+
+test "without a server the keys say why, and typing never minds" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("ring\n")?
+        g.k.r.turn(.Focus { id: code_id() })
+        g.types("a")
+        g.hits(.F { n: 12 })
+        assert g.card().contains("isn't running")
+        g.there = false
+        g.tells(.Serve(.Again))
+        g.hits(.Space, ui.Mods { cmd: true })
+        assert g.card().contains("npm install -g typescript") && g.k.r.s.asks_to_start().is_none()
+        g.news(0, g.k.r.s.no, .Stand(.Broken("Error: oops")))
+        g.types("b")
+        assert g.k.text() == "abring\n" && g.k.r.s.note.is_some()
+    }
+}

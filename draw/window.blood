@@ -24,12 +24,14 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             draw_state(mut v, look, s, s.tabs[s.at])
             draw_review(mut v, look, s, s.tabs[s.at])
             if s.tabs[s.at].quick is .Some(q) { draw_quick(mut v, look, s, s.tabs[s.at], q) }
+            if s.serve.card is .Some(x) { draw_card(mut v, look, s, s.tabs[s.at], x) }
+            if s.serve.list is .Some(l) { draw_offers(mut v, s, s.tabs[s.at], l) }
         }
         if s.note is .Some(n) { draw_note(mut v, look, s, n) }
         if s.chat.hint is .Some(h) { if right > 0.0 { draw_hint(mut v, look, s, h) } }
         if s.sheet is .Some(x) { draw_sheet(mut v, look, s, x) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
-        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of)) }
+        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), if m.of is .Server { SERVER_W } else { MENU_W }) }
         if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
         draw_tip(mut v, look, s)
         keys(mut v, s)
@@ -81,7 +83,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
-    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() || s.sheet.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() || s.sheet.is_some() || s.serve.list.is_some() || s.serve.card.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
     if s.ask.is_some() {
         v.key(.Enter, ui.Mods {}, .Files(.Yes))
         return
@@ -106,6 +108,11 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(.Tab, both, .Files(.Turn(.Back)))
     v.key(ch('g'), both, .Git(.Show))
     v.key(ch('g'), ui.Mods { cmd: true, opt: true }, .Git(.Compare))
+    v.key(.F { n: 8 }, ui.Mods {}, .Serve(.Fault(.Ahead)))
+    v.key(.F { n: 8 }, ui.Mods { shift: true }, .Serve(.Fault(.Back)))
+    v.key(.F { n: 12 }, ui.Mods {}, .Serve(.Go))
+    v.key(ch('f'), ui.Mods { cmd: true, opt: true }, .Serve(.Form))
+    v.key(ch('h'), ui.Mods { cmd: true, opt: true }, .Serve(.Say))
     v.key(ch('`'), ctrl, .Shell(.Turn))
     v.key(ch('`'), both, .Shell(.New))
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
@@ -174,11 +181,13 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
             word(mut v, "at", "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}", st)
             let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
             if !many.is_empty() { word(mut v, "many", "${count(many)} chosen", st) }
+            draw_counted(mut v, look, s.tabs[s.at])
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
             word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
             word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            draw_server(mut v, look, s)
         }
     }
 }

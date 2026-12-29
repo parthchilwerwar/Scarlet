@@ -90,6 +90,13 @@ pub fn commands(s: State) -> Vec<Command> {
             for (name, msg) in [("Accept this change", ReviewMsg.Here(true)), ("Reject this change", ReviewMsg.Here(false)), ("Accept all in this file", ReviewMsg.File { id, yes: true }), ("Reject all in this file", ReviewMsg.File { id, yes: false })] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         } }
     }
+    if s.server_here() is .Some(k) {
+        let x = s.serve.all[k].stand
+        if able(x).is_some() { for (name, msg) in [("Go to definition", ServeMsg.Go), ("What is this?", ServeMsg.Say), ("Offer what fits here", ServeMsg.Offer), ("Format this file", ServeMsg.Form)] { out.push(Command { name: name.clone(), msg: .Serve(msg.clone()) }) } }
+        let l = project.lang_name(LANGS[k])
+        if is_up(x) { out.push(Command { name: "Stop the server for $l", msg: .Serve(.Stop) }) } else if x is .Missing { out.push(Command { name: "Look again for a server for $l", msg: .Serve(.Again) }) } else { out.push(Command { name: "Start the server for $l", msg: .Serve(.Start) }) }
+        if !s.tabs[s.at].faults.is_empty() { for (name, way) in [("Next problem", Way.Ahead), ("Previous problem", Way.Back)] { out.push(Command { name: name.clone(), msg: .Serve(.Fault(way)) }) } }
+    }
     if s.has_tab() {
         out.push(Command { name: "Change these lines", msg: .Quick(.Open) })
         for (name, msg) in [
@@ -119,6 +126,12 @@ pub fn key_of(name: str) -> str {
         "Previous change" => "Shift+F7"
         "Accept this change" => "Ctrl+Alt+Y"
         "Reject this change" => "Ctrl+Alt+N"
+        "Next problem" => "F8"
+        "Previous problem" => "Shift+F8"
+        "Go to definition" => "F12"
+        "What is this?" => "Ctrl+Alt+H"
+        "Offer what fits here" => "Ctrl+Space"
+        "Format this file" => "Ctrl+Alt+F"
         "Go to file" => "Ctrl+P"
         "Commands" => "Ctrl+Shift+P"
         "Search in project" => "Ctrl+Shift+F"

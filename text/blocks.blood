@@ -58,6 +58,24 @@ pub fn moved_part(a: u64, z: u64, shifts: Vec<Shift>) -> Option<(u64, u64)> {
     .Some((a + more - less, z + more - less))
 }
 
+/// The same for a part that only gets longer or shorter when the change reaches into it.
+pub fn stretched(a: u64, z: u64, shifts: Vec<Shift>) -> (u64, u64) {
+    let (from, to) = (moved_by(a, shifts, true), moved_by(z, shifts, false))
+    (std.num.min(from, to), to)
+}
+/// Where `at` lies afterwards. `front`: it begins something, so what is put in there comes before it.
+priv fn moved_by(at: u64, shifts: Vec<Shift>, front: bool) -> u64 {
+    let (more, less) = (0u64, 0u64)
+    for s in shifts {
+        if s.from > at || (s.from == at && !(front && s.to == at)) { break }
+        // Taken out around it.
+        if s.to > at { return s.from + more - less + (if front { s.len } else { 0 }) }
+        more += s.len
+        less += s.to - s.from
+    }
+    at + more - less
+}
+
 /// Keeps the places of `blocks` right after `buf` was changed. Those that the change reached into are dropped, and so are those that
 /// no longer begin and end with a line. Answers how many.
 pub fn follow(mut blocks: Vec<Block>, changes: Vec<Vec<Shift>>, buf: Buffer) -> u64 {

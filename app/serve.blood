@@ -1,0 +1,634 @@
+/// Language servers in the window: what they find wrong, what could be written, what a word means and where it comes from. Each
+/// question has a number and each answer the revision of its text: only the last answer about the present text counts.
+namespace scarlet
+
+/// The languages, in the order of `Serve.all`. Each has a worker of its own.
+pub const LANGS: [project.Lang; 3] = [.TypeScript, .Python, .Rust]
+pub fn nth_of(l: project.Lang) -> u64 { match l { .TypeScript => 0, .Python => 1, .Rust => 2 } }
+
+pub struct Server {
+    pub stand: project.Stand = .Off
+    /// Counts its starts. What was given to the one before isn't known to this one.
+    pub turn: u64 = 0
+    /// It was asked whether there is one.
+    pub looked: bool = false
+    /// The person said no, or stopped it.
+    pub unwanted: bool = false
+}
+
+pub struct Serve {
+    pub all: Vec<Server> = [Server {}, Server {}, Server {}]
+    /// For the workers: whose, for which folder, and what.
+    pub asks: Vec<(u64, u64, project.LangAsk)> = []
+    /// Folders in which servers may be started. They can run code that is in them.
+    pub trusted: Vec<str> = []
+    /// The files that servers have, by the numbers of their tabs, and whose they are.
+    pub given: Vec<(u64, u64)> = []
+    pub no: u64 = 0
+    /// The numbers of the last question of each kind; 0 when nobody waits for an answer.
+    pub for_list: u64 = 0
+    pub for_card: u64 = 0
+    pub for_place: u64 = 0
+    pub for_form: u64 = 0
+    /// The list was asked for with a key, so it says so when it is empty.
+    pub by_key: bool = false
+    pub list: Option<Offered> = .None
+    pub card: Option<Card> = .None
+    /// Where the pointer is over the code, and when it will have rested there.
+    pub over: Option<Spot> = .None
+    pub rest: u64 = 0
+    /// What was typed in this turn.
+    pub typed: str = ""
+}
+
+/// The list of what could be written.
+pub struct Offered {
+    pub tab: u64
+    /// Where the word begins that is being written, and where the caret was when the server was asked.
+    pub start: u64
+    pub asked: u64
+    pub all: Vec<project.Offer>
+    /// There are no others, also when more letters come.
+    pub whole: bool
+    /// Those that go with what is written, the best first. They are right for this text.
+    pub rows: Vec<u64> = []
+    pub rev: u64 = 0
+    pub caret: u64 = 0
+    pub at: u64 = 0
+    pub top: f32 = 0.0
+}
+
+/// What there is to say about a word, over it.
+pub struct Card {
+    pub tab: u64
+    pub rev: u64
+    pub from: u64
+    pub to: u64
+    /// What is wrong with it, and that as it is drawn.
+    pub faults: Vec<(project.Fault, agent.Parts)> = []
+    pub parts: agent.Parts = agent.Parts.new()
+    /// Asked for with a key: it stays when the pointer goes elsewhere.
+    pub by_key: bool = false
+    /// The pointer is on it.
+    pub hot: bool = false
+    pub top: f32 = 0.0
+    /// How far the text was scrolled, and where the caret was.
+    pub at: (f64, f32)
+    pub caret: u64
+}
+
+/// What a tab last told its server: the text, by its number, the server's turn, and where the file was.
+@derive(Eq)
+pub struct Given { pub rev: u64 = 0, pub turn: u64 = 0, pub path: str = "" }
+
+pub enum ServeMsg {
+    Heard { nth: u64, no: u64, news: project.LangNews }
+    /// The server for the open file: start it in this folder, now and from now on; leave it; stop it; see whether there is one now.
+    Start
+    Leave
+    Stop
+    Again
+    CopyHow
+    /// The list: open it, move in it, take the chosen one or another.
+    Offer
+    Move(i64)
+    Roll(f32)
+    TakeAt(u64)
+    /// The pointer is over the code, or no longer; it has rested. It is on the card, or no longer.
+    Over { x: f32, y: f32 }
+    Out
+    Rested
+    OnCard(bool)
+    RollCard(f32)
+    /// About the place of the caret, or of the pointer.
+    Say
+    Go
+    GoAt { x: f32, y: f32 }
+    Form
+    /// To the next problem, or the one before.
+    Fault(Way)
+}
+
+pub const OFFER_ROW: f32 = 26.0
+pub const OFFER_ROWS: u64 = 9
+const OFFER_PAGE: i64 = 8
+/// So many go into the list at most; more letters bring others.
+const OFFERS_SHOWN: u64 = 200
+const REST_NS: u64 = 450_000_000
+
+pub fn is_up(x: project.Stand) -> bool { x is .Starting | .Reading(_) | .Ready(_) | .Again(_) }
+/// What it can do, once it talks.
+pub fn able(x: project.Stand) -> Option<project.Can> { match x { .Reading(c) | .Ready(c) => .Some(c.clone()), _ => .None } }
+
+/// The server for the open file; None when there can't be one.
+pub fn State.server_here(s: State) -> Option<u64> { if s.has_tab() && !s.root.is_empty() { s.tabs[s.at].server() } else { .None } }
+priv fn Tab.server(t: Tab) -> Option<u64> {
+    if !(t.page is .Text) || t.path.is_empty() || !t.ghost.is_empty() || t.doc.buf.len() > project.SERVED_MOST { return .None }
+    let .Some(l) = project.lang_of(t.name) else { return .None }
+    .Some(nth_of(l))
+}
+/// It is there to be started, and the person has to say so.
+pub fn State.asks_to_start(s: State) -> Option<project.Lang> {
+    let .Some(k) = s.server_here() else { return .None }
+    if s.serve.all[k].stand is .There && !s.serve.all[k].unwanted && !s.serve.trusted.contains(s.root) { .Some(LANGS[k]) } else { .None }
+}
+
+fn State.on_serve(mut s: State, move m: ServeMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Heard { nth, no, news } => if no == s.no && nth < s.serve.all.len() { s.heard_server(nth, move news, mut c) }
+        other => s.serve_does(other, mut c)
+    }
+}
+priv fn State.serve_does(mut s: State, m: ServeMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .OnCard(on) => if std.mem.take(mut s.serve.card) is .Some(x) {
+            x.hot = on
+            s.serve.card = .Some(x)
+            if !on { s.serve.rest = s.clock + REST_NS }
+            return
+        }
+        .RollCard(dy) => if std.mem.take(mut s.serve.card) is .Some(x) {
+            x.top = std.f32.max(x.top + dy, 0.0)
+            s.serve.card = .Some(x)
+            return
+        }
+        .Over { x, y } => {
+            s.serve.over = .Some(Spot { x, y })
+            s.serve.rest = s.clock + REST_NS
+            return
+        }
+        .Out => {
+            s.serve.over = .None
+            s.serve.rest = s.clock + REST_NS
+            return
+        }
+        .Rested => {
+            s.rested()
+            return
+        }
+        .Move(by) => {
+            s.move_offer(by)
+            return
+        }
+        .Roll(dy) => if std.mem.take(mut s.serve.list) is .Some(l) {
+            l.top = std.f32.clamp(l.top + dy, 0.0, std.f32.max((l.rows.len() - std.num.min(l.rows.len(), OFFER_ROWS)).to_f32() * OFFER_ROW, 0.0))
+            s.serve.list = .Some(l)
+            return
+        }
+        _ => s.menu = .None
+    }
+    let .Some(k) = s.server_here() else { return }
+    let i = s.at
+    let caret = s.tabs[i].doc.sel.caret
+    match m {
+        .Start => {
+            if !s.serve.trusted.contains(s.root) {
+                s.serve.trusted.push(s.root.clone())
+                s.keep_trusted()
+            }
+            s.serve.all[k].unwanted = false
+            // Whether it is there may have changed, and starting says so.
+            s.start_server(k)
+            c.focus(code_id())
+        }
+        .Leave => {
+            s.serve.all[k].unwanted = true
+            c.focus(code_id())
+        }
+        .Stop => {
+            s.serve.all[k].unwanted = true
+            s.serve.trusted.retain { x => x != s.root }
+            s.keep_trusted()
+            s.serve.asks.push((k, s.no, .Stop))
+        }
+        .Again => {
+            s.serve.all[k].stand = .Off
+            s.serve.all[k].looked = false
+            s.serve.all[k].unwanted = false
+        }
+        .CopyHow => s.wishes.push(.Copy(project.how_to_get(LANGS[k])))
+        .Offer => {
+            s.serve.list = .None
+            s.ask_offers(k, "", true)
+        }
+        .TakeAt(n) => {
+            s.take_offer(n)
+            c.focus(code_id())
+        }
+        .Say => s.look_up(caret, true)
+        .Go => s.ask_place(k, caret, mut c)
+        .GoAt { x, y } => {
+            let at = s.tabs[i].byte_at(x, y)
+            s.tabs[i].doc.place(at, false)
+            s.wake()
+            s.ask_place(k, at, mut c)
+        }
+        .Form => {
+            let deep = s.tabs[i].doc.indent
+            s.serve.for_form = s.ask_server(k, .Form { tabs: deep.tabs, width: deep.width })
+            if s.serve.for_form == 0 { s.not_there(k) }
+        }
+        .Fault(way) => s.to_fault(way)
+        _ => {}
+    }
+}
+
+/// Another folder is open: the servers of the last one end.
+fn State.serve_for(mut s: State) {
+    for k in 0..s.serve.all.len() {
+        if is_up(s.serve.all[k].stand) { s.serve.asks.push((k, s.no, .Stop)) }
+        let turn = s.serve.all[k].turn
+        s.serve.all[k] = Server { turn }
+    }
+    s.serve.given = []
+    s.serve.list = .None
+    s.serve.card = .None
+    for i in 0..s.tabs.len() { s.tabs[i].put_faults([]) }
+}
+priv fn State.start_server(mut s: State, k: u64) {
+    s.serve.all[k].turn += 1
+    s.serve.all[k].stand = .Starting
+    s.serve.asks.push((k, s.no, .Start(s.root.clone())))
+}
+/// The folders that may run code, one on each line.
+priv fn State.keep_trusted(mut s: State) {
+    if s.shelf.is_empty() { return }
+    let all: str = ""
+    for x in s.serve.trusted { if !x.contains("\n") { all.push("$x\n") } }
+    s.jobs.push(.Keep { path: std.path.join(s.shelf, "trusted"), text: all })
+}
+
+/// Keeps the servers right after anything has happened: finds the one for the open file, gives them the texts they need and
+/// takes back those that were closed.
+fn State.tend_servers(mut s: State) {
+    if s.no == 0 { return }
+    if s.server_here() is .Some(k) {
+        if s.serve.all[k].stand is .Off && !s.serve.all[k].looked {
+            s.serve.all[k].looked = true
+            s.serve.asks.push((k, s.no, .Look(s.root.clone())))
+        }
+        if s.serve.all[k].stand is .There && !s.serve.all[k].unwanted && s.serve.trusted.contains(s.root) { s.start_server(k) }
+    }
+    if !s.serve.given.is_empty() {
+        let left: Vec<(u64, u64)> = []
+        for (id, k) in s.serve.given {
+            let stays = if s.tab_of(id) is .Some(i) { s.tabs[i].server() == .Some(k) } else { false }
+            if stays && is_up(s.serve.all[k].stand) { left.push((id, k)) } else { s.serve.asks.push((k, s.no, .Shut(id))) }
+        }
+        s.serve.given = left
+    }
+    for i in 0..s.tabs.len() {
+        let .Some(k) = s.tabs[i].server() else { continue }
+        if !is_up(s.serve.all[k].stand) { continue }
+        let (rev, turn) = (s.tabs[i].doc.rev(), s.serve.all[k].turn)
+        let g = s.tabs[i].given
+        if g.rev == rev && g.turn == turn && g.path == s.tabs[i].path { continue }
+        s.tabs[i].given = Given { rev, turn, path: s.tabs[i].path.clone() }
+        let id = s.tabs[i].id
+        if !s.serve.given.contains((id, k)) { s.serve.given.push((id, k)) }
+        s.serve.asks.push((k, s.no, .Text { tab: id, path: s.tabs[i].path.clone(), rev, text: s.tabs[i].doc.text() }))
+    }
+}
+fn State.saved_for_server(mut s: State, id: u64) { for (x, k) in s.serve.given { if x == id { s.serve.asks.push((k, s.no, .Saved(id))) } } }
+/// Files changed on the disk; each with whether it is still there.
+fn State.touched_for_servers(mut s: State, rels: Vec<str>, gone: Vec<str>) {
+    for k in 0..s.serve.all.len() {
+        if !is_up(s.serve.all[k].stand) || rels.is_empty() { continue }
+        let all: Vec<(str, bool)> = []
+        for x in rels { all.push((x.clone(), !gone.contains(x))) }
+        s.serve.asks.push((k, s.no, .Touched(all)))
+    }
+}
+
+/// Asks the server about the open file as it is now. Answers the number of the question; 0 when nobody is there to answer.
+priv fn State.ask_server(mut s: State, k: u64, move what: project.About) -> u64 {
+    if able(s.serve.all[k].stand).is_none() { return 0 }
+    // It has to have this text before the question.
+    s.tend_servers()
+    s.serve.no += 1
+    s.serve.asks.push((k, s.no, .About { q: s.serve.no, tab: s.tabs[s.at].id, rev: s.tabs[s.at].doc.rev(), what }))
+    s.serve.no
+}
+/// Says why a question can't be asked.
+priv fn State.not_there(mut s: State, k: u64) {
+    let name = project.lang_name(LANGS[k])
+    let words = match s.serve.all[k].stand {
+        .Missing => "There is no server for $name here. To get one: ${project.how_to_get(LANGS[k])}"
+        .Starting | .Again(_) => "The server for $name is still starting."
+        .Broken(why) => "The server for $name ended too often: $why"
+        _ => "The server for $name isn't running. It can be started at the foot of the window."
+    }
+    s.say_here(words)
+}
+
+// What they tell
+
+priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c: ui.Cmds<Msg>) {
+    match move n {
+        .Stand(x) => {
+            // One that was stopped here still talks for a moment.
+            if s.serve.all[k].unwanted && is_up(x) { return }
+            if x is .Broken(why) { s.tell("The server for ${project.lang_name(LANGS[k])} has ended", "$why It was started again three times. You can start it at the foot of the window.") }
+            s.serve.all[k].stand = x
+            if !is_up(s.serve.all[k].stand) { for i in 0..s.tabs.len() { if s.tabs[i].server() == .Some(k) { s.tabs[i].put_faults([]) } } }
+        }
+        .Faults { tab, rev, pulled, faults } => if s.tab_of(tab) is .Some(i) { if s.tabs[i].doc.rev() == rev {
+            let all: Vec<(bool, project.Fault)> = []
+            for (p, x) in s.tabs[i].faults { if p != pulled { all.push((p, x.clone())) } }
+            for x in faults { all.push((pulled, x.clone())) }
+            all.sort_by_key { x => (x.1.from, x.1.to) }
+            s.tabs[i].put_faults(all)
+        } }
+        .Offers { q, tab, rev, all, offers } => if q == s.serve.for_list {
+            s.serve.for_list = 0
+            if !s.is_now(tab, rev) { return }
+            let d = s.tabs[s.at].doc
+            let start = d.buf.word_begin(d.sel.caret)
+            let l = Offered { tab, start, asked: d.sel.caret, all: offers, whole: all }
+            if s.serve.list is .Some(was) { if was.start == start { l.at = was.at } }
+            s.rank_offers(move l)
+            if s.serve.list.is_none() && s.serve.by_key { s.say_here("There is nothing to offer here.") }
+        }
+        .Says { q, tab, rev, from, to, words } => if q == s.serve.for_card {
+            s.serve.for_card = 0
+            if !s.is_now(tab, rev) { return }
+            let by_key = s.serve.by_key
+            if words.is_empty() {
+                if by_key && s.serve.card.is_none() { s.say_here("There is nothing to say about this.") }
+                return
+            }
+            let t = s.tabs[s.at]
+            // Without a range it is about the word.
+            let word = if from < to { text.Sel { anchor: from, caret: to } } else { t.doc.buf.word_at(from) }
+            let x = std.mem.take(mut s.serve.card) ?? Card { tab, rev, from, to, by_key, at: t.scrolled(), caret: t.doc.sel.caret }
+            x.parts = agent.Parts.new()
+            x.parts.grow(words, mut s.chat.next)
+            if !word.is_empty() {
+                x.from = word.from()
+                x.to = word.to()
+            }
+            s.serve.card = .Some(x)
+        }
+        .Where { q, tab, rev, places } => if q == s.serve.for_place {
+            s.serve.for_place = 0
+            if !s.is_now(tab, rev) { return }
+            if places.is_empty() {
+                s.say_here("Nobody knows where this comes from.")
+                return
+            }
+            s.open_file(places[0].0, mut c, Place { point: .Some(places[0].1) })
+        }
+        .Form { q, tab, rev, edits } => if q == s.serve.for_form {
+            s.serve.for_form = 0
+            if !s.is_now(tab, rev) { return }
+            if edits.is_empty() {
+                s.say_here("There is nothing to change.")
+                return
+            }
+            let i = s.at
+            let sel = s.tabs[i].doc.sel
+            let ours: Vec<text.Edit> = []
+            for x in edits { ours.push(text.Edit { from: x.from, to: x.to, text: s.tabs[i].doc.ends_of(x.text) }) }
+            let after = text.Sel { anchor: text.moved(sel.anchor, ours), caret: text.moved(sel.caret, ours) }
+            if (try s.tabs[i].doc.apply(rev, ours, after, .Other)).ok().is_none() { s.tell("The text was left as it is", "The server's changes don't fit it.") }
+        }
+        .Nothing { q, tab, why } => {
+            let here = s.has_tab() && s.tabs[s.at].id == tab
+            if q == s.serve.for_form {
+                s.serve.for_form = 0
+                if here && !why.is_empty() { s.tell("The text was left as it is", why) }
+            } else if q == s.serve.for_place || (s.serve.by_key && (q == s.serve.for_card || q == s.serve.for_list)) {
+                if q == s.serve.for_place { s.serve.for_place = 0 }
+                if here && !why.is_empty() { s.say_here(why) }
+            }
+        }
+    }
+}
+/// Whether that is the text on the screen.
+priv fn State.is_now(s: State, tab: u64, rev: u64) -> bool { s.has_tab() && s.tabs[s.at].id == tab && s.tabs[s.at].doc.rev() == rev }
+
+// What is wrong
+
+fn Tab.put_faults(mut t: Tab, move all: Vec<(bool, project.Fault)>) {
+    t.faults = all
+    t.heed()
+}
+/// Moves them with the text, until the server has looked at it again.
+fn Tab.move_faults(mut t: Tab, changes: Vec<Vec<text.Shift>>) {
+    for i in 0..t.faults.len() { for x in changes {
+        let (a, z) = text.stretched(t.faults[i].1.from, t.faults[i].1.to, x)
+        t.faults[i].1.from = a
+        t.faults[i].1.to = z
+    } }
+}
+/// Errors and warnings.
+pub fn Tab.count_faults(t: Tab) -> (u64, u64) {
+    let (wrong, careful) = (0u64, 0u64)
+    for (_, x) in t.faults { if x.grave is .Wrong { wrong += 1 } else { careful += 1 } }
+    (wrong, careful)
+}
+priv fn State.to_fault(mut s: State, way: Way) {
+    let i = s.at
+    let n = s.tabs[i].faults.len()
+    if n == 0 { return }
+    let here = s.tabs[i].doc.sel.caret
+    // Round at the ends.
+    let end = if way is .Ahead { 0 } else { n - 1 }
+    let to: u64 = s.tabs[i].faults[end].1.from
+    for (_, x) in s.tabs[i].faults {
+        if way is .Ahead && x.from > here {
+            to = x.from
+            break
+        }
+        if way is .Back && x.from < here { to = x.from }
+    }
+    s.choose(i, to, to)
+    s.wake()
+    s.look_up(to, true)
+}
+
+// What a word means
+
+priv fn Tab.scrolled(t: Tab) -> (f64, f32) { (t.top, t.left) }
+
+/// Opens the card about what stands at `at`: with what is wrong there at once, with the rest when the server answers.
+priv fn State.look_up(mut s: State, at: u64, by_key: bool) {
+    let i = s.at
+    let faults: Vec<(project.Fault, agent.Parts)> = []
+    let (from, to) = (at, at)
+    for (_, x) in s.tabs[i].faults { if x.from <= at && (x.to > at || (x.to == x.from && x.from == at) || (by_key && x.to == at)) {
+        // In the same words from both ways it is told once.
+        if !faults.any({ y => y.0.words == x.words }) {
+            s.chat.next += 1
+            faults.push((x.clone(), agent.Parts.plain(if x.by.is_empty() { x.words } else { "${x.words} (${x.by})" }, s.chat.next)))
+        }
+        if from == to || x.to - x.from < to - from {
+            from = x.from
+            to = x.to
+        }
+    } }
+    let t = s.tabs[i]
+    let none = faults.is_empty()
+    s.serve.by_key = by_key
+    s.serve.card = if none { .None } else { .Some(Card { tab: t.id, rev: t.doc.rev(), from, to, faults, by_key, at: t.scrolled(), caret: t.doc.sel.caret }) }
+    s.serve.for_card = 0
+    if s.server_here() is .Some(k) {
+        if by_key || !t.doc.buf.word_at(at).is_empty() { s.serve.for_card = s.ask_server(k, .Says(at)) }
+        if by_key && s.serve.for_card == 0 && none { s.not_there(k) }
+    }
+}
+/// The pointer hasn't moved for a while.
+priv fn State.rested(mut s: State) {
+    s.serve.rest = 0
+    if s.serve.card is .Some(x) { if x.hot || x.by_key { return } }
+    let .Some(p) = s.serve.over else {
+        s.serve.card = .None
+        s.serve.for_card = 0
+        return
+    }
+    if !s.has_tab() || s.serve.list.is_some() || s.menu.is_some() || s.pick.is_some() || s.ask.is_some() || s.hold.is_some() { return }
+    let t = s.tabs[s.at]
+    let line = t.line_at(p.y)
+    let at = t.byte_at(p.x, p.y)
+    // Beside or under the text there is nothing.
+    let beyond = p.x < t.gutter() || p.y > t.y_of(line) + CODE_ROW || p.y < t.y_of(line) || p.x > t.x_of(t.doc.column_of(t.doc.buf.line_end(line))) + CELL
+    if beyond {
+        s.serve.card = .None
+        s.serve.for_card = 0
+        return
+    }
+    if s.serve.card is .Some(x) { if at >= x.from && at <= x.to { return } }
+    s.look_up(at, false)
+}
+/// A few words at the caret, until something else happens.
+priv fn State.say_here(mut s: State, words: str) {
+    let t = s.tabs[s.at]
+    let at = t.doc.sel.caret
+    s.chat.next += 1
+    s.serve.card = .Some(Card { tab: t.id, rev: t.doc.rev(), from: at, to: at, parts: agent.Parts.plain(words, s.chat.next), by_key: true, at: t.scrolled(), caret: at })
+}
+priv fn State.ask_place(mut s: State, k: u64, at: u64, mut _c: ui.Cmds<Msg>) {
+    s.serve.for_place = s.ask_server(k, .Where(at))
+    if s.serve.for_place == 0 { s.not_there(k) }
+}
+
+// What could be written
+
+priv fn State.ask_offers(mut s: State, k: u64, sign: str, by_key: bool) {
+    s.serve.by_key = by_key
+    s.serve.for_list = s.ask_server(k, .Offers { at: s.tabs[s.at].doc.sel.caret, sign: sign.clone() })
+    if by_key && s.serve.for_list == 0 { s.not_there(k) }
+}
+
+/// Keeps the list and the card right after anything has happened. What was typed may open the list.
+fn State.tend_offers(mut s: State) {
+    let typed = std.mem.replace(mut s.serve.typed, "")
+    if s.serve.card is .Some(x) { if !s.is_now(x.tab, x.rev) || s.tabs[s.at].scrolled() != x.at || s.menu.is_some() || s.pick.is_some() || (x.by_key && s.tabs[s.at].doc.sel.caret != x.caret) { s.serve.card = .None } }
+    if !s.has_tab() {
+        s.serve.list = .None
+        return
+    }
+    let d = s.tabs[s.at].doc
+    let (rev, caret, word) = (d.rev(), d.sel.caret, d.buf.word_begin(d.sel.caret))
+    if std.mem.take(mut s.serve.list) is .Some(l) {
+        let gone = l.tab != s.tabs[s.at].id || !d.sel.is_empty() || word != l.start || (rev == l.rev && caret != l.caret) || s.menu.is_some() || s.pick.is_some() || s.ask.is_some()
+        if !gone {
+            if rev == l.rev { s.serve.list = .Some(l) } else {
+                let more = !l.whole
+                l.at = 0
+                l.top = 0.0
+                s.rank_offers(move l)
+                if more { if s.server_here() is .Some(k) { s.ask_offers(k, "", false) } }
+                return
+            }
+        }
+    }
+    if typed.is_empty() || s.serve.list.is_some() { return }
+    let .Some(k) = s.server_here() else { return }
+    let .Some(can) = able(s.serve.all[k].stand) else { return }
+    if !can.offers || !d.sel.is_empty() { return }
+    if can.signs.contains(typed) { s.ask_offers(k, typed, false) } else if word < caret && caret - word >= typed.len() && !(d.buf.slice(word, word + 1).byte(0) >= '0' && d.buf.slice(word, word + 1).byte(0) <= '9') { s.ask_offers(k, "", false) } else { s.serve.for_list = 0 }
+}
+
+/// Shows those that go with what is written, or no list when none does.
+priv fn State.rank_offers(mut s: State, move l: Offered) {
+    s.serve.list = .None
+    let d = s.tabs[s.at].doc
+    l.rev = d.rev()
+    l.caret = d.sel.caret
+    let word = d.buf.slice(l.start, l.caret)
+    let names: Vec<str> = []
+    for o in l.all {
+        // One that begins before the word is known by what comes after that.
+        let before = if o.from < l.start { d.buf.slice(o.from, l.start) } else { "" }
+        names.push(if !before.is_empty() && o.filter.starts_with(before) { o.filter[before.len()..].clone() } else { o.filter.clone() })
+    }
+    l.rows = []
+    if word.is_empty() { for i in 0..std.num.min(names.len(), OFFERS_SHOWN) { l.rows.push(i) } } else {
+        // First those that begin so, in the server's order; then those that have the letters somewhere.
+        let low = word.lower()
+        for i in 0..names.len() { if l.rows.len() < OFFERS_SHOWN && names[i].starts_with(word) { l.rows.push(i) } }
+        for i in 0..names.len() { if l.rows.len() < OFFERS_SHOWN && !names[i].starts_with(word) && names[i].lower().starts_with(low) { l.rows.push(i) } }
+        let m = fuzzy.Matcher.new(.Smart)
+        for x in m.rank_lines(word, names, OFFERS_SHOWN, .Fuzzy) { if l.rows.len() < OFFERS_SHOWN && !names[x.index].lower().starts_with(low) { l.rows.push(x.index) } }
+    }
+    if l.rows.is_empty() { return }
+    // The word is written already, and there is nothing else it could be.
+    if l.rows.len() == 1 && l.all[l.rows[0]].insert == word { return }
+    l.at = std.num.min(l.at, l.rows.len() - 1)
+    s.serve.card = .None
+    s.serve.list = .Some(l)
+}
+
+/// The keys that belong to the list while it is open. True when it took this one.
+fn State.list_takes(mut s: State, m: Msg) -> bool {
+    let .Some(l) = s.serve.list else { return false }
+    match m {
+        .Go(.Up, false) => s.move_offer(-1)
+        .Go(.Down, false) => s.move_offer(1)
+        .Go(.PageUp(_), false) => s.move_offer(0 - OFFER_PAGE)
+        .Go(.PageDown(_), false) => s.move_offer(OFFER_PAGE)
+        .Newline | .Indent(true) => {
+            // What is written already needs no taking: then Enter is only Enter.
+            let o = l.all[l.rows[l.at]]
+            let d = s.tabs[s.at].doc
+            if d.buf.slice(o.from, d.sel.caret) == o.insert {
+                s.serve.list = .None
+                return false
+            }
+            s.take_offer(l.at)
+        }
+        _ => return false
+    }
+    true
+}
+priv fn State.move_offer(mut s: State, by: i64) {
+    let .Some(l) = std.mem.take(mut s.serve.list) else { return }
+    let n = l.rows.len().to_i64()
+    let at = l.at.to_i64() + by
+    // One step past an end comes in at the other; a page stops there.
+    at = if by == 1 || by == -1 { (at + n) % n } else { std.num.clamp(at, 0, n - 1) }
+    l.at = at.to_u64()
+    let y = at.to_f32() * OFFER_ROW
+    let room = OFFER_ROWS.to_f32() * OFFER_ROW
+    if y < l.top { l.top = y } else if y + OFFER_ROW > l.top + room { l.top = y + OFFER_ROW - room }
+    s.serve.list = .Some(l)
+}
+/// Writes the one in row `n`.
+priv fn State.take_offer(mut s: State, n: u64) {
+    let .Some(l) = std.mem.take(mut s.serve.list) else { return }
+    if n >= l.rows.len() { return }
+    let i = s.at
+    let d = s.tabs[i].doc
+    if d.rev() != l.rev || d.sel.caret != l.caret || s.tabs[i].id != l.tab { return }
+    let o = l.all[l.rows[n]]
+    // What was typed since it was asked belongs to it.
+    let to = std.num.min(o.to + (l.caret - std.num.min(l.asked, l.caret)), d.buf.len())
+    if l.caret < l.asked { to = std.num.max(o.to - std.num.min(o.to, l.asked - l.caret), l.caret) }
+    let edit = text.Edit { from: std.num.min(o.from, to), to, text: s.tabs[i].doc.ends_of(o.insert) }
+    let after = text.Sel.at(edit.from + edit.text.len())
+    let rev = d.rev()
+    s.tabs[i].doc.apply(rev, [edit], after, .Other) ?? {}
+    s.wake()
+    s.reveal()
+}

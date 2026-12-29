@@ -54,7 +54,7 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
     // Places from before are not those of the changes since.
     let _ = t.doc.take_changes()
     t.blocks = blocks
-    t.doc.followed = !t.blocks.is_empty() || t.quick.is_some()
+    t.heed()
     t.measure()
 }
 fn Tab.measure(mut t: Tab) {
@@ -62,12 +62,15 @@ fn Tab.measure(mut t: Tab) {
     if t.compared && t.blocks.is_empty() { for m in t.marks { t.hunks.push(Hunk { first: m.from, line: m.from, rows: text.lines_in(m.gone), to: m.to }) } }
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
 }
+/// The text tells how its places move only while somebody keeps some.
+fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() }
 /// Brings the places of the proposed changes up to date with the text. Those whose lines were changed are gone.
 fn Tab.follow(mut t: Tab) {
     if !t.doc.followed { return }
     let changes = t.doc.take_changes()
     if changes.is_empty() { return }
     t.dropped += text.follow(mut t.blocks, changes, t.doc.buf)
+    t.move_faults(changes)
     if t.quick is .Some(q) { if q.span is .Some((a, z)) {
         let at: Option<(u64, u64)> = .Some((a, z))
         for c in changes { if at is .Some((x, y)) { at = text.moved_part(x, y, c) } }
@@ -100,7 +103,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
     // It is not read-only, or nothing would have been proposed, and this is its last state.
     t.doc.apply(rev, edits, after, .Other) ?? {}
     t.follow()
-    t.doc.followed = !t.blocks.is_empty() || t.quick.is_some()
+    t.heed()
 }
 
 /// The change that the caret is in, or the next one after it.
@@ -314,8 +317,8 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
                 s.tell("There is a proposed change in these lines", "Accept or reject it first.")
                 return
             }
-            s.tabs[i].doc.followed = true
             s.tabs[i].quick = .Some(Quick { span: .Some(span) })
+            s.tabs[i].heed()
             c.focus(quick_id())
         }
         .Text(t) => if std.mem.take(mut s.tabs[i].quick) is .Some(q) {
@@ -340,7 +343,7 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
         }
         .Close => {
             s.tabs[i].quick = .None
-            s.tabs[i].doc.followed = !s.tabs[i].blocks.is_empty()
+            s.tabs[i].heed()
             c.focus(code_id())
         }
     }
@@ -417,7 +420,7 @@ priv fn State.take_lines(mut s: State, i: u64, mut q: Quick) -> bool {
     }
     // The lines end as they did before.
     if old.ends_with("\n") { if !new.is_empty() && !new.ends_with("\n") { new.push("\n") } } else if new.ends_with("\n") { new = new[0..new.len() - 1].clone() }
-    if s.tabs[i].doc.crlf { new = new.replace("\r\n", "\n").replace("\n", "\r\n") }
+    new = s.tabs[i].doc.ends_of(new)
     if new == old {
         q.trouble = .Some(("Nothing would change", "The model gave back the same lines."))
         return false

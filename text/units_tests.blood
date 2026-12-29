@@ -1,0 +1,50 @@
+namespace scarlet.text
+
+test "places are told in units of UTF-16 and found again" {
+    let b = Buffer.new("a\nनमस्ते 👋x\r\né\n")
+    assert b.point_of(0) == Point { line: 0, unit: 0 }
+    let hand = 2 + "नमस्ते ".len()
+    assert b.point_of(hand) == Point { line: 1, unit: 7 }
+    assert b.point_of(hand + 4) == Point { line: 1, unit: 9 }
+    assert b.byte_of(Point { line: 1, unit: 9 }) == hand + 4
+    // Between its two units, behind the end of the line, and behind the end of the text.
+    assert b.byte_of(Point { line: 1, unit: 8 }) == hand
+    assert b.byte_of(Point { line: 1, unit: 500 }) == hand + 5
+    assert b.byte_of(Point { line: 99, unit: 3 }) == b.len()
+    assert b.byte_of(Point { line: 2, unit: 1 }) == b.line_start(2) + 2
+}
+
+priv fn mixed_text(mut t: std.Tape) -> str {
+    let parts = ["a", "é", "👋", "\n", "\r\n", "\r", "न", " ", "x"]
+    let out: str = ""
+    for _ in 0..t.pick(14) { out.push(parts[t.pick(9)]) }
+    out
+}
+
+test "every place goes there and back" (seed: u64, mut t: std.Tape) {
+    let s = for_servers(mixed_text(mut t))
+    let b = Buffer.new(s)
+    for at in 0..s.len() + 1 {
+        let within = !s.is_char_boundary(at) || (at > 0 && at < s.len() && s.byte(at) == '\n' && s.byte(at - 1) == '\r')
+        assert within || b.byte_of(b.point_of(at)) == at
+    }
+}
+
+test "the change between two texts makes one out of the other, and cuts nothing in two" (seed: u64, mut t: std.Tape) {
+    let (old, new) = (mixed_text(mut t), mixed_text(mut t))
+    match change_between(old, new) {
+        .None => assert old == new
+        .Some(e) => {
+            assert "${old[0..e.from]}${e.text}${old[e.to..]}" == new
+            assert e.from == 0 || e.from == old.len() || !(old.byte(e.from - 1) == '\r' && old.byte(e.from) == '\n')
+            assert e.to == 0 || e.to == old.len() || !(old.byte(e.to - 1) == '\r' && old.byte(e.to) == '\n')
+        }
+    }
+}
+
+test "a lone return is a space for servers, and nothing else changes" (seed: u64, mut t: std.Tape) {
+    let s = mixed_text(mut t)
+    let x = for_servers(s)
+    assert x.len() == s.len()
+    for i in 0..s.len() { assert x.byte(i) == (if s.byte(i) == '\r' && !(i + 1 < s.len() && s.byte(i + 1) == '\n') { ' ' } else { s.byte(i) }) }
+}

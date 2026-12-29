@@ -16,7 +16,7 @@ fn tone(t: syntax.Tone) -> u32 {
     }
 }
 
-fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
+fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let (w, h) = (s.mid_w(), s.code_h())
     let b = t.doc.buf
     v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
@@ -54,6 +54,7 @@ fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
                 if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
         }
+        let signs = draw_faults(mut v, t, first, end, w)
         // The numbers lie over text that is scrolled sideways.
         if t.left > 0.0 { box(mut v, 0.0, 0.0, left - 6.0, h, ink(BACK)) }
         for i in first..end {
@@ -68,7 +69,10 @@ fn draw_editor(mut v: ui.View<Msg>, s: State, t: Tab) {
         }
         unseen(mut v, "keys", "Code editor", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         let held = s.hold.is_some()
-        v.on_input { move e => code_input(e, held) }
+        // Only while somebody can say what is under the pointer.
+        let served = !t.faults.is_empty() || (if s.server_here() is .Some(k) { able(s.serve.all[k].stand).is_some() } else { false })
+        v.on_input { move e => code_input(e, held, served) }
+        draw_spotted(mut v, look, signs)
         draw_hunk_deeds(mut v, t, w, h)
     }
 }
@@ -131,7 +135,7 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, l: str, spans: Vec<syntax.Span>,
     }
 }
 
-priv fn code_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
+priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
     let keep = e.mods.shift
     match e.kind {
@@ -141,7 +145,7 @@ priv fn code_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
         .Blur => .Send(.Typing(false))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
-            .Space => if word { .Pass } else { .Send(.Typed(" ")) }
+            .Space => if word { .Send(.Serve(.Offer)) } else { .Send(.Typed(" ")) }
             .Tab => if word { .Pass } else { .Send(.Indent(!keep)) }
             .Enter => if word { .Pass } else { .Send(.Newline) }
             .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
@@ -168,8 +172,10 @@ priv fn code_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
             _ => .Pass
         }
         .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Text })
+        .Down { button: .Left, .. } if word && served => .Send(.Serve(.GoAt { x: e.x, y: e.y }))
         .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, clicks, keep })
-        .Move => if held { .Send(.Pull { x: e.x, y: e.y }) } else { .Pass }
+        .Move => if held { .Send(.Pull { x: e.x, y: e.y }) } else if served { .Send(.Serve(.Over { x: e.x, y: e.y })) } else { .Pass }
+        .Leave => if served { .Send(.Serve(.Out)) } else { .Pass }
         .Up { button: .Left } | .Cancel => if held { .Send(.Release) } else { .Pass }
         // With Shift a wheel goes sideways.
         .Wheel { dx, dy, .. } => .Send(if keep && dx == 0.0 { .Scroll { dx: dy, dy: 0.0 } } else { .Scroll { dx, dy } })

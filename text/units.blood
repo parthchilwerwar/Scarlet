@@ -1,0 +1,56 @@
+/// Places as language servers count them: a line, and units of UTF-16 from its beginning. A letter like é is one unit, 👋 is two.
+namespace scarlet.text
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub line: u64 = 0, pub unit: u64 = 0 }
+
+/// How many bytes the character has that begins with `b`, and how many units.
+priv fn size_of(b: u8) -> (u64, u64) { if b < 128 { (1, 1) } else if b < 224 { (2, 1) } else if b < 240 { (3, 1) } else { (4, 2) } }
+
+pub fn Buffer.point_of(b: Buffer, at: u64) -> Point {
+    let line = b.line_of(at)
+    let s = b.slice(b.line_start(line), at)
+    let (i, unit) = (0u64, 0u64)
+    while i < s.len() {
+        let (long, units) = size_of(s.byte(i))
+        i += long
+        unit += units
+    }
+    Point { line, unit }
+}
+/// Behind the end of a line it is that end, and between the two units of a character its beginning.
+pub fn Buffer.byte_of(b: Buffer, p: Point) -> u64 {
+    if p.line >= b.lines() { return b.len() }
+    let s = b.line(p.line)
+    let (i, unit) = (0u64, 0u64)
+    while i < s.len() {
+        let (long, units) = size_of(s.byte(i))
+        if unit + units > p.unit { break }
+        i += long
+        unit += units
+    }
+    b.line_start(p.line) + i
+}
+
+/// The text as servers get it. For them a "\r" alone ends a line, for us it doesn't: they get a space, which is as long.
+pub fn for_servers(t: str) -> str {
+    if !t.contains("\r") || t.replace("\r\n", "").contains("\r") == false { return t.clone() }
+    let out = std.bytes.of_str(t)
+    for i in 0..out.len() { if out[i] == '\r' && !(i + 1 < out.len() && out[i + 1] == '\n') { out[i] = ' ' } }
+    std.text.from_utf8(out) ?? t.clone()
+}
+
+/// The one change that makes `new` out of `old`: what lies between the same beginning and the same end. It cuts no character
+/// and no "\r\n" in two.
+pub fn change_between(old: str, new: str) -> Option<Edit> {
+    if old == new { return .None }
+    let most = std.num.min(old.len(), new.len())
+    let a: u64 = 0
+    while a < most && old.byte(a) == new.byte(a) { a += 1 }
+    while !(is_whole(old, a) && is_whole(new, a)) { a -= 1 }
+    let z: u64 = 0
+    while z < most - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+    while !(is_whole(old, old.len() - z) && is_whole(new, new.len() - z)) { z -= 1 }
+    .Some(Edit { from: a, to: old.len() - z, text: new[a..new.len() - z].clone() })
+}
+priv fn is_whole(s: str, at: u64) -> bool { s.is_char_boundary(at) && !(at > 0 && at < s.len() && s.byte(at - 1) == '\r' && s.byte(at) == '\n') }

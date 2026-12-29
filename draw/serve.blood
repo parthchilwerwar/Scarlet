@@ -1,0 +1,262 @@
+/// What language servers know, in the picture: lines under what is wrong, the list of what could be written, the card about a word,
+/// and how the server does.
+namespace scarlet
+
+/// Errors in red and warnings in amber, both with a sign and in words, for red alone only says that something is chosen.
+priv fn tint(g: project.Grave) -> u32 { if g is .Wrong { GONE } else { AMBER } }
+
+/// A sign in the code, and where. What is painted after a child of the same box is lost, so all of these come last.
+@derive(Copy)
+struct Spotted { nth: u64, grave: project.Grave, x: f32, y: f32 }
+fn draw_spotted(mut v: ui.View<Msg>, look: Look, all: Vec<Spotted>) {
+    for p in all { v.row_ix(1_000_000 + p.nth, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.x, top: std.f32.max(p.y, 0.0), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", if p.grave is .Wrong { .Wrong } else { .Warning }, 16.0, 13.0, tint(p.grave)) } }
+}
+
+/// A line under each problem, and behind the text what it is. Answers the signs that are still to be drawn.
+fn draw_faults(mut v: ui.View<Msg>, t: Tab, first: u64, end: u64, w: f32) -> Vec<Spotted> {
+    let out: Vec<Spotted> = []
+    let b = t.doc.buf
+    if t.faults.is_empty() || first >= end { return out }
+    let (from, to) = (b.line_start(first), b.line_end(end - 1))
+    let told: Vec<(u64, u64)> = []
+    for i in 0..t.faults.len() {
+        let x = t.faults[i].1
+        if x.from > to || x.to < from { continue }
+        let (a, z) = (std.num.max(b.line_of(x.from), first), std.num.min(b.line_of(x.to), end - 1))
+        for n in a..z + 1 {
+            let (start, stop) = (b.line_start(n), b.line_end(n))
+            let l = b.line(n)
+            let (p, q) = (std.num.max(x.from, start) - start, std.num.min(std.num.min(x.to, stop) - std.num.min(start, stop), l.len()))
+            let left = std.f32.max(t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))), t.gutter() - 4.0)
+            // One about nothing, as a missing sign at the end of a line, gets the width of a letter.
+            let right = std.f32.min(std.f32.max(t.x_of(t.doc.widths.column_in(l, q)), t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))) + CELL * 0.8), w)
+            if right > left && (q > p || n == b.line_of(x.from)) { box(mut v, left, t.y_of(n) + CODE_ROW - 3.0, right - left, 1.5, ink(tint(x.grave))) }
+        }
+        // The gravest one of a line speaks for it.
+        let n = b.line_of(x.from)
+        if n < first || n >= end { continue }
+        let had = false
+        for k in 0..told.len() { if told[k].0 == n {
+            had = true
+            if x.grave is .Wrong && t.faults[told[k].1].1.grave is .Careful { told[k].1 = i }
+        } }
+        if !had { told.push((n, i)) }
+    }
+    for (n, i) in told {
+        let x = t.faults[i].1
+        let left = t.x_of(t.doc.column_of(b.line_end(n))) + CELL * 3.0
+        if left > w - 60.0 || left < t.gutter() { continue }
+        out.push(Spotted { nth: n, grave: x.grave, x: left, y: t.y_of(n) + 3.0 })
+        let words = x.words.split("\n")[0].clone()
+        if words.len() > 300 { words = words[0..words.floor_char_boundary(300)].clone() }
+        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + 21.0, y: t.y_of(n), w: std.f32.max(w - left - 21.0 - BAR_W, 1.0), h: CODE_ROW }, color: ink(tint(x.grave), 0.75), font: ui.Font.sized(12.5, REGULAR) })
+    }
+    out
+}
+
+/// How many problems the open file has. It goes to the next one.
+fn draw_counted(mut v: ui.View<Msg>, look: Look, t: Tab) {
+    let (wrong, careful) = t.count_faults()
+    if wrong + careful == 0 { return }
+    let hot = v.hover_within(v.scope_id().child("faults"))
+    v.row("faults", ui.Box { w: .Hug, h: px(20.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
+        v.on_click(.Serve(.Fault(.Ahead)))
+        for (key, n, g, what) in [("w", wrong, project.Grave.Wrong, Sign.Wrong), ("c", careful, project.Grave.Careful, Sign.Warning)] {
+            if n == 0 { continue }
+            sign(mut v, look, key, what, 14.0, 12.0, tint(g))
+            word(mut v, "$key-n", "$n", type_of(12.0, MEDIUM, if hot { TEXT } else { DIM }))
+        }
+    }
+    tip(mut v, "Next problem", hot)
+}
+
+/// How the server for the open file does. It opens a menu with what can be done about it.
+fn draw_server(mut v: ui.View<Msg>, look: Look, s: State) {
+    let .Some(k) = s.server_here() else { return }
+    let x = s.serve.all[k]
+    let name = project.lang_name(LANGS[k])
+    let (words, what): (str, Option<Sign>) = match x.stand {
+        .Off | .There => ("$name: off", .None)
+        .Missing => ("$name: no server", .None)
+        .Starting => ("$name is starting", .None)
+        .Reading(_) => ("$name is reading the project", .None)
+        .Ready(_) => (name, .Some(.Check))
+        .Again(n) => ("$name starts again, $n of 3", .Some(.Warning))
+        .Broken(_) => ("$name has ended", .Some(.Warning))
+    }
+    let hot = v.hover_within(v.scope_id().child("server"))
+    v.row("server", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
+        v.on_click(.MenuOpen { x: s.width_of(.Files) + s.mid_w() - SERVER_W - 8.0, y: s.h, of: .Server })
+        if what is .Some(i) { sign(mut v, look, "i", i, 14.0, 12.0, if i is .Warning { AMBER } else if hot { TEXT } else { DIM }) }
+        word(mut v, "n", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+    }
+    tip(mut v, "Language server", hot)
+}
+
+const SERVER_W: f32 = 330.0
+fn server_choices(s: State) -> Vec<Choice> {
+    let .Some(k) = s.server_here() else { return [] }
+    let x = s.serve.all[k]
+    let name = project.lang_name(LANGS[k])
+    let start = Choice { label: "Start the server", msg: .Serve(.Start), sign: .Some(.Refresh) }
+    match x.stand {
+        .Missing => [
+            Choice { label: "No server for $name is installed. In a terminal:", msg: .Nothing, quiet: true }
+            Choice { label: project.how_to_get(LANGS[k]), msg: .Serve(.CopyHow), sign: .Some(.Copy) }
+            Choice { label: "Look again", msg: .Serve(.Again), sign: .Some(.Refresh), line: true }
+        ]
+        .Off | .There => [Choice { label: "A server can run code that is in this folder.", msg: .Nothing, quiet: true }, start]
+        .Broken(why) => [Choice { label: why.clone(), msg: .Nothing, quiet: true }, start, Choice { label: project.how_to_get(LANGS[k]), msg: .Serve(.CopyHow), sign: .Some(.Copy), line: true }]
+        _ => [
+            Choice { label: "Start it again", msg: .Serve(.Start), sign: .Some(.Refresh) }
+            Choice { label: "Stop it, and ask before the next time", msg: .Serve(.Stop), sign: .Some(.Stop) }
+        ]
+    }
+}
+
+/// The question before a server is started in a folder for the first time.
+fn draw_starting(mut v: ui.View<Msg>, look: Look, s: State) {
+    let .Some(l) = s.asks_to_start() else { return }
+    let st = type_of(13.0, MEDIUM, TEXT)
+    let full = "Start the server for ${project.lang_name(l)}? It can run code that is in this folder."
+    let brief = "Start the server for ${project.lang_name(l)}?"
+    let most = s.mid_w() - 32.0
+    let words = if wide(mut v, full, st) + 210.0 <= most { full } else { brief }
+    let w = std.f32.min(wide(mut v, words, st) + 210.0, most)
+    float(mut v, "starting", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - 58.0, w, 46.0) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+            sign(mut v, look, "i", .Info, 18.0, 16.0, DIM)
+            line(mut v, "t", words, .Fill, st)
+            pill(mut v, look, "no", "Not here", .Serve(.Leave))
+            pill(mut v, look, "yes", "Start", .Serve(.Start), .None, .Main)
+        }
+    }
+}
+
+// The list
+
+const OFFER_W: f32 = 460.0
+/// One or two letters and a colour for each kind of thing, as the code itself has them.
+priv fn kind_of(n: u64) -> (str, u32) {
+    match n {
+        2 | 3 | 4 => ("ƒ", 0xff8a96)
+        5 | 10 | 20 => ("p", 0xe6cfd2)
+        6 => ("v", TEXT)
+        7 | 22 => ("C", 0xffd7c2)
+        8 | 25 => ("T", 0xffd7c2)
+        9 | 19 => ("{}", DIM)
+        13 => ("E", 0xffd7c2)
+        12 | 21 => ("c", AMBER)
+        14 => ("k", BRIGHT)
+        17 => ("/", DIM)
+        _ => ("a", DIM)
+    }
+}
+
+fn draw_offers(mut v: ui.View<Msg>, s: State, t: Tab, l: Offered) {
+    let row = t.y_of(t.doc.buf.line_of(l.start))
+    if row < 0.0 - CODE_ROW * 0.5 || row > s.code_h() { return }
+    let n = std.num.min(l.rows.len(), OFFER_ROWS)
+    // As wide as the longest needs, about: what they are may be cut.
+    let long: u64 = 0
+    for i in l.rows { long = std.num.max(long, l.all[i].label.len() + (if l.all[i].more.is_empty() { 0 } else { std.num.min(l.all[i].more.len(), 30) + 3 })) }
+    let w = std.f32.min(std.f32.clamp(long.to_f32() * 7.8 + 64.0, 220.0, OFFER_W), s.mid_w() - 24.0)
+    let h = n.to_f32() * OFFER_ROW + 10.0
+    let x = std.f32.clamp(t.x_of(t.doc.column_of(l.start)) - 38.0, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
+    let y = if row + CODE_ROW + 4.0 + h <= s.code_h() || row < h { row + CODE_ROW + 4.0 } else { row - h - 4.0 }
+    float(mut v, "offers", std.f32.round(s.width_of(.Files) + x), std.f32.round(TABS_H + y), w, h) { v =>
+        let first = std.num.min((l.top / OFFER_ROW).to_u64(), l.rows.len())
+        let end = std.num.min(first + n + 1, l.rows.len())
+        v.list("list", ui.Box { h: .Fill, pad: ui.Insets.all(5.0) }, ui.ListAt { first, end, anchor: first, top: l.top - first.to_f32() * OFFER_ROW, sticky: .None, count: l.rows.len() }) { v =>
+            for i in first..end {
+                let o = l.all[l.rows[i]]
+                let on = i == l.at
+                v.row_ix(i, ui.Box { h: px(OFFER_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) }) }) { v =>
+                    v.on_click(.Serve(.TakeAt(i)))
+                    let (letter, rgb) = kind_of(o.kind)
+                    v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
+                    let st = ui.Style { color: .Some(ink(if on { 0xffffff } else { TEXT })), font: ui.Font.sized(13.0, MONO) }
+                    let own = std.f32.min(wide(mut v, o.label, st), w - 60.0)
+                    line(mut v, "n", o.label, px(own), st)
+                    // What it is, as far as there is room.
+                    if !o.more.is_empty() && w - own > 130.0 {
+                        v.space()
+                        let faint = type_of(12.0, REGULAR, if on { 0xffd9de } else { FAINT })
+                        let more = o.more.replace("\n", " ")
+                        line(mut v, "m", more, px(std.f32.min(wide(mut v, more, faint), w - own - 80.0)), faint)
+                    }
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Serve(.Roll(dy))) } else { .Pass } }
+    }
+}
+
+// The card
+
+const CARD_W: f32 = 520.0
+const CARD_H: f32 = 300.0
+const CARD_IN: f32 = 12.0
+
+/// How high a part is on the card. Code has no head here: it is short, and nobody copies it.
+priv fn on_card(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 { height_of(mut v, look, p, room) - (if p.kind is .Code(_) { CODE_HEAD + 6.0 } else { 0.0 }) }
+
+fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Card) {
+    let row = t.y_of(t.doc.buf.line_of(x.from))
+    if row < 0.0 - CODE_ROW * 0.5 || row > s.code_h() { return }
+    let room = std.f32.min(CARD_W, s.mid_w() - 32.0) - CARD_IN * 2.0
+    // What is wrong comes first, and set in for its sign.
+    let bits: Vec<(agent.Part, f32, f32, Option<project.Grave>)> = []
+    let (all, broad) = (0.0f32, 0.0f32)
+    for (f, ps) in x.faults { for k in 0..ps.all.len() {
+        let h = on_card(mut v, look, ps.all[k], room - 24.0)
+        bits.push((ps.all[k].clone(), all, h, if k == 0 { .Some(f.grave) } else { .None }))
+        all += h + 7.0
+        broad = std.f32.max(broad, look.flows.breadth(ps.all[k].id) + 24.0)
+    } }
+    for p in x.parts.all {
+        let h = on_card(mut v, look, p, room)
+        bits.push((p.clone(), all, h, .None))
+        all += h + 7.0
+        broad = std.f32.max(broad, look.flows.breadth(p.id))
+    }
+    if bits.is_empty() { return }
+    let inner = all - 7.0 + 18.0
+    let h = std.f32.min(inner, CARD_H)
+    let w = std.f32.min(broad, room) + CARD_IN * 2.0
+    let left = std.f32.clamp(t.x_of(t.doc.column_of(x.from)) - CARD_IN, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
+    // Over the line, so that what is written next can be seen; under it where there is no room.
+    let y = if row - h - 3.0 >= 2.0 { row - h - 3.0 } else { row + CODE_ROW + 3.0 }
+    let top = std.f32.min(x.top, inner - h)
+    float(mut v, "card", std.f32.round(s.width_of(.Files) + left), std.f32.round(TABS_H + y), w, h) { v =>
+        v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+            let signs: Vec<Spotted> = []
+            for i in 0..bits.len() {
+                let (p, at, tall, grave) = bits[i]
+                let y = 9.0 + at - top
+                if y > h || y + tall < 0.0 { continue }
+                let set_in = if i < wrong_bits(x) { 24.0f32 } else { 0.0 }
+                if grave is .Some(g) { signs.push(Spotted { nth: i, grave: g, x: CARD_IN, y: y + 2.0 }) }
+                paint_flow(mut v, look, p.id, CARD_IN + set_in - (if p.kind is .Code(_) { 12.0 } else { 0.0 }), if p.kind is .Code(_) { y - CODE_HEAD + 2.0 } else { y }, h)
+            }
+            if inner > h {
+                let long = std.f32.max(h * h / inner, 24.0)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 7.0, y: top / (inner - h) * (h - long - 4.0) + 2.0, w: 4.0, h: long }, fill: white(0.24), radius: 2.0 })
+            }
+            draw_spotted(mut v, look, signs)
+        }
+        let hot = x.hot
+        v.on_input { move e => match e.kind {
+            .Move => if hot { .Pass } else { .Send(.Serve(.OnCard(true))) }
+            .Leave => .Send(.Serve(.OnCard(false)))
+            .Wheel { dy, .. } => .Send(.Serve(.RollCard(dy)))
+            _ => .Pass
+        } }
+    }
+}
+/// So many of the parts on it are about what is wrong.
+priv fn wrong_bits(x: Card) -> u64 {
+    let n: u64 = 0
+    for (_, ps) in x.faults { n += ps.all.len() }
+    n
+}

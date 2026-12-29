@@ -1,0 +1,454 @@
+/// A server that isn't one: it keeps the texts it is given and says what it was told to say. With it we see that ours are the same as its,
+/// and what happens when a server is slow, wrong, late, or gone.
+namespace scarlet.project
+
+pub struct Fake {
+    pub uris: Vec<str> = []
+    pub versions: Vec<i64> = []
+    pub texts: Vec<scarlet.text.Buffer> = []
+    /// What it was asked and told, in order, and with what.
+    pub heard: Vec<(str, str)> = []
+    /// What it answers, by the method. Everything else gets null.
+    pub says: Vec<(str, str)> = []
+    /// While it is slow it keeps its answers.
+    pub slow: bool = false
+    pub kept: std.bytes.Bytes
+    pub sync: u64 = 2
+    pub able: str = ""
+    /// What we did wrong.
+    pub odd: str = ""
+    priv frames: Frames
+    priv out: std.bytes.Bytes
+}
+pub fn Fake.new() -> Fake { Fake { kept: std.bytes.Bytes.new(), frames: Frames.new(), out: std.bytes.Bytes.new() } }
+
+pub fn Fake.hear(mut f: Fake, bytes: [u8]) {
+    f.frames.put(bytes)
+    while (f.frames.next() ?? .None) is .Some(body) {
+        let .Some(m) = (try jsonrpc.parse_message_bytes(body)).ok() else {
+            f.odd = "not a message"
+            return
+        }
+        match move m {
+            .Request { request: r } => {
+                f.heard.push((r.method.clone(), r.params.clone() ?? ""))
+                let result = "null"
+                for (k, v) in f.says { if k == r.method { result = v.clone() } }
+                if r.method == "initialize" { result = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":${f.sync}},\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":{},\"documentFormattingProvider\":true${f.able}}}" }
+                let b = std.bytes.Bytes.new()
+                jsonrpc.encode_result_raw_into(r.id, result, mut b) ?? { f.odd = "no JSON: $result" }
+                if f.slow { framed(mut f.kept, b.view_of()) } else { framed(mut f.out, b.view_of()) }
+            }
+            .Notification { notification: n } => {
+                f.heard.push((n.method.clone(), n.params.clone() ?? ""))
+                let raw = std.bytes.of_str(n.params ?? "{}")
+                f.told(n.method, raw) ?? { f.odd = "odd words: ${n.method}" }
+            }
+            .Response { response } => f.heard.push(("answer", "$response"))
+        }
+    }
+}
+priv fn Fake.told(mut f: Fake, method: str, raw: [u8]) fails { std.json.Bad } {
+    let p = std.json.Cursor.new(raw)
+    match method {
+        "textDocument/didOpen" => {
+            let d = p.field("textDocument")?
+            f.uris.push(d.field("uri")?.as_str()?)
+            f.versions.push(d.field("version")?.as_i64()?)
+            f.texts.push(scarlet.text.Buffer.new(d.field("text")?.as_str()?))
+        }
+        "textDocument/didClose" => {
+            let i = f.at(p.field("textDocument")?.field("uri")?.as_str()?)
+            let _ = f.uris.remove(i) ?? ""
+            let _ = f.versions.remove(i) ?? 0
+            let _ = f.texts.remove(i) ?? scarlet.text.Buffer.new("")
+        }
+        "textDocument/didChange" => {
+            let d = p.field("textDocument")?
+            let i = f.at(d.field("uri")?.as_str()?)
+            let v = d.field("version")?.as_i64()?
+            assert v > f.versions[i]
+            f.versions[i] = v
+            let left = p.field("contentChanges")?
+            while left.next_elem()? is .Some(x) {
+                let new = x.field("text")?.as_str()?
+                if x.opt_field("range")? is .Some(r) {
+                    let (a, z) = span_in(f.texts[i], r)?
+                    f.texts[i].replace(a, z, new)
+                } else { f.texts[i] = scarlet.text.Buffer.new(new) }
+            }
+        }
+        _ => {}
+    }
+}
+priv fn Fake.at(f: Fake, uri: str) -> u64 {
+    for i in 0..f.uris.len() { if f.uris[i] == uri { return i } }
+    f.uris.len()
+}
+pub fn Fake.count(f: Fake, method: str) -> u64 {
+    let n: u64 = 0
+    for (m, _) in f.heard { if m == method { n += 1 } }
+    n
+}
+/// Says something that nobody asked for.
+pub fn Fake.say(mut f: Fake, body: str) { framed(mut f.out, std.bytes.of_str(body)) }
+/// Gives the answers it kept.
+pub fn Fake.wakes(mut f: Fake) {
+    f.slow = false
+    f.out.push_bytes(f.kept.view_of())
+    f.kept.clear()
+}
+pub fn Fake.take_out(mut f: Fake) -> Vec<u8> { std.mem.replace(mut f.out, std.bytes.Bytes.new()).into_vec() }
+
+/// They talk until both have nothing more to say.
+priv fn talk(mut c: Client, mut f: Fake) {
+    loop {
+        let a = c.take_out()
+        f.hear(a)
+        let b = f.take_out()
+        c.hear(b)
+        assert f.odd == ""
+        if a.is_empty() && b.is_empty() { return }
+    }
+}
+priv fn begun(mut f: Fake, lang: Lang = .TypeScript) -> Client {
+    let c = Client.new(lang, .Posix)
+    c.begin("/work/app")
+    talk(mut c, mut f)
+    assert c.ready && c.odd.is_empty()
+    c
+}
+priv const MAIN: str = "/work/app/src/ma in.ts"
+priv const MAIN_URI: str = "file:///work/app/src/ma%20in.ts"
+
+test "a server hears who we are and gets the files that are open" {
+    let f = Fake.new()
+    let c = Client.new(.TypeScript, .Posix)
+    c.take(.Text { tab: 1, path: MAIN, rev: 5, text: "let a = 1\n" })
+    c.begin("/work/app")
+    talk(mut c, mut f)
+    assert f.heard[0].0 == "initialize" && f.heard[1].0 == "initialized" && f.heard[2].0 == "textDocument/didOpen" && f.heard.len() == 3
+    assert f.heard[0].1.contains("\"rootUri\":\"file:///work/app\"") && f.heard[0].1.contains("utf-16")
+    assert f.uris[0] == MAIN_URI
+    assert f.texts[0].to_str() == "let a = 1\n"
+    let news = c.take_news()
+    let assert .Stand(.Ready(can)) = news[0]
+    assert can.offers && can.says && can.finds && can.forms && can.signs == ["."]
+    // Saved, closed, and saved under another name.
+    c.take(.Saved(1))
+    c.take(.Text { tab: 1, path: "/work/app/b.ts", rev: 5, text: "let a = 1\n" })
+    talk(mut c, mut f)
+    assert f.count("textDocument/didSave") == 1 && f.count("textDocument/didClose") == 1
+    assert f.uris.len() == 1 && f.uris[0] == "file:///work/app/b.ts"
+    c.take(.Shut(1))
+    talk(mut c, mut f)
+    assert f.uris.is_empty()
+}
+
+test "the server always has the same text as we" (seed: u64, mut t: std.Tape) {
+    let parts = ["a", "é", "👋", "\n", "\r\n", "\r", "नमस्ते", " ", "x"]
+    let f = Fake.new()
+    f.sync = 1 + t.pick(2)
+    let c = begun(mut f)
+    let s: str = ""
+    for rev in 0..12 {
+        // A piece of it is put in the place of another.
+        let (a, z) = (s.floor_char_boundary(t.pick(s.len() + 1)), s.floor_char_boundary(t.pick(s.len() + 1)))
+        let new: str = ""
+        for _ in 0..t.pick(5) { new.push(parts[t.pick(9)]) }
+        s = "${s[0..std.num.min(a, z)]}$new${s[std.num.max(a, z)..]}"
+        c.take(.Text { tab: 1, path: MAIN, rev, text: s.clone() })
+        if t.pick(3) > 0 { talk(mut c, mut f) }
+    }
+    talk(mut c, mut f)
+    assert f.texts[0].to_str() == scarlet.text.for_servers(s)
+}
+
+priv const TOLD: str = "const नाम = \"👋\"; ring.\n"
+
+test "its answers are read, whatever letters are before them" {
+    let f = Fake.new()
+    f.says = [
+        ("textDocument/completion", "{\"isIncomplete\":true,\"items\":[{\"label\":\"b\",\"kind\":5,\"sortText\":\"2\",\"detail\":\"(property) b\"},{\"label\":\"area\",\"kind\":2,\"sortText\":\"1\",\"insertText\":\"area\"},{\"label\":\"c?\",\"sortText\":\"3\",\"filterText\":\".c\",\"textEdit\":{\"range\":{\"start\":{\"line\":0,\"character\":22},\"end\":{\"line\":0,\"character\":23}},\"newText\":\"?.c\"}},{\"label\":\"log\",\"sortText\":\"4\",\"insertTextFormat\":2,\"insertText\":\"log($${1:x})\"}]}")
+        ("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```ts\\nconst ring\\n```\"},\"range\":{\"start\":{\"line\":0,\"character\":18},\"end\":{\"line\":0,\"character\":22}}}")
+        ("textDocument/definition", "[{\"targetUri\":\"file:///work/app/a%C3%A9.ts\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":9,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":3,\"character\":7},\"end\":{\"line\":3,\"character\":9}}}]")
+        ("textDocument/formatting", "[{\"range\":{\"start\":{\"line\":0,\"character\":17},\"end\":{\"line\":0,\"character\":18}},\"newText\":\"\\n\"},{\"range\":{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":6}},\"newText\":\"  \"}]")
+    ]
+    let c = begun(mut f)
+    let _ = c.take_news()
+    c.take(.Text { tab: 7, path: MAIN, rev: 2, text: TOLD })
+    let end = TOLD.len() - 1
+    c.take(.About { q: 1, tab: 7, rev: 2, what: .Offers { at: end, sign: "." } })
+    c.take(.About { q: 2, tab: 7, rev: 2, what: .Says(end - 3) })
+    c.take(.About { q: 3, tab: 7, rev: 2, what: .Where(end - 3) })
+    c.take(.About { q: 4, tab: 7, rev: 2, what: .Form { tabs: false, width: 2 } })
+    talk(mut c, mut f)
+    assert f.heard[3].1.contains("\"position\":{\"line\":0,\"character\":23}") && f.heard[3].1.contains("\"triggerCharacter\":\".\"")
+    let news = c.take_news()
+    let assert .Offers { q: 1, tab: 7, rev: 2, all: false, offers } = news[0]
+    assert offers.len() == 4
+    assert offers[0].label == "area" && offers[0].insert == "area" && offers[0].from == end && offers[0].to == end
+    assert offers[1].more == "(property) b"
+    assert offers[2].insert == "?.c" && offers[2].from == end - 1 && offers[2].filter == ".c"
+    assert offers[3].insert == "log"
+    let assert .Says { q: 2, from, to, words, .. } = news[1]
+    assert TOLD[from..to] == "ring" && words == "```ts\nconst ring\n```"
+    let assert .Where { q: 3, places, .. } = news[2]
+    assert places[0].0 == "/work/app/aé.ts" && places[0].1 == scarlet.text.Point { line: 3, unit: 7 }
+    let assert .Form { q: 4, edits, .. } = news[3]
+    assert edits[0].from == 5 && edits[0].to == 6 && edits[0].text == "  "
+    assert TOLD[edits[1].from..edits[1].to] == " " && edits[1].from == TOLD.len() - 7
+}
+
+test "what comes late is about another text and is dropped" {
+    let f = Fake.new()
+    f.says = [("textDocument/completion", "[{\"label\":\"old\"}]")]
+    let c = begun(mut f)
+    let _ = c.take_news()
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "a." })
+    f.slow = true
+    c.take(.About { q: 1, tab: 1, rev: 1, what: .Offers { at: 2, sign: "." } })
+    talk(mut c, mut f)
+    c.take(.Text { tab: 1, path: MAIN, rev: 2, text: "a.b" })
+    talk(mut c, mut f)
+    // It is told that nobody wants it any more. It answers all the same.
+    assert f.count("$$/cancelRequest") == 1
+    f.wakes()
+    talk(mut c, mut f)
+    assert c.take_news().is_empty()
+    // The same for what was asked about a text that is gone, and for what it finds wrong in one.
+    c.take(.About { q: 2, tab: 1, rev: 1, what: .Says(1) })
+    f.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$MAIN_URI\",\"version\":1,\"diagnostics\":[]}}")
+    talk(mut c, mut f)
+    assert c.take_news().is_empty() && f.count("textDocument/hover") == 0
+    f.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$MAIN_URI\",\"version\":2,\"diagnostics\":[]}}")
+    talk(mut c, mut f)
+    let assert .Faults { tab: 1, rev: 2, pulled: false, faults } = c.take_news()[0]
+    assert faults.is_empty()
+}
+
+test "a slow server is waited for, but not for ever" {
+    let f = Fake.new()
+    let c = begun(mut f)
+    let _ = c.take_news()
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "a.b" })
+    f.slow = true
+    c.tick(1_000_000_000)
+    c.take(.About { q: 9, tab: 1, rev: 1, what: .Says(1) })
+    talk(mut c, mut f)
+    c.tick(10_000_000_000)
+    assert c.take_news().is_empty()
+    c.tick(11_000_000_001)
+    let assert .Nothing { q: 9, tab: 1, why } = c.take_news()[0]
+    assert why == "It didn't answer in time."
+    f.wakes()
+    talk(mut c, mut f)
+    assert c.take_news().is_empty() && c.odd.is_empty()
+    // One that never introduces itself is none.
+    let silent = Client.new(.Rust, .Posix)
+    silent.begin("/x")
+    silent.tick(1)
+    silent.tick(59_000_000_000)
+    assert silent.odd.is_empty()
+    silent.tick(61_000_000_000)
+    assert !silent.odd.is_empty()
+}
+
+test "a server that talks nonsense does no harm" {
+    let f = Fake.new()
+    f.says = [
+        ("textDocument/completion", "{\"items\":[{\"label\":4}]}")
+        ("textDocument/hover", "\"only words\"")
+        ("textDocument/definition", "{\"uri\":\"https://example.com/a\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}")
+        ("textDocument/formatting", "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":2}},\"newText\":\"x\"},{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":9,\"character\":9}},\"newText\":\"y\"}]")
+    ]
+    let c = begun(mut f)
+    let _ = c.take_news()
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "abc" })
+    f.say("{not json")
+    f.say("{\"jsonrpc\":\"2.0\",\"id\":4711,\"result\":null}")
+    f.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///elsewhere.ts\",\"diagnostics\":[]}}")
+    f.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$MAIN_URI\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":-3,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"message\":\"x\"}]}}")
+    f.say("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{}}}")
+    f.say("{\"jsonrpc\":\"2.0\",\"id\":\"b\",\"method\":\"do/something\",\"params\":[]}")
+    c.take(.About { q: 1, tab: 1, rev: 1, what: .Offers { at: 1, sign: "" } })
+    c.take(.About { q: 2, tab: 1, rev: 1, what: .Says(1) })
+    c.take(.About { q: 3, tab: 1, rev: 1, what: .Where(1) })
+    c.take(.About { q: 4, tab: 1, rev: 1, what: .Form { tabs: true, width: 4 } })
+    talk(mut c, mut f)
+    assert c.odd.is_empty()
+    let news = c.take_news()
+    assert news.len() == 4
+    let assert .Nothing { q: 1, why: a, .. } = news[0]
+    let assert .Nothing { q: 2, .. } = news[1]
+    let assert .Where { q: 3, places, .. } = news[2]
+    let assert .Nothing { q: 4, why: b, .. } = news[3]
+    assert a == "Its answer made no sense." && b.contains("contradict") && places.is_empty()
+    // It may not change files, and what we don't know we say so.
+    let told: Vec<str> = []
+    for (m, p) in f.heard { if m == "answer" { told.push(p.clone()) } }
+    assert told.len() == 2 && told[0].contains("\"applied\":false") && told[1].contains("-32601")
+    // Faults beyond the end are put at the end.
+    f.say("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$MAIN_URI\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":70,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"message\":\" far \",\"severity\":2},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"message\":\"a hint\",\"severity\":4}]}}")
+    talk(mut c, mut f)
+    let assert .Faults { faults, .. } = c.take_news()[0]
+    assert faults == [Fault { from: 1, to: 3, grave: .Careful, words: "far" }]
+    // But something that isn't the protocol at all can't be talked with.
+    c.hear(std.bytes.of_str("Welcome to my server!\r\n\r\n"))
+    assert c.odd == "It doesn't speak the protocol."
+}
+
+test "one that has to be asked for errors is asked when the text rests" {
+    let f = Fake.new()
+    f.able = ",\"diagnosticProvider\":{\"interFileDependencies\":true}"
+    f.says = [("textDocument/diagnostic", "{\"kind\":\"full\",\"items\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"severity\":1,\"source\":\"ts\",\"message\":\"no\"}]}")]
+    let c = begun(mut f)
+    let _ = c.take_news()
+    c.tick(1_000_000_000)
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "abc" })
+    c.tick(1_100_000_000)
+    c.take(.Text { tab: 1, path: MAIN, rev: 2, text: "abcd" })
+    c.tick(1_250_000_000)
+    talk(mut c, mut f)
+    assert f.count("textDocument/diagnostic") == 0
+    c.tick(1_300_000_000)
+    talk(mut c, mut f)
+    assert f.count("textDocument/diagnostic") == 1
+    let assert .Faults { tab: 1, rev: 2, pulled: true, faults } = c.take_news()[0]
+    assert faults[0].words == "no" && faults[0].by == "ts" && faults[0].to == 3
+}
+
+test "addresses of files go there and back" (seed: u64, mut t: std.Tape) {
+    let parts = ["a", "é", " ", "%", "#", "?", "न", "/x", "+", "20"]
+    let p = "/r"
+    for _ in 0..t.pick(9) { p.push(parts[t.pick(10)]) }
+    assert path_of(.Posix, uri_of(.Posix, p)) == .Some(p.clone())
+    let w = "C:${p.replace("/", "\\")}"
+    assert path_of(.Windows, uri_of(.Windows, w)) == .Some(w)
+}
+test "addresses as Windows' servers write them" {
+    assert path_of(.Windows, "file:///c%3A/Users/a%20b/x.ts") == .Some("c:\\Users\\a b\\x.ts")
+    assert uri_of(.Windows, "\\\\box\\share\\x.ts") == "file://box/share/x.ts"
+    assert path_of(.Windows, "file://box/share/x.ts") == .Some("\\\\box\\share\\x.ts")
+    assert path_of(.Posix, "untitled:x") == .None && path_of(.Posix, "file:///a%") == .Some("/a%")
+}
+
+/// Runs `Fake`s: `lives[n]` is how many turns the n-th one lives; 0 means that it stays. `known`: how many programs there are.
+pub layer Stage(move lives: Vec<u64>, known: u64, runs: std.sync.Shared<std.sync.Mutex<u64>>): Speak {
+    fn find(_l: Lang, _root: str) -> Vec<Program> {
+        let out: Vec<Program> = []
+        for i in 0..known { out.push(Program { name: "fake$i", path: "/fake$i", args: [] }) }
+        out
+    }
+    fn run(_p: Program, _root: str, turn: ([u8]) -> Turn) -> str {
+        let n = std.sync.Shared.with_mutex(runs) { mut r =>
+            r += 1
+            r - 1
+        }
+        let life = if n < lives.len() { lives[n] } else { 0 }
+        let f = Fake.new()
+        f.says = [("textDocument/completion", "[{\"label\":\"from run $n\"}]")]
+        let turns: u64 = 0
+        loop {
+            let t = turn(f.take_out())
+            if !t.stay { return "" }
+            f.hear(t.say)
+            turns += 1
+            if turns == life { return "Error: life $n is over" }
+        }
+    }
+    fn tidy(_root: str, _path: str, _text: str) -> Tidied { .NoTool }
+}
+
+/// What `tend` tells when it is asked this. `heard` is told everything, may ask more, and says when it is enough.
+priv fn tended(move lives: Vec<u64>, known: u64, move all: Vec<LangAsk>, heard: (LangNews, std.sync.Channel<(u64, LangAsk)>) -> bool) -> Vec<LangNews> needs { std.sys.Clock } {
+    let asks: std.sync.Channel<(u64, LangAsk)> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    for a in move all { let _ = asks.try_send((3, a)) }
+    let runs = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move runs)
+    let out: Vec<LangNews> = []
+    provide { Stage(move lives, known, runs) } {
+        tend(.TypeScript, asks, 1) { no, n =>
+            assert no == 3
+            if heard(n, asks) { std.sync.Channel.close(asks) }
+            out.push(n.clone())
+        }
+    }
+    out
+}
+priv fn stands(all: Vec<LangNews>) -> str {
+    let out: str = ""
+    for n in all { if n is .Stand(s) { out.push(match s { .Off => "off ", .Missing => "missing ", .There => "there ", .Starting => "starting ", .Reading(_) => "reading ", .Ready(_) => "ready ", .Again(k) => "again$k ", .Broken(why) => "broken($why)" }) } }
+    out
+}
+
+test "a server that crashes is started again three times and no more" {
+    provide { std.sys.Host } {
+        let news = tended([4, 4, 4, 4], 1, [.Start("/r"), .Text { tab: 1, path: "/r/a.ts", rev: 1, text: "a." }]) { n, _ => n is .Stand(.Broken(_)) }
+        assert stands(news) == "starting ready again1 ready again2 ready again3 ready broken(Error: life 3 is over)"
+        // Also when it doesn't even get so far as to begin.
+        let never = tended([1, 1, 1, 1], 1, [.Start("/r")]) { n, _ => n is .Stand(.Broken(_)) }
+        assert stands(never) == "starting again1 again2 again3 broken(Error: life 3 is over)"
+    }
+}
+
+test "the next one gets the files, and answers" {
+    provide { std.sys.Host } {
+        let ready: u64 = 0
+        let news = tended([5], 1, [.Start("/r"), .Text { tab: 1, path: "/r/a.ts", rev: 1, text: "a." }, .Text { tab: 1, path: "/r/a.ts", rev: 2, text: "a.b" }]) { n, asks =>
+            if n is .Stand(.Ready(_)) {
+                ready += 1
+                if ready == 2 { let _ = asks.try_send((3, .About { q: 5, tab: 1, rev: 2, what: .Offers { at: 3, sign: "" } })) }
+            }
+            n is .Offers { .. }
+        }
+        assert stands(news) == "starting ready again1 ready "
+        let assert .Offers { q: 5, offers, .. } = news[news.len() - 1]
+        assert offers[0].label == "from run 1"
+        // Asked before it had introduced itself: that is said, and the question isn't kept.
+        let asked = tended([], 1, [.Text { tab: 1, path: "/r/no.ts", rev: 1, text: "" }, .Start("/r"), .Text { tab: 1, path: "/r/a.ts", rev: 1, text: "a." }, .About { q: 6, tab: 1, rev: 1, what: .Offers { at: 2, sign: "." } }]) { n, _ => n is .Nothing { .. } }
+        let assert .Nothing { q: 6, why, .. } = asked[asked.len() - 1]
+        assert why == "It is still starting."
+    }
+}
+
+test "with two programs the second one is taken when the first can't begin" {
+    provide { std.sys.Host } {
+        assert stands(tended([1], 2, [.Start("/r")]) { n, _ => n is .Stand(.Ready(_)) }) == "starting ready "
+        assert stands(tended([], 0, [.Look("/r"), .Start("/r"), .Stop]) { n, _ => n is .Stand(.Off) }) == "missing starting missing off "
+        assert stands(tended([], 1, [.Look("/r"), .Start("/r"), .Stop]) { n, _ => n is .Stand(.Off) }) == "there starting off "
+    }
+}
+
+test "of what a program complains only the line that says it is told" {
+    assert last_words("node:internal/modules:1\n  throw err;\n\nError: Cannot find module 'x'\n    at Module._load (node:internal)\n  code: 'E'\n}\n\nNode.js v22.1.0\n") == "Error: Cannot find module 'x'"
+    assert last_words("error TS5023: Unknown compiler option '--lsp'.\n").contains("too old") && last_words(" \n") == "It ended without a word."
+}
+
+/// Runs a shell with these words as if it was a server, for as many turns.
+priv fn shelled(words: str, turns: u64, say: Vec<u8>) -> (str, str, u64) needs { Speak } {
+    let got: str = ""
+    let n: u64 = 0
+    let last = Speak.run(Program { name: "sh", path: "/bin/sh", args: ["-c", words.clone()] }, "/tmp") { bytes =>
+        got.push(std.text.from_utf8_lossy(bytes))
+        n += 1
+        Turn { say: if n == 1 { say.clone() } else { [] }, stay: n < turns }
+    }
+    (last, got, n)
+}
+
+test "real programs: what they print, what they get, and how they end" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        provide { Programs(["PATH=/usr/bin:/bin", "SEEN=yes"], "/") } {
+            let (last, got, _) = shelled("echo \"$$PWD $$SEEN $${HOME:-none}\"; echo 'Error: oops' >&2; exit 3", 1000, [])
+            assert got == "/tmp yes none\n" && last == "Error: oops"
+            // One that takes nothing doesn't hold us up, however much there is to say.
+            let (still, _, n) = shelled("sleep 60", 20, std.bytes.of_str("x".repeat(3_000_000)))
+            assert still == "" && n == 20
+            let (_, back, _) = shelled("read x; echo \"got $$x\"; read y", 40, std.bytes.of_str("नमस्ते\n"))
+            assert back == "got नमस्ते\n"
+        }
+    }
+}

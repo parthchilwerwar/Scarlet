@@ -55,6 +55,37 @@ pub fn pretend(name: str) -> State {
                 on(mut s, .Shell(.Heard(.Out { id: s.shells.all[0].id, bytes: std.bytes.of_str(words) })), mut c)
             }
         }
+        "server" | "offers" | "card" | "starting" => {
+            s.root = "/made-up"
+            s.no = 1
+            s.tabs[0].path = "/made-up/src/main.rs"
+            on(mut s, .Serve(.Heard { nth: 2, no: 1, news: .Stand(.There) }), mut c)
+            if name != "starting" {
+                on(mut s, .Serve(.Start), mut c)
+                on(mut s, .Serve(.Heard { nth: 2, no: 1, news: .Stand(.Ready(project.Can { offers: true, says: true, finds: true, forms: true, signs: [".", ":"] })) }), mut c)
+                let (rev, buf) = (s.tabs[0].doc.rev(), s.tabs[0].doc.buf.to_str())
+                let a = std.text.find(buf, "list(") ?? 0
+                let b = std.text.find(buf, "println") ?? 0
+                let faults: Vec<project.Fault> = [
+                    project.Fault { from: a, to: a + 4, grave: .Careful, words: "use of deprecated function `list`", by: "rustc" }
+                    project.Fault { from: b, to: b + 7, grave: .Wrong, words: "expected one of `.`, `;` or `?`", by: "rustc" }
+                ]
+                on(mut s, .Serve(.Heard { nth: 2, no: 1, news: .Faults { tab: 1, rev, pulled: false, faults } }), mut c)
+                if name == "offers" {
+                    s.tabs[0].doc.place(b, false)
+                    on(mut s, .Serve(.Offer), mut c)
+                    let offers: Vec<project.Offer> = []
+                    for (label, kind, more) in [("path", 2u64, "fn(&self) -> PathBuf"), ("print!", 3, "macro"), ("println!", 3, "macro"), ("process", 9, "std"), ("Path", 7, "std::path"), ("PathBuf", 7, "std::path"), ("parts", 6, "Vec<&str>"), ("pub", 14, ""), ("parse", 2, "fn(&self) -> Result<F, F::Err>"), ("panic!", 3, "macro"), ("push", 2, "fn(&mut self, T)")] { offers.push(project.Offer { label: label.clone(), kind, more: more.clone(), filter: label.clone(), insert: label.clone(), from: b, to: b }) }
+                    on(mut s, .Serve(.Heard { nth: 2, no: 1, news: .Offers { q: s.serve.for_list, tab: 1, rev, all: true, offers } }), mut c)
+                    on(mut s, .Serve(.Move(1)), mut c)
+                }
+                if name == "card" {
+                    s.tabs[0].doc.place(a, false)
+                    on(mut s, .Serve(.Say), mut c)
+                    on(mut s, .Serve(.Heard { nth: 2, no: 1, news: .Says { q: s.serve.for_card, tab: 1, rev, from: a, to: a + 4, words: "```rust\nfn list(path: &str) -> std::io::Result<Vec<Entry>>\n```\n\nReturns an iterator over the entries within a **directory**. New errors may be met after an iterator is made, as in `ReadDir::next`." } }), mut c)
+                }
+            }
+        }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => s.tabs[0].page = .Binary(48_213)
         "large" => {

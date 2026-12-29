@@ -1,0 +1,692 @@
+/// Talks with a language server, as the Language Server Protocol says. Nothing here waits, reads a file or starts a program:
+/// bytes come in, bytes and news go out. Every answer belongs to a text by its number, and one about an older text is dropped.
+namespace scarlet.project
+
+@derive(Copy, Eq, Show)
+pub enum Lang { TypeScript, Python, Rust }
+
+/// Longer texts are not given to servers.
+pub const SERVED_MOST: u64 = 2_000_000
+const OFFERS_MOST: u64 = 3000
+const FAULTS_MOST: u64 = 1000
+const FRAME_MOST: u64 = 64_000_000
+/// How long an answer may take, and how long a text must rest before a server that has to be asked is asked for its errors.
+const PATIENCE_NS: u64 = 10_000_000_000
+const REST_NS: u64 = 200_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Grave { Wrong, Careful }
+
+/// Something a server finds wrong between two bytes.
+@derive(Eq, Show)
+pub struct Fault { pub from: u64, pub to: u64, pub grave: Grave, pub words: str, pub by: str = "" }
+
+/// What could be written instead of the bytes `from` to `to`.
+@derive(Eq, Show)
+pub struct Offer { pub label: str, pub kind: u64, pub more: str, pub filter: str, pub insert: str, pub from: u64, pub to: u64 }
+
+/// What a server is good for.
+@derive(Eq, Show)
+pub struct Can { pub offers: bool = false, pub says: bool = false, pub finds: bool = false, pub forms: bool = false, pub signs: Vec<str> = [] }
+
+pub enum About {
+    /// What could be written at this place. `sign`: the letter that made us ask, or "".
+    Offers { at: u64, sign: str }
+    Says(u64)
+    Where(u64)
+    Form { tabs: bool, width: u64 }
+}
+
+pub enum LangAsk {
+    /// Is there a server for this language, for somebody who works in this folder?
+    Look(str)
+    Start(str)
+    Stop
+    /// The text of an open file as it is now.
+    Text { tab: u64, path: str, rev: u64, text: str }
+    Saved(u64)
+    Shut(u64)
+    /// Files that changed on the disk, as seen from the folder, and whether they are there.
+    Touched(Vec<(str, bool)>)
+    About { q: u64, tab: u64, rev: u64, what: About }
+}
+
+/// How a server does.
+@derive(Eq, Show)
+pub enum Stand {
+    /// Nobody asked for it yet, or it was stopped.
+    Off
+    Missing
+    /// It is installed.
+    There
+    Starting
+    /// It answers, but hasn't read the whole project yet.
+    Reading(Can)
+    Ready(Can)
+    /// It ended by itself and is started again, for the so-manieth time.
+    Again(u64)
+    /// It ended too often. Its last words.
+    Broken(str)
+}
+
+pub enum LangNews {
+    Stand(Stand)
+    /// `pulled`: it was asked for them. Others come unasked, and one kind doesn't replace the other.
+    Faults { tab: u64, rev: u64, pulled: bool, faults: Vec<Fault> }
+    Offers { q: u64, tab: u64, rev: u64, all: bool, offers: Vec<Offer> }
+    Says { q: u64, tab: u64, rev: u64, from: u64, to: u64, words: str }
+    Where { q: u64, tab: u64, rev: u64, places: Vec<(str, scarlet.text.Point)> }
+    Form { q: u64, tab: u64, rev: u64, edits: Vec<scarlet.text.Edit> }
+    /// No answer, and why when that is worth telling.
+    Nothing { q: u64, tab: u64, why: str }
+}
+
+/// A file as the server knows it.
+priv struct Held {
+    tab: u64
+    path: str
+    uri: str
+    rev: u64
+    version: u64 = 1
+    buf: scarlet.text.Buffer
+    told: bool = false
+    /// Since when its errors are to be asked for; 0 when they are not.
+    changed: u64 = 0
+}
+@derive(Copy, Eq)
+priv enum Want { Begin, Offers(u64), Says(u64), Where, Form, Faults }
+/// A question on its way.
+@derive(Copy)
+priv struct Owed { id: i64, q: u64, tab: u64, rev: u64, want: Want, since: u64 }
+
+pub struct Client {
+    pub lang: Lang
+    pub root: str = ""
+    /// It has introduced itself.
+    pub ready: bool = false
+    /// Why there is no talking with it; "" while there is.
+    pub odd: str = ""
+    pub can: Can = Can {}
+    priv flavor: std.path.PathFlavor
+    priv held: Vec<Held> = []
+    priv owed: Vec<Owed> = []
+    priv last: i64 = 0
+    priv frames: Frames
+    priv out: std.bytes.Bytes
+    priv news: Vec<LangNews> = []
+    /// 0: it wants no changes, 1: whole texts, 2: what changed.
+    priv sync: u64 = 0
+    priv pulls: bool = false
+    priv now: u64 = 1
+}
+
+pub fn Client.new(lang: Lang, flavor: std.path.PathFlavor = std.path.host_flavor()) -> Client { Client { lang, flavor, frames: Frames.new(), out: std.bytes.Bytes.new() } }
+pub fn Client.take_out(mut c: Client) -> Vec<u8> { std.mem.replace(mut c.out, std.bytes.Bytes.new()).into_vec() }
+pub fn Client.take_news(mut c: Client) -> Vec<LangNews> { std.mem.replace(mut c.news, []) }
+
+// Bytes and messages
+
+/// Cuts what comes into messages: a head that says how long, an empty line, and so many bytes.
+pub struct Frames { priv buf: std.bytes.Bytes }
+pub fn Frames.new() -> Frames { Frames { buf: std.bytes.Bytes.new() } }
+pub fn Frames.put(mut f: Frames, bytes: [u8]) { f.buf.push_bytes(bytes) }
+/// The next whole message. None when it isn't there yet; it fails when what comes can't be the head of one.
+pub fn Frames.next(mut f: Frames) -> Option<Vec<u8>> fails { std.Malformed } {
+    let have = f.buf.len()
+    let look = std.num.min(have, 8192)
+    let end = std.bytes.find(f.buf.view_of(), 0, look, std.bytes.of_str("\r\n\r\n"))
+    if end >= look {
+        // Other words than a head, or one without an end.
+        if have > 8192 { fail std.Malformed { at: 0 } }
+        return .None
+    }
+    let long = std.u64.MAX
+    for l in std.text.from_utf8_lossy(f.buf.view_of()[0..end]).split("\r\n") {
+        let low = l.lower()
+        if low.starts_with("content-length:") { long = std.text.parse_u64(low[15..].trim()) ?? std.u64.MAX }
+    }
+    if long > FRAME_MOST { fail std.Malformed { at: 0 } }
+    if have - end - 4 < long { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(f.buf.view_of()[end + 4..end + 4 + long])
+    f.buf.consume(end + 4 + long)
+    .Some(out.into_vec())
+}
+
+/// A message with its head.
+pub fn framed(mut out: std.bytes.Bytes, body: [u8]) {
+    out.push_str("Content-Length: ${body.len()}\r\n\r\n")
+    out.push_bytes(body)
+}
+
+priv fn j(x: str) -> str { std.json.encode(x) }
+
+priv fn Client.tell(mut c: Client, method: str, params: str) {
+    let b = std.bytes.Bytes.new()
+    // Our own words, which are JSON.
+    jsonrpc.encode_notification_raw_into(method, .Some(params.clone()), mut b) ?? {}
+    framed(mut c.out, b.view_of())
+}
+priv fn Client.ask(mut c: Client, method: str, params: str, q: u64, tab: u64, rev: u64, want: Want) {
+    c.last += 1
+    c.owed.push(Owed { id: c.last, q, tab, rev, want, since: c.now })
+    let b = std.bytes.Bytes.new()
+    if params.is_empty() { jsonrpc.encode_request_no_params_into(.Int { value: c.last }, method, mut b) } else { jsonrpc.encode_request_raw_into(.Int { value: c.last }, method, .Some(params.clone()), mut b) ?? {} }
+    framed(mut c.out, b.view_of())
+}
+
+// Files and their addresses
+
+/// The address of a file.
+pub fn uri_of(flavor: std.path.PathFlavor, path: str) -> str {
+    let p = if flavor is .Windows { path.replace("\\", "/") } else { path.clone() }
+    let out = if p.starts_with("//") { "file:" } else if p.starts_with("/") { "file://" } else { "file:///" }
+    for b in std.bytes.of_str(p) {
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '-' || b == '.' || b == '_' || b == '~' { out.push(std.text.from_utf8([b]) ?? "") } else {
+            let hex = "0123456789ABCDEF"
+            let (a, z) = (b.to_u64() / 16, b.to_u64() % 16)
+            out.push("%${hex[a..a + 1]}${hex[z..z + 1]}")
+        }
+    }
+    out
+}
+/// None for what isn't a file.
+pub fn path_of(flavor: std.path.PathFlavor, uri: str) -> Option<str> {
+    if !uri.lower().starts_with("file://") { return .None }
+    let b = std.bytes.of_str(uri[7..])
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() + 0 {
+            let (a, z) = (digit(b[i + 1]), digit(b[i + 2]))
+            if a < 16 && z < 16 {
+                raw.push((a * 16 + z).to_u8())
+                i += 3
+                continue
+            }
+        }
+        raw.push(b[i])
+        i += 1
+    }
+    let .Some(p) = (try std.text.from_utf8(raw)).ok() else { return .None }
+    if !(flavor is .Windows) { return if p.starts_with("/") { .Some(p) } else { .None } }
+    // "/c:/x" is on a drive, "server/share" on another computer.
+    let q = if p.len() > 2 && p.byte(0) == '/' && p.byte(2) == ':' { p[1..].clone() } else if p.starts_with("/") { return .None } else { "//$p" }
+    .Some(q.replace("/", "\\"))
+}
+priv fn digit(b: u8) -> u64 { if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { 99 } }
+
+priv fn Client.at_path(c: Client, uri: str) -> Option<u64> {
+    let .Some(p) = path_of(c.flavor, uri) else { return .None }
+    for i in 0..c.held.len() { if c.held[i].path == p || (c.flavor is .Windows && c.held[i].path.lower() == p.lower()) { return .Some(i) } }
+    .None
+}
+priv fn Client.at_tab(c: Client, tab: u64) -> Option<u64> {
+    for i in 0..c.held.len() { if c.held[i].tab == tab { return .Some(i) } }
+    .None
+}
+
+/// The language that a file is in, for a server.
+pub fn lang_of(name: str) -> Option<Lang> {
+    match end_of(name) {
+        "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs" => .Some(.TypeScript)
+        "py" | "pyi" => .Some(.Python)
+        "rs" => .Some(.Rust)
+        _ => .None
+    }
+}
+priv fn end_of(name: str) -> str {
+    let n = std.text.rfind(name, ".") ?? return ""
+    name[n + 1..].lower()
+}
+/// The same as servers call it.
+priv fn word_for(name: str) -> str {
+    match end_of(name) {
+        "ts" | "mts" | "cts" => "typescript"
+        "tsx" => "typescriptreact"
+        "jsx" => "javascriptreact"
+        "js" | "mjs" | "cjs" => "javascript"
+        "rs" => "rust"
+        _ => "python"
+    }
+}
+
+// What we tell it
+
+/// What we understand. Not: snippets, and imports that would have to be added.
+priv const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-16\"]},\"experimental\":{\"serverStatusNotification\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"diagnostic\":{\"dynamicRegistration\":false},\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":false,\"documentationFormat\":[\"plaintext\"],\"labelDetailsSupport\":true}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"formatting\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"didChangeWatchedFiles\":{\"dynamicRegistration\":true},\"diagnostics\":{\"refreshSupport\":true}}}"
+
+/// Begins with a program that was just started. What it is to know is told as soon as it has introduced itself.
+pub fn Client.begin(mut c: Client, root: str) {
+    c.root = root.clone()
+    c.ready = false
+    c.odd = ""
+    c.can = Can {}
+    c.frames = Frames.new()
+    c.out = std.bytes.Bytes.new()
+    c.pulls = false
+    for x in std.mem.replace(mut c.owed, []) { if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "" }) } }
+    for i in 0..c.held.len() { c.held[i].told = false }
+    let uri = uri_of(c.flavor, root)
+    // TypeScript's old server would fetch types from the network by itself.
+    let own = if c.lang is .TypeScript { "{\"disableAutomaticTypingAcquisition\":true,\"preferences\":{\"includeCompletionsForModuleExports\":false}}" } else { "{}" }
+    c.ask("initialize", "{\"processId\":null,\"clientInfo\":{\"name\":\"Scarlet\"},\"rootPath\":${j(root)},\"rootUri\":${j(uri)},\"workspaceFolders\":[{\"uri\":${j(uri)},\"name\":${j(name_of(root.replace("\\", "/")))}}],\"initializationOptions\":$own,\"capabilities\":$ABLE}", 0, 0, 0, .Begin)
+}
+/// Says goodbye. After this its input can be closed.
+pub fn Client.leave(mut c: Client) {
+    if c.ready { c.ask("shutdown", "", 0, 0, 0, .Begin) }
+    c.owed = []
+    let b = std.bytes.Bytes.new()
+    jsonrpc.encode_notification_no_params_into("exit", mut b)
+    framed(mut c.out, b.view_of())
+}
+
+pub fn Client.take(mut c: Client, move a: LangAsk) {
+    match move a {
+        .Look(_) | .Start(_) | .Stop => {}
+        .Text { tab, path, rev, text } => c.has(tab, path, rev, text)
+        .Saved(tab) => if c.at_tab(tab) is .Some(i) { if c.ready && c.held[i].told {
+            c.tell("textDocument/didSave", "{\"textDocument\":{\"uri\":${j(c.held[i].uri)}},\"text\":${j(c.held[i].buf.to_str())}}")
+            c.rest_all()
+        } }
+        .Shut(tab) => if c.at_tab(tab) is .Some(i) {
+            c.give_up(tab)
+            if c.ready && c.held[i].told { c.tell("textDocument/didClose", "{\"textDocument\":{\"uri\":${j(c.held[i].uri)}}}") }
+            let _ = c.held.remove(i) ?? return
+        }
+        .Touched(rels) => if c.ready && !rels.is_empty() {
+            let list: Vec<str> = []
+            for (rel, there) in rels {
+                let uri = j(uri_of(c.flavor, join(c.root, rel)))
+                // Whether it is new nobody told us. Both together are right for new and for old ones.
+                let kinds: Vec<str> = if there { ["1", "2"] } else { ["3"] }
+                for kind in kinds { list.push("{\"uri\":$uri,\"type\":$kind}") }
+            }
+            let all: str = ""
+            for x in list { all.push(if all.is_empty() { x.clone() } else { ",$x" }) }
+            c.tell("workspace/didChangeWatchedFiles", "{\"changes\":[$all]}")
+            c.rest_all()
+        }
+        .About { q, tab, rev, what } => c.wonder(q, tab, rev, move what)
+    }
+}
+/// What one file holds can change what is wrong in others.
+priv fn Client.rest_all(mut c: Client) { if c.pulls { for i in 0..c.held.len() { c.held[i].changed = c.now } } }
+
+priv fn Client.has(mut c: Client, tab: u64, path: str, rev: u64, text: str) {
+    let new = scarlet.text.for_servers(text)
+    let at = c.at_tab(tab)
+    // Saved under another name it is another file.
+    if at is .Some(i) { if c.held[i].path != path {
+        c.take(.Shut(tab))
+        at = .None
+    } }
+    let .Some(i) = at else {
+        c.held.push(Held { tab, path: path.clone(), uri: uri_of(c.flavor, path), rev, buf: scarlet.text.Buffer.new(new) })
+        if c.ready { c.open(c.held.len() - 1) }
+        return
+    }
+    if c.held[i].rev != rev { c.give_up(tab) }
+    c.held[i].rev = rev
+    let .Some(e) = scarlet.text.change_between(c.held[i].buf.to_str(), new) else { return }
+    if c.ready && c.held[i].told {
+        c.held[i].version += 1
+        let (a, z) = (c.held[i].buf.point_of(e.from), c.held[i].buf.point_of(e.to))
+        let what = if c.sync == 1 { "{\"text\":${j(new)}}" } else { "{\"range\":{\"start\":${point(a)},\"end\":${point(z)}},\"text\":${j(e.text)}}" }
+        if c.sync != 0 { c.tell("textDocument/didChange", "{\"textDocument\":{\"uri\":${j(c.held[i].uri)},\"version\":${c.held[i].version}},\"contentChanges\":[$what]}") }
+        c.rest_all()
+    }
+    c.held[i].buf.replace(e.from, e.to, e.text)
+}
+priv fn point(p: scarlet.text.Point) -> str { "{\"line\":${p.line},\"character\":${p.unit}}" }
+
+priv fn Client.open(mut c: Client, i: u64) {
+    let h = c.held[i]
+    c.tell("textDocument/didOpen", "{\"textDocument\":{\"uri\":${j(h.uri)},\"languageId\":\"${word_for(h.path)}\",\"version\":${h.version},\"text\":${j(h.buf.to_str())}}}")
+    c.held[i].told = true
+    if c.pulls { c.held[i].changed = c.now }
+}
+/// Nobody waits for answers about an older text of this file any more.
+priv fn Client.give_up(mut c: Client, tab: u64) {
+    let left: Vec<Owed> = []
+    let old: Vec<i64> = []
+    for x in c.owed { if x.tab == tab && !(x.want is .Begin | .Faults) { old.push(x.id) } else { left.push(x) } }
+    c.owed = left
+    for id in old { c.tell("$$/cancelRequest", "{\"id\":$id}") }
+}
+
+priv fn Client.wonder(mut c: Client, q: u64, tab: u64, rev: u64, move what: About) {
+    let .Some(i) = c.at_tab(tab) else { return }
+    // It was asked about a text that is gone.
+    if c.held[i].rev != rev { return }
+    if !c.ready || !c.held[i].told {
+        c.news.push(.Nothing { q, tab, why: "It is still starting." })
+        return
+    }
+    let doc = "\"textDocument\":{\"uri\":${j(c.held[i].uri)}}"
+    let able = match what { .Offers { .. } => c.can.offers, .Says(_) => c.can.says, .Where(_) => c.can.finds, .Form { .. } => c.can.forms }
+    if !able {
+        c.news.push(.Nothing { q, tab, why: "This server can't do that." })
+        return
+    }
+    let b = c.held[i].buf
+    let (method, params, want) = match what {
+        .Offers { at: x, sign } => ("completion", "{$doc,\"position\":${point(b.point_of(x))},\"context\":${if sign.is_empty() { "{\"triggerKind\":1}" } else { "{\"triggerKind\":2,\"triggerCharacter\":${j(sign)}}" }}}", Want.Offers(x))
+        .Says(x) => ("hover", "{$doc,\"position\":${point(b.point_of(x))}}", Want.Says(x))
+        .Where(x) => ("definition", "{$doc,\"position\":${point(b.point_of(x))}}", Want.Where)
+        .Form { tabs, width } => ("formatting", "{$doc,\"options\":{\"tabSize\":$width,\"insertSpaces\":${!tabs}}}", Want.Form)
+    }
+    c.ask("textDocument/$method", params, q, tab, rev, want)
+}
+
+/// Time goes by.
+pub fn Client.tick(mut c: Client, now: u64) {
+    c.now = std.num.max(now, 1)
+    for i in 0..c.held.len() {
+        if c.ready && c.pulls && c.held[i].told && c.held[i].changed != 0 && c.now - std.num.min(c.held[i].changed, c.now) >= REST_NS {
+            c.held[i].changed = 0
+            c.ask("textDocument/diagnostic", "{\"textDocument\":{\"uri\":${j(c.held[i].uri)}}}", 0, c.held[i].tab, c.held[i].rev, .Faults)
+        }
+    }
+    let k: u64 = 0
+    while k < c.owed.len() {
+        if c.now - std.num.min(c.owed[k].since, c.now) < (if c.owed[k].want is .Begin { PATIENCE_NS * 6 } else { PATIENCE_NS }) {
+            k += 1
+            continue
+        }
+        let x = c.owed.remove(k) ?? return
+        if x.want is .Begin { c.odd = "It didn't answer for a minute." } else {
+            c.tell("$$/cancelRequest", "{\"id\":${x.id}}")
+            if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "It didn't answer in time." }) }
+        }
+    }
+}
+
+// What it tells us
+
+pub fn Client.hear(mut c: Client, bytes: [u8]) {
+    if !c.odd.is_empty() { return }
+    if bytes.len() > 0 { c.frames.put(bytes) }
+    loop {
+        let next = try { c.frames.next()? } catch {
+            std.Malformed { .. } => {
+                c.odd = "It doesn't speak the protocol."
+                return
+            }
+        }
+        let .Some(body) = next else { return }
+        // One message that makes no sense is passed over.
+        let opts = jsonrpc.Options { max_payload_bytes: FRAME_MOST }
+        let .Some(m) = (try jsonrpc.parse_message_bytes_with(body, opts)).ok() else { continue }
+        match move m {
+            .Response { response } => c.answered(response)
+            .Notification { notification: n } => c.told(n.method, n.params ?? "{}")
+            .Request { request: r } => c.asked(r)
+        }
+        if !c.odd.is_empty() { return }
+    }
+}
+
+/// A server asks us something too, and some wait for the answer.
+priv fn Client.asked(mut c: Client, r: jsonrpc.Request) {
+    let params = std.bytes.of_str(r.params ?? "{}")
+    let result: Option<str> = match r.method {
+        "workspace/configuration" => {
+            let all: str = ""
+            try {
+                if std.json.Cursor.new(params).opt_field("items")? is .Some(items) {
+                    let left = items
+                    while left.next_elem()? is .Some(x) {
+                        if !all.is_empty() { all.push(",") }
+                        // Offers for things that need an import, too, would leave it missing.
+                        all.push(match x.opt_str("section")? ?? "" {
+                            "js/ts" | "typescript" | "javascript" => "{\"suggest\":{\"autoImports\":false}}"
+                            _ => "null"
+                        })
+                    }
+                }
+            } catch { std.json.Bad { .. } => all = "" }
+            .Some("[$all]")
+        }
+        "workspace/workspaceFolders" => .Some("[{\"uri\":${j(uri_of(c.flavor, c.root))},\"name\":${j(name_of(c.root.replace("\\", "/")))}}]")
+        "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" => .Some("null")
+        "workspace/diagnostic/refresh" => {
+            c.rest_all()
+            .Some("null")
+        }
+        // It may not change files by itself.
+        "workspace/applyEdit" => .Some("{\"applied\":false}")
+        _ => .None
+    }
+    let b = std.bytes.Bytes.new()
+    if result is .Some(x) { jsonrpc.encode_result_raw_into(r.id, x, mut b) ?? {} } else { jsonrpc.encode_error_into(r.id, jsonrpc.RpcError.method_not_found(), mut b) }
+    framed(mut c.out, b.view_of())
+}
+
+priv fn Client.told(mut c: Client, method: str, params: str) {
+    let bytes = std.bytes.of_str(params)
+    try {
+        let p = std.json.Cursor.new(bytes)
+        if method == "textDocument/publishDiagnostics" {
+            let .Some(i) = c.at_path(p.opt_str("uri")? ?? "") else { return }
+            // About a text from before. Another word will come about this one.
+            if p.opt_i64("version")? is .Some(v) { if v != c.held[i].version.to_i64() { return } }
+            if !c.held[i].told { return }
+            let faults = if p.opt_field("diagnostics")? is .Some(all) { faults_in(c.held[i].buf, all)? } else { [] }
+            c.news.push(.Faults { tab: c.held[i].tab, rev: c.held[i].rev, pulled: false, faults })
+        } else if method == "experimental/serverStatus" && c.ready {
+            c.news.push(.Stand(if p.bool_or("quiescent", true)? { .Ready(c.can.clone()) } else { .Reading(c.can.clone()) }))
+        }
+    } catch { std.json.Bad { .. } => return }
+}
+
+/// None for null.
+priv fn there(c: std.json.Cursor) -> bool fails { std.json.Bad } { !(c.kind()? is .Null) }
+
+priv fn faults_in(b: scarlet.text.Buffer, all: std.json.Cursor) -> Vec<Fault> fails { std.json.Bad } {
+    let out: Vec<Fault> = []
+    let left = all
+    while left.next_elem()? is .Some(x) {
+        // Errors and warnings. The others are notes and hints.
+        let how = x.opt_u64("severity")? ?? 1
+        if how > 2 || out.len() >= FAULTS_MOST { continue }
+        let (from, to) = span_in(b, x.field("range")?)?
+        let words = x.opt_str("message")? ?? ""
+        if words.len() > 2000 { words = "${words[0..words.floor_char_boundary(2000)]}…" }
+        out.push(Fault { from, to, grave: if how == 1 { .Wrong } else { .Careful }, words: std.text.trim(words), by: x.opt_str("source")? ?? "" })
+    }
+    out.sort_by_key { x => (x.from, x.to) }
+    out
+}
+priv fn point_in(c: std.json.Cursor) -> scarlet.text.Point fails { std.json.Bad } { scarlet.text.Point { line: c.field("line")?.as_u64()?, unit: c.field("character")?.as_u64()? } }
+/// Never the wrong way round, and never beyond the text.
+priv fn span_in(b: scarlet.text.Buffer, c: std.json.Cursor) -> (u64, u64) fails { std.json.Bad } {
+    let (a, z) = (b.byte_of(point_in(c.field("start")?)?), b.byte_of(point_in(c.field("end")?)?))
+    (std.num.min(a, z), std.num.max(a, z))
+}
+
+priv fn Client.answered(mut c: Client, r: jsonrpc.Response) {
+    let .Some(id) = r.id.as_i64() else { return }
+    let k: u64 = 0
+    while k < c.owed.len() && c.owed[k].id != id { k += 1 }
+    // Not asked, or nobody waits for it any more.
+    if k == c.owed.len() { return }
+    let x = c.owed.remove(k) ?? return
+    let raw = match r.outcome {
+        .Result { raw } => raw.clone()
+        .Error { error } => {
+            if x.want is .Begin { c.odd = if error.message.is_empty() { "It didn't want to start." } else { error.message.clone() } } else if x.q != 0 {
+                // Given up, or the text changed meanwhile: that is no trouble.
+                c.news.push(.Nothing { q: x.q, tab: x.tab, why: if error.code <= -32800 && error.code >= -32803 { "" } else { error.message.clone() } })
+            }
+            return
+        }
+    }
+    let bytes = std.bytes.of_str(raw)
+    try {
+        let p = std.json.Cursor.new(bytes)
+        if x.want is .Begin {
+            c.met(p)?
+            return
+        }
+        let .Some(i) = c.at_tab(x.tab) else { return }
+        let h = c.held[i]
+        if h.rev != x.rev {
+            if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "" }) }
+            return
+        }
+        let (q, tab, rev) = (x.q, x.tab, x.rev)
+        match x.want {
+            .Offers(at) => {
+                let (offers, all) = offers_in(h.buf, p, at)?
+                c.news.push(.Offers { q, tab, rev, all, offers })
+            }
+            .Says(at) => {
+                let words = if there(p)? { if p.opt_field("contents")? is .Some(w) { said(w)? } else { "" } } else { "" }
+                let (from, to) = (at, at)
+                if !words.is_empty() { if p.opt_field("range")? is .Some(s) { if there(s)? {
+                    let (a, z) = span_in(h.buf, s)?
+                    from = a
+                    to = z
+                } } }
+                c.news.push(.Says { q, tab, rev, from, to, words })
+            }
+            .Where => c.news.push(.Where { q, tab, rev, places: defined_in(c.flavor, p)? })
+            .Form => {
+                let edits = edits_in(h.buf, p)?
+                if edits is .Some(e) { c.news.push(.Form { q, tab, rev, edits: e }) } else { c.news.push(.Nothing { q, tab, why: "Its changes contradict each other. Nothing was done." }) }
+            }
+            .Faults => if p.str_or("kind", "full")? == "full" { if p.opt_field("items")? is .Some(all) { c.news.push(.Faults { tab, rev, pulled: true, faults: faults_in(h.buf, all)? }) } }
+            .Begin => {}
+        }
+    } catch {
+        std.json.Bad { .. } => if x.want is .Begin { c.odd = "It introduced itself with words that make no sense." } else if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "Its answer made no sense." }) }
+    }
+}
+
+/// It says what it can do. Now it gets all files that are open.
+priv fn Client.met(mut c: Client, p: std.json.Cursor) fails { std.json.Bad } {
+    let a = p.field("capabilities")?
+    let has = able(a, "documentFormattingProvider")?
+    c.can = Can { offers: able(a, "completionProvider")?, says: able(a, "hoverProvider")?, finds: able(a, "definitionProvider")?, forms: has }
+    if a.opt_field("completionProvider")? is .Some(o) { if o.kind()? is .Object { if o.opt_field("triggerCharacters")? is .Some(all) { if there(all)? {
+        let left = all
+        while left.next_elem()? is .Some(x) { c.can.signs.push(x.as_str()?) }
+    } } } }
+    c.pulls = able(a, "diagnosticProvider")?
+    c.sync = 0
+    if a.opt_field("textDocumentSync")? is .Some(x) { if x.kind()? is .Object { c.sync = x.opt_u64("change")? ?? 0 } else if there(x)? { c.sync = x.as_u64()? } }
+    c.ready = true
+    c.tell("initialized", "{}")
+    for i in 0..c.held.len() { c.open(i) }
+    // Rust's server tells later when it has read everything.
+    c.news.push(.Stand(if c.lang is .Rust { .Reading(c.can.clone()) } else { .Ready(c.can.clone()) }))
+}
+/// Either yes or no, or an object with more about it.
+priv fn able(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let .Some(x) = c.opt_field(key)? else { return false }
+    match x.kind()? {
+        .Bool => x.as_bool()?
+        .Object => true
+        _ => false
+    }
+}
+
+/// What could be written, in the order the server wants.
+priv fn offers_in(b: scarlet.text.Buffer, p: std.json.Cursor, at: u64) -> (Vec<Offer>, bool) fails { std.json.Bad } {
+    if !there(p)? { return ([], true) }
+    let all = p.kind()? is .Array || !p.bool_or("isIncomplete", false)?
+    let left = if p.kind()? is .Array { p } else if p.opt_field("items")? is .Some(x) { x } else { return ([], true) }
+    let start = b.word_begin(at)
+    let found: Vec<(str, Offer)> = []
+    while left.next_elem()? is .Some(x) {
+        let label = x.field("label")?.as_str()?
+        // Snippets have places to fill in, which we don't have. We said so, but not all listen.
+        let snippet = (x.opt_u64("insertTextFormat")? ?? 1) == 2
+        let insert = if snippet { label.clone() } else { x.opt_str("insertText")? ?? label.clone() }
+        let (from, to) = (start, at)
+        if x.opt_field("textEdit")? is .Some(e) { if there(e)? {
+            if !snippet { insert = e.opt_str("newText")? ?? insert }
+            let r = e.opt_field("range")?
+            if r.is_none() { r = e.opt_field("insert")? }
+            if r is .Some(s) {
+                let (a, z) = span_in(b, s)?
+                // It has to be about the place where we are.
+                if a <= at && z >= at {
+                    from = a
+                    to = z
+                }
+            }
+        } }
+        let more = x.opt_str("detail")? ?? ""
+        if more.is_empty() { if x.opt_field("labelDetails")? is .Some(d) { if there(d)? { more = d.opt_str("description")? ?? d.opt_str("detail")? ?? "" } } }
+        if more.len() > 200 { more = more[0..more.floor_char_boundary(200)].clone() }
+        found.push((x.opt_str("sortText")? ?? label.clone(), Offer { filter: x.opt_str("filterText")? ?? label.clone(), label, kind: x.opt_u64("kind")? ?? 0, more, insert, from, to }))
+    }
+    found.sort_by_key { x => x.0.clone() }
+    if found.len() > OFFERS_MOST {
+        // Those that are left out come when more has been typed.
+        found.truncate(OFFERS_MOST)
+        all = false
+    }
+    let out: Vec<Offer> = []
+    for (_, o) in move found { out.push(o) }
+    (out, all)
+}
+
+/// The words of a hover: Markdown, or one or several of what older servers send.
+priv fn said(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = match c.kind()? {
+        .Str => c.as_str()?
+        .Object => if c.opt_str("language")? is .Some(l) { "```$l\n${c.str_or("value", "")?}\n```" } else { c.str_or("value", "")? }
+        .Array => {
+            let all: str = ""
+            let left = c
+            while left.next_elem()? is .Some(x) {
+                let w = said(x)?
+                if !w.is_empty() { all.push(if all.is_empty() { w } else { "\n\n$w" }) }
+            }
+            all
+        }
+        _ => ""
+    }
+    let t = std.text.trim(out)
+    if t.len() > 20_000 { t[0..t.floor_char_boundary(20_000)].clone() } else { t }
+}
+
+priv fn defined_in(flavor: std.path.PathFlavor, p: std.json.Cursor) -> Vec<(str, scarlet.text.Point)> fails { std.json.Bad } {
+    let out: Vec<(str, scarlet.text.Point)> = []
+    if !there(p)? { return out }
+    let one = p.kind()? is .Object
+    let left = p
+    loop {
+        let x = if one { p } else if left.next_elem()? is .Some(e) { e } else { break }
+        let uri = x.opt_str("targetUri")? ?? x.opt_str("uri")? ?? ""
+        let r = x.opt_field("targetSelectionRange")?
+        if r.is_none() { r = x.opt_field("range")? }
+        if r is .Some(s) { if path_of(flavor, uri) is .Some(path) { out.push((path, point_in(s.field("start")?)?)) } }
+        if one { break }
+    }
+    out
+}
+
+/// All changes, in order. None when two of them are about the same letters.
+priv fn edits_in(b: scarlet.text.Buffer, p: std.json.Cursor) -> Option<Vec<scarlet.text.Edit>> fails { std.json.Bad } {
+    let out: Vec<scarlet.text.Edit> = []
+    if !there(p)? { return .Some(out) }
+    let left = p
+    while left.next_elem()? is .Some(x) {
+        let (from, to) = span_in(b, x.field("range")?)?
+        let new = x.field("newText")?.as_str()?
+        if b.slice(from, to) != new { out.push(scarlet.text.Edit { from, to, text: new }) }
+    }
+    out.sort_by_key { x => (x.from, x.to) }
+    for i in 1..std.num.max(out.len(), 1) { if out[i].from < out[i - 1].to { return .None } }
+    .Some(out)
+}
+
+/// A file as it is now, for a tool that is no server.
+fn Client.as_is(c: Client, tab: u64, rev: u64) -> Option<(str, str)> {
+    let .Some(i) = c.at_tab(tab) else { return .None }
+    if c.held[i].rev != rev { .None } else { .Some((c.held[i].path.clone(), c.held[i].buf.to_str())) }
+}
