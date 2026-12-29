@@ -16,10 +16,35 @@ pub fn pretend(name: str) -> State {
         s.tabs.push(Tab.new("long.rs", all))
         s.at = 2
     }
+    let c = ui.Cmds.new<Msg>()
+    match name {
+        "ask" => {
+            on(mut s, .Typed("x"), mut c)
+            on(mut s, .Files(.CloseHere), mut c)
+        }
+        "delete" => on(mut s, .Files(.Delete("src")), mut c)
+        "clash" => {
+            on(mut s, .Typed("x"), mut c)
+            s.tabs[0].clash = .Some(project.Content.Text { text: "", stamp: project.stamp_of("") })
+        }
+        "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
+        "binary" => s.tabs[0].page = .Binary(48_213)
+        "large" => {
+            s.tabs[0].page = .Large(120_400_000)
+            s.tabs[0].doc.locked = true
+        }
+        "menu" => on(mut s, .MenuOpen { x: 120.0, y: 90.0, of: .Row { rel: "src", dir: true } }, mut c)
+        "naming" => on(mut s, .Files(.New { dir: "src", folder: false }), mut c)
+        "many" => for i in 0u64..14 {
+            let t = Tab.new("module_$i.rs", "")
+            t.id = 10 + i
+            s.tabs.push(move t)
+        }
+        _ => {}
+    }
     if name == "find" || name == "world" {
         s.tabs.push(Tab.new("world.rs", WORLD))
         s.at = 2
-        let c = ui.Cmds.new<Msg>()
         if name == "find" {
             on(mut s, .FindOpen, mut c)
             on(mut s, .FindText("open"), mut c)
@@ -36,9 +61,15 @@ pub fn pretend(name: str) -> State {
 pub fn pretend_state() -> State {
     let s = State {
         folder: "disk-size"
-        names: ["src", "main.rs", "scan.rs", "Cargo.toml", "README.md"]
         tabs: [Tab.new("main.rs", SCAN), Tab.new("Cargo.toml", "[package]\nname = \"disk-size\"\n")]
     }
+    s.tabs[0].id = 1
+    s.tabs[1].id = 2
+    s.next_id = 2
+    s.row = "src/main.rs"
+    s.tree.put("", [project.Entry { name: "src", dir: true }, project.Entry { name: "target", dir: true, ignored: true }, project.Entry { name: "Cargo.toml" }, project.Entry { name: "README.md" }])
+    let _ = s.tree.turn("src")
+    s.tree.put("src", [project.Entry { name: "main.rs" }, project.Entry { name: "scan.rs" }])
     s.tabs[0].doc.place(s.tabs[0].doc.buf.line_start(5) + 32, false)
     s
 }

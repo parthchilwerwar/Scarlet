@@ -1,25 +1,58 @@
-/// The left panel: the open folder.
+/// The left panel: the open folder. Only the rows in sight are drawn.
 namespace scarlet
 
 fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.col("files", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
-        v.row("head", ui.Box { h: px(42.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
+        v.row("head", ui.Box { h: px(TABS_H), gap: 2.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
             line(mut v, "t", if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill, type_of(14.0, HALF, TEXT))
+            if !s.folder.is_empty() { icon(mut v, look, "new", .Plus, "New file", .Files(.New { dir: s.here(), folder: false })) }
+            icon(mut v, look, "open", .FolderOpen, "Open folder", .Files(.Choose))
         }
         if s.folder.is_empty() {
             empty(mut v, look, "none", w, .FolderOpen, "No folder open", "Its files will be listed here.") { _v => }
             return
         }
-        v.col("tree", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-            for i in 0..s.names.len() {
-                let name = s.names[i]
-                let on = s.has_tab() && s.tabs[s.at].name == name
-                v.row_ix(i, ui.Box { h: px(28.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row_style(mut v, on) }) { v =>
-                    v.on_click(.Nothing)
-                    sign(mut v, look, "i", if name.contains(".") { .File } else { .Folder }, 16.0, 15.0, if on { BLOOD } else { FAINT })
-                    line(mut v, "n", name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
-                }
-            }
+        if s.naming is .Some(n) { draw_naming(mut v, look, n) }
+        let room = std.f32.max(s.h - TABS_H - 8.0 - (if s.naming.is_some() { NAMING_H } else { 0.0 }), TREE_ROW)
+        let count = s.tree.rows.len()
+        let top = std.f32.clamp(s.tree_top, 0.0, std.f32.max(count.to_f32() * TREE_ROW - room, 0.0))
+        let first = std.num.min((top / TREE_ROW).to_u64(), count)
+        let end = std.num.min(first + (room / TREE_ROW).to_u64() + 2, count)
+        v.list("tree", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * TREE_ROW, sticky: .None, count }) { v =>
+            for i in first..end { draw_row(mut v, look, s, s.tree.rows[i], i) }
         }
+        v.on_input { move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.Files(.Roll(dy)))
+            .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: "", dir: true } })
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u64) {
+    let on = s.row == r.rel
+    let open_here = on && !r.dir
+    v.row_ix(i, ui.Box { h: px(TREE_ROW), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0 + r.depth.to_f32() * 14.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: row_style(mut v, on) }) { v =>
+        v.on_click(.Files(.Row(r.rel.clone())))
+        if r.dir { sign(mut v, look, "o", if r.open { .ChevronDown } else { .ChevronRight }, 14.0, 11.0, FAINT) } else { v.spacer("o", px(14.0), px(1.0)) }
+        sign(mut v, look, "i", if !r.dir { .File } else if r.open { .FolderOpen } else { .Folder }, 16.0, 15.0, if open_here { BLOOD } else { FAINT })
+        // Left out by Git: there, but fainter.
+        line(mut v, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if r.ignored { 0x6b6062 } else { DIM }))
+    }
+    let (rel, dir) = (r.rel.clone(), r.dir)
+    v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }
+}
+
+const NAMING_H: f32 = 62.0
+
+/// The name of something new, or another name.
+priv fn draw_naming(mut v: ui.View<Msg>, look: Look, n: Naming) {
+    let what = if !n.was.is_empty() { "Rename ${project.name_of(n.was)}" } else if n.folder { "New folder" } else { "New file" }
+    v.col("naming", ui.Box { h: px(NAMING_H), gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 6.0 } }) { v =>
+        line(mut v, "t", if n.dir.is_empty() || !n.was.is_empty() { what } else { "$what in ${n.dir}" }, .Fill, type_of(12.0, MEDIUM, FAINT))
+        field(mut v, look, "q", what, n.text, .Some(if n.folder { .Folder } else { .File }), { mut v =>
+            v.on_key(.Enter, ui.Mods {}, .Files(.NameDone))
+            v.on_key(.Escape, ui.Mods {}, .Close)
+        }) { move t => .Files(.NameText(t)) }
     }
 }

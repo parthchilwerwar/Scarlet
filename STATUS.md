@@ -11,9 +11,10 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 3. Look and frame | done on Linux | 7 tests: hiding, pulling, limits at random sizes, tooltips, typing, all 28 signs; pictures at 900x600, 1280x800 and 1920x1080 looked at; real window driven: tooltip, Ctrl+Alt+B, pulling an edge |
 | 4. Text engine | done | 16 tests; the random ones ran on 68 seeds; one edit in a 100,000-line file takes 0.004 ms (limit 1 ms) |
 | 5. Editor | done on Linux | 15 more tests: every key, press and pull goes through the window; colours after random edits equal those of a fresh reading; real window driven: typing, copy, paste, pulling a choice, wheel, find; pictures of a choice, of hits, and of Hindi, Tamil, Japanese and emoji looked at |
+| 6. Folders, tabs, saving | done on Linux | 25 more tests with files in memory, from the keys to the disk and back: a full disk, a held file, a file deleted while open, changed on the disk before and after typing, closing and leaving; real window on a real folder driven: open, type, save, changes from outside, closing with unsaved text, coming back at the next start |
 
 ## Next
-6 files · 7 palette and search · 8 chat · 9 AI edits ·
+7 palette and search · 8 chat · 9 AI edits ·
 10 terminal and Git · 11 language servers · 12 release. The full prompts are in `docs/build-prompts.md`.
 
 ## Release size
@@ -22,8 +23,10 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | 1 | 1.45 MB | 0.42 MB |
 | 3 | 2.18 MB | 0.42 MB |
 | 5 | 2.32 MB | 0.42 MB |
+| 6 | 3.06 MB | 0.42 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
+Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -52,7 +55,28 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Our share of a frame in 100,000 lines (`blood bench -k frame`): scrolling 0.16 ms, typing 0.28 ms; a 120 Hz screen leaves 8.3 ms.
   `./scarlet --speed` times whole frames. Here that is 32 ms with 100,000 lines and also with ten: the software GPU. **To be run on Windows.**
 
+## Files
+- `project/` does all work on files as jobs (`Disk.work(Job) -> [News]`), one after the other on one worker, so a file is never read in the
+  middle of its being saved. A second worker watches the folder. `workers.blood` runs both; tests call `Disk.work` themselves.
+- `on` puts jobs into `State.jobs`, and the main loop sends them. News comes back as `.Files(.Got(news))`. Folders have a number (`State.no`)
+  and tabs have one (`Tab.id`): late answers for something closed are dropped.
+- A file is known by the length and hash of its content (`Stamp`), not by its time. Before saving, what is on the disk is compared with what
+  was last read or written; when it differs nothing is written and the person is asked.
+- What comes from the disk is put in as an edit (`Doc.become`), so Ctrl+Z brings back what was there.
+- Deleting is for good, not into the recycle bin: Blood has no call for that. The question says so.
+- Files over 50 MB show their first 1 MB, read-only. What isn't UTF-8 isn't shown.
+- The last folder and tabs are kept in `%APPDATA%\Scarlet\last`, on Linux in `$XDG_STATE_HOME/scarlet/last`.
+- `package.blood` has a grant for `walk`, which is Blood's own and which `watch` uses to read ignore rules.
+
 ## Traps
+- `ui.WindowHost` may not be used from another thread. The one call that may, `blood_ui_post_event`, is bound again as `Bell`, as Blood's own
+  terminal does it. Without it a worker's news waits until the next key.
+- The folder window (`ui.desktop.open_files`) must be opened on the window's thread, and only exists on Windows and the Mac.
+- Something drawn over the window (`float`) has to be a child of "window": inside a column it is moved by it.
+- A focus command for something that isn't drawn yet is lost. The text of a file takes the keyboard when it has been read.
+- Check, lint, a release build and the tests all at once made the tests be refused once, without a word why; alone they passed.
+- In tests, `Scene.step_with` draws nothing new unless the scene was invalidated.
+- On Windows the program has no console: `scarlet --speed > times.txt`, and PowerShell has to be told to wait (`Start-Process -Wait`).
 - Windows switches input methods (Hindi, Japanese ...) off until `Window.set_ime_cursor` says where the caret is; the toolkit does
   that for its own fields only. `main.blood` says it after every turn.
 - Blood's Linux text has one substitute font, DejaVu Sans, and puts its letters in one by one: Hindi vowel signs stand on the wrong side
@@ -70,6 +94,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - A font that fails to load only prints a line; the picture is still made, with the wrong letters. Read the output.
 
 ## Not tested
+- The window for choosing a folder: it doesn't exist here. On Windows also: watching, saving over a file that another program holds.
 - Windows. Nothing has run there yet. By hand there: typing Hindi with the system's keyboard, joined letters as in नमस्ते, colour emoji,
   the scaling of a second screen, `--speed`.
 - Text composition was tested with made-up events only, not with a real input method.

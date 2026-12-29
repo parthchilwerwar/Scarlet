@@ -1,0 +1,114 @@
+/// What lies over the window: questions, what went wrong, and what a menu offers.
+namespace scarlet
+
+/// What the menu about `of` offers.
+fn choices(s: State, of: MenuOf) -> Vec<Choice> {
+    match of {
+        .Tabs => {
+            let out: Vec<Choice> = []
+            // As many as there is room for, with the open one among them.
+            let most = std.num.max(((s.h - 60.0) / 30.0).to_u64(), 1)
+            let first = if s.at < most { 0 } else { s.at + 1 - most }
+            for i in first..std.num.min(first + most, s.tabs.len()) {
+                let t = s.tabs[i]
+                out.push(Choice { label: t.name.clone(), msg: .Tab(i), sign: .Some(if t.is_unsaved() { .Pencil } else { .File }) })
+            }
+            out
+        }
+        .Text => [
+            Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
+            Choice { label: "Cut", msg: .Cut, line: true }, Choice { label: "Copy", msg: .Copy, sign: .Some(.Copy) }, Choice { label: "Paste", msg: .Paste }
+            Choice { label: "Choose all", msg: .All, line: true }
+        ]
+        .Row { rel, dir } => {
+            let at = if dir { rel.clone() } else { project.folder_of(rel) }
+            let out: Vec<Choice> = [Choice { label: "New file", msg: .Files(.New { dir: at.clone(), folder: false }), sign: .Some(.Plus) }, Choice { label: "New folder", msg: .Files(.New { dir: at, folder: true }), sign: .Some(.Folder) }]
+            if !rel.is_empty() {
+                out.push(Choice { label: "Rename", msg: .Files(.Rename(rel.clone())), sign: .Some(.Pencil), line: true })
+                out.push(Choice { label: "Delete", msg: .Files(.Delete(rel.clone())), sign: .Some(.Trash), grave: true })
+            }
+            out
+        }
+    }
+}
+
+const ASK_W: f32 = 420.0
+
+fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
+    behind(mut v, 0.6)
+    let unsaved: Vec<str> = []
+    for t in s.tabs { if t.is_unsaved() { unsaved.push(t.name.clone()) } }
+    let (title, words, yes, no) = match a {
+        .Tab(id) => ("Save ${if s.tab_of(id) is .Some(i) { s.tabs[i].name.clone() } else { "it" }}?", "What you changed is lost if you don't save it.", "Save", "Don't save")
+        .All => if unsaved.len() == 1 { ("Save ${unsaved[0]}?", "What you changed is lost if you don't save it.", "Save", "Don't save") } else {
+            ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
+        }
+        .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
+    }
+    let grave = a is .Delete { .. }
+    let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 168.0 } else { 146.0 }
+    float(mut v, "ask", (s.w - ASK_W) * 0.5, std.f32.round(s.h * 0.3), ASK_W, high) { v =>
+        v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { v =>
+            v.row("head", ui.Box { gap: 10.0, align: .Center }) { v =>
+                sign(mut v, look, "i", if grave { .Trash } else { .File }, 20.0, 18.0, if grave { BRIGHT } else { DIM })
+                line(mut v, "t", title, .Fill, type_of(15.0, HALF, TEXT))
+            }
+            lines(mut v, "w", words, type_of(13.0, REGULAR, DIM))
+            v.space()
+            v.row("deeds", ui.Box { gap: 8.0, align: .Center }) { v =>
+                if !no.is_empty() { pill(mut v, look, "no", no, .Files(.No)) }
+                v.space()
+                pill(mut v, look, "back", "Cancel", .Close)
+                pill(mut v, look, "yes", yes, .Files(.Yes), .None, .Main)
+            }
+        }
+    }
+}
+
+/// Something that went wrong, over the lower right corner of the code.
+fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
+    let w = std.f32.min(380.0, s.mid_w() - 32.0)
+    let h: f32 = 84.0
+    float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.h - STATUS_H - h - 12.0, w, h) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
+            sign(mut v, look, "i", .Warning, 20.0, 17.0, AMBER)
+            v.col("t", ui.Box { gap: 3.0 }) { v =>
+                line(mut v, "a", n.what, .Fill, type_of(13.0, HALF, TEXT))
+                lines(mut v, "b", n.why, type_of(12.5, REGULAR, DIM))
+            }
+            icon(mut v, look, "x", .Close, "Close", .Files(.NoteAway), 24.0, 12.0)
+        }
+    }
+}
+
+/// The open tab: its text, or why there is none.
+fn draw_page(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
+    match t.page {
+        .Text | .Large(_) => draw_editor(mut v, s, t)
+        .Waiting => v.col("code", ui.Box { h: .Fill }) { _v => }
+        .Binary(len) => empty(mut v, look, "code", s.mid_w(), .Info, "This is not a text file", "${t.name} is ${size_of(len)} of something else, so it is not shown here.") { _v => }
+        .Failed(why) => empty(mut v, look, "code", s.mid_w(), .Warning, "${t.name} can't be shown", why) { _v => }
+    }
+}
+fn size_of(n: u64) -> str { if n >= 1_000_000 { "${n / 1_000_000} MB" } else if n >= 1000 { "${n / 1000} KB" } else { "$n bytes" } }
+
+/// What has to be known about the open file.
+fn draw_state(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
+    if t.page is .Large(len) { banner(mut v, look, s, "This file is ${size_of(len)}. Its beginning is shown, read-only.", false) } else if t.clash.is_some() { banner(mut v, look, s, "${t.name} changed on the disk.", true) } else if t.gone { banner(mut v, look, s, "${t.name} was deleted on the disk. Saving brings it back.", false) }
+}
+
+/// A line about the open file, over the foot of its text.
+priv fn banner(mut v: ui.View<Msg>, look: Look, s: State, words: str, choose: bool) {
+    let st = type_of(13.0, MEDIUM, TEXT)
+    let w = std.f32.min(wide(mut v, words, st) + (if choose { 270.0 } else { 56.0 }), s.mid_w() - 32.0)
+    float(mut v, "banner", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.h - STATUS_H - 58.0, w, 46.0) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+            sign(mut v, look, "i", .Warning, 18.0, 16.0, AMBER)
+            line(mut v, "t", words, .Fill, st)
+            if choose {
+                pill(mut v, look, "mine", "Keep mine", .Files(.Mine))
+                pill(mut v, look, "read", "Reload", .Files(.Reload), .None, .Main)
+            }
+        }
+    }
+}

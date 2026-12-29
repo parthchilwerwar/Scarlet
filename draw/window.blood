@@ -10,7 +10,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             if left > 0.0 { draw_files(mut v, look, s, left) }
             v.col("mid", ui.Box { h: .Fill }) { v =>
                 draw_tabs(mut v, look, s)
-                if s.has_tab() { draw_editor(mut v, s, s.tabs[s.at]) } else { draw_nothing(mut v, look, s) }
+                if s.has_tab() { draw_page(mut v, look, s, s.tabs[s.at]) } else { draw_nothing(mut v, look, s) }
                 draw_status(mut v, s)
             }
             if right > 0.0 { draw_agent(mut v, look, s, right) }
@@ -18,7 +18,10 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if left > 0.0 { draw_edge(mut v, s, .Files, left) }
         if right > 0.0 { draw_edge(mut v, s, .Agent, s.w - right) }
         if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
-        if s.menu is .Some((x, y)) { menu(mut v, look, s, x, y, [Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }]) }
+        if s.has_tab() { draw_state(mut v, look, s, s.tabs[s.at]) }
+        if s.note is .Some(n) { draw_note(mut v, look, s, n) }
+        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of)) }
+        if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
         draw_tip(mut v, look, s)
         keys(mut v, s)
     }
@@ -50,46 +53,86 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
-    if s.find.is_some() || s.menu.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.ask.is_some() {
+        v.key(.Enter, ui.Mods {}, .Files(.Yes))
+        return
+    }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(ch('o'), ctrl, .Files(.Choose))
+    v.key(ch('s'), ctrl, .Files(.Save))
+    v.key(ch('s'), both, .Files(.SaveAll))
+    v.key(ch('w'), ctrl, .Files(.CloseHere))
+    v.key(ch('n'), ctrl, .Files(.New { dir: s.here(), folder: false }))
+    v.key(.Tab, ctrl, .Files(.Turn(.Ahead)))
+    v.key(.Tab, both, .Files(.Turn(.Back)))
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
 }
 
 /// The strip of tabs, over the red that comes down from the top.
 priv fn draw_tabs(mut v: ui.View<Msg>, look: Look, s: State) {
-    v.row("tabs", ui.Box { h: px(TABS_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(WASH), to: ink(BACK), vertical: true }) }) }) { v =>
+    v.row("tabs", ui.Box { h: px(TABS_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(WASH), to: ink(BACK), vertical: true }) }) }) { v =>
         icon(mut v, look, "files", .PanelLeft, if s.files.shown { "Hide the files" } else { "Show the files" }, .Toggle(.Files))
-        v.row("open", ui.Box { h: .Fill, gap: 4.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>
-            for i in 0..s.tabs.len() {
-                let t = s.tabs[i]
-                let on = i == s.at
-                v.row_ix(i, ui.Box { w: .Hug, h: px(30.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(0.12) } else { clear() }), hover_bg: .Some(white(if on { 0.14 } else { 0.07 })) }) }) { v =>
-                    v.on_click(.Tab(i))
-                    sign(mut v, look, "i", .File, 16.0, 14.0, if on { TEXT } else { FAINT })
-                    word(mut v, "n", t.name, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
-                    if t.doc.is_changed() { v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) }) }
+        let p = s.strip()
+        v.row("open", ui.Box { h: .Fill, gap: TAB_GAP, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            for i in p.first..p.first + p.shown { draw_tab(mut v, look, s, p, i) }
+        }
+        if p.shown < s.tabs.len() { icon(mut v, look, "more", .ChevronDown, "All open files", .MenuOpen { x: s.width_of(.Files) + s.mid_w() - MENU_W - 8.0, y: TABS_H - 2.0, of: .Tabs }, 28.0, 13.0) }
+        icon(mut v, look, "agent", .PanelRight, if s.agent.shown { "Hide the agent" } else { "Show the agent" }, .Toggle(.Agent))
+    }
+}
+
+priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
+    let t = s.tabs[i]
+    let on = i == s.at
+    let id = t.id
+    let held = s.held_tab == .Some(id)
+    // Named by its number, so that it stays the same one while it is pulled along.
+    v.stack_ix(id, ui.Box { w: px(p.w), h: px(30.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(if held { 0.17 } else { 0.12 }) } else { clear() }), clip_children: true }) }) { v =>
+        let hot = v.hover_within(v.scope_id())
+        unseen(mut v, "b", t.name, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(clear()) }, .Tab(i))
+        let start = (i - p.first).to_f32() * (p.w + TAB_GAP)
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, .. } => .Send(.Files(.Hold(.Some(id))))
+            .Down { button: .Middle, .. } => .Send(.Files(.CloseTab(id)))
+            .Move => if held { .Send(.Files(.PullTab(start + e.x))) } else { .Pass }
+            .Up { button: .Left } | .Cancel => if held { .Send(.Files(.Hold(.None))) } else { .Pass }
+            _ => .Pass
+        } }
+        v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+            sign(mut v, look, "i", if t.gone || t.clash.is_some() { .Warning } else { .File }, 16.0, 14.0, if t.gone || t.clash.is_some() { AMBER } else if on { TEXT } else { FAINT })
+            line(mut v, "n", t.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+            v.stack("x", ui.Box { w: px(22.0), h: px(22.0) }) { v =>
+                if hot || !t.is_unsaved() {
+                    if hot || on { icon(mut v, look, "c", .Close, "Close tab", .Files(.CloseTab(id)), 22.0, 12.0) }
+                } else {
+                    v.col("d", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) }) }
                 }
             }
         }
-        icon(mut v, look, "agent", .PanelRight, if s.agent.shown { "Hide the agent" } else { "Show the agent" }, .Toggle(.Agent))
     }
 }
 
 /// The editor's place while no file is open.
 priv fn draw_nothing(mut v: ui.View<Msg>, look: Look, s: State) {
-    empty(mut v, look, "nothing", s.mid_w(), .Code, "Nothing open", if s.folder.is_empty() { "Open a folder to begin." } else { "Choose a file on the left." }) { _v => }
+    let none = s.folder.is_empty()
+    empty(mut v, look, "nothing", s.mid_w(), .Code, "Nothing open", if none { "Open a folder to begin." } else { "Choose a file on the left." }) { v =>
+        if none { pill(mut v, look, "open", "Open folder", .Files(.Choose), .Some(.FolderOpen), .Main) }
+    }
 }
 
 priv fn draw_status(mut v: ui.View<Msg>, s: State) {
     v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         let st = type_of(12.0, REGULAR, FAINT)
-        if s.has_tab() {
+        if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
             let d = s.tabs[s.at].doc
             let line = d.buf.line_of(d.sel.caret)
             word(mut v, "at", "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}", st)
             let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
             if !many.is_empty() { word(mut v, "many", "${count(many)} chosen", st) }
             v.space()
+            if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
             word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
             word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
         }

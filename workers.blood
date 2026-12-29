@@ -1,0 +1,69 @@
+/// The threads beside the window. Each ends when its inbox is closed, and wakes the window when it has news.
+namespace scarlet
+
+/// The toolkit's call that is safe from any thread, as Blood's own terminal binds it (`apps/bterm/main.blood`).
+shareable extern service Bell {
+    fn ring(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// Wakes the window, from any thread.
+fn wake(window: std.sync.Mutex<u64>) needs { Bell } {
+    let w = window.with { mut w => w }
+    if w != 0 { let _ = Bell.ring(w, ui.engine.EV_TICK.to_u64(), 0, 0, 0) }
+}
+
+/// All work on files, one job after the other, so that a file is never read in the middle of its being saved.
+fn disk_on(jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, watched: std.sync.Channel<(u64, str)>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs } {
+    let d = project.Disk {}
+    loop {
+        let .Some(j) = (try jobs.recv()).ok() else { return }
+        for n in d.work(j) {
+            if n is .Opened { no, root, .. } { let _ = watched.try_send((no, root.clone())) }
+            let _ = news.try_send(n.clone())
+        }
+        wake(window)
+    }
+}
+
+/// How long a burst of changes may last, as when Git changes the branch, and how often the inbox is looked at.
+const BURST_MS: u64 = 120
+const ROUND_MS: u64 = 250
+
+/// Tells what others change in the open folder. Without it, files are still looked at when the window gets the keyboard back.
+fn watch_on(inbox: std.sync.Channel<(u64, str)>, news: std.sync.Channel<project.News>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    loop {
+        let .Some((no, root)) = (try inbox.recv()).ok() else { return }
+        if inbox.is_closed() { return }
+        // A folder that can't be watched is still looked at when the window gets the keyboard back.
+        try { watch_folder(no, root, inbox, news, window)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = news.try_send(.NotDone { what: "Changes from outside are not watched", why: "${project.why(kind)} Files are still looked at when you come back to this window." })
+                wake(window)
+            }
+        }
+    }
+}
+/// Until another folder is opened.
+priv fn watch_folder(no: u64, root: str, inbox: std.sync.Channel<(u64, str)>, news: std.sync.Channel<project.News>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let w = watch.Watch.open(watch.Config { ignore: [".git", "node_modules", "target"], coalesce_ms: BURST_MS, gitignore: true, ..watch.Config.new() })?
+    defer w.close()
+    if w.attach(root).is_none() { return }
+    let out: Vec<watch.Event> = []
+    while inbox.len() == 0 && !inbox.is_closed() {
+        out.clear()
+        let _ = w.next_batch(mut out, ROUND_MS)?
+        let lost: Vec<watch.Overflow> = []
+        let rels: Vec<str> = []
+        for e in out { if project.rel_of(root, e.path) is .Some(rel) { if !rels.contains(rel) { rels.push(rel) } } }
+        if w.take_overflow(mut lost) > 0 { rels = [] } else if rels.is_empty() { continue }
+        let _ = news.try_send(.Touched { no, rels })
+        wake(window)
+    }
+}
+
+/// Where the folder and the tabs are kept from one start to the next.
+fn kept_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("APPDATA") is .Some(d) { return std.path.join(d, "Scarlet/last") }
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { return std.path.join(d, "scarlet/last") }
+    std.path.join(std.sys.Env.var_non_empty("HOME") ?? ".", ".local/state/scarlet/last")
+}

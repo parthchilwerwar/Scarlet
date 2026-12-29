@@ -124,8 +124,9 @@ jobs:
         timeout-minutes: 3
         run: |
           Push-Location $env:RUNNER_TEMP
-          & "$env:GITHUB_WORKSPACE\dist\Scarlet\scarlet.exe" --shot "$env:GITHUB_WORKSPACE\dist\shot.png"
-          $code = $LASTEXITCODE
+          # A program without a console isn't waited for by itself.
+          $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\dist\Scarlet\scarlet.exe" -ArgumentList "--shot", "$env:GITHUB_WORKSPACE\dist\shot.png" -Wait -PassThru
+          $code = $p.ExitCode
           Pop-Location
           "Picture: exit code $code" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           if ($code -ne 0) { Write-Warning "No picture on this runner (exit code $code)."; exit 1 }

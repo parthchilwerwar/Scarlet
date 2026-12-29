@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Opens the real window on a pretend screen, runs the xdotool steps given as arguments, and takes a picture.
+# A step may also be "sleep 1", "shot other.png" or "sh COMMAND".
 # tools/drive.sh out.png 1280x800 -- "mousemove 400 176 click 1" "type hello" ...      (APP="./scarlet folder" to change the program)
 set -euo pipefail
 out=$1; size=$2; shift 3
@@ -20,7 +21,7 @@ sleep "${SETTLE:-1}"
 xdotool windowfocus "$win" || true
 for step in "$@"; do
     # shellcheck disable=SC2086
-    case "$step" in type\ *) xdotool type --delay 30 "${step#type }";; sleep\ *) sleep "${step#sleep }";; shot\ *) import -window root "${step#shot }";; *) xdotool $step;; esac
+    case "$step" in type\ *) xdotool type --delay 30 "${step#type }";; sleep\ *) sleep "${step#sleep }";; shot\ *) import -window root "${step#shot }";; sh\ *) bash -c "${step#sh }";; *) xdotool $step;; esac
     sleep 0.2
 done
 import -window root "$out"

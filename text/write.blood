@@ -251,3 +251,23 @@ pub fn Doc.paste(mut d: Doc, t: str) {
     let plain = if t.contains("\r") { t.replace("\r\n", "\n") } else { t.clone() }
     d.insert(if d.crlf { plain.replace("\n", "\r\n") } else { plain })
 }
+
+/// Makes the text into `new` by changing only what lies between their equal beginnings and ends, as one step.
+pub fn Doc.become(mut d: Doc, new: str) {
+    let old = d.text()
+    let a: [u8] = old
+    let b: [u8] = new
+    let most = std.num.min(a.len(), b.len())
+    let head: u64 = 0
+    while head < most && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < most - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    // Not through a character, nor between \r and \n, in neither of them.
+    let now = Buffer.new(new)
+    while head > 0 && !(d.buf.is_boundary(head) && now.is_boundary(head)) { head -= 1 }
+    while tail > 0 && !(d.buf.is_boundary(a.len() - tail) && now.is_boundary(b.len() - tail)) { tail -= 1 }
+    if head == a.len() && a.len() == b.len() { return }
+    let edits: Vec<Edit> = [Edit { from: head, to: a.len() - tail, text: new[head..b.len() - tail].clone() }]
+    let after = Sel { anchor: moved(d.sel.anchor, edits), caret: moved(d.sel.caret, edits) }
+    d.apply(d.rev(), edits, after, .Other) ?? {}
+}

@@ -1,0 +1,592 @@
+/// Folders, tabs and saving. Work on files is sent out as a job (`State.jobs`) and comes back as news. Text that somebody typed
+/// goes away only when they say so: every way out of a tab asks, and what comes from the disk is put in as an edit.
+namespace scarlet
+
+/// What a tab shows.
+@derive(Eq, Show)
+pub enum Page { Text, Waiting, Large(u64), Binary(u64), Failed(str) }
+
+/// A question that waits for an answer.
+@derive(Eq, Show)
+pub enum Ask {
+    /// The tab with this number has text that is not saved.
+    Tab(u64)
+    /// Several have, and the window or the folder is to be left.
+    All
+    Delete { rel: str, dir: bool }
+}
+
+/// What happens when nothing is left to save.
+@derive(Eq, Show)
+pub enum Then { Quit, Open(str) }
+
+/// The name that is being written in the tree: for something new in `dir`, or another one for `was`.
+pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, pub text: str = "" }
+
+/// A tab of the last time, until its file has been read.
+@derive(Copy, Eq, Show)
+pub struct Place { pub caret: u64 = 0, pub top: f64 = 0.0 }
+
+pub enum FilesMsg {
+    /// Asks the system for a folder.
+    Choose
+    Open(str)
+    /// A row of the tree was pressed.
+    Row(str)
+    Roll(f32)
+    New { dir: str, folder: bool }
+    Rename(str)
+    NameText(str)
+    NameDone
+    Delete(str)
+    /// The answers to a question: the main one, and the other one that isn't "Cancel".
+    Yes
+    No
+    Save
+    SaveAll
+    CloseTab(u64)
+    CloseHere
+    Turn(Way)
+    /// A tab is held, and where in the strip the pointer is.
+    Hold(Option<u64>)
+    PullTab(f32)
+    /// The file of the open tab changed on the disk: take what is there, or keep what is here.
+    Reload
+    Mine
+    NoteAway
+    /// This system has no window for choosing a folder.
+    NoDialog(str)
+    Got(project.News)
+    /// The window was closed.
+    Leave
+}
+
+pub fn State.tab_of(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+priv fn State.tab_at(s: State, path: str) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].path == path && !path.is_empty() { return .Some(i) } }
+    .None
+}
+/// The folder that something new goes into: the chosen one, or the one that the chosen file is in.
+pub fn State.here(s: State) -> str {
+    let .Some(i) = s.tree.find(s.row) else { return "" }
+    if s.tree.rows[i].dir { s.row.clone() } else { project.folder_of(s.row) }
+}
+/// Whether something would be lost without this tab.
+pub fn Tab.is_unsaved(t: Tab) -> bool { t.page is .Text && t.doc.is_changed() }
+
+fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Choose => s.choosing = true
+        .Open(path) => s.leave(.Open(path), mut c)
+        .Leave => s.leave(.Quit, mut c)
+        .Row(rel) => {
+            let .Some(i) = s.tree.find(rel) else { return }
+            s.row = rel.clone()
+            if s.tree.rows[i].dir { if s.tree.turn(rel) { s.jobs.push(project.Job.List { no: s.no, rel }) } } else { s.open_file(project.join(s.root, rel), mut c) }
+        }
+        .Roll(dy) => s.tree_top = std.f32.clamp(s.tree_top + dy, 0.0, std.f32.max((s.tree.rows.len() + 3).to_f32() * TREE_ROW + TABS_H - s.h, 0.0))
+        .New { dir, folder } => {
+            s.menu = .None
+            if !dir.is_empty() { if s.tree.find(dir) is .Some(i) { if !s.tree.rows[i].open && s.tree.turn(dir) { s.jobs.push(project.Job.List { no: s.no, rel: dir.clone() }) } } }
+            s.naming = .Some(Naming { dir, folder })
+            c.focus(naming_id())
+        }
+        .Rename(rel) => {
+            s.menu = .None
+            s.naming = .Some(Naming { dir: project.folder_of(rel), text: project.name_of(rel), was: rel })
+            c.focus(naming_id())
+        }
+        .NameText(t) => if s.naming is .Some(n) { s.naming = .Some(Naming { dir: n.dir.clone(), was: n.was.clone(), folder: n.folder, text: t }) }
+        .NameDone => {
+            let .Some(n) = std.mem.take(mut s.naming) else { return }
+            c.focus(code_id())
+            let name = n.text.trim()
+            let to = project.under(n.dir, name)
+            if name.is_empty() || to == n.was { return }
+            if !good_name(name) {
+                s.tell("$name can't be a name", "It has a character that some systems don't allow.")
+                return
+            }
+            s.jobs.push(if n.was.is_empty() { project.Job.Make { no: s.no, rel: to, dir: n.folder } } else { project.Job.Rename { no: s.no, from: n.was.clone(), to } })
+        }
+        .Delete(rel) => {
+            s.menu = .None
+            let .Some(i) = s.tree.find(rel) else { return }
+            s.ask(.Delete { dir: s.tree.rows[i].dir, rel }, mut c)
+        }
+        .Yes => s.answer(true, mut c)
+        .No => s.answer(false, mut c)
+        .Save => if s.has_tab() { s.save(s.at, false) }
+        .SaveAll => for i in 0..s.tabs.len() { if s.tabs[i].is_unsaved() { s.save(i, false) } }
+        .CloseTab(id) => if s.tab_of(id) is .Some(i) { s.close_tab(i, mut c) }
+        .CloseHere => if s.has_tab() { s.close_tab(s.at, mut c) }
+        .Turn(way) => if s.tabs.len() > 1 {
+            let n = s.tabs.len()
+            s.show(if way is .Ahead { (s.at + 1) % n } else { (s.at + n - 1) % n }, mut c)
+        }
+        .Hold(id) => {
+            s.held_tab = id
+            if id is .Some(x) { if s.tab_of(x) is .Some(i) { s.show(i, mut c) } }
+        }
+        .PullTab(x) => if s.held_tab is .Some(id) {
+            let .Some(i) = s.tab_of(id) else { return }
+            let to = s.strip().at(x, s.tabs.len())
+            if to == i { return }
+            let t = s.tabs.remove(i) ?? return
+            s.tabs.insert(to, move t) ?? {}
+            s.at = to
+        }
+        .Reload => if s.has_tab() {
+            s.reload(s.at)
+            c.focus(code_id())
+        }
+        .Mine => if s.has_tab() {
+            c.focus(code_id())
+            let i = s.at
+            // From now on the next save may write over what is there, because it was seen.
+            if std.mem.take(mut s.tabs[i].clash) is .Some(x) { s.tabs[i].known = stamp_in(x) }
+        }
+        .NoteAway => {
+            s.note = .None
+            c.focus(code_id())
+        }
+        .NoDialog(why) => s.tell("There is no window to choose with", if why.is_empty() { "Start Scarlet with the folder's path: scarlet FOLDER" } else { "$why. Start Scarlet with the folder's path: scarlet FOLDER" })
+        .Got(n) => s.heard(move n, mut c)
+    }
+}
+
+/// Says what went wrong, until it is taken away.
+fn State.tell(mut s: State, what: str, why: str) { s.note = .Some(Note { what: what.clone(), why: why.clone() }) }
+
+priv fn State.ask(mut s: State, move a: Ask, mut c: ui.Cmds<Msg>) {
+    s.ask = .Some(a)
+    s.menu = .None
+    s.hush()
+    c.focus(ui.Id.none())
+}
+
+priv fn stamp_in(x: project.Content) -> Option<project.Stamp> { if x is .Text { stamp, .. } { .Some(stamp) } else { .None } }
+
+/// Allowed on Windows too, where most of it is not, and never a way out of the folder.
+priv fn good_name(name: str) -> bool {
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return false }
+        let b: [u8] = part
+        for i in 0..part.len() { if b[i] < 32 { return false } }
+        for bad in ["\\", ":", "*", "?", "\"", "<", ">", "|"] { if part.contains(bad) { return false } }
+    }
+    true
+}
+
+/// Shows the tab in place `i`.
+pub fn State.show(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    if i >= s.tabs.len() { return }
+    s.at = i
+    s.hold = .None
+    s.composing = ""
+    if !s.root.is_empty() { if project.rel_of(s.root, s.tabs[i].path) is .Some(rel) {
+        s.row = rel.clone()
+        s.seek = rel
+        s.unfold()
+    } }
+    c.focus(code_id())
+}
+
+/// Opens the folders around the file that is looked for, one after the other as their lists come, and brings it in sight.
+priv fn State.unfold(mut s: State) {
+    if s.seek.is_empty() { return }
+    if s.tree.find(s.seek) is .Some(i) {
+        let y = i.to_f32() * TREE_ROW
+        let room = std.f32.max(s.h - TABS_H - 60.0, TREE_ROW)
+        if y < s.tree_top || y + TREE_ROW > s.tree_top + room { s.tree_top = std.f32.max(y - room * 0.5, 0.0) }
+        s.seek = ""
+        return
+    }
+    let dir = project.folder_of(s.seek)
+    while !dir.is_empty() {
+        if s.tree.find(dir) is .Some(i) {
+            if !s.tree.rows[i].open { if s.tree.turn(dir) { s.jobs.push(project.Job.List { no: s.no, rel: dir }) } }
+            return
+        }
+        dir = project.folder_of(dir)
+    }
+}
+
+/// Opens a file in a tab, or shows the one it is in.
+pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place: Place = Place {}) {
+    if s.tab_at(path) is .Some(i) {
+        s.show(i, mut c)
+        return
+    }
+    s.next_id += 1
+    let t = Tab.new(std.Result.ok(try std.path.file_name(path)) ?? path.clone(), "")
+    t.id = s.next_id
+    t.path = path.clone()
+    t.page = .Waiting
+    t.place = place
+    let to = if s.has_tab() { s.at + 1 } else { 0 }
+    s.tabs.insert(to, move t) ?? {}
+    s.jobs.push(project.Job.Read { tab: s.next_id, path: path.clone() })
+    s.show(to, mut c)
+}
+
+// Saving
+
+/// Saves the tab in place `i`. `anyway`: also when the file isn't what it was.
+fn State.save(mut s: State, i: u64, anyway: bool) {
+    let t = s.tabs[i]
+    if t.path.is_empty() || !(t.page is .Text) { return }
+    if !t.doc.is_changed() && !anyway { return }
+    // It says so above the text, and that is what has to be answered.
+    if t.clash.is_some() && !anyway { return }
+    if t.saving {
+        s.tabs[i].again = true
+        return
+    }
+    let point = s.tabs[i].doc.point()
+    s.tabs[i].saving = true
+    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point })
+}
+
+/// What was going to happen after saving doesn't.
+priv fn State.stay(mut s: State, i: u64) {
+    s.tabs[i].saving = false
+    s.tabs[i].again = false
+    s.tabs[i].closing = false
+    s.then = .None
+}
+
+// Leaving
+
+fn State.close_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    let id = s.tabs[i].id
+    if s.tabs[i].saving { s.tabs[i].closing = true } else if s.tabs[i].is_unsaved() {
+        s.show(i, mut c)
+        s.ask(.Tab(id), mut c)
+    } else { s.drop_tab(i, mut c) }
+}
+
+priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    let _ = s.tabs.remove(i) ?? return
+    if s.at > i || s.at >= s.tabs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
+    if s.tabs.is_empty() { s.find = .None } else { s.show(s.at, mut c) }
+}
+
+/// Goes to another folder or ends the program, once nothing is left to lose.
+priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
+    s.then = .Some(then)
+    for t in s.tabs {
+        if t.is_unsaved() && !t.saving {
+            s.ask(.All, mut c)
+            return
+        }
+    }
+    s.go_on(mut c)
+}
+priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.then.is_none() { return }
+    for t in s.tabs { if t.saving || t.is_unsaved() { return } }
+    match std.mem.take(mut s.then) {
+        .Some(.Quit) => s.ending = true
+        .Some(.Open(path)) => {
+            s.asked_no += 1
+            s.jobs.push(project.Job.Open { no: s.asked_no, path })
+        }
+        .None => {}
+    }
+    if s.ending { c.quit() }
+}
+
+priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
+    match std.mem.take(mut s.ask) {
+        .Some(.Tab(id)) => {
+            let .Some(i) = s.tab_of(id) else { return }
+            if yes {
+                s.tabs[i].closing = true
+                s.save(i, false)
+                // It can't be saved before the other question is answered.
+                if !s.tabs[i].saving { s.tabs[i].closing = false }
+                c.focus(code_id())
+            } else { s.drop_tab(i, mut c) }
+        }
+        .Some(.All) => {
+            if yes {
+                for i in 0..s.tabs.len() {
+                    if !s.tabs[i].is_unsaved() { continue }
+                    s.save(i, false)
+                    if !s.tabs[i].saving {
+                        s.then = .None
+                        s.show(i, mut c)
+                        return
+                    }
+                }
+            } else {
+                s.tabs.retain { t => !t.is_unsaved() || t.saving }
+                s.at = std.num.min(s.at, std.num.max(s.tabs.len(), 1) - 1)
+            }
+            s.go_on(mut c)
+        }
+        .Some(.Delete { rel, .. }) => {
+            if yes { s.jobs.push(project.Job.Remove { no: s.no, rel }) }
+            c.focus(code_id())
+        }
+        .None => {}
+    }
+}
+
+/// Takes what is on the disk. It is an edit, so that Ctrl+Z brings back what was here.
+priv fn State.reload(mut s: State, i: u64) {
+    let .Some(x) = std.mem.take(mut s.tabs[i].clash) else { return }
+    if x is .Text { text, stamp } {
+        s.tabs[i].doc.become(text)
+        s.tabs[i].doc.mark_saved()
+        s.tabs[i].known = .Some(stamp)
+        s.tabs[i].base = .Some(stamp)
+    } else {
+        s.tell("${s.tabs[i].name} was not read again", "What is there now is not text. Yours is still here.")
+        s.tabs[i].clash = .Some(x)
+    }
+}
+
+// News
+
+priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
+    match move n {
+        .Opened { no, root, file, entries } => {
+            if no != s.asked_no { return }
+            s.no = no
+            s.root = root
+            s.folder = std.Result.ok(try std.path.file_name(s.root)) ?? s.root.clone()
+            s.tree = project.Tree {}
+            s.tree.put("", entries)
+            s.tree_top = 0.0
+            s.naming = .None
+            // What was written since the question stays, whatever folder it belongs to.
+            s.tabs.retain { t => t.is_unsaved() || t.saving }
+            s.at = 0
+            let (back, at) = (std.mem.replace(mut s.back, []), s.back_at)
+            for (path, place) in back { s.open_file(path, mut c, place) }
+            if !back.is_empty() && s.tabs.len() > at { s.show(at, mut c) }
+            if !file.is_empty() { s.open_file(file, mut c) }
+        }
+        .NotOpened { no, path, why } => if no == s.asked_no {
+            s.back = []
+            s.tell("$path was not opened", why)
+        }
+        .Listed { no, rel, entries } => if no == s.no {
+            s.tree.put(rel, entries)
+            s.unfold()
+        }
+        .Read { tab, content } => if s.tab_of(tab) is .Some(i) {
+            s.fill(i, move content)
+            // There was nothing to type into before.
+            if i == s.at && s.ask.is_none() && s.naming.is_none() && s.find.is_none() { c.focus(code_id()) }
+        }
+        .Saved { tab, point, stamp } => {
+            let .Some(i) = s.tab_of(tab) else { return }
+            s.tabs[i].saving = false
+            s.tabs[i].gone = false
+            s.tabs[i].known = .Some(stamp)
+            s.tabs[i].base = .Some(stamp)
+            s.tabs[i].doc.mark_saved_at(point)
+            if s.tabs[i].again {
+                s.tabs[i].again = false
+                s.save(i, false)
+            } else if s.tabs[i].closing {
+                s.tabs[i].closing = false
+                s.close_tab(i, mut c)
+            }
+            s.go_on(mut c)
+        }
+        .Clash { tab, content } => {
+            let .Some(i) = s.tab_of(tab) else { return }
+            s.stay(i)
+            s.show(i, mut c)
+            s.changed(i, move content)
+        }
+        .NotSaved { tab, why } => {
+            let .Some(i) = s.tab_of(tab) else { return }
+            s.stay(i)
+            s.tell("${s.tabs[i].name} was not saved", "$why Your text is still here.")
+        }
+        .Changed { tab, content } => if s.tab_of(tab) is .Some(i) { if !s.tabs[i].saving { s.changed(i, move content) } }
+        .Made { no, rel, dir } => if no == s.no {
+            s.row = rel.clone()
+            if !dir { s.open_file(project.join(s.root, rel), mut c) }
+        }
+        .Renamed { no, from, to } => if no == s.no {
+            for i in 0..s.tabs.len() {
+                let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { continue }
+                if !project.is_within(rel, from) { continue }
+                s.tabs[i].path = project.join(s.root, "$to${rel[from.len()..]}")
+                s.tabs[i].name = project.name_of("$to${rel[from.len()..]}")
+                s.tabs[i].colours = Colours.new(s.tabs[i].name, s.tabs[i].doc.buf.lines())
+            }
+            if s.row == from { s.row = to }
+        }
+        .Removed { no, rel } => if no == s.no {
+            // It was asked, and answered; but nobody was asked about text that isn't saved.
+            let i: u64 = 0
+            while i < s.tabs.len() {
+                let inside = project.rel_of(s.root, s.tabs[i].path).map({ move x => project.is_within(x, rel) }) ?? false
+                if inside && !s.tabs[i].is_unsaved() && !s.tabs[i].saving { s.drop_tab(i, mut c) } else { i += 1 }
+            }
+            s.look_at(rel)
+        }
+        .NotDone { what, why } => s.tell(what, why)
+        .Touched { no, rels } => if no == s.no { s.touched(rels) }
+    }
+}
+
+/// What was read for the tab in place `i`.
+priv fn State.fill(mut s: State, i: u64, move content: project.Content) {
+    match move content {
+        .Text { text, stamp } => {
+            s.tabs[i].take(text)
+            s.tabs[i].page = .Text
+            s.tabs[i].known = .Some(stamp)
+            s.tabs[i].base = .Some(stamp)
+        }
+        .Large { text, len } => {
+            s.tabs[i].take(text)
+            s.tabs[i].doc.locked = true
+            s.tabs[i].page = .Large(len)
+        }
+        .Binary { len } => s.tabs[i].page = .Binary(len)
+        .Gone => s.tabs[i].page = .Failed("It is not there any more.")
+        .Failed(why) => s.tabs[i].page = .Failed(why)
+    }
+}
+priv fn Tab.take(mut t: Tab, words: str) {
+    t.doc = text.Doc.new(words)
+    t.colours = Colours.new(t.name, t.doc.buf.lines())
+    t.doc.place(std.num.min(t.place.caret, t.doc.buf.len()), false)
+    t.top = t.place.top
+}
+
+/// The file of the tab in place `i` holds something else than was known.
+priv fn State.changed(mut s: State, i: u64, move content: project.Content) {
+    if !(s.tabs[i].page is .Text) {
+        s.fill(i, move content)
+        return
+    }
+    match content {
+        .Text { text, stamp } => {
+            // Seen before it was saved here, and told after.
+            if s.tabs[i].known == .Some(stamp) { return }
+            let mine = s.tabs[i].doc.text()
+            // Untouched here: as it was read, also when the file was away for a moment.
+            let same = s.tabs[i].base == .Some(project.stamp_of(mine))
+            if mine == text || same {
+                if mine != text { s.tabs[i].doc.become(text) }
+                s.tabs[i].doc.mark_saved()
+                s.tabs[i].known = .Some(stamp)
+                s.tabs[i].base = .Some(stamp)
+                s.tabs[i].clash = .None
+            } else { s.tabs[i].clash = .Some(content) }
+            s.tabs[i].gone = false
+        }
+        .Gone => {
+            // The text here may be the only one left.
+            s.tabs[i].gone = true
+            s.tabs[i].known = .None
+            s.tabs[i].clash = .None
+            s.tabs[i].doc.mark_unsaved()
+        }
+        _ => s.tabs[i].clash = .Some(content)
+    }
+}
+
+/// Something happened in these places.
+priv fn State.touched(mut s: State, rels: Vec<str>) {
+    let dirs: Vec<str> = []
+    let open = s.tree.open_dirs()
+    if rels.is_empty() {
+        dirs = open.clone()
+        s.look_at("")
+    }
+    for rel in rels {
+        if project.name_of(rel) == ".gitignore" {
+            // What is left out may be anywhere below.
+            s.jobs.push(project.Job.Forget { no: s.no })
+            dirs = s.tree.open_dirs()
+        }
+        let dir = project.folder_of(rel)
+        if open.contains(dir) && !dirs.contains(dir) { dirs.push(dir) }
+        s.look_at(rel)
+    }
+    for d in dirs { s.jobs.push(project.Job.List { no: s.no, rel: d.clone() }) }
+}
+
+/// Looks at the files of all tabs that are `rel` or lie in it.
+fn State.look_at(mut s: State, rel: str) {
+    for t in s.tabs {
+        if t.path.is_empty() || t.page is .Waiting { continue }
+        if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
+            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known })
+        }
+    }
+}
+
+// From one start to the next
+
+/// The folder and the tabs, one on each line. With `places` also where one was in them.
+pub fn State.kept(s: State, places: bool) -> str {
+    let out = "scarlet 1\nfolder\t${s.root}\nat\t${s.at}\n"
+    for t in s.tabs {
+        // A name with a line break in it would make two lines.
+        if t.path.is_empty() || t.path.contains("\n") { continue }
+        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
+        out.push("tab\t$caret\t$top\t${t.path}\n")
+    }
+    out
+}
+
+/// Opens what was open last. False when there was nothing.
+pub fn State.bring_back(mut s: State, kept: str, mut c: ui.Cmds<Msg>) -> bool {
+    let rows = kept.split("\n")
+    if rows[0] != "scarlet 1" { return false }
+    let root: str = ""
+    for r in rows {
+        let parts = r.split("\t")
+        match parts[0] {
+            "folder" => if parts.len() == 2 { root = parts[1].clone() }
+            "at" => if parts.len() == 2 { s.back_at = std.num.parse_u64(parts[1]) ?? 0 }
+            "tab" => if parts.len() == 4 { s.back.push((parts[3].clone(), Place { caret: std.num.parse_u64(parts[1]) ?? 0, top: (std.num.parse_u64(parts[2]) ?? 0).to_f64() })) }
+            _ => {}
+        }
+    }
+    if root.is_empty() {
+        s.back = []
+        return false
+    }
+    s.leave(.Open(root), mut c)
+    true
+}
+
+// The strip of tabs
+
+/// Where the tabs are: from `first` on, `shown` of them, each `w` wide, beginning at `x` in the strip.
+@derive(Copy, Eq, Show)
+pub struct Strip { pub first: u64, pub shown: u64, pub w: f32 }
+pub const TAB_GAP: f32 = 4.0
+const TAB_MOST: f32 = 190.0
+const TAB_LEAST: f32 = 128.0
+
+pub fn State.strip(s: State) -> Strip {
+    let n = s.tabs.len()
+    // Beside the two buttons, and a third one when not all of them fit.
+    let whole = std.f32.max(s.mid_w() - 80.0, TAB_LEAST)
+    let room = if ((whole + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64() < n { std.f32.max(whole - 36.0, TAB_LEAST) } else { whole }
+    let fit = std.num.max(((room + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64(), 1)
+    let shown = std.num.min(n, fit)
+    let w = std.f32.min((room + TAB_GAP) / std.num.max(shown, 1).to_f32() - TAB_GAP, TAB_MOST)
+    // The open one is always among them.
+    let first = if s.at < shown { 0 } else { s.at + 1 - shown }
+    Strip { first, shown, w: std.f32.floor(w) }
+}
+/// The place of the tab under `x` in the strip.
+pub fn Strip.at(p: Strip, x: f32, n: u64) -> u64 { std.num.min(p.first + (std.f32.max(x, 0.0) / (p.w + TAB_GAP)).to_u64(), std.num.max(n, 1) - 1) }

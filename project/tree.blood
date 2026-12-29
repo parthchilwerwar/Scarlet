@@ -1,0 +1,92 @@
+/// The tree of files as it is shown: one row for everything in sight. A folder is read when it is opened.
+namespace scarlet.project
+
+/// Something in a folder. `ignored`: Git leaves it out.
+@derive(Eq, Show)
+pub struct Entry { pub name: str, pub dir: bool = false, pub ignored: bool = false }
+
+/// `rel` is the way to it from the open folder, with `/` on every system.
+@derive(Eq, Show)
+pub struct Row { pub rel: str, pub name: str, pub depth: u64, pub dir: bool, pub open: bool = false, pub ignored: bool = false }
+
+pub struct Tree { pub rows: Vec<Row> = [] }
+
+pub fn under(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else { "$dir/$name" } }
+/// The folder that `rel` lies in; "" is the open folder itself.
+pub fn folder_of(rel: str) -> str { if (try rel.rfind("/")).ok() is .Some(i) { rel[0..i].clone() } else { "" } }
+pub fn name_of(rel: str) -> str { if (try rel.rfind("/")).ok() is .Some(i) { rel[i + 1..].clone() } else { rel.clone() } }
+/// Whether `rel` is `dir` or lies in it.
+pub fn is_within(rel: str, dir: str) -> bool { dir.is_empty() || rel == dir || (rel.len() > dir.len() && rel.starts_with(dir) && rel.byte(dir.len()) == '/') }
+
+pub fn Tree.find(t: Tree, rel: str) -> Option<u64> {
+    for i in 0..t.rows.len() { if t.rows[i].rel == rel { return .Some(i) } }
+    .None
+}
+
+/// The rows of what is in the folder at `i`: from the first to the one after the last.
+priv fn Tree.inside(t: Tree, i: u64) -> (u64, u64) {
+    let end = i + 1
+    while end < t.rows.len() && t.rows[end].depth > t.rows[i].depth { end += 1 }
+    (i + 1, end)
+}
+
+/// What the folder `rel` holds now. Folders in it that were open stay so, with what they hold.
+pub fn Tree.put(mut t: Tree, rel: str, move entries: Vec<Entry>) {
+    let (from, to, depth) = if rel.is_empty() { (0u64, t.rows.len(), 0u64) } else {
+        let .Some(i) = t.find(rel) else { return }
+        // Shut again before the answer came.
+        if !t.rows[i].open { return }
+        let (a, b) = t.inside(i)
+        (a, b, t.rows[i].depth + 1)
+    }
+    entries.sort_by { a, b => order(a, b) }
+    let old = t.rows[from..to].to_vec()
+    let new: Vec<Row> = t.rows[0..from].to_vec()
+    for e in entries {
+        let at = under(rel, e.name)
+        let was: Option<u64> = .None
+        for k in 0..old.len() { if old[k].rel == at && old[k].dir == e.dir { was = .Some(k) } }
+        let row = Row { rel: at, name: e.name.clone(), depth, dir: e.dir, ignored: e.ignored }
+        if was is .Some(k) {
+            row.open = old[k].open
+            new.push(row)
+            let j = k + 1
+            while j < old.len() && old[j].depth > depth {
+                new.push(old[j].clone())
+                j += 1
+            }
+        } else { new.push(row) }
+    }
+    for r in t.rows[to..] { new.push(r.clone()) }
+    t.rows = new
+}
+
+/// Folders first, then by name as people sort: without looking at capitals.
+priv fn order(a: Entry, b: Entry) -> std.Ordering {
+    if a.dir != b.dir { return if a.dir { .Less } else { .Greater } }
+    let (x, y) = (a.name.lower(), b.name.lower())
+    if x == y { a.name.cmp(b.name) } else { x.cmp(y) }
+}
+
+/// Opens the folder or shuts it. True when it has to be read now.
+pub fn Tree.turn(mut t: Tree, rel: str) -> bool {
+    let .Some(i) = t.find(rel) else { return false }
+    if !t.rows[i].dir { return false }
+    if !t.rows[i].open {
+        t.rows[i].open = true
+        return true
+    }
+    let (a, b) = t.inside(i)
+    let kept = t.rows[0..a].to_vec()
+    for r in t.rows[b..] { kept.push(r.clone()) }
+    t.rows = kept
+    t.rows[i].open = false
+    false
+}
+
+/// The folders that are open, the outermost first; "" for the open folder itself.
+pub fn Tree.open_dirs(t: Tree) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for r in t.rows { if r.dir && r.open { out.push(r.rel.clone()) } }
+    out
+}

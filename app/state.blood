@@ -14,7 +14,8 @@ pub enum Msg {
     TipOver { label: str, x: f32, top: f32, bottom: f32 }
     TipOut(str)
     TipNow(u64)
-    MenuOpen { x: f32, y: f32 }
+    MenuOpen { x: f32, y: f32, of: MenuOf }
+    Files(FilesMsg)
     Close
     /// A tab, by its place in the strip.
     Tab(u64)
@@ -62,6 +63,15 @@ pub enum Way { Ahead, Back }
 /// What `on` asks of the window, which alone can do it.
 pub enum Wish { Copy(str), Paste, Measure(Vec<str>) }
 
+/// What a menu is about: the text, or something in the tree. "" is the open folder.
+@derive(Eq, Show)
+pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs }
+pub struct Menu { pub x: f32, pub y: f32, pub of: MenuOf }
+
+/// Something that went wrong, in words.
+@derive(Eq, Show)
+pub struct Note { pub what: str, pub why: str }
+
 @derive(Copy, Eq, Show)
 pub enum Side { Files, Agent }
 
@@ -83,6 +93,23 @@ struct Tip { label: str, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown:
 /// An open file.
 pub struct Tab {
     pub name: str
+    /// Told by it when news comes, for a tab moves and others close.
+    pub id: u64 = 0
+    /// Where the file is; "" when it is made up.
+    pub path: str = ""
+    pub page: Page = .Text
+    /// What the file held when it was last read or written; None when there is none.
+    pub known: Option<project.Stamp> = .None
+    /// The last text that was the same here and there.
+    pub base: Option<project.Stamp> = .None
+    pub gone: bool = false
+    /// The file changed while the text here had too: what is in it now.
+    pub clash: Option<project.Content> = .None
+    pub saving: bool = false
+    /// Saved again when this saving is done, and closed.
+    pub again: bool = false
+    pub closing: bool = false
+    pub place: Place = Place {}
     pub doc: text.Doc
     pub colours: Colours
     /// How far the text is scrolled, in points. A long file has more of them than an `f32` can tell apart.
@@ -124,10 +151,33 @@ pub struct State {
     pub edge: Option<Side> = .None
     pub held: Option<Side> = .None
     pub tip: Tip = Tip { label: "" }
-    pub menu: Option<(f32, f32)> = .None
+    pub menu: Option<Menu> = .None
     /// The open folder's name; "" while there is none.
     pub folder: str = ""
-    pub names: Vec<str> = []
+    /// The open folder and the number it was opened with, and the last one asked for.
+    pub root: str = ""
+    pub no: u64 = 0
+    pub asked_no: u64 = 0
+    pub tree: project.Tree = project.Tree {}
+    pub tree_top: f32 = 0.0
+    /// The tree is being unfolded as far as this file.
+    pub seek: str = ""
+    /// The row that was chosen last.
+    pub row: str = ""
+    pub naming: Option<Naming> = .None
+    pub ask: Option<Ask> = .None
+    pub note: Option<Note> = .None
+    pub then: Option<Then> = .None
+    pub ending: bool = false
+    /// The system is to ask for a folder.
+    pub choosing: bool = false
+    pub held_tab: Option<u64> = .None
+    pub next_id: u64 = 0
+    /// Tabs of the last time, to be opened with the folder.
+    pub back: Vec<(str, Place)> = []
+    pub back_at: u64 = 0
+    /// Work for the files' worker.
+    pub jobs: Vec<project.Job> = []
     pub tabs: Vec<Tab> = []
     pub at: u64 = 0
     pub hold: Option<Hold> = .None
@@ -149,6 +199,7 @@ pub const CELL: f32 = 8.4
 pub const CODE_ROW: f32 = 22.0
 /// Free room over the first line.
 pub const CODE_TOP: f32 = 12.0
+pub const TREE_ROW: f32 = 28.0
 pub const TABS_H: f32 = 42.0
 pub const STATUS_H: f32 = 26.0
 /// The strip at the right where the scrollbar can be taken.

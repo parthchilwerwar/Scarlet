@@ -26,6 +26,8 @@ pub enum Refused {
     Stale
     /// Its places lie outside the text, inside a character, over each other or out of order.
     Places
+    /// It can only be read.
+    Locked
 }
 
 /// How deep indentation is, and of what.
@@ -48,6 +50,8 @@ pub struct Doc {
     pub indent: Indent
     /// What Enter puts in: as most lines of the file end.
     pub crlf: bool
+    /// Only to be read: no edit is taken.
+    pub locked: bool = false
     /// Counts every change, also those that undo others.
     priv rev: u64 = 0
     priv undo: Vec<Step> = []
@@ -87,10 +91,13 @@ priv fn Doc.state(d: Doc) -> u64 { if d.undo.is_empty() { d.base } else { d.undo
 /// Whether there is something to save.
 pub fn Doc.is_changed(d: Doc) -> bool { d.state() != d.saved }
 /// The text as it is now lies on the disk.
-pub fn Doc.mark_saved(mut d: Doc) {
-    d.saved = d.state()
+pub fn Doc.mark_saved(mut d: Doc) { d.mark_saved_at(d.point()) }
+/// Names the text as it is now, to say later that this one was saved. What is typed next is a step of its own.
+pub fn Doc.point(mut d: Doc) -> u64 {
     d.open = false
+    d.state()
 }
+pub fn Doc.mark_saved_at(mut d: Doc, point: u64) { d.saved = point }
 /// The text is not what lies on the disk, whatever is undone.
 pub fn Doc.mark_unsaved(mut d: Doc) { d.saved = std.u64.MAX }
 
@@ -103,6 +110,7 @@ pub fn Doc.take_touched(mut d: Doc) -> Option<Touched> { std.mem.replace(mut d.t
 /// The one way to change the text. `rev` is the text the edits were made for; their places are in that text, in order and
 /// apart. `after` is what is chosen then, in the new text.
 pub fn Doc.apply(mut d: Doc, rev: u64, edits: Vec<Edit>, after: Sel, why: Why) fails { Refused } {
+    if d.locked { fail .Locked }
     if rev != d.rev { fail .Stale }
     if edits.is_empty() { return }
     let before = d.sel

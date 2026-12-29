@@ -14,10 +14,10 @@ fn set_type(mut sh: ui.Window, dir: str) needs { ui.WindowHost, std.sys.Stdio } 
     }
 }
 
-/// How it is started: `scarlet` opens the window; `scarlet --shot out.png [WIDTH HEIGHT [SCENE]]` draws one picture without
+/// How it is started: `scarlet` opens what was open last, `scarlet PATH` that folder or file; `scarlet --shot out.png [WIDTH HEIGHT [SCENE]]` draws one picture without
 /// one, of the made-up project (`app/pretend.blood` knows the scenes); `scarlet --speed [SCENE]` scrolls and types in a text of
 /// 100,000 lines and says how long its frames took.
-struct Start { shot: str = "", w: f32 = 1280.0, h: f32 = 800.0, scene: str = "start", speed: bool = false }
+struct Start { shot: str = "", w: f32 = 1280.0, h: f32 = 800.0, scene: str = "start", speed: bool = false, path: str = "" }
 
 fn start_of(args: Vec<str>) -> Start {
     let out = Start {}
@@ -33,6 +33,7 @@ fn start_of(args: Vec<str>) -> Start {
         out.speed = true
         out.scene = if args.len() == 2 { args[1].clone() } else { "long" }
     }
+    if args.len() == 1 && !args[0].starts_with("--") { out.path = args[0].clone() }
     out
 }
 
@@ -74,13 +75,57 @@ fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost }
     }
 }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+/// Shows the system's own window for choosing a folder. Ours stands still until it is closed.
+priv fn choose_folder(at: str) -> Msg needs { ui.desktop.Host } {
+    let how = ui.desktop.OpenFileOptions { title: .Some("Open folder"), can_choose_files: false, can_choose_directories: true, directory: if at.is_empty() { .None } else { .Some(at.clone()) } }
+    try {
+        let ps = ui.desktop.open_files(how)? ?? []
+        if ps.is_empty() { Msg.Nothing } else { Msg.Files(.Open(ps[0].clone())) }
+    } catch {
+        ui.desktop.Error.Unsupported => Msg.Files(.NoDialog(""))
+        ui.desktop.Error.Failed { message } | ui.desktop.Error.InvalidInput { message } | ui.desktop.Error.InvalidUrl { message } => Msg.Files(.NoDialog(message.clone()))
+    }
+}
+priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
+
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move jobs)
+    let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let watched: std.sync.Channel<(u64, str)> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move watched)
+    let window = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    let out: u8 = 0
+    scope {
+        let disk = fork { disk_on(jobs, news, watched, window) }
+        let eyes = fork { watch_on(watched, news, window) }
+        out = window_loop(how, jobs, news, window)
+        window.with { mut w => w = 0 }
+        // What was sent is still done: the last thing is to keep what was open.
+        std.sync.Channel.close(jobs)
+        let _ = disk.join()
+        std.sync.Channel.close(watched)
+        let _ = eyes.join()
+    }
+    out
+}
+
+fn window_loop(how: Start, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
     let look = Look.new()
     defer look.close()
-    let s = pretend(how.scene)
+    let s = if real { State {} } else { pretend(how.scene) }
+    let place = kept_path()
+    let kept: str = ""
+    if real {
+        let none = ui.Cmds.new<Msg>()
+        if !how.path.is_empty() { on(mut s, .Files(.Open(how.path.clone())), mut none) } else { let _ = s.bring_back(std.sys.Fs.read_text(place) ?? "", mut none) }
+    }
     s.w = how.w
     s.h = how.h
     let dressed = false
@@ -102,6 +147,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std
                 sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
                 if s.typing && s.focused && s.has_tab() { sh.every("blink", std.time.millis(530), .Blink) }
+                if real { sh.on_close(.Files(.Leave)) }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
@@ -110,7 +156,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std
                 grant(mut s, window, mut c)
             },
         )
-        if !on_ { break }
+        if s.ending || !on_ { break }
         turns += 1
         if how.speed && turns > 8 {
             took.push(clock.elapsed_ns())
@@ -123,6 +169,28 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std
             let none = ui.Cmds.new<Msg>()
             grant(mut s, r.window_handle(ui.app.MAIN), mut none)
             r.invalidate(ui.app.MAIN)
+        }
+        if real {
+            shared.with { mut w => w = r.window_handle(ui.app.MAIN) }
+            loop {
+                let .Some(n) = (try_recv(news)) else { break }
+                let _ = r.send(mut s, ui.app.MAIN, .Files(.Got(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            }
+            if s.choosing {
+                s.choosing = false
+                let m = choose_folder(s.root)
+                let _ = r.send(mut s, ui.app.MAIN, m) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            }
+            for j in std.mem.replace(mut s.jobs, []) { let _ = jobs.try_send(j.clone()) }
+            // Not only at the end, for a program can end in many ways. Not before the last ones are back.
+            if s.no != 0 && s.back.is_empty() {
+                let now = s.kept(false)
+                if now != kept {
+                    kept = now
+                    let _ = jobs.try_send(.Keep { path: place.clone(), text: s.kept(true) })
+                }
+            }
+            if s.ending { break }
         }
         if !r.is_open(ui.app.MAIN) { return 2 }
         if !dressed {
@@ -147,9 +215,10 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std
             return if ok { 0 } else { 3 }
         }
     }
+    if real && s.no != 0 { let _ = jobs.try_send(.Keep { path: place, text: s.kept(true) }) }
     0
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.os.Libc, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
 }

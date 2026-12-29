@@ -3,15 +3,25 @@ namespace scarlet
 
 /// Where the keyboard goes.
 pub fn code_id() -> ui.Id { ui.key("window").child("all").child("mid").child("code").child("keys") }
+fn naming_id() -> ui.Id { ui.key("window").child("all").child("files").child("naming").child("q").child("f") }
 fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("q").child("f") }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Files(f) => s.on_files(move f, mut c)
+        other => s.on_rest(other, mut c)
+    }
+    if s.has_tab() { s.settle(mut c) }
+}
+priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
         .Nothing | .Focus => {}
         .Resized { w, h, scale, focused } => {
             s.w = w
             s.h = h
             s.scale = scale
+            // Somebody may have worked on the files elsewhere, also where changes can't be watched.
+            if focused && !s.focused && !s.root.is_empty() { s.look_at("") }
             s.focused = focused
         }
         .Toggle(side) => {
@@ -31,12 +41,15 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
         .TipOut(label) => if s.tip.label == label { s.hush() }
         .TipNow(n) => if s.tip.n == n && !s.tip.label.is_empty() { s.tip.shown = true }
-        .MenuOpen { x, y } => {
-            s.menu = .Some((x, y))
+        .MenuOpen { x, y, of } => {
+            s.menu = .Some(Menu { x, y, of: of.clone() })
             s.hush()
         }
         .Close => {
-            if s.menu.is_some() { s.menu = .None } else { s.find = .None }
+            if s.ask.is_some() {
+                s.ask = .None
+                s.then = .None
+            } else if s.menu.is_some() { s.menu = .None } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
             c.focus(code_id())
         }
         .Typing(on) => {
@@ -45,19 +58,19 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Blink => if s.fresh { s.fresh = false } else { s.lit = !s.lit }
         .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
-        .Tab(i) => if i < s.tabs.len() {
-            s.at = i
+        .Tab(i) => {
+            s.menu = .None
+            s.show(i, mut c)
             s.wake()
-            c.focus(code_id())
         }
         .Quit => c.quit()
         .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
         _ => if s.has_tab() {
+            s.menu = .None
             s.wake()
             s.write(m)
         }
     }
-    if s.has_tab() { s.settle(mut c) }
 }
 
 /// The caret shows, from now for a whole beat.
@@ -229,7 +242,7 @@ priv fn State.pull_bar(mut s: State, y: f32, grip: f32) {
 }
 
 /// No tooltip, and none on its way.
-priv fn State.hush(mut s: State) { s.tip = Tip { label: "", n: s.tip.n + 1 } }
+fn State.hush(mut s: State) { s.tip = Tip { label: "", n: s.tip.n + 1 } }
 
 /// The held edge goes to `x`. Pulled far below its least width a panel hides, as in other editors; pulled back it returns.
 priv fn State.pull(mut s: State, x: f32) {
