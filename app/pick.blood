@@ -68,13 +68,14 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Choose who answers", msg: .Crew(.Menu) }
         Command { name: "Choose the model", msg: .Chat(.Models) }
         Command { name: "Earlier chats", msg: .MenuOpen { x: s.w, y: 40.0, of: .Talks } }
-        Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }
         Command { name: "Choose the model that checks", msg: .Team(.Checkers) }
         Command { name: "New agent", msg: .Crew(.New) }
         Command { name: "Set the key", msg: .Key(.Open) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
-    if s.who() is .Some(p) { out.push(Command { name: "Edit ${p.name}", msg: .Crew(.Edit(p.id)) }) }
+    if s.lore_allowed() is .Some(yes) { out.push(Command { name: if yes { "Don't follow this project's instructions" } else { "Follow this project's instructions" }, msg: .Guest(.Lore(!yes)) }) }
+    if !s.has_guest() { out.push(Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }) }
+    if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", msg: .Crew(.Edit(p.id)) }) } }
     let (changed, _, _) = s.changes()
     if s.shells.shown && s.has_shell() {
         out.push(Command { name: "Clear the terminal", msg: .Shell(.Clear) })

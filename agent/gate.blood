@@ -1,0 +1,19 @@
+/// Lets another service answer for Claude Code.
+namespace scarlet.agent
+
+/// The address that Claude Code needs for this service, to which it adds "/v1/messages" by itself. None when the service doesn't speak
+/// its language, or when the key would travel where others can read it. A model on this computer is there with Ollama, which speaks it
+/// beside its own, and needs no key.
+pub fn guest_gate(to: Service) -> Option<str> {
+    let low = to.url.lower()
+    if !(low.starts_with("https://") || low.starts_with("http://")) { return .None }
+    let here = is_here(to.url)
+    if !here && !low.starts_with("https://") { return .None }
+    let ollama = here && low.contains(":11434")
+    if !(to.wire is .Messages) && !ollama { return .None }
+    if !here && !to.keyed { return .None }
+    let url = to.url.clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if url.lower().ends_with("/v1/messages") { url = url[0..url.len() - 12].clone() } else if url.lower().ends_with("/v1") { url = url[0..url.len() - 3].clone() }
+    .Some(url)
+}

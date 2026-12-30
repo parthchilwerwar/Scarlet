@@ -1,21 +1,735 @@
 /// Other people's agents in our panel, as Claude Code: the person's own program, with its own login, spoken to by the Agent Client
-/// Protocol.
+/// Protocol. It follows its own rules. What it does by itself Scarlet only shows; what it asks for, the person answers.
 namespace scarlet
+
+/// A question of a guest that waits for the person.
+pub struct GuestPlea {
+    pub q: u64
+    pub act: project.Act
+    pub choices: Vec<project.GuestChoice> = []
+    /// The file that it is about, when that lies in the project.
+    pub rel: str = ""
+    /// It asks us to write this into the file.
+    pub text: Option<str> = .None
+    /// The file is still being read.
+    pub waiting: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum GuestCard { Nothing, Trust, Get, Login }
 
 pub struct Guest {
     /// For the thread that has its program.
     pub asks: Vec<GuestAsk> = []
+    /// Those that are installed; None while nobody looked.
+    pub here: Option<Vec<project.GuestHere>> = .None
+    /// The command that the person typed for another one, and the one that is being typed.
+    pub own: str = ""
+    pub typing: Option<str> = .None
+    /// Which guest may work in which folder.
+    pub trusted: Vec<(str, str)> = []
+    /// The mode that was last chosen for each.
+    pub modes_kept: Vec<(str, str)> = []
+    /// The address of the service that Claude Code answers through; "" for its own login.
+    pub through: str = ""
+    /// The number of the program that runs; 0 for none. News of any other is late.
+    pub run: u64 = 0
+    priv runs: u64 = 0
+    /// What it calls itself.
+    pub title: str = ""
+    pub mode: str = ""
+    pub modes: Vec<project.GuestMode> = []
+    pub knobs: Vec<project.GuestKnob> = []
+    pub commands: Vec<project.GuestCommand> = []
+    pub plan: Vec<project.PlanRow> = []
+    pub used: u64 = 0
+    pub size: u64 = 0
+    pub cost: str = ""
+    pub logins: Vec<project.GuestLogin> = []
+    pub card: GuestCard = .Nothing
+    pub pleas: Vec<GuestPlea> = []
+    /// Files that are being written for it: its question, and the tab.
+    priv saves: Vec<(u64, u64)> = []
 }
 
 pub enum GuestMsg {
     Heard(GuestNews)
+    /// This one answers from now on.
+    Take(str)
+    /// The person's word on the card.
+    Trust
+    Get
+    Login(u64)
+    Away
+    Choose { q: u64, option: str }
+    /// Shows the change in the file.
+    See(u64)
+    /// The list of its modes, and what is chosen there.
+    Menu
+    Mode(str)
+    Knob { id: str, to: str }
+    Through(bool)
+    /// The command for one that we don't know.
+    Own
+    OwnText(str)
+    OwnSave
+    /// Whether what the project says about itself counts.
+    Lore(bool)
 }
 
-pub enum GuestAsk { Nothing }
-pub enum GuestNews { Nothing }
-
-fn State.on_guest(mut _s: State, move m: GuestMsg, mut _c: ui.Cmds<Msg>) {
-    match move m { .Heard(_) => {} }
+pub struct GuestStart { pub run: u64, pub id: str, pub own: str, pub root: str, pub session: str, pub mode: str, pub through: str }
+pub enum GuestAsk {
+    /// Which are installed, for somebody who works in this folder?
+    Look(str)
+    Begin(GuestStart)
+    Tell { run: u64, what: project.GuestTell }
+    /// It wants to read a file. `open` is the text in the window, which counts.
+    Read { run: u64, q: u64, root: str, rel: str, line: u64, limit: u64, open: Option<str>, given: Vec<str> }
+    /// The file that a question is about.
+    Fetch { q: u64, root: str, rel: str }
+    /// What does the project say about itself? Before the person trusts it only which files there are.
+    Lore { root: str, trusted: bool }
+    Skill { nth: u64, no: u64, root: str, skill: agent.Skill, args: str }
+    End
+}
+pub enum GuestNews {
+    Here(Vec<project.GuestHere>)
+    From { run: u64, no: u64, says: project.GuestSays }
+    /// The program ended, and its last words.
+    Over { run: u64, why: str }
+    Content { q: u64, barred: Option<agent.Refusal>, content: project.Content }
+    LoreHere { root: str, files: Vec<str> }
+    Lore { root: str, told: agent.ProjectWords }
+    Skill { nth: u64, no: u64, name: str, words: std.Result<str, agent.Refusal> }
 }
 
-fn State.guest_plea(_s: State) -> Option<Plea> { .None }
+fn own_id() -> ui.Id { ui.key("window").child("own").child("panel").child("in").child("q").child("f") }
+
+/// Whether somebody else's agent answers in this chat, and what it is called.
+pub fn State.has_guest(s: State) -> bool { !s.chat.talk.guest.is_empty() }
+pub fn State.guest_called(s: State) -> str {
+    let n = if s.chat.talk.guest == "own" { project.command_name(s.guest.own) } else { project.guest_name(s.chat.talk.guest) }
+    if n.is_empty() { "The guest" } else { n }
+}
+/// What the person said yes to: a command of their own counts letter for letter.
+priv fn State.guest_key(s: State) -> str { if s.chat.talk.guest == "own" { "own ${s.guest.own}" } else { s.chat.talk.guest.clone() } }
+priv fn State.guest_trusted(s: State) -> bool {
+    let id = s.guest_key()
+    s.guest.trusted.any { x => x.0 == id && x.1 == s.root }
+}
+priv fn State.guest_here(s: State) -> Option<project.GuestHere> {
+    if s.guest.here is .Some(all) { for g in all { if g.id == s.chat.talk.guest { return .Some(g.clone()) } } }
+    .None
+}
+
+// What is kept of them, in the app's own folder
+
+priv fn State.guests_path(s: State) -> str { project.in_dir(s.shelf, "guests") }
+fn State.look_for_guests(mut s: State) { if !s.shelf.is_empty() { s.jobs.push(.Fetch { path: s.guests_path() }) } }
+fn State.keep_guests(mut s: State) {
+    if s.shelf.is_empty() { return }
+    let all: str = ""
+    for (id, root) in s.guest.trusted { if !root.contains("\n") { all.push("trust\t$id\t$root\n") } }
+    for (id, mode) in s.guest.modes_kept { all.push("mode\t$id\t$mode\n") }
+    for (root, yes) in s.lore.said { if !root.contains("\n") { all.push("lore\t${if yes { "yes" } else { "no" }}\t$root\n") } }
+    if !s.guest.own.is_empty() { all.push("own\t${s.guest.own}\n") }
+    if !s.guest.through.is_empty() { all.push("through\t${s.guest.through}\n") }
+    s.jobs.push(.Keep { path: s.guests_path(), text: all })
+}
+/// False when it is another file.
+fn State.heard_guests(mut s: State, path: str, words: str) -> bool {
+    if s.shelf.is_empty() || path != s.guests_path() { return false }
+    for l in words.split("\n") {
+        let p = l.split("\t")
+        match p[0] {
+            "trust" => if p.len() == 3 { s.guest.trusted.push((p[1].clone(), p[2].clone())) }
+            "mode" => if p.len() == 3 { s.guest.modes_kept.push((p[1].clone(), p[2].clone())) }
+            "lore" => if p.len() == 3 { s.lore.said.push((p[2].clone(), p[1] == "yes")) }
+            "own" => if p.len() == 2 { s.guest.own = p[1].clone() }
+            "through" => if p.len() == 2 { s.guest.through = p[1].clone() }
+            _ => {}
+        }
+    }
+    s.look_for_lore()
+    true
+}
+
+// Beginning and ending
+
+/// Whether what is written can go to the guest now. If not, a card says what is missing, and the words stay in the box.
+fn State.guest_may_hear(mut s: State) -> bool {
+    if !s.has_guest() { return true }
+    if s.root.is_empty() {
+        s.tell("Open a folder first", "${s.guest_called()} works in a folder.")
+        return false
+    }
+    if s.guest_here() is .Some(g) { if !g.ready {
+        s.guest.card = .Get
+        return false
+    } }
+    if !s.guest_trusted() {
+        s.guest.card = .Trust
+        return false
+    }
+    s.guest.card = .Nothing
+    true
+}
+/// Starts its program, unless it runs.
+priv fn State.start_guest(mut s: State) {
+    if s.guest.run != 0 || s.root.is_empty() || !s.guest_trusted() { return }
+    s.guest.runs += 1
+    s.guest.run = s.guest.runs
+    let id = s.guest_key()
+    let mode = for (k, m) in s.guest.modes_kept { if k == id { break m.clone() } } else { "" }
+    s.guest.asks.push(.Begin(GuestStart { run: s.guest.run, id: s.chat.talk.guest.clone(), own: s.guest.own.clone(), root: s.root.clone(), session: s.chat.talk.session.clone(), mode, through: if s.chat.talk.guest == "claude" { s.guest.through.clone() } else { "" } }))
+}
+/// Another talk is shown, or none: whoever was there leaves.
+fn State.guest_leaves(mut s: State) {
+    if s.guest.run != 0 { s.guest.asks.push(.End) }
+    s.guest.run = 0
+    s.guest.title = ""
+    s.guest.mode = ""
+    s.guest.modes = []
+    s.guest.knobs = []
+    s.guest.commands = []
+    s.guest.plan = []
+    s.guest.used = 0
+    s.guest.size = 0
+    s.guest.cost = ""
+    s.guest.card = .Nothing
+    s.drop_pleas()
+}
+priv fn State.tell_guest(mut s: State, move what: project.GuestTell) { if s.guest.run != 0 { s.guest.asks.push(.Tell { run: s.guest.run, what }) } }
+
+/// The last message goes to the guest.
+fn State.ask_guest(mut s: State) {
+    s.guest.plan = []
+    s.start_guest()
+    let parts = s.guest_parts(s.chat.talk.said[s.chat.talk.said.len() - 1])
+    s.tell_guest(.Say { no: s.chat.no, parts })
+}
+/// What a message is for a guest: it reads files by itself, but not what isn't saved, and not what was chosen in one.
+fn State.guest_parts(s: State, x: agent.Said) -> Vec<project.GuestPart> {
+    let out: Vec<project.GuestPart> = [.Words(x.text.clone())]
+    for e in x.extras {
+        let path = project.join(s.root, e.name)
+        if e.name == "pasted text" { out.push(.Words("The person pasted this:\n\n${e.text}")) } else if e.from != 0 { out.push(.Words("${if e.from == e.to { "Line ${e.from}" } else { "Lines ${e.from} to ${e.to}" }} of $path, which the person chose:\n\n${e.text}")) } else {
+            let same = if s.tab_at(path) is .Some(i) { !s.tabs[i].is_unsaved() && s.tabs[i].blocks.is_empty() } else { true }
+            out.push(if same { .File(path) } else { .Text { path, text: e.text.clone() } })
+        }
+    }
+    out
+}
+/// All that goes to the guest with the next message, to read.
+fn State.guest_sheet(s: State, x: agent.Said) -> str {
+    let out = "--- To ${s.guest_called()}, a program on this computer. It decides by itself what it sends on, and to whom.\n"
+    for p in s.guest_parts(x) { out.push(match p { .Words(w) => "\n--- words\n$w\n", .File(path) => "\n--- a file that it can read\n$path\n", .Text { path, text } => "\n--- the text of $path, which isn't saved\n$text\n" }) }
+    out
+}
+/// The reply was stopped, or ended.
+fn State.hush_guest(mut s: State) {
+    if !s.has_guest() { return }
+    s.tell_guest(.Cancel)
+    s.drop_pleas()
+}
+
+fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Heard(n) => s.heard_guest(move n, mut c)
+        .Take(id) => {
+            s.menu = .None
+            if s.chat.busy { return }
+            if s.chat.talk.guest != id {
+                if id == "own" && s.guest.own.is_empty() {
+                    on(mut s, .Guest(.Own), mut c)
+                    return
+                }
+                // What was said to one can't be handed to another.
+                s.put_talk(agent.Talk { guest: id })
+            }
+            s.agent.shown = true
+            if s.guest_may_hear() { s.start_guest() }
+            c.focus(ask_id())
+        }
+        .Trust => {
+            s.guest.card = .Nothing
+            if s.root.is_empty() || !s.has_guest() { return }
+            if !s.guest_trusted() {
+                s.guest.trusted.push((s.guest_key(), s.root.clone()))
+                s.keep_guests()
+            }
+            s.start_guest()
+            c.focus(ask_id())
+        }
+        .Get => {
+            s.guest.card = .Nothing
+            s.type_in_shell(project.how_to_get_guest(s.chat.talk.guest), mut c)
+            // Afterwards somebody has to look again.
+            s.guest.here = .None
+        }
+        .Login(i) => {
+            if i >= s.guest.logins.len() { return }
+            let l = s.guest.logins[i].clone()
+            if l.args is .Some(args) {
+                let name = if s.chat.talk.guest == "own" { first_word(s.guest.own) } else { project.guest_speaks(s.chat.talk.guest) }
+                s.type_in_shell("$name ${std.text.join(args, " ")}", mut c)
+            } else {
+                s.start_guest()
+                s.tell_guest(.Login(l.id.clone()))
+            }
+            s.guest.card = .Nothing
+        }
+        .Lore(yes) => {
+            s.let_lore(yes)
+            c.focus(ask_id())
+        }
+        .Away => {
+            s.guest.card = .Nothing
+            c.focus(ask_id())
+        }
+        .Choose { q, option } => s.answer_guest(q, option)
+        .See(q) => s.see_plea(q, mut c)
+        .Menu => if s.has_guest() {
+            s.agent.shown = true
+            on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Guest }, mut c)
+        }
+        .Mode(id) => {
+            s.menu = .None
+            s.tell_guest(.Mode(id.clone()))
+            s.guest.mode = id.clone()
+            let who = s.guest_key()
+            s.guest.modes_kept.retain { x => x.0 != who }
+            // One in which it asks for nothing at all has to be chosen anew each time.
+            if !is_free_mode(id) { s.guest.modes_kept.push((who, id)) }
+            s.keep_guests()
+            c.focus(ask_id())
+        }
+        .Knob { id, to } => {
+            s.menu = .None
+            s.tell_guest(.Knob { id, to })
+            c.focus(ask_id())
+        }
+        .Through(yes) => {
+            s.menu = .None
+            if s.chat.busy { return }
+            if yes && agent.guest_gate(s.chat.service).is_none() { return }
+            s.guest.through = if yes { s.chat.service.url.clone() } else { "" }
+            s.keep_guests()
+            // It is said when the program starts.
+            s.guest_leaves()
+            if s.guest_may_hear() { s.start_guest() }
+            c.focus(ask_id())
+        }
+        .Own => {
+            s.menu = .None
+            s.guest.typing = .Some(s.guest.own.clone())
+            c.focus(own_id())
+        }
+        .OwnText(x) => if s.guest.typing.is_some() { s.guest.typing = .Some(x) }
+        .OwnSave => {
+            let .Some(x) = std.mem.take(mut s.guest.typing) else { return }
+            s.guest.own = std.text.join(std.text.split_whitespace(x), " ")
+            s.keep_guests()
+            if s.guest.own.is_empty() { c.focus(ask_id()) } else {
+                if s.chat.talk.guest == "own" { s.put_talk(agent.Talk {}) }
+                on(mut s, .Guest(.Take("own")), mut c)
+            }
+        }
+    }
+}
+priv fn first_word(line: str) -> str {
+    let ws = project.words_of_command(line)
+    if ws.is_empty() { "" } else { ws[0].clone() }
+}
+priv fn is_free_mode(id: str) -> bool {
+    let l = id.lower()
+    l.contains("bypass") || l.contains("yolo") || l.contains("full") || l.contains("danger")
+}
+/// Opens a terminal with a command in it. The person reads it and presses Enter, or doesn't.
+priv fn State.type_in_shell(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
+    // Nothing that a shell could take for more than words, and above all no line end.
+    for b in std.bytes.of_str(words) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == ' ' || b == '-' || b == '_' || b == '.' || b == '/' || b == '@' || b == '=' || b == ':') {
+        s.tell("This command can't be typed for you", words)
+        return
+    } }
+    on(mut s, .Shell(.New), mut c)
+    let n = s.shells.all.len()
+    if n > 0 { s.shells.asks.push(.Keys { id: s.shells.all[n - 1].id, bytes: std.bytes.of_str(words) }) }
+}
+
+// What it says
+
+priv fn State.heard_guest(mut s: State, move n: GuestNews, mut c: ui.Cmds<Msg>) {
+    match move n {
+        .Here(all) => {
+            s.guest.here = .Some(all)
+            if s.guest.card is .Get { if s.guest_here() is .Some(g) { if g.ready { s.guest.card = .Nothing } } }
+        }
+        .Over { run, why } => if run == s.guest.run && run != 0 {
+            s.guest.run = 0
+            s.drop_pleas()
+            let name = s.guest_called()
+            if s.chat.busy { s.end_reply(.Failed(.Guest { name, why })) } else if !why.is_empty() && why != project.last_words("") { s.tell("$name ended", why) }
+        }
+        .Content { q, barred, content } => s.plea_file(q, barred, content)
+        .LoreHere { root, files } => if root == s.root && s.lore_said().is_none() { s.lore.here = files }
+        .Lore { root, told } => if root == s.root { s.lore.next = .Some(told) }
+        .Skill { nth, no, name, words } => s.heard_skill(nth, no, name, move words, mut c)
+        .From { run, no, says } => if run == s.guest.run && run != 0 { s.guest_says(no, move says, mut c) }
+    }
+}
+priv fn State.guest_says(mut s: State, no: u64, move says: project.GuestSays, mut _c: ui.Cmds<Msg>) {
+    let live = s.chat.busy && no == s.chat.no
+    match move says {
+        .Open { name, session, known } => {
+            s.guest.title = name
+            let had = !s.chat.talk.session.is_empty()
+            s.chat.talk.session = session
+            s.keep_talk()
+            if had && !known { s.tell("${s.guest_called()} begins anew", "It doesn't know this chat any more. What was said before stays here to read.") }
+        }
+        .Modes { now, all } => {
+            s.guest.mode = now
+            s.guest.modes = all
+        }
+        .Knobs(all) => s.guest.knobs = all
+        .Commands(all) => s.guest.commands = all
+        .Room { used, size, cost } => {
+            s.guest.used = used
+            s.guest.size = size
+            if !cost.is_empty() { s.guest.cost = cost }
+        }
+        .Login(ways) => {
+            s.guest.logins = ways
+            s.guest.card = .Login
+            let name = s.guest_called()
+            if s.chat.busy { s.end_reply(.Failed(.Guest { name, why: "It wants you to log in first." })) }
+        }
+        .Words(x) => if live { s.guest_words(x) }
+        .Thinks(x) => if live && !x.is_empty() {
+            s.chat.thinks = true
+            let last = s.chat.talk.said.len() - 1
+            let n = s.chat.talk.said[last].steps.len()
+            let on_ = if n > 0 { s.chat.talk.said[last].steps[n - 1].name == THOUGHT && !s.chat.talk.said[last].steps[n - 1].done } else { false }
+            if on_ { s.chat.talk.said[last].steps[n - 1].result.push(x) } else { s.chat.talk.said[last].steps.push(agent.Step { id: "", name: THOUGHT, args: "", did: "Thinking", result: x }) }
+        }
+        .Act(a) => if live { s.guest_act(a) }
+        .Plan(rows) => if live { s.guest.plan = rows }
+        .Asks { q, act, choices } => if live {
+            s.guest_thought()
+            s.guest_act(act)
+            let rel = if act.diffs.len() == 1 { project.rel_of(s.root, act.diffs[0].path) ?? "" } else { "" }
+            s.guest.pleas.push(GuestPlea { q, act, choices, rel })
+            // In a file that is open anyway the change is shown at once.
+            if s.guest.pleas.len() == 1 { s.preview_first() }
+        } else { s.tell_guest(.Choose { q, option: "" }) }
+        .Reads { q, path, line, limit } => {
+            let .Some(rel) = project.rel_of(s.root, path) else {
+                s.tell_guest(.Text { q, text: "", trouble: "$path is outside the project. Scarlet reads files of the open project only." })
+                return
+            }
+            let open: Option<str> = .None
+            if s.tab_at(path) is .Some(i) { if s.tabs[i].page is .Text { open = .Some(s.tabs[i].doc.text()) } }
+            s.guest.asks.push(.Read { run: s.guest.run, q, root: s.root.clone(), rel, line, limit, open, given: s.chat.talk.given() })
+        }
+        .Writes { q, path, text: x } => {
+            let rel = project.rel_of(s.root, path) ?? ""
+            let bar = if rel.is_empty() { "$path is outside the project. Scarlet writes files of the open project only." } else if agent.is_secret(rel) { "Scarlet doesn't write $rel, because it may hold a key or a password." } else { "" }
+            if !bar.is_empty() || !live {
+                s.tell_guest(.Wrote { q, trouble: if bar.is_empty() { "The person stopped this." } else { bar } })
+                return
+            }
+            s.guest_thought()
+            s.guest.pleas.push(GuestPlea { q, act: project.Act { id: "", title: "Write $rel", kind: "edit" }, rel: rel.clone(), text: .Some(x), waiting: true })
+            s.guest.asks.push(.Fetch { q, root: s.root.clone(), rel })
+        }
+        .Never(q) => s.drop_plea(q)
+        .Done(why) => if live {
+            s.guest_thought()
+            s.end_reply(match why { "" => .Whole, "cancelled" => .Stopped, "max_tokens" => .Failed(.Full), "max_turn_requests" => .Failed(.Guest { name: s.guest_called(), why: "It took as many steps as it allows itself. Ask it to go on." }), "refusal" => .Failed(.Guest { name: s.guest_called(), why: "It doesn't want to answer this." }), _ => .Whole })
+        }
+        .Failed(why) => if s.chat.busy { s.end_reply(.Failed(.Guest { name: s.guest_called(), why })) } else { s.tell("${s.guest_called()} had a problem", why) }
+    }
+}
+/// The names of a guest's steps, which tell their signs.
+pub const GUEST_STEP: str = "guest:"
+pub const THOUGHT: str = "guest:thought"
+
+/// It is done thinking for now.
+priv fn State.guest_thought(mut s: State) {
+    s.chat.thinks = false
+    let last = s.chat.talk.said.len() - 1
+    let n = s.chat.talk.said[last].steps.len()
+    if n == 0 { return }
+    if s.chat.talk.said[last].steps[n - 1].name == THOUGHT && !s.chat.talk.said[last].steps[n - 1].done {
+        s.chat.talk.said[last].steps[n - 1].done = true
+        s.chat.talk.said[last].steps[n - 1].did = "Thought about it"
+    }
+}
+priv fn State.guest_words(mut s: State, x: str) {
+    if x.is_empty() { return }
+    s.guest_thought()
+    let last = s.chat.talk.said.len() - 1
+    if !s.chat.talk.said[last].steps.is_empty() {
+        // What it says after its steps stands below them.
+        s.chat.talk.said[last].end = .Whole
+        s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
+        s.chat.parts.push(agent.Parts.new())
+    }
+    s.grow_reply(x)
+}
+/// A step of its own, as it does it.
+priv fn State.guest_act(mut s: State, a: project.Act) {
+    s.guest_thought()
+    let done = a.state is .Done | .Failed
+    let did = if a.title.is_empty() { a.kind.clone() } else { a.title.clone() }
+    let (more, less) = (0u64, 0u64)
+    for d in a.diffs { for b in text.blocks_between(d.old, d.new) {
+        more += b.come()
+        less += text.lines_in(d.old[b.from..b.to])
+    } }
+    if more + less > 0 { did.push("${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}") }
+    let step = agent.Step { id: a.id.clone(), name: "$GUEST_STEP${a.kind}", args: "", done, did, result: a.words.clone(), refused: a.state is .Failed }
+    if a.state is .Done { for p in a.paths { if project.rel_of(s.root, p) is .Some(rel) { s.look_at(rel) } } }
+    let i = s.chat.talk.said.len()
+    while i > 0 {
+        i -= 1
+        if s.chat.talk.said[i].mine { break }
+        for k in 0..s.chat.talk.said[i].steps.len() { if s.chat.talk.said[i].steps[k].id == a.id {
+            s.chat.talk.said[i].steps[k] = step
+            return
+        } }
+    }
+    s.chat.talk.said[s.chat.talk.said.len() - 1].steps.push(step)
+}
+
+// What it asks
+
+priv fn State.plea_at(s: State, q: u64) -> Option<u64> {
+    for i in 0..s.guest.pleas.len() { if s.guest.pleas[i].q == q { return .Some(i) } }
+    .None
+}
+/// Takes the question away, and its change out of the file.
+priv fn State.drop_plea(mut s: State, q: u64) {
+    if s.plea_at(q) is .Some(i) { let _ = s.guest.pleas.remove(i) ?? return }
+    s.unshow(q)
+    s.preview_first()
+}
+priv fn State.drop_pleas(mut s: State) {
+    for p in std.mem.replace(mut s.guest.pleas, []) { s.unshow(p.q) }
+    s.guest.saves = []
+}
+priv fn State.unshow(mut s: State, q: u64) {
+    for i in 0..s.tabs.len() { if s.tabs[i].guest == q && q != 0 {
+        s.tabs[i].guest = 0
+        s.tabs[i].put_blocks([])
+        // A file that isn't there was only opened for this.
+        if s.tabs[i].page is .Waiting | .Text { if s.tabs[i].known.is_none() && s.tabs[i].doc.buf.len() == 0 && !s.tabs[i].saving { s.tabs[i].page = .Failed("This file was not made.") } }
+    } }
+}
+/// The change of the first question is shown in its file, if that is open and nothing else is proposed there.
+priv fn State.preview_first(mut s: State) {
+    if s.guest.pleas.is_empty() || s.guest.pleas[0].rel.is_empty() || s.guest.pleas[0].text.is_some() { return }
+    let p = s.guest.pleas[0]
+    if s.tab_at(project.join(s.root, p.rel)) is .Some(i) { let _ = s.preview(i, p.q, p.act.diffs[0].clone()) }
+}
+/// Shows a change in the tab in place `i`. False when it doesn't fit the text there.
+priv fn State.preview(mut s: State, i: u64, q: u64, d: project.GuestDiff) -> bool {
+    s.tabs[i].follow()
+    if !(s.tabs[i].page is .Text) || s.tabs[i].clash.is_some() || (!s.tabs[i].blocks.is_empty() && s.tabs[i].guest != q) { return false }
+    let now = s.tabs[i].doc.text()
+    let then = if d.fresh || d.old == now { d.new.clone() } else { match agent.replaced(now, d.old, d.new) {
+        .Ok(t) => t
+        .Err(_) => return false
+    } }
+    s.tabs[i].guest = q
+    s.tabs[i].put_blocks(text.blocks_between(now, then))
+    true
+}
+/// The person wants to see the change in its file.
+priv fn State.see_plea(mut s: State, q: u64, mut c: ui.Cmds<Msg>) {
+    let .Some(k) = s.plea_at(q) else { return }
+    let p = s.guest.pleas[k].clone()
+    if p.rel.is_empty() { return }
+    let path = project.join(s.root, p.rel)
+    if s.tab_at(path) is .Some(i) {
+        if s.tabs[i].page is .Text { if s.tabs[i].guest == q || (p.text.is_none() && s.preview(i, q, p.act.diffs[0].clone())) {
+            on(mut s, .Review(.Open(s.tabs[i].id)), mut c)
+            return
+        } }
+        s.show(i, mut c)
+        s.tell("The change can't be shown in ${s.tabs[i].name}", "Its text here is not what ${s.guest_called()} wants to change. The card shows all of it.")
+        return
+    }
+    s.guest.pleas[k].waiting = true
+    s.guest.asks.push(.Fetch { q, root: s.root.clone(), rel: p.rel.clone() })
+}
+/// The file of a question was read: its change is shown there.
+priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, content: project.Content) {
+    let .Some(k) = s.plea_at(q) else { return }
+    s.guest.pleas[k].waiting = false
+    let p = s.guest.pleas[k].clone()
+    let writes = p.text.is_some()
+    let bar = if barred is .Some(r) { r.words(p.rel).0 } else { match content { .Text { .. } | .Gone => "", other => if agent.text_of(other) is .Err(r) { r.words(p.rel).0 } else { "" } } }
+    let path = project.join(s.root, p.rel)
+    let i = s.tab_at(path) ?? s.tab_beside(path)
+    let trouble = bar
+    if trouble.is_empty() {
+        if s.tabs[i].page is .Waiting | .Failed(_) { if content is .Text { .. } { s.fill(i, content.clone()) } else { s.tabs[i].page = .Text } }
+        let now = s.tabs[i].doc.text()
+        let d = if p.text is .Some(x) { project.GuestDiff { path, old: now, new: x.clone(), fresh: false } } else { p.act.diffs[0].clone() }
+        if !s.preview(i, q, d) { trouble = "The text of ${p.rel} here is not what this change is about." }
+        if writes && trouble.is_empty() { s.guest.pleas[k].act.diffs = [d] }
+    }
+    if trouble.is_empty() { return }
+    if s.tabs[i].page is .Waiting { let _ = s.tabs.remove(i) ?? return }
+    if writes {
+        s.tell_guest(.Wrote { q, trouble })
+        s.drop_plea(q)
+    } else { s.tell("The change can't be shown in ${p.rel}", trouble) }
+}
+
+/// What the person chose; "" is none of what it offers.
+priv fn State.answer_guest(mut s: State, q: u64, option: str) {
+    let .Some(k) = s.plea_at(q) else { return }
+    if s.guest.pleas[k].waiting && s.guest.pleas[k].text.is_some() { return }
+    let p = s.guest.pleas.remove(k) ?? return
+    if p.text.is_none() {
+        // Only what it offered.
+        s.tell_guest(.Choose { q, option: if p.choices.any({ x => x.id == option }) { option.clone() } else { "" } })
+        s.unshow(q)
+        s.preview_first()
+        return
+    }
+    if option.is_empty() {
+        s.tell_guest(.Wrote { q, trouble: "The person said no to this." })
+        s.unshow(q)
+        s.preview_first()
+        return
+    }
+    for i in 0..s.tabs.len() { if s.tabs[i].guest == q {
+        s.tabs[i].guest = 0
+        s.tabs[i].decide_all()
+        s.guest.saves.push((q, s.tabs[i].id))
+        // A file that isn't there yet is made also when nothing is to be in it.
+        s.save(i, s.tabs[i].known.is_none() && !s.tabs[i].doc.is_changed())
+        return
+    } }
+    s.tell_guest(.Wrote { q, trouble: "The file was closed before it was written." })
+}
+/// Accept or Reject for a tab that shows the change of a guest. False when it shows none.
+fn State.guest_decides(mut s: State, i: u64, yes: bool) -> bool {
+    let q = s.tabs[i].guest
+    if q == 0 { return false }
+    let option: str = ""
+    if s.plea_at(q) is .Some(k) {
+        if s.guest.pleas[k].text.is_some() { option = if yes { "yes" } else { "" } } else {
+            for kind in if yes { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] } { for x in s.guest.pleas[k].choices { if option.is_empty() && x.kind == kind { option = x.id.clone() } } }
+        }
+        s.answer_guest(q, option)
+    } else { s.unshow(q) }
+    true
+}
+/// After every message: a guest that waits for a file hears when it is written, and a change that no longer fits is not shown any more.
+fn State.tend_guest(mut s: State) {
+    s.tend_lore()
+    for (q, id) in s.guest.saves.clone() {
+        let trouble = if s.tab_of(id) is .Some(i) {
+            if s.tabs[i].saving { continue }
+            if s.tabs[i].is_unsaved() || s.tabs[i].clash.is_some() { "The file could not be written, or it changed on the disk meanwhile." } else { "" }
+        } else { "The file was closed before it was written." }
+        s.guest.saves.retain { x => x.0 != q }
+        s.tell_guest(.Wrote { q, trouble })
+    }
+    for i in 0..s.tabs.len() { if s.tabs[i].guest != 0 && s.tabs[i].blocks.is_empty() {
+        let q = s.tabs[i].guest
+        let .Some(k) = s.plea_at(q) else { continue }
+        // Nothing would change, or the person changed those lines.
+        if s.guest.pleas[k].text is .Some(x) { if s.tabs[i].doc.text() != x {
+            s.tabs[i].guest = 0
+            s.tell_guest(.Wrote { q, trouble: "The person changed these lines meanwhile. Read the file again." })
+            s.drop_plea(q)
+            return
+        } } else { s.tabs[i].guest = 0 }
+    } }
+}
+
+/// A change as lines with a sign before each.
+priv fn diff_words(d: project.GuestDiff) -> str {
+    let out: str = ""
+    for b in text.blocks_between(d.old, d.new) {
+        if !out.is_empty() { out.push("\n") }
+        for l in lines_of_part(d.old[b.from..b.to].clone()) { out.push("− $l\n") }
+        for l in lines_of_part(b.text) { out.push("+ $l\n") }
+    }
+    if out.ends_with("\n") { out[0..out.len() - 1].clone() } else { out }
+}
+priv fn lines_of_part(t: str) -> Vec<str> {
+    if t.is_empty() { return [] }
+    let x = if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t.clone() }
+    let out: Vec<str> = []
+    for l in x.split("\n") { out.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }
+    out
+}
+
+/// The card: what is missing before it can begin, or its first question.
+fn State.guest_plea(s: State) -> Option<Plea> {
+    if !s.has_guest() { return s.lore_plea() }
+    let name = s.guest_called()
+    match s.guest.card {
+        .Trust => {
+            let path = if s.guest_here() is .Some(g) { g.path } else if s.chat.talk.guest == "own" { s.guest.own.clone() } else { name.clone() }
+            return .Some(Plea {
+                sign: .Warning
+                title: "Let $name work in ${s.folder}?"
+                code: "${s.root}\n$path"
+                words: "It is your own program, not a part of Scarlet. By its own rules it can read and change files and run commands, and it follows what this project's settings tell it, hooks and commands included. Say yes only to a folder you trust."
+                choices: [PleaWay { name: "Let it work here", msg: .Guest(.Trust), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away) }]
+            })
+        }
+        .Get => return .Some(Plea {
+            sign: .Info
+            title: "$name needs one more part"
+            code: project.how_to_get_guest(s.chat.talk.guest)
+            words: "$name is on this computer, but not the piece that lets it work inside an editor. This command gets it. It needs Node.js."
+            choices: [PleaWay { name: "Open it in the terminal", msg: .Guest(.Get), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away) }]
+        })
+        .Login => {
+            let ways: Vec<PleaWay> = []
+            for i in 0..std.num.min(s.guest.logins.len(), 3) { ways.push(PleaWay { name: if s.guest.logins[i].name.is_empty() { "Log in" } else { s.guest.logins[i].name.clone() }, msg: .Guest(.Login(i)), main: i == 0 }) }
+            ways.push(PleaWay { name: "Not now", msg: .Guest(.Away) })
+            return .Some(Plea { sign: .Info, title: "$name wants you to log in", words: "The login belongs to $name. Scarlet neither sees nor keeps it. Choose a way, and send your message again when it is done.", choices: ways })
+        }
+        .Nothing => {}
+    }
+    if s.guest.pleas.is_empty() { return .None }
+    let p = s.guest.pleas[0]
+    if p.waiting && p.text.is_some() { return .None }
+    let more = if s.guest.pleas.len() > 1 { " ${agent.count_of(s.guest.pleas.len() - 1, "more question")} after this one." } else { "" }
+    let code: str = ""
+    for d in p.act.diffs {
+        if p.act.diffs.len() > 1 { code.push("${if code.is_empty() { "" } else { "\n" }}${project.rel_of(s.root, d.path) ?? d.path.clone()}\n") }
+        code.push(diff_words(d))
+    }
+    let where_ = if p.act.diffs.is_empty() { "" } else if p.act.diffs.len() > 1 { "${p.act.diffs.len()} files" } else if p.rel.is_empty() { p.act.diffs[0].path.clone() } else { p.rel.clone() }
+    let choices: Vec<PleaWay> = []
+    if p.text.is_some() {
+        choices = [PleaWay { name: "Accept", msg: .Guest(.Choose { q: p.q, option: "yes" }), main: true }, PleaWay { name: "Reject", msg: .Guest(.Choose { q: p.q, option: "" }) }]
+        let own = if s.tab_at(project.join(s.root, p.rel)) is .Some(i) { s.tabs[i].is_unsaved() } else { false }
+        return .Some(Plea { sign: .Pencil, title: "$name wants to write ${project.name_of(p.rel)}", code: if code.is_empty() { p.rel.clone() } else { code }, words: "Scarlet writes ${p.rel} when you accept.${if own { " What you changed there yourself is saved with it." } else { "" }}$more", choices: see_too(choices, p) })
+    }
+    let mains: u64 = 0
+    for x in p.choices {
+        let main = x.kind == "allow_once" && mains == 0
+        if main { mains += 1 }
+        choices.push(PleaWay { name: if x.name.is_empty() { x.id.clone() } else { x.name.clone() }, msg: .Guest(.Choose { q: p.q, option: x.id.clone() }), main })
+    }
+    if !p.act.command.is_empty() { return .Some(Plea { sign: .Terminal, title: "$name wants to run a command", code: p.act.command.clone(), words: "${if p.act.words.is_empty() { "" } else { "“${p.act.words.trim()}” " }}It runs it itself, in ${s.folder}.$more", choices }) }
+    if !where_.is_empty() { return .Some(Plea { sign: .Pencil, title: "$name wants to change ${if p.rel.is_empty() { where_ } else { project.name_of(p.rel) }}", code, words: "It writes $where_ itself when you say yes.$more", choices: see_too(choices, p) }) }
+    .Some(Plea { sign: .Info, title: "$name asks", code: if p.act.words.is_empty() { p.act.title.clone() } else { "${p.act.title}\n\n${p.act.words}" }, words: more.trim().clone(), choices })
+}
+priv fn see_too(all: Vec<PleaWay>, p: GuestPlea) -> Vec<PleaWay> {
+    let out = all.clone()
+    if !p.rel.is_empty() { out.push(PleaWay { name: "Show it in the file", msg: .Guest(.See(p.q)) }) }
+    out
+}

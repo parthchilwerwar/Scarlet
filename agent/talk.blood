@@ -11,9 +11,11 @@ pub struct Extra {
     pub text: str
 }
 
+/// Whether it is the text of a command that the person typed, like /review, and no file.
+pub fn Extra.is_command(e: Extra) -> bool { e.name.len() > 1 && e.name.starts_with("/") && !e.name[1..].contains("/") && e.name != BY_ITSELF }
 /// Its name as a person reads it.
 pub fn Extra.label(e: Extra) -> str {
-    let name = scarlet.project.name_of(e.name)
+    let name = if e.is_command() { e.name.clone() } else { scarlet.project.name_of(e.name) }
     if e.from == 0 { name } else if e.from == e.to { "$name:${e.from}" } else { "$name:${e.from}-${e.to}" }
 }
 
@@ -42,6 +44,8 @@ pub enum Trouble {
     /// All steps of the request were used up, and it wanted more.
     Enough
     Server(u64, str)
+    /// The agent of somebody else that answers here, and what it says.
+    Guest { name: str, why: str }
 }
 
 @derive(Eq, Show)
@@ -77,6 +81,9 @@ pub struct Talk {
     pub title: str = ""
     /// The agent of the person's own that answers here; 0 is ours.
     pub who: u64 = 0
+    /// The agent of somebody else that answers here, and its own name for this talk; "" for ours.
+    pub guest: str = ""
+    pub session: str = ""
     pub said: Vec<Said> = []
 }
 
@@ -143,6 +150,7 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
         .Enough => ("That took $STEPS_MOST steps", "One request may not take more. Ask it to go on.")
         .Cut => ("The reply broke off", "The connection ended before the reply did.")
         .Full => ("The reply stops here", "It is as long as the service allows. Ask it to go on.")
+        .Guest { name, why } => ("$name had a problem", why.clone())
         .Server(n, told) => ("$where_ had a problem${if n > 0 { " ($n)" } else { "" }}", if told.is_empty() { "It didn't say which." } else { told.clone() })
     }
 }
@@ -152,7 +160,7 @@ pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey |
 // Kept in the app's folder: a line about the talk, then one for each message
 
 @derive(std.Json)
-struct Head { scarlet: u64, title: str, who: u64 = 0 }
+struct Head { scarlet: u64, title: str, who: u64 = 0, guest: str = "", session: str = "" }
 /// What is read of a line; `Said.row` writes it.
 @derive(std.Json)
 struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [], thoughts: Thoughts = Thoughts {}, used: Used = Used {}, cost: u64 = 0 }
@@ -162,7 +170,7 @@ pub struct Rows { priv lines: Vec<str> = [], priv marks: Vec<u64> = [] }
 pub fn Rows.new() -> Rows { Rows {} }
 pub fn Rows.follow(mut r: Rows, t: Talk) {
     if r.lines.is_empty() { r.lines.push("") }
-    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who })
+    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who, guest: t.guest.clone(), session: t.session.clone() })
     r.marks.truncate(t.said.len())
     r.lines.truncate(t.said.len() + 1)
     for i in 0..t.said.len() {
@@ -219,7 +227,7 @@ pub fn title_in(line: str) -> Option<str> { head_in(line).map({ move h => h.titl
 pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     let rows = kept.split("\n")
     let h = head_in(rows[0])?
-    let out = Talk { id: id.clone(), title: h.title, who: h.who }
+    let out = Talk { id: id.clone(), title: h.title, who: h.who, guest: h.guest, session: h.session }
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }

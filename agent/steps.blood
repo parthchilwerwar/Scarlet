@@ -176,6 +176,7 @@ pub fn Step.want(s: Step) -> Want {
             }
             "read_file" => if !whole { out = .Read { rel, from: number(c, "from_line")?, to: number(c, "to_line")? } }
             "propose_edit" => if !whole { if c.opt_str("old_text")? is .Some(old) { if c.opt_str("new_text")? is .Some(new) { out = .Edit { rel, old, new } } } }
+            "use_skill" => if c.opt_str("name")? is .Some(name) { out = .Skill { name } }
             "propose_file" => if !whole { if c.opt_str("text")? is .Some(text) { out = .Make { rel, text } } }
             "propose_delete" => if !whole { out = .Remove { rel } }
             "propose_move" => {
@@ -339,6 +340,7 @@ pub fn tools(h: Hands) -> Vec<Tool> {
         Tool { name: "run_command", about: "Runs one command in the project's folder with ${if on_windows() { "cmd.exe" } else { "sh" }}, and gives you its exit code and what it printed. The person sees the command and decides whether it runs. Use it to build, to test and to look at results. It gets no input, so nothing that asks questions. Servers and watchers never end: tell the person to start those in the terminal. Files are not made or changed with it: propose those, for they can be reviewed.", takes: "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Exactly what is run\"},\"why\":{\"type\":\"string\",\"description\":\"What it is for, in a few words for the person\"},\"seconds\":{\"type\":\"integer\",\"description\":\"How long it may take. 120 if you leave it out, 600 at most.\"}},\"required\":[\"command\",\"why\"]}" }
         problems_tool()
     ] { out.push(x.clone()) }
+    out.push(Tool { name: "use_skill", about: "The project's own instructions for a kind of work, by a name from its list. Without such a list there are none.", takes: "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}" })
     out
 }
 priv fn problems_tool() -> Tool { Tool { name: "problems", about: "What the language servers find wrong in a file, or in all open files: errors and warnings with their lines, your proposals not counted. Quicker than a build.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs. Leave it out for all open files.\"}}}" } }

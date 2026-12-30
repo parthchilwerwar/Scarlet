@@ -1,0 +1,134 @@
+/// Somebody else's agent in the panel: which there are, how freely it acts, its plan, and what is said about it.
+namespace scarlet
+
+/// The group under our own agents, in the list of who answers.
+fn guests_to_choose(s: State) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { label: "On this computer", msg: .Nothing, line: true, quiet: true }]
+    let now = s.chat.talk.guest.clone()
+    if s.guest.here is .Some(all) { for g in all { out.push(Choice { label: g.name.clone(), msg: .Guest(.Take(g.id.clone())), sign: if g.id == now { .Some(.Check) } else { .None } }) } } else { out.push(Choice { label: "Looking for programs", msg: .Nothing, quiet: true }) }
+    if !s.guest.own.is_empty() { out.push(Choice { label: project.command_name(s.guest.own), msg: .Guest(.Take("own")), sign: if now == "own" { .Some(.Check) } else { .None } }) }
+    out.push(Choice { label: if s.guest.own.is_empty() { "Other program" } else { "Change its command" }, msg: .Guest(.Own), sign: .Some(.Terminal) })
+    out
+}
+
+/// What can be chosen about the guest that answers: how freely it acts, its model, and who answers for it.
+fn guest_choices(s: State) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for m in s.guest.modes { out.push(Choice { label: m.name.clone(), msg: .Guest(.Mode(m.id.clone())), sign: if m.id == s.guest.mode { .Some(.Check) } else { .None } }) }
+    if out.is_empty() { out.push(Choice { label: if s.guest.run == 0 { "It hasn't started yet" } else if s.guest.title.is_empty() { "It is starting" } else { "It has only one way to work" }, msg: .Nothing, quiet: true }) }
+    let most = std.num.max(((s.h - 60.0) / 30.0).to_u64(), 8) - 6
+    // With another service there is only the model that was chosen for it.
+    let own = s.chat.talk.guest != "claude" || s.guest.through.is_empty()
+    for k in s.guest.knobs { if k.id == "model" && own {
+        out.push(Choice { label: "Its model", msg: .Nothing, line: true, quiet: true })
+        for (id, name) in k.all { if out.len() < most { out.push(Choice { label: name.clone(), msg: .Guest(.Knob { id: k.id.clone(), to: id.clone() }), sign: if id == k.now { .Some(.Check) } else { .None } }) } }
+    } }
+    if s.chat.talk.guest == "claude" {
+        let to = s.chat.service
+        let fits = agent.guest_gate(to).is_some()
+        out.push(Choice { label: "Answers through", msg: .Nothing, line: true, quiet: true })
+        out.push(Choice { label: "Its own login", msg: .Guest(.Through(false)), sign: if s.guest.through.is_empty() { .Some(.Check) } else { .None } })
+        // Its key goes to that program, and to what it runs.
+        let name = "${service_called(to)}${if to.keyed { ", with your key" } else { "" }}"
+        out.push(if fits { Choice { label: name, msg: .Guest(.Through(true)), sign: if s.guest.through == to.url { .Some(.Check) } else { .None } } } else { Choice { label: "Not ${service_called(to)}: another language", msg: .Nothing, quiet: true } })
+    }
+    out
+}
+priv fn service_called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() } else if agent.is_here(to.url) { if to.url.contains(":11434") { "Ollama" } else { "This computer" } } else { agent.host_of(to.url) } }
+
+/// Who answers and how freely, side by side in `room`.
+fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+    let st = type_of(12.0, MEDIUM, DIM)
+    // Two words are too many here; the title has all of it.
+    let whole = s.guest_called()
+    let name = if whole == "Claude Code" { "Claude" } else { whole.clone() }
+    let mode = for m in s.guest.modes { if m.id == s.guest.mode { break m.name.clone() } } else { "Settings" }
+    let (a, b) = (wide(mut v, name, st) + 35.0, wide(mut v, mode, st) + 35.0)
+    if a + b > room {
+        a = std.f32.min(a, std.f32.max(room * 0.5, room - b))
+        b = room - a
+    }
+    chooser(mut v, look, "who", name, "Who answers: $whole", a, s.chat.busy, .Crew(.Menu))
+    chooser(mut v, look, "model", mode, if mode == "Settings" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu))
+}
+
+/// Before the first message.
+fn draw_no_guest(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    empty(mut v, look, "none", w, .Terminal, "Ask ${s.guest_called()}", "A program of yours that follows its own rules, not Scarlet's. It can change files and run commands by itself; “Settings” below says when it asks you first.") { _v => {} }
+}
+
+/// Where a message goes, and how full the guest's memory is.
+fn draw_guest_size(mut v: ui.View<Msg>, s: State, w: f32) {
+    let full = if s.guest.size > 0 { ", ${short(s.guest.used)} of ${short(s.guest.size)}" } else { "" }
+    // What it counts are its own maker's prices.
+    let cost = if s.guest.cost.is_empty() || (s.chat.talk.guest == "claude" && !s.guest.through.is_empty()) { "" } else { ", ${s.guest.cost}" }
+    v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
+        v.on_click(.Chat(.Show))
+        line(mut v, "t", "${s.guest_called()}, by its own rules$full$cost", px(w - 34.0), type_of(11.5, REGULAR, FAINT))
+    }
+    tip(mut v, if full.is_empty() { "See what is sent" } else { "See what is sent. The numbers are tokens in its memory." }, v.hover_within(v.scope_id().child("size")))
+}
+
+/// What it is doing, under what came so far.
+fn guest_busy(s: State, x: agent.Said) -> str {
+    if s.guest_plea().is_some() { return "Waiting for your answer" }
+    if s.chat.thinks { return "Thinking" }
+    if x.text.is_empty() && x.steps.is_empty() { "Waiting for ${s.guest_called()}" } else { "Working" }
+}
+
+/// The sign of a guest's step.
+fn guest_sign(name: str) -> Sign {
+    match name { "guest:read" => .File, "guest:edit" | "guest:delete" | "guest:move" => .Pencil, "guest:search" => .Search, "guest:execute" => .Terminal, "guest:fetch" => .Send, "guest:thought" | "guest:think" => .Spark, _ => .Command }
+}
+
+// Its plan
+
+const PLAN_ROW: f32 = 22.0
+const PLAN_ROWS: u64 = 6
+/// Only while it works through it.
+priv fn plan_shown(s: State) -> bool { s.has_guest() && s.chat.busy && !s.guest.plan.is_empty() }
+fn guest_plan_h(s: State) -> f32 { if plan_shown(s) { 12.0 + 34.0 + std.num.min(s.guest.plan.len(), PLAN_ROWS).to_f32() * PLAN_ROW + 8.0 } else { 0.0 } }
+fn draw_guest_plan(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    if !plan_shown(s) { return }
+    let rows = s.guest.plan
+    let done: u64 = 0
+    for r in rows { if r.state == 2 { done += 1 } }
+    // The part around what it is doing now.
+    let n = std.num.min(rows.len(), PLAN_ROWS)
+    let first = std.num.min(if done > 1 { done - 1 } else { 0 }, rows.len() - n)
+    v.col("plan-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
+        v.col("plan", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
+            v.row("head", ui.Box { h: px(34.0), gap: 8.0, align: .Center }) { v => line(mut v, "t", "Its plan, $done of ${rows.len()} done", .Fill, type_of(12.5, HALF, TEXT)) }
+            for i in first..first + n {
+                let r = rows[i]
+                v.row_ix(i, ui.Box { h: px(PLAN_ROW), gap: 8.0, align: .Center }) { v =>
+                    if r.state == 0 { v.spacer("i", px(16.0), px(16.0)) } else { sign(mut v, look, "i", if r.state == 2 { .Check } else { .ChevronRight }, 16.0, 12.0, if r.state == 2 { ADDED } else { TEXT }) }
+                    line(mut v, "t", r.words, px(w - 72.0), type_of(12.5, if r.state == 1 { MEDIUM } else { REGULAR }, if r.state == 1 { TEXT } else if r.state == 2 { FAINT } else { DIM }))
+                }
+            }
+        }
+    }
+}
+
+/// Where the command for an agent is typed that we don't know.
+const OWN_W: f32 = 460.0
+fn draw_own_guest(mut v: ui.View<Msg>, look: Look, s: State, x: str) {
+    behind(mut v, 0.6, "under-own")
+    let w = std.f32.min(OWN_W, s.w - 40.0)
+    float(mut v, "own", std.f32.round((s.w - w) * 0.5), std.f32.round(s.h * 0.28), w, 212.0) { v =>
+        v.col("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(20.0) }) { v =>
+            title(mut v, "t", "Another agent", .Fill, FORM_PT)
+            lines(mut v, "w", "Any program that speaks the Agent Client Protocol can answer here. Type the command that starts it, as in a terminal.", type_of(13.0, REGULAR, DIM))
+            field(mut v, look, "q", "my-agent --acp", x, .Some(.Terminal), { mut v =>
+                v.on_key(.Enter, ui.Mods {}, .Guest(.OwnSave))
+                v.on_key(.Escape, ui.Mods {}, .Close)
+            }) { move y => .Guest(.OwnText(y)) }
+            v.space()
+            v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
+                v.space()
+                pill(mut v, look, "back", "Cancel", .Close)
+                pill(mut v, look, "yes", "Save", .Guest(.OwnSave), .None, if x.trim().is_empty() && s.guest.own.is_empty() { .Resting } else { .Main })
+            }
+        }
+    }
+}

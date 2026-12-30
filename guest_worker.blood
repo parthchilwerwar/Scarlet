@@ -1,6 +1,114 @@
-/// The thread that has the program of a guest.
+/// The thread that has the program of a guest: one at a time. It ends with the talk, with the window, or by itself.
 namespace scarlet
 
-fn guest_on(asks: std.sync.Channel<GuestAsk>, _news: std.sync.Channel<GuestNews>, _env: Vec<str>, _home: str, _window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    loop { let .Some(_) = (try asks.recv()).ok() else { return } }
+fn guest_on(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    tend_guests(asks, door, env, home) { n =>
+        let _ = news.try_send(n.clone())
+        wake(window)
+    }
+}
+
+/// Does what is asked for as long as somebody can ask.
+fn tend_guests(asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let next: Option<GuestAsk> = .None
+    loop {
+        let one = std.mem.take(mut next)
+        if one.is_none() { one = (try asks.recv()).ok() }
+        let .Some(a) = one else { return }
+        if a is .Begin(b) { next = host_guest(b, asks, door, env, home, tell) } else { small_ask(a, env, home, tell) }
+        if asks.is_closed() { return }
+    }
+}
+
+/// What needs no guest.
+priv fn small_ask(a: GuestAsk, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { std.sys.Fs } {
+    match a {
+        .Look(root) => tell(.Here(project.guests_here(root, env, home)))
+        .Fetch { q, root, rel } => {
+            let path = project.join(root, rel)
+            // A file that isn't there yet is no trouble: a guest may want to make it.
+            let bar = if std.sys.Fs.exists(path) ?? true { agent.barred(root, rel, []) } else { outside_by_link(root, rel) }
+            tell(.Content { q, barred: bar, content: if bar.is_some() { .Gone } else { project.content_of(path) } })
+        }
+        .Lore { root, trusted } => tell(if trusted { .Lore { root: root.clone(), told: agent.lore_of(root) } } else { .LoreHere { root: root.clone(), files: agent.lore_here(root) } })
+        .Skill { nth, no, root, skill, args } => tell(.Skill { nth, no, name: skill.name.clone(), words: agent.skill_text(root, skill, args) })
+        _ => {}
+    }
+}
+/// A new file must not land somewhere else through a link in its way.
+priv fn outside_by_link(root: str, rel: str) -> Option<agent.Refusal> needs { std.sys.Fs } {
+    let dir = project.folder_of(rel)
+    while !dir.is_empty() {
+        if std.sys.Fs.exists(project.join(root, dir)) ?? true {
+            return match project.standing(root, dir) { .Folder => .None, .Link => .Some(.Link), .Hidden => .Some(.Hidden), _ => .Some(.NotThere) }
+        }
+        dir = project.folder_of(dir)
+    }
+    .None
+}
+
+/// Runs a guest until its talk is over. Gives back what it was asked that isn't for this one.
+priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) -> Option<GuestAsk> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let run = b.run
+    let (p, around) = match project.guest_program(b.id, b.own, b.root, env, home) {
+        .Ok(x) => x
+        .Err(why) => {
+            tell(.Over { run, why })
+            return .None
+        }
+    }
+    let gate: Option<project.GuestGate> = .None
+    if !b.through.is_empty() {
+        let d = door.with { mut d => d.clone() }
+        // The person chose this service, and not whatever may have come after it.
+        let to = agent.guest_gate(d.to)
+        if d.to.url != b.through || to.is_none() {
+            tell(.Over { run, why: "The service in Scarlet is another one now. Choose again what it answers through." })
+            return .None
+        }
+        around = project.through_env(around, d.to.model)
+        gate = .Some(project.GuestGate { url: to ?? "", key: d.key.for_guest() })
+    }
+    let c = project.GuestClient.new(project.GuestBegin { root: b.root.clone(), session: b.session.clone(), mode: b.mode.clone(), gate: std.mem.take(mut gate) })
+    let next: Option<GuestAsk> = .None
+    let clock = std.time.Timer.start()
+    let words = provide { project.Programs(around, home.clone()) } {
+        project.Speak.run(p, b.root) { got =>
+            c.hear(got)
+            c.tick(clock.elapsed_ns())
+            while next.is_none() {
+                let .Some(a) = asks.try_recv().ok() else { break }
+                match a {
+                    .Tell { run: r, what } => if r == run { c.take(what.clone()) }
+                    .Read { run: r, q, root, rel, line, limit, open, given } => if r == run {
+                        let (text, trouble) = part_of_file(root, rel, line, limit, open, given)
+                        c.take(.Text { q, text, trouble })
+                    }
+                    .Look(_) | .Fetch { .. } | .Lore { .. } | .Skill { .. } => small_ask(a, env, home, tell)
+                    .Begin(_) | .End => next = .Some(a.clone())
+                }
+            }
+            for (no, says) in c.take_news() { tell(.From { run, no, says: says.clone() }) }
+            project.Turn { say: c.take_out(), stay: next.is_none() && c.odd.is_empty() && !asks.is_closed() }
+        }
+    }
+    if next.is_none() { tell(.Over { run, why: if c.odd.is_empty() { words } else { c.odd.clone() } }) }
+    next
+}
+
+/// So many lines of a file, for a guest that reads through us. It gets the text as it is in the window, and no more than our own agent would.
+priv fn part_of_file(root: str, rel: str, line: u64, limit: u64, open: Option<str>, given: Vec<str>) -> (str, str) needs { std.sys.Fs } {
+    if agent.barred(root, rel, given) is .Some(r) { return ("", r.words(rel).0) }
+    let whole = if open is .Some(x) { x.clone() } else {
+        match agent.text_of(project.content_of(project.join(root, rel))) {
+            .Ok(t) => t
+            .Err(r) => return ("", r.words(rel).0)
+        }
+    }
+    if line <= 1 && limit == 0 { return (whole, "") }
+    let b = text.Buffer.new(whole)
+    let first = std.num.max(line, 1) - 1
+    if first >= b.lines() { return ("", "") }
+    let last = if limit == 0 { b.lines() } else { std.num.min(first + limit, b.lines()) }
+    (b.slice(b.line_start(first), if last < b.lines() { b.line_start(last) } else { b.len() }), "")
 }

@@ -85,6 +85,7 @@ pub enum HelpNews {
 fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
     match move m {
         .Heard(n) => s.heard_team(move n)
+        .Plan | .PlanNow if s.has_guest() => {}
         .Plan => {
             s.team.plan = !s.team.plan
             s.hush()
@@ -270,8 +271,8 @@ fn State.trouble_words(s: State, t: Option<agent.Trouble>) -> str {
 
 // The plan
 
-/// Whether what is asked now, or next, is a plan.
-pub fn State.plans(s: State) -> bool { if s.chat.busy { !s.team.planned.is_empty() } else { s.team.plan } }
+/// Whether what is asked now, or next, is a plan. A guest plans in its own way.
+pub fn State.plans(s: State) -> bool { if s.has_guest() { false } else if s.chat.busy { !s.team.planned.is_empty() } else { s.team.plan } }
 /// What goes along after the rules: how a plan is made, if one is, and what the project says about itself.
 fn State.lore_now(s: State) -> str { if !s.plans() { s.lore.words.clone() } else if s.lore.words.is_empty() { agent.PLANNER.clone() } else { "${agent.PLANNER}\n\n${s.lore.words}" } }
 /// The chat goes out. With a new message of the person's it is said anew whether it is about a plan: what is switched meanwhile counts
@@ -279,7 +280,7 @@ fn State.lore_now(s: State) -> str { if !s.plans() { s.lore.words.clone() } else
 fn State.team_begins(mut s: State) {
     s.team.began = []
     let n = s.chat.talk.said.len()
-    if n > 0 { if s.chat.talk.said[n - 1].mine { s.team.planned = if s.team.plan { s.chat.talk.id.clone() } else { "" } } }
+    if n > 0 { if s.chat.talk.said[n - 1].mine { s.team.planned = if s.team.plan && !s.has_guest() { s.chat.talk.id.clone() } else { "" } } }
 }
 /// What only looks may be done while a plan is made, whatever the agent asks for.
 fn State.is_barred(s: State, want: agent.Want) -> bool { s.plans() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Problems { .. } | .Helper { .. } | .Skill { .. } | .Not(_, _)) }
@@ -287,6 +288,7 @@ fn refuse_in_plan(mut step: agent.Step) { step.finish("Refused: this is the plan
 
 /// The last reply is a plan that nobody has answered yet.
 pub fn State.has_plan(s: State) -> bool {
+    if s.has_guest() { return false }
     let n = s.chat.talk.said.len()
     if s.chat.busy || n == 0 || s.team.planned.is_empty() || s.team.planned != s.chat.talk.id { return false }
     let x = s.chat.talk.said[n - 1]

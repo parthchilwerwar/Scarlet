@@ -1,10 +1,199 @@
-/// What a project says about itself: AGENTS.md, CLAUDE.md and its skills. It is read only from a folder that the person trusts.
+/// What a project says about itself: AGENTS.md, CLAUDE.md, its skills, commands and agents. It counts only when the person said so for
+/// this folder, and it is read away from the window.
 namespace scarlet
 
 pub struct Lore {
     /// It goes with every question to the agent.
     pub words: str = ""
+    pub files: Vec<str> = []
+    pub skills: Vec<agent.Skill> = []
+    /// They answer like the person's own, and may do no more than those.
+    pub agents: Vec<agent.Persona> = []
+    /// What there is in a folder that nobody decided about.
+    pub here: Vec<str> = []
+    /// Read, but a reply is still under way, and from its first step to its last the agent is told the same.
+    pub next: Option<agent.ProjectWords> = .None
+    /// The person's word about folders.
+    pub said: Vec<(str, bool)> = []
+    /// A message waits for the text of the command that it begins with.
+    priv sending: bool = false
+    /// What stood after the name when that was read.
+    priv args: str = ""
 }
 
+/// The person's word about the open folder. One in which its programs may run is trusted enough for its words.
+fn State.lore_said(s: State) -> Option<bool> {
+    for (root, yes) in s.lore.said { if root == s.root { return .Some(yes) } }
+    if s.serve.trusted.contains(s.root) { .Some(true) } else { .None }
+}
+/// Another folder is open.
+fn State.lore_for(mut s: State) {
+    s.lore = Lore { said: std.mem.take(mut s.lore.said) }
+    s.look_for_lore()
+}
+fn State.look_for_lore(mut s: State) {
+    if s.root.is_empty() { return }
+    match s.lore_said() {
+        .Some(true) => s.guest.asks.push(.Lore { root: s.root.clone(), trusted: true })
+        .Some(false) => {}
+        .None => s.guest.asks.push(.Lore { root: s.root.clone(), trusted: false })
+    }
+}
+fn State.lore_touched(mut s: State, rel: str) {
+    if !(agent.is_lore(rel) || s.lore.files.contains(rel)) { return }
+    // Many files that change at once are one reason.
+    for a in s.guest.asks { if a is .Lore { .. } { return } }
+    s.look_for_lore()
+}
+/// Whether the agent follows what the open project says about itself; None while there is nothing to decide.
+pub fn State.lore_allowed(s: State) -> Option<bool> {
+    if s.root.is_empty() { return .None }
+    if s.lore_said() is .Some(yes) { return .Some(yes) }
+    if s.lore.here.is_empty() { .None } else { .Some(false) }
+}
+fn State.let_lore(mut s: State, yes: bool) {
+    if s.root.is_empty() { return }
+    let root = s.root.clone()
+    s.lore.said.retain { x => x.0 != root }
+    s.lore.said.push((root, yes))
+    // After a no nothing of it goes along any more, not even with the next step.
+    s.lore = Lore { said: std.mem.take(mut s.lore.said) }
+    s.keep_guests()
+    s.look_for_lore()
+}
+/// After every message: what was read counts from the next request on.
+fn State.tend_lore(mut s: State) {
+    // The project's programs may run since a moment ago, so its words count as well.
+    if !s.lore.here.is_empty() && s.lore_said() == .Some(true) {
+        s.lore.here = []
+        s.look_for_lore()
+    }
+    // The person took back what this rested on.
+    if !(s.lore.words.is_empty() && s.lore.skills.is_empty() && s.lore.agents.is_empty()) && s.lore_said() != .Some(true) {
+        s.lore = Lore { said: std.mem.take(mut s.lore.said) }
+        s.look_for_lore()
+    }
+    if s.chat.busy || s.lore.next.is_none() { return }
+    let .Some(t) = std.mem.take(mut s.lore.next) else { return }
+    if s.lore_said() != .Some(true) { return }
+    s.lore.words = t.words.clone()
+    s.lore.files = t.files.clone()
+    s.lore.skills = t.skills.clone()
+    s.lore.agents = t.agents.clone()
+    s.lore.here = []
+}
+/// The one that answers has only the tools that look.
+pub fn State.only_looks(s: State) -> bool { if s.who() is .Some(p) { p.looks } else { false } }
+
+fn State.lore_plea(s: State) -> Option<Plea> {
+    if s.lore.here.is_empty() || s.lore_said().is_some() || s.root.is_empty() { return .None }
+    .Some(Plea {
+        sign: .Info
+        title: "Use what this project says about itself?"
+        code: std.text.join(s.lore.here, "\n")
+        words: "The agent then follows these files in ${s.folder}. They go along with every question, after Scarlet's own rules, and can't allow the agent anything. Say yes if you trust who wrote them."
+        choices: [PleaWay { name: "Use them", msg: .Guest(.Lore(true)), main: true }, PleaWay { name: "Not here", msg: .Guest(.Lore(false)) }]
+    })
+}
+
+// Skills that the agent asks for
+
 /// The step `nth` of the reply wants a skill.
-fn State.take_skill(mut _s: State, mut step: agent.Step, _nth: u64, _want: agent.Want) { step.refuse(.Odd, "") }
+fn State.take_skill(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want) {
+    let .Skill { name } = want else {
+        step.refuse(.Odd, "")
+        return
+    }
+    let names: Vec<str> = []
+    for x in s.lore.skills { if x.found {
+        if x.name == name {
+            s.guest.asks.push(.Skill { nth, no: s.chat.no, root: s.root.clone(), skill: x.clone(), args: "" })
+            return
+        }
+        names.push(x.name.clone())
+    } }
+    step.finish(if names.is_empty() { "This project has no skills that you may read." } else { "There is no skill of that name. There are: ${std.text.join(names, ", ")}." }, "There is no such skill in this project", true)
+}
+/// Its text was read, for a step or for the message that begins with its name.
+fn State.heard_skill(mut s: State, nth: u64, no: u64, name: str, move words: std.Result<str, agent.Refusal>, mut c: ui.Cmds<Msg>) {
+    if no == 0 {
+        let i = for k in 0..s.chat.chips.len() { if s.chat.chips[k].waiting && s.chat.chips[k].extra.name == "/$name" { break k } } else { return }
+        let sending = std.mem.replace(mut s.lore.sending, false)
+        match move words {
+            .Ok(t) => {
+                s.chat.chips[i].extra.text = t
+                s.chat.chips[i].waiting = false
+                if sending { on(mut s, .Chat(.Send), mut c) }
+            }
+            .Err(r) => {
+                let _ = s.chat.chips.remove(i) ?? return
+                s.tell("/$name can't be used", r.words(name).1)
+            }
+        }
+        return
+    }
+    if !s.chat.busy || no != s.chat.no { return }
+    let last = s.chat.talk.said.len() - 1
+    if nth >= s.chat.talk.said[last].steps.len() { return }
+    let step = s.chat.talk.said[last].steps[nth].clone()
+    match words {
+        .Ok(t) => step.finish(t, "Read how “$name” is done")
+        .Err(r) => step.refuse(r, name)
+    }
+    s.chat.talk.said[last].steps[nth] = step
+    s.take_steps()
+}
+
+// Commands that the person types
+
+/// The commands there are, each with what it is about: the guest's own, or the project's.
+priv fn State.slashes(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.has_guest() { for x in s.guest.commands { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } } else { for x in s.lore.skills { if x.typed { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } } }
+    out
+}
+pub fn State.has_slashes(s: State) -> bool { !s.slashes().is_empty() }
+const SLASHES: u64 = 8
+/// The list for what is being written, when that is the beginning of a command.
+fn State.slash_hint(s: State) -> Option<Hint> {
+    let b = s.chat.words.buf
+    let caret = s.chat.words.sel.caret
+    if caret == 0 || caret > 80 || b.slice(0, 1) != "/" { return .None }
+    let q = b.slice(1, caret)
+    if q.contains(" ") || q.contains("\n") { return .None }
+    let (names, about) = (Vec.new<str>(), Vec.new<str>())
+    let all = s.slashes()
+    // Those that begin so come first.
+    for first in [true, false] { for (n, a) in all {
+        let low = n.lower()
+        let begins = low.starts_with("/${q.lower()}")
+        if names.len() < SLASHES && begins == first && (begins || low.contains(q.lower())) {
+            names.push(n.clone())
+            about.push(a.clone())
+        }
+    } }
+    // With its whole name there, Enter sends it.
+    if names.is_empty() || names[0] == "/$q" { return .None }
+    let was = if s.chat.hint is .Some(h) { if h.slash && h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
+    let at = for k in 0..names.len() { if names[k] == was { break k } } else { 0u64 }
+    .Some(Hint { from: 0, items: names, at, slash: true, about })
+}
+/// Whether the message can go. When it begins with a command of the project, the text of that is read first and goes along.
+fn State.slash_ready(mut s: State) -> bool {
+    if s.has_guest() { return true }
+    let words = s.chat.words.text().trim().clone()
+    if !words.starts_with("/") { return true }
+    let ws = std.text.split_whitespace(words)
+    let name = ws[0][1..].clone()
+    let args = words[name.len() + 1..].trim().clone()
+    if args == s.lore.args { for x in s.chat.chips { if x.extra.name == "/$name" { return true } } }
+    s.chat.chips.retain { x => !x.extra.is_command() }
+    for x in s.lore.skills { if x.typed && x.name == name {
+        s.chat.chips.push(Chip { waiting: true, extra: agent.Extra { name: "/$name", text: "" } })
+        s.lore.sending = true
+        s.lore.args = args.clone()
+        s.guest.asks.push(.Skill { nth: 0, no: 0, root: s.root.clone(), skill: x.clone(), args })
+        return false
+    } }
+    true
+}

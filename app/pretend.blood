@@ -178,6 +178,9 @@ pub fn pretend(name: str) -> State {
             on(mut s, .Chat(.Send), mut c)
             on(mut s, .Chat(.Heard(.Words { no: 1, text: "All of it:\n\n```rust\n" })), mut c)
         }
+        "guests" | "guest" | "guest-asks" | "guest-edit" | "guest-trust" | "guest-get" | "guest-login" | "guest-mode" | "guest-own" => pretend_guest(mut s, name, mut c)
+        // What the project says about itself: the question, its commands while one is typed, and its agents.
+        "lore" | "lore-slash" | "lore-agents" | "lore-skill" => pretend_lore(mut s, name, mut c)
         "helpers" | "helped" | "plan" | "checking" | "checked" | "clean" | "wish" => team_scene(mut s, name, mut c)
         // A service that costs something: its last reply is there, or it is busy.
         "paid" | "busy" => {
@@ -209,6 +212,80 @@ pub fn pretend(name: str) -> State {
         }
     }
     s
+}
+
+/// Somebody else's agent, at work or before it.
+priv fn pretend_lore(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.lore.here = ["CLAUDE.md", ".claude/rules: 2 rules", ".claude/skills: 3 skills", ".claude/agents: 2 agents"]
+    if name == "lore" { return }
+    s.lore.said.push(("/made-up", true))
+    s.lore.here = []
+    let skills: Vec<agent.Skill> = []
+    for (n, a, h) in [("release", "Makes a release: notes, version, tag", ""), ("review", "Reads what changed and says what is wrong with it", "branch"), ("refresh-pictures", "Takes the pictures for the docs again", "")] { skills.push(agent.Skill { name: n.clone(), about: a.clone(), hint: h.clone(), rel: ".claude/skills/$n/SKILL.md", found: true }) }
+    s.lore.next = .Some(agent.ProjectWords { words: "Use tabs.", files: ["CLAUDE.md"], skills, agents: [agent.Persona { id: 1u64 << 50, name: "code-reviewer", orders: "Read.", project: true, looks: true }, agent.Persona { id: (1u64 << 50) + 1, name: "test-writer", orders: "Write.", project: true }] })
+    s.guest.here = .Some([project.GuestHere { id: "claude", name: "Claude Code", path: "/home/you/.local/bin/claude-agent-acp", ready: true }])
+    on(mut s, .Guest(.Heard(.LoreHere { root: "", files: [] })), mut c)
+    if name == "lore-agents" { on(mut s, .Crew(.Menu), mut c) }
+    if name == "lore-slash" {
+        s.typing = false
+        s.chat.writing = true
+        on(mut s, .Typed("/re"), mut c)
+    }
+    if name == "lore-skill" {
+        s.chat.words = text.Doc.new("Make a release of what is here.")
+        on(mut s, .Chat(.Send), mut c)
+        on(mut s, .Chat(.Heard(.Words { no: 1, text: "I'll look at how this project does that." })), mut c)
+        on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [a_step("use_skill", "{\"name\": \"release\"}"), a_step("use_skill", "{\"name\": \"publish\"}")] })), mut c)
+        on(mut s, .Guest(.Heard(.Skill { nth: 0, no: 1, name: "release", words: .Ok("Pack it.") })), mut c)
+        on(mut s, .Chat(.Heard(.Words { no: 2, text: "The project wants the notes first." })), mut c)
+        on(mut s, .Chat(.Heard(.Done { no: 2, end: .Whole })), mut c)
+    }
+}
+priv fn pretend_guest(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.tabs[0].path = "/made-up/src/main.rs"
+    s.crew.all = [agent.Persona { id: 1, name: "Reviewer", orders: "Read what I changed.", model: "qwen3" }]
+    s.chat.service.model = "qwen3"
+    s.guest.here = .Some([project.GuestHere { id: "claude", name: "Claude Code", path: "/home/you/.local/bin/claude-agent-acp", ready: name != "guest-get" }, project.GuestHere { id: "codex", name: "Codex", path: "/usr/bin/codex-acp", ready: true }, project.GuestHere { id: "gemini", name: "Gemini CLI", path: "/usr/bin/gemini", ready: true }])
+    if name == "guest-own" {
+        on(mut s, .Guest(.Own), mut c)
+        on(mut s, .Guest(.OwnText("my-agent --acp")), mut c)
+        return
+    }
+    on(mut s, .Guest(.Take("claude")), mut c)
+    if name == "guests" { on(mut s, .Crew(.Menu), mut c) }
+    if name == "guests" || name == "guest-trust" || name == "guest-get" { return }
+    on(mut s, .Guest(.Trust), mut c)
+    let run = s.guest.run
+    let news: Vec<project.GuestSays> = [
+        .Open { name: "Claude Agent", session: "s", known: false }
+        .Modes { now: "default", all: [project.GuestMode { id: "auto", name: "Auto" }, project.GuestMode { id: "default", name: "Manual" }, project.GuestMode { id: "acceptEdits", name: "Accept Edits" }, project.GuestMode { id: "plan", name: "Plan Mode" }, project.GuestMode { id: "bypassPermissions", name: "Bypass Permissions" }] }
+        .Knobs([project.GuestKnob { id: "model", name: "Model", now: "default", all: [("default", "Default (recommended)"), ("opus", "Opus"), ("haiku", "Haiku")] }])
+        .Room { used: 23_400, size: 200_000, cost: "$$0.12" }
+    ]
+    for n in news { on(mut s, .Guest(.Heard(.From { run, no: 0, says: n.clone() })), mut c) }
+    s.chat.words = text.Doc.new("Fix the loop, and run the tests.")
+    on(mut s, .Chat(.Send), mut c)
+    let edit = project.GuestDiff { path: "/made-up/src/main.rs", old: "    for i in 0..files.len() - 1 {\n        println!(\"{} {}\", files[i].name, files[i].size);", new: "    for f in &files {\n        println!(\"{} {}\", f.name, f.size);", fresh: false }
+    let more: Vec<project.GuestSays> = [
+        .Thinks("The range ends one too early. I should read the file and then change the loop.")
+        .Act(project.Act { id: "r", title: "Read src/main.rs", kind: "read", state: .Done, words: SCAN })
+        .Words("The loop leaves out the last file. I'll walk over the files themselves.")
+        .Plan([project.PlanRow { words: "Read the loop", state: 2 }, project.PlanRow { words: "Walk over the files themselves", state: 1 }, project.PlanRow { words: "Run the tests", state: 0 }])
+    ]
+    if name == "guest-login" { more = [.Login([project.GuestLogin { id: "a", name: "Claude subscription", args: .Some(["--cli", "auth", "login"]) }, project.GuestLogin { id: "b", name: "Anthropic console", args: .Some(["x"]) }])] }
+    if name == "guest-edit" { more.push(.Asks { q: 1, act: project.Act { id: "e", title: "Edit src/main.rs", kind: "edit", diffs: [edit.clone()] }, choices: [project.GuestChoice { id: "a", name: "Yes, and don't ask again this session", kind: "allow_always" }, project.GuestChoice { id: "y", name: "Yes", kind: "allow_once" }, project.GuestChoice { id: "n", name: "No, and tell Claude what to do differently", kind: "reject_once" }] }) }
+    if name == "guest-asks" || name == "guest-mode" {
+        more.push(.Act(project.Act { id: "e", title: "Edit src/main.rs", kind: "edit", state: .Done, diffs: [edit] }))
+        more.push(.Asks { q: 1, act: project.Act { id: "x", title: "cargo test", kind: "execute", command: "cargo test --all -- --nocapture 2>&1 | tail -40", words: "Run all tests" }, choices: [project.GuestChoice { id: "a", name: "Yes, and don't ask again for cargo test", kind: "allow_always" }, project.GuestChoice { id: "y", name: "Yes", kind: "allow_once" }, project.GuestChoice { id: "n", name: "No", kind: "reject_once" }] })
+    }
+    for n in more { on(mut s, .Guest(.Heard(.From { run, no: 1, says: n.clone() })), mut c) }
+    if name == "guest" {
+        on(mut s, .Guest(.Heard(.From { run, no: 1, says: .Words("\n\nAll 12 tests pass now.") })), mut c)
+        on(mut s, .Guest(.Heard(.From { run, no: 1, says: .Done("") })), mut c)
+    }
+    if name == "guest-mode" { on(mut s, .Guest(.Menu), mut c) }
 }
 
 pub fn pretend_state() -> State {

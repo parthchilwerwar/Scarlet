@@ -165,7 +165,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
         let h2 = fork { provide { agent.Curl(env.clone()) } { help_on(help_asks, help_news, door, wanted, window) } }
         let h3 = fork { provide { agent.Curl(env.clone()) } { help_on(help_asks, help_news, door, wanted, window) } }
         let h4 = fork { provide { agent.Curl(env.clone()) } { help_on(help_asks, help_news, door, wanted, window) } }
-        let host = fork { guest_on(guest_asks, guest_news, env, home, window) }
+        let host = fork { guest_on(guest_asks, guest_news, door, env, home, window) }
         let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
         let keeper = fork { git_on(git_asks, git_news, env, window) }
         let for_ts = fork { provide { project.Programs(env.clone(), home.clone()) } { serve_on(0, ts, lang_news, window) } }
@@ -223,6 +223,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         s.bring_commands(std.sys.Fs.read_text(project.in_dir(s.shelf, "commands")) ?? "")
         s.chat.service = to.clone()
         s.look_for_crew()
+        s.look_for_guests()
         let none = ui.Cmds.new<Msg>()
         if !how.path.is_empty() { on(mut s, .Files(.Open(how.path.clone())), mut none) } else { let _ = s.bring_back(std.sys.Fs.read_text(place) ?? "", mut none) }
     }

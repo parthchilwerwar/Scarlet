@@ -10,7 +10,14 @@ pub struct Chip {
 }
 
 /// The files that fit what stands after an `@`, which is at byte `from`.
-pub struct Hint { pub from: u64, pub items: Vec<str>, pub at: u64 = 0 }
+pub struct Hint {
+    pub from: u64
+    pub items: Vec<str>
+    pub at: u64 = 0
+    /// Commands after a `/` in place of files after an `@`, each with what it is about.
+    pub slash: bool = false
+    pub about: Vec<str> = []
+}
 
 pub struct Chat {
     pub service: agent.Service = agent.Service { url: agent.LOCAL }
@@ -58,7 +65,7 @@ pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
 /// What the agent may do with the next question, after `used` steps.
 pub fn State.hands(s: State, used: u64) -> agent.Hands {
-    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else if s.plans() { .Plan } else { .Open }
+    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else if s.plans() { .Plan } else if s.only_looks() { .Reads } else { .Open }
 }
 
 pub enum ChatMsg {
@@ -174,7 +181,8 @@ pub fn State.sizes(s: State) -> str {
     let cost = s.chat.talk.cost()
     if cost > 0 { after.push(" · ${money(cost)} so far") }
     if to.room > 0 && said { after.push(" · ${std.num.min(tokens * 100 / to.room, 100)}% full") }
-    if files == 0 && !said { return "To ${to.called()}: only what you write" }
+    // The project's words are there from the first message on.
+    if files == 0 && !said { return if s.lore.words.is_empty() { "To ${to.called()}: only what you write" } else { "To ${to.called()}: the project's rules, about ${short(tokens)} tokens" } }
     // The line is short: that the chat goes along is said when there is room for it.
     "To ${to.called()}: ${if files == 0 { "" } else if files == 1 { "1 file, " } else { "$files files, " }}${if said && after.is_empty() { "this chat, " } else { "" }}about ${short(tokens)} tokens$after"
 }
@@ -261,7 +269,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         }
         .New => {
             s.stop()
-            s.put_talk(agent.Talk { who: s.chat.talk.who })
+            s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
             s.menu = .None
             s.agent.shown = true
             s.jobs_for_list()
@@ -330,6 +338,10 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Show => {
             let t = if s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0 { s.chat.talk.clone() } else { s.next_talk() }
             s.hush()
+            if s.has_guest() {
+                s.sheet = .Some(Sheet { rows: rows_in(if t.said.is_empty() { s.guest_sheet(agent.Said { mine: true, text: "" }) } else { s.guest_sheet(t.said[t.said.len() - 1]) }) })
+                return
+            }
             s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now())) })
         }
         .Read { title, text: x } => {
@@ -436,6 +448,10 @@ fn State.hinted(mut s: State) {
     s.chat.hint = .None
     let sel = s.chat.words.sel
     if !sel.is_empty() || s.root.is_empty() || s.crew.form.is_some() { return }
+    if s.slash_hint() is .Some(h) {
+        s.chat.hint = .Some(h)
+        return
+    }
     let b = s.chat.words.buf
     let from = b.snap(sel.caret - std.num.min(sel.caret, 120))
     let before = b.slice(from, sel.caret)
@@ -463,6 +479,10 @@ priv fn State.take_hint(mut s: State, i: u64) {
     let rel = h.items[i].clone()
     let end = s.chat.words.sel.caret
     s.chat.words.select(text.Sel { anchor: h.from, caret: end })
+    if h.slash {
+        s.chat.words.insert("$rel ")
+        return
+    }
     s.chat.words.insert("")
     for x in s.chat.chips { if x.extra.name == rel { return } }
     s.chat.chips.push(Chip { waiting: true, extra: agent.Extra { name: rel.clone(), text: "" } })
@@ -495,6 +515,7 @@ fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     if s.runs.check.is_some() && !s.chat.words.text().trim().is_empty() { s.stop() }
     if s.chat.busy || s.chat.words.text().trim().is_empty() { return }
     for x in s.chat.chips { if x.waiting { return } }
+    if !s.guest_may_hear() || !s.slash_ready() { return }
     let t = s.next_talk()
     let mine = t.said[t.said.len() - 1].text.clone()
     if t.id.is_empty() {
@@ -525,11 +546,14 @@ fn State.question(mut s: State) {
     s.chat.thinks = false
     s.team_begins()
     s.chat.waits = 0
-    let h = s.hands(s.chat.talk.used())
-    let (room, rest) = (s.chat.service.room, s.around(h))
-    let _ = s.chat.talk.make_room(room, rest)
-    let fits = s.chat.talk.fits(room, rest)
-    if fits { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now() }) }
+    let fits = true
+    if s.has_guest() { s.ask_guest() } else {
+        let h = s.hands(s.chat.talk.used())
+        let (room, rest) = (s.chat.service.room, s.around(h))
+        let _ = s.chat.talk.make_room(room, rest)
+        fits = s.chat.talk.fits(room, rest)
+        if fits { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now() }) }
+    }
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
     s.chat.parts.push(agent.Parts.new())
     if fits { s.keep_talk() } else { s.end_reply(.Failed(.TooLong)) }
@@ -539,6 +563,7 @@ fn State.stop(mut s: State) {
     if !s.chat.busy { return }
     s.stop_run()
     s.end_reply(if s.drop_check() { .Whole } else { .Stopped })
+    s.hush_guest()
 }
 fn State.end_reply(mut s: State, move how: agent.End) {
     s.chat.busy = false
@@ -566,8 +591,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         .Thinks { no } => if s.chat.busy && no == s.chat.no { s.chat.thinks = true }
         .Words { no, text: x } => if s.chat.busy && no == s.chat.no {
             s.chat.thinks = false
-            s.chat.talk.said[last - 1].text.push(x)
-            s.chat.parts[last - 1].grow(s.chat.talk.said[last - 1].text, mut s.chat.next)
+            s.grow_reply(x)
         }
         .Used { no, used } => if s.chat.busy && no == s.chat.no {
             s.chat.talk.said[last - 1].used = used
@@ -612,6 +636,12 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
     }
 }
+/// More words of the reply came in.
+fn State.grow_reply(mut s: State, x: str) {
+    let last = s.chat.talk.said.len() - 1
+    s.chat.talk.said[last].text.push(x)
+    s.chat.parts[last].grow(s.chat.talk.said[last].text, mut s.chat.next)
+}
 /// Does the steps of the reply one after the other. One that has to look into files goes out, and this goes on when it is back.
 /// When all are done, the agent is asked again with what they found.
 fn State.take_steps(mut s: State) {
@@ -629,7 +659,7 @@ fn State.take_steps(mut s: State) {
             return
         }
         if waits && !want.is_apart() { return }
-        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else if s.is_barred(want) { refuse_in_plan(mut step) } else {
+        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else if s.is_barred(want) { refuse_in_plan(mut step) } else if s.only_looks() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Skill { .. } | .Not(_, _)) { step.finish("Refused: you only look here, and change or run nothing. Say what should be done.", "Not done: this agent only looks", true) } else {
             step.did = want.doing()
             match want {
                 .Not(r, rel) => step.refuse(r, rel)
@@ -698,6 +728,7 @@ priv fn State.fetch(mut s: State, id: str) {
     s.jobs.push(.Fetch { path: s.chat.fetching.clone() })
 }
 fn State.put_talk(mut s: State, move t: agent.Talk) {
+    s.guest_leaves()
     s.chat.parts = []
     for x in t.said {
         if x.mine { s.chat.parts.push(plain_parts(x.text, mut s.chat.next)) } else {
@@ -718,7 +749,7 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
 /// Another folder was opened: its own talks belong to it.
 fn State.chat_for(mut s: State) {
     s.stop()
-    s.put_talk(agent.Talk { who: s.chat.talk.who })
+    s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
     s.chat.chips = []
     s.chat.hint = .None
     s.chat.without = ""

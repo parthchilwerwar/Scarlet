@@ -81,13 +81,15 @@ fn orders_id() -> ui.Id { ui.key("window").child("form").child("panel").child("i
 /// The one with this number. None is ours, also for one that is gone.
 pub fn State.persona(s: State, id: u64) -> Option<agent.Persona> {
     for p in s.crew.all { if p.id == id { return .Some(p.clone()) } }
+    for p in s.lore.agents { if p.id == id { return .Some(p.clone()) } }
     .None
 }
 /// The one of the person's own that answers in this chat.
 pub fn State.who(s: State) -> Option<agent.Persona> { s.persona(s.chat.talk.who) }
 /// The model that answers: the agent's own, or else the one that is chosen in the panel.
 pub fn State.model(s: State) -> str {
-    if s.who() is .Some(p) { if !p.model.is_empty() { return p.model } }
+    // What a project names is only taken when the service has it.
+    if s.who() is .Some(p) { if !p.model.is_empty() && (!p.project || s.chat.models.contains(p.model)) { return p.model } }
     s.chat.service.model.clone()
 }
 
@@ -106,10 +108,13 @@ fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
         .Menu => if !s.chat.busy {
             s.agent.shown = true
             s.look_for_crew()
+            s.guest.asks.push(.Look(s.root.clone()))
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Crew }, mut c)
         }
         .Take(id) => {
             s.menu = .None
+            // What was said to a guest can't be handed to another.
+            if !s.chat.busy && s.has_guest() { s.put_talk(agent.Talk { who: id }) }
             if !s.chat.busy && s.chat.talk.who != id {
                 s.chat.talk.who = id
                 s.keep_talk()

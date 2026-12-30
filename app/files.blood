@@ -386,6 +386,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.chat_for()
             s.git_for()
             s.serve_for()
+            s.lore_for()
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
             s.at = 0
@@ -483,7 +484,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
         .Heads { dir, heads } => if !s.heard_crew(dir, heads) { s.heard_heads(dir, heads) }
-        .Fetched { path, text: x } => s.heard_talk(path, x)
+        .Fetched { path, text: x } => if !s.heard_guests(path, x) { s.heard_talk(path, x) }
     }
 }
 
@@ -567,6 +568,7 @@ priv fn State.touched(mut s: State, rels: Vec<str>) {
     if rels.is_empty() {
         dirs = open.clone()
         s.look_at("")
+        s.look_for_lore()
     }
     for rel in rels {
         if project.name_of(rel) == ".gitignore" {
@@ -574,6 +576,7 @@ priv fn State.touched(mut s: State, rels: Vec<str>) {
             s.jobs.push(project.Job.Forget { no: s.no })
             dirs = s.tree.open_dirs()
         }
+        s.lore_touched(rel)
         let dir = project.folder_of(rel)
         if open.contains(dir) && !dirs.contains(dir) { dirs.push(dir) }
         s.look_at(rel)

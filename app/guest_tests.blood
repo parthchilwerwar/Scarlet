@@ -1,0 +1,674 @@
+/// Somebody else's agent in the window: from the keys to a made-up program (`tools/fake-guest.py`) and back, on a real thread, in a real
+/// folder, with everything that it could do wrong.
+namespace scarlet
+
+struct GuestDesk { k: Desk, dir: str, ended: str = "" }
+/// The way to the thread that has the program, and the folder in which all of it happens.
+linear struct GuestLine { asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, dir: std.r#test.TempDir, env: Vec<str>, tool: str }
+
+priv fn guest_line(moods: str) -> GuestLine needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let tool = std.sys.Fs.resolve("tools/fake-guest.py")?
+    let dir = std.r#test.TempDir.with_prefix("scarlet")?
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin"}"]
+    GuestLine { asks: std.sync.Channel.unbounded(), news: std.sync.Channel.unbounded(), dir, env, tool: "python3 $tool $moods" }
+}
+/// The thread, as the window has it.
+priv fn work_line(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, env: Vec<str>, home: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let door = std.sync.Mutex.new(agent.Door { to: agent.Service { url: agent.LOCAL }, key: agent.Key.new("") })
+    defer { let _ = std.sync.Mutex.into_inner(move door) }
+    tend_guests(asks, door, env, home) { n => let _ = news.try_send(n.clone()) }
+}
+priv fn GuestLine.over(move l: GuestLine) needs { std.sys.Fs } {
+    let GuestLine { asks, news, dir, env: _, tool: _ } = move l
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move news)
+    std.r#test.TempDir.close_quiet(move dir)
+}
+/// A window with the folder `p` open, and `a.txt` in it. Nobody was trusted yet.
+priv fn GuestLine.desk(l: GuestLine) -> GuestDesk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = l.dir.path()
+    std.sys.Fs.make_dir_all("$d/p")?
+    std.sys.Fs.make_dir_all("$d/app")?
+    put("$d/p/a.txt", "hello\nworld\n")?
+    put("$d/p/.env", "PASSWORD=hunter2\n")?
+    let g = GuestDesk { k: Desk { r: rig(State { shelf: "$d/app" }), d: project.Disk {} }, dir: d.clone() }
+    g.k.r.s.guest.own = l.tool.clone()
+    g.k.does(.Open("$d/p"))
+    g.k.does(.Row("a.txt"))
+    g
+}
+priv fn GuestDesk.does(mut g: GuestDesk, move m: GuestMsg) needs { std.sys.Fs } {
+    g.k.tells(.Guest(m))
+    g.k.settle()
+}
+/// Lets everybody work until this is so, or for a while.
+priv fn GuestDesk.until(mut g: GuestDesk, l: GuestLine, done: (State) -> bool) -> bool needs { std.sys.Fs } {
+    for _ in 0u64..600 {
+        g.k.settle()
+        for a in std.mem.replace(mut g.k.r.s.guest.asks, []) { let _ = l.asks.try_send(a.clone()) }
+        if done(g.k.r.s) { return true }
+        if l.news.recv_timeout(20_000_000) is .Ok(n) {
+            if n is .Over { why, .. } { g.ended = "over: $why" }
+            g.k.tells(.Guest(.Heard(n)))
+        }
+    }
+    false
+}
+priv fn GuestDesk.asks_it(mut g: GuestDesk, words: str) needs { std.sys.Fs } {
+    g.k.keys('l')
+    g.k.type_in(words)
+    g.k.r.hit(.Enter)
+    g.k.settle()
+}
+/// Trusts it, asks this, and waits for the end of the reply.
+priv fn GuestDesk.gets(mut g: GuestDesk, l: GuestLine, words: str) -> str needs { std.sys.Fs, std.r#test.Asserts } {
+    if !g.k.r.s.has_guest() {
+        g.does(.Take("own"))
+        g.does(.Trust)
+    }
+    g.asks_it(words)
+    assert g.until(l) { s => !s.chat.busy }
+    g.reply()
+}
+/// All it said to the last question, and its steps in brackets.
+priv fn GuestDesk.reply(g: GuestDesk) -> str {
+    let all = g.k.r.s.chat.talk.said
+    let i = all.len()
+    while i > 0 && !all[i - 1].mine { i -= 1 }
+    let out: str = ""
+    for x in all[i..] {
+        for t in x.steps { out.push("[${t.did}${if t.refused { ", refused" } else if t.done { "" } else { ", open" }}]") }
+        out.push(x.text)
+    }
+    out
+}
+priv fn GuestDesk.end(g: GuestDesk) -> str {
+    let all = g.k.r.s.chat.talk.said
+    if all[all.len() - 1].end is .Failed(t) { let (a, b) = t.words(agent.Service { url: "" }); "$a. $b" } else { "" }
+}
+/// The question on the card, and its answers.
+priv fn GuestDesk.card(g: GuestDesk) -> str {
+    let .Some(c) = g.k.r.s.plea() else { return "" }
+    let out = "${c.title} | ${c.code} |"
+    for x in c.choices { out.push(" ${x.name}${if x.main { "*" } else { "" }}") }
+    out
+}
+/// Presses the answer with this name.
+priv fn GuestDesk.answers(mut g: GuestDesk, name: str) needs { std.sys.Fs } {
+    let .Some(c) = g.k.r.s.plea() else { return }
+    for x in c.choices { if x.name == name {
+        g.k.tells(x.msg.clone())
+        g.k.settle()
+        return
+    } }
+    assert false
+}
+priv fn GuestDesk.file(g: GuestDesk, rel: str) -> str needs { std.sys.Fs } { on_disk("${g.dir}/p/$rel") }
+
+test "a guest is asked for only when the person trusts it here, and that is kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                assert g.card() == "Let fake-guest.py work in p? | ${g.dir}/p\n${g.k.r.s.guest.own} | Let it work here* Not now" || g.card().starts_with("Let python3 work in p?")
+                assert !g.k.r.s.guest.asks.any { a => a is .Begin(_) }
+                // Not now: nothing starts, also not when something is sent. The words stay.
+                g.does(.Away)
+                assert g.card() == ""
+                g.asks_it("Who are you?")
+                assert !g.k.r.s.chat.busy && g.k.r.s.chat.words.text() == "Who are you?" && g.card().starts_with("Let ")
+                assert !g.k.r.s.guest.asks.any { a => a is .Begin(_) }
+                g.answers("Let it work here")
+                assert g.k.r.s.guest.asks.any { a => a is .Begin(_) }
+                g.k.r.hit(.Enter)
+                assert g.until(l) { s => !s.chat.busy && s.chat.talk.said.len() == 2 }
+                assert g.reply() == "Hello from **somebody else**." && g.end() == "" && g.k.r.s.guest.title == "Made up 0.1"
+                // It works in the mode that asks, though it began in another.
+                assert g.k.r.s.guest.mode == "default" && g.k.r.s.guest.commands.len() == 2
+                // The next window knows it, but another command is another one.
+                let kept = on_disk("${g.dir}/app/guests")
+                assert kept.contains("trust\town ${g.k.r.s.guest.own}\t${g.dir}/p\n")
+                let s = State { shelf: "${g.dir}/app", root: "${g.dir}/p" }
+                assert s.heard_guests("${g.dir}/app/guests", kept)
+                s.chat.talk.guest = "own"
+                assert s.guest_may_hear()
+                s.guest.own.push(" --more")
+                assert !s.guest_may_hear()
+            }
+        }
+    }
+}
+
+test "thoughts, a plan, steps and words stand in the order in which they came" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("garbled rubbish")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.asks_it("think plan command usage")
+                assert g.until(l) { s => !s.guest.pleas.is_empty() }
+                assert g.k.r.s.guest.plan.len() == 3 && g.reply() == "[Thought about it][ls -la, open]"
+                assert g.card() == "python3 wants to run a command | ls -la && echo 'two  spaces' | Yes, always Yes* No"
+                g.k.r.show()
+                g.answers("Yes")
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "[Thought about it][ls -la]Chosen: allow" && g.k.r.s.chat.talk.said.len() == 3
+                assert g.k.r.s.chat.talk.said[1].steps[0].result == "I look at it." && g.k.r.s.chat.talk.said[1].steps[1].result == "total 0"
+                assert g.k.r.s.guest.used == 23400 && g.k.r.s.guest.cost == "$$0.12"
+                // A no is a no.
+                g.asks_it("command")
+                assert g.until(l) { s => !s.guest.pleas.is_empty() }
+                g.answers("No")
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "[ls -la, refused]Chosen: no"
+            }
+        }
+    }
+}
+
+test "a change it asks for is seen in the file, and the file follows when it was made" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.asks_it("edit")
+                assert g.until(l) { s => !s.guest.pleas.is_empty() }
+                assert g.card() == "python3 wants to change a.txt | − hello\n+ HELLO | Yes, always Yes* No Show it in the file"
+                // The file is open, so the change stands in it. It is not one of ours to accept.
+                assert g.k.tab().blocks.len() == 1 && g.k.tab().guest != 0 && g.k.r.s.changes().0 == 0
+                assert g.file("a.txt") == "hello\nworld\n" && g.k.text() == "hello\nworld\n"
+                // Accept in the file is the same as Yes on the card.
+                g.k.tells(.Review(.File { id: g.k.tab().id, yes: true }))
+                assert g.card() == "" && g.k.tab().blocks.is_empty()
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "[Edit a.txt +1 −1]Chosen: allow" && g.file("a.txt") == "HELLO\nworld\n"
+            }
+        }
+    }
+}
+
+test "a change that is refused leaves everything as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.asks_it("edit")
+                assert g.until(l) { s => !s.guest.pleas.is_empty() }
+                g.k.tells(.Review(.All(true)))
+                assert g.k.tab().blocks.len() == 1
+                g.k.tells(.Review(.File { id: g.k.tab().id, yes: false }))
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "[Edit a.txt +1 −1, refused]Chosen: no" && g.file("a.txt") == "hello\nworld\n" && !g.k.tab().is_unsaved() && g.k.tab().blocks.is_empty()
+            }
+        }
+    }
+}
+
+test "what it writes through us waits for Accept, and what it reads is what is in the window" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.k.type_in("un")
+                assert g.gets(l, "read") == "It says: unhello\nworld\n"
+                assert g.gets(l, "read secret").starts_with("It says: refused, ") && !g.reply().contains("hunter2")
+                assert g.gets(l, "read outside").contains("outside the project")
+                g.k.keys('s')
+                g.asks_it("write")
+                assert g.until(l) { s => s.plea().is_some() }
+                assert g.card() == "python3 wants to write a.txt | − unhello\n− world\n+ written by a guest | Accept* Reject Show it in the file" && g.file("a.txt") == "unhello\nworld\n"
+                g.answers("Accept")
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "Written." && g.file("a.txt") == "written by a guest\n" && !g.k.tab().is_unsaved()
+                // A file that isn't there yet is made after a yes, and not after a no.
+                g.asks_it("write new")
+                assert g.until(l) { s => s.plea().is_some() }
+                g.answers("Reject")
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply().starts_with("Not written: ") && g.file("sub/new.txt") == "(none)"
+                g.asks_it("write new")
+                assert g.until(l) { s => s.plea().is_some() }
+                g.answers("Accept")
+                assert g.until(l) { s => !s.chat.busy }
+                assert g.reply() == "Written." && g.file("sub/new.txt") == "written by a guest\n"
+            }
+        }
+    }
+}
+
+test "Stop ends its work, takes its question away, and ends one that doesn't listen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.asks_it("wait")
+                assert g.until(l) { s => s.chat.talk.said[s.chat.talk.said.len() - 1].text == "I wait." }
+                g.k.tells(.Chat(.Stop))
+                assert !g.k.r.s.chat.busy && g.k.r.s.chat.talk.said[1].end is .Stopped
+                // It goes on with the next one.
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+                g.asks_it("edit")
+                assert g.until(l) { s => !s.guest.pleas.is_empty() }
+                g.k.tells(.Chat(.Stop))
+                assert g.card() == "" && g.k.tab().blocks.is_empty() && g.file("a.txt") == "hello\nworld\n"
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+                // Its answer to the one before the last doesn't count for this one.
+                g.asks_it("wait deaf")
+                assert g.until(l) { s => s.guest.run != 0 && s.guest.asks.is_empty() }
+                g.k.tells(.Chat(.Stop))
+                assert g.until(l) { s => s.guest.run == 0 } && g.ended.contains("didn't stop")
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+            }
+        }
+    }
+}
+
+test "one that crashes, fails, wants a login or says nothing is told apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                let _ = g.gets(l, "crash")
+                assert g.end() == "python3 had a problem. Error: it fell over" && g.k.r.s.guest.run == 0
+                // It starts again with the next message, and goes on with the same chat.
+                assert g.gets(l, "Hi") == "Hello from **somebody else**." && g.k.r.s.guest.run != 0
+                let _ = g.gets(l, "fail")
+                assert g.end().contains("The model is away.")
+            }
+        }
+        {
+            let l = guest_line("old")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                let _ = g.gets(l, "Hi")
+                assert g.end().contains("version 9")
+            }
+        }
+        {
+            let l = guest_line("login")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                let _ = g.gets(l, "Hi")
+                assert g.end().contains("log in") && g.card() == "python3 wants you to log in |  | Log in* By itself Not now"
+                g.answers("By itself")
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+            }
+        }
+        {
+            let l = guest_line("silent stubborn")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.asks_it("Hi")
+                assert g.until(l) { s => s.guest.asks.is_empty() }
+                g.k.tells(.Chat(.Stop))
+                g.k.tells(.Chat(.New))
+                assert g.k.r.s.guest.run == 0 && g.k.r.s.has_guest() && g.k.r.s.chat.talk.said.is_empty()
+                // Leaving ends it, however stubborn: the thread is there for others at once.
+                g.k.r.s.guest.asks.push(.Look("${g.dir}/p"))
+                assert g.until(l) { s => s.guest.here.is_some() }
+            }
+        }
+    }
+}
+
+test "a chat with a guest is kept, and goes on where the guest still knows it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("replays")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+                let t = g.k.r.s.chat.talk.clone()
+                assert t.guest == "own" && t.session == "s1"
+                let assert .Some(back) = agent.talk_in(t.id, t.kept())
+                assert back == t
+                g.k.tells(.Chat(.New))
+                assert g.k.r.s.has_guest() && g.k.r.s.guest.run == 0
+                g.k.r.s.put_talk(t.clone())
+                assert g.gets(l, "Again") == "Hello from **somebody else**." && g.k.r.s.chat.talk.said.len() == 4
+            }
+        }
+        {
+            let l = guest_line("forgets")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                g.does(.Take("own"))
+                g.does(.Trust)
+                g.does(.Away)
+                g.k.r.s.put_talk(agent.Talk { id: "x", title: "Old", guest: "own", session: "gone", said: [agent.Said { mine: true, text: "Before" }] })
+                assert g.gets(l, "Hi") == "Hello from **somebody else**." && g.k.r.s.chat.talk.session == "s1"
+                assert g.k.r.s.note.is_some()
+            }
+        }
+    }
+}
+
+test "leaving a guest begins a new chat, and what is late is dropped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        {
+            let l = guest_line("")?
+            defer l.over()
+            let (env, home) = (l.env.clone(), l.dir.path())
+            let asks = l.asks
+            let news = l.news
+            scope {
+                let host = fork { work_line(asks, news, env, home) }
+                defer {
+                    std.sync.Channel.close(l.asks)
+                    let _ = host.join()
+                }
+                let g = l.desk()?
+                assert g.gets(l, "Hi") == "Hello from **somebody else**."
+                let run = g.k.r.s.guest.run
+                g.k.tells(.Crew(.Take(0)))
+                assert !g.k.r.s.has_guest() && g.k.r.s.chat.talk.said.is_empty() && g.k.r.s.guest.run == 0
+                g.does(.Heard(.From { run, no: 1, says: .Words("ghost") }))
+                g.does(.Heard(.Over { run, why: "ghost" }))
+                assert g.k.r.s.chat.talk.said.is_empty() && g.k.r.s.note.is_none()
+                // Our own agent answers through its service, as always.
+                g.asks_it("Hi")
+                assert g.k.r.s.chat.asks.any { a => a is .Say { .. } }
+            }
+        }
+    }
+}
+
+/// What the project says, without the thread: its asks are done at once.
+priv fn Desk.reads_lore(mut k: Desk) needs { std.sys.Fs } {
+    k.settle()
+    for a in std.mem.replace(mut k.r.s.guest.asks, []) {
+        match a {
+            .Lore { root, trusted } => k.tells(.Guest(.Heard(if trusted { .Lore { root: root.clone(), told: agent.lore_of(root) } } else { .LoreHere { root: root.clone(), files: agent.lore_here(root) } })))
+            .Skill { nth, no, root, skill, args } => k.tells(.Guest(.Heard(.Skill { nth, no, name: skill.name.clone(), words: agent.skill_text(root, skill, args) })))
+            _ => {}
+        }
+    }
+    k.settle()
+}
+priv fn lore_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p/.claude/commands")?
+    std.sys.Fs.make_dir_all("/p/.claude/agents")?
+    std.sys.Fs.make_dir_all("/p/.claude/skills/ship")?
+    put("/p/CLAUDE.md", "Use tabs.\n")?
+    put("/p/.claude/commands/review.md", "---\ndescription: Looks at it\nargument-hint: what\n---\nReview $$ARGUMENTS with care.\n")?
+    put("/p/.claude/agents/r.md", "---\nname: reader\ntools: Read\nmodel: opus\n---\nOnly read.\n")?
+    put("/p/.claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships\n---\nPack it.\n")?
+    let k = talk_desk()?
+    k.reads_lore()
+    k
+}
+priv fn lore_sent(mut k: Desk) -> str {
+    for a in k.r.s.chat.asks { if a is .Say { lore, .. } { return lore.clone() } }
+    "(nothing)"
+}
+
+test "what a project says goes along after a yes, stays the same through a request, and a no is kept" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        let assert .Some(c) = k.r.s.plea()
+        assert c.code == "CLAUDE.md\n.claude/skills: 1 skill\n.claude/commands: 1 command\n.claude/agents: 1 agent" && k.r.s.lore.words == ""
+        // Without an answer nothing of it goes along.
+        k.asks("Hi")
+        assert lore_sent(mut k) == ""
+        k.hear(.Done { no: 1, end: .Whole })
+        k.tells(.Guest(.Lore(true)))
+        k.reads_lore()
+        assert k.r.s.plea().is_none() && k.r.s.lore.words.contains("Use tabs.") && on_disk("/home/app/guests").contains("lore\tyes\t/p\n")
+        let _ = k.question()
+        // The person can see that it does.
+        k.tells(.Chat(.Show))
+        let shown = false
+        if k.r.s.sheet is .Some(x) { for r in x.rows { if r.contains("Use tabs.") { shown = true } } }
+        assert shown
+        k.r.hit(.Escape)
+        assert k.r.s.sheet.is_none()
+        k.asks("Hi")
+        let first = lore_sent(mut k)
+        assert first.contains("Use tabs.") && first.contains("- ship: Ships")
+        // It changes while the agent works: that counts from the next request on.
+        put("/p/CLAUDE.md", "Use spaces.\n")?
+        let c = ui.Cmds.new<Msg>()
+        on(mut k.r.s, .Files(.Got(.Touched { no: k.r.s.no, rels: ["CLAUDE.md"] })), mut c)
+        k.reads_lore()
+        assert k.r.s.lore.words == first
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.lore.words.contains("Use spaces.")
+        // The next window knows the word, also a no.
+        k.tells(.Guest(.Lore(false)))
+        assert k.r.s.lore.words == "" && k.r.s.lore.skills.is_empty() && k.r.s.lore_allowed() == .Some(false)
+        k.does(.Open("/p"))
+        k.reads_lore()
+        assert k.r.s.lore.words == "" && k.r.s.plea().is_none() && k.r.s.lore.skills.is_empty()
+        assert on_disk("/home/app/guests").contains("lore\tno\t/p\n") && !on_disk("/home/app/guests").contains("lore\tyes")
+    }
+}
+
+test "a guest gets no plan of ours, whatever was switched on before" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(.Team(.Plan))
+        assert k.r.s.plans()
+        k.r.s.chat.talk.guest = "claude"
+        assert k.r.s.has_guest() && !k.r.s.plans() && !k.r.s.has_plan()
+        k.tells(.Team(.PlanNow))
+        k.tells(.Team(.Plan))
+        for c in commands(k.r.s) { assert !c.name.contains("lan first") }
+        k.r.s.chat.talk.guest = ""
+        // Neither message changed it.
+        assert k.r.s.plans()
+    }
+}
+
+test "a folder whose programs may run needs no second yes for its words" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        assert k.r.s.lore_allowed() == .Some(false)
+        k.r.s.serve.trusted.push("/p")
+        k.tells(.Nothing)
+        k.reads_lore()
+        assert k.r.s.plea().is_none() && k.r.s.lore_allowed() == .Some(true) && k.r.s.lore.words.contains("Use tabs.")
+        // When that is taken back, it asks.
+        k.r.s.serve.trusted = []
+        k.tells(.Nothing)
+        k.reads_lore()
+        assert k.r.s.lore.words == "" && k.r.s.plea().is_some()
+        k.r.s.serve.trusted.push("/p")
+        // A no weighs more, also one from the list of commands.
+        let no = for x in commands(k.r.s) { if x.name == "Don't follow this project's instructions" { break x.msg.clone() } } else { Msg.Nothing }
+        k.tells(no)
+        k.reads_lore()
+        assert k.r.s.lore.words == "" && k.r.s.lore_allowed() == .Some(false)
+    }
+}
+
+test "a command of the project is typed after a slash, and its text goes along" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        k.tells(.Guest(.Lore(true)))
+        k.reads_lore()
+        k.keys('l')
+        k.type_in("/re")
+        let assert .Some(h) = k.r.s.chat.hint
+        assert h.slash && h.items == ["/review"] && h.about == ["what: Looks at it"]
+        k.r.hit(.Enter)
+        assert k.r.s.chat.words.text() == "/review " && k.r.s.chat.hint.is_none()
+        k.type_in("the loop")
+        k.r.hit(.Enter)
+        // It waits for the text, and then goes by itself.
+        assert !k.r.s.chat.busy
+        k.reads_lore()
+        let (_, t) = k.question()
+        assert t.said[0].text == "/review the loop" && t.said[0].extras[1].name == "/review" && t.said[0].extras[1].text == "Review the loop with care."
+        let sent = agent.sent_words(t, .Open)
+        assert sent.contains("which are their request:\n\nReview the loop with care.")
+        k.hear(.Done { no: 1, end: .Whole })
+        // What is no command is a message like any other.
+        k.asks("/usr/bin is a folder")
+        assert k.r.s.chat.busy && k.question().1.said[2].extras.len() == 1
+    }
+}
+
+test "the agent gets a skill that the project has, and hears which there are otherwise" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        k.tells(.Guest(.Lore(true)))
+        k.reads_lore()
+        k.asks("Ship it")
+        k.hear(.Steps { no: 1, steps: [a_step("use_skill", "{\"name\":\"ship\"}"), a_step("use_skill", "{\"name\":\"../x\"}")] })
+        k.reads_lore()
+        let steps = k.r.s.chat.talk.said[1].steps
+        assert steps[0].result.starts_with("Pack it.") && steps[0].did == "Read how “ship” is done" && steps[1].refused && steps[1].result.contains("There are: ship.")
+        assert k.r.s.chat.no == 2
+        // One that comes late, for a request that is over, does nothing.
+        k.tells(.Chat(.Stop))
+        k.tells(.Guest(.Heard(.Skill { nth: 0, no: 2, name: "ship", words: .Ok("late") })))
+        assert !k.r.s.chat.busy
+    }
+}
+
+test "an agent of the project answers with its own words, only looks when it says so, and goes with the project" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        k.tells(.Guest(.Lore(true)))
+        k.reads_lore()
+        let id = k.r.s.lore.agents[0].id
+        k.tells(.Crew(.Take(id)))
+        k.asks("Look")
+        let ok = false
+        for a in k.r.s.chat.asks { if a is .Say { hands, by: .Some(p), model, .. } { ok = hands is .Reads && p.name == "reader" && model == "m" } }
+        // Its model is not one that this service has, so the chosen one answers.
+        assert ok
+        k.hear(.Steps { no: 1, steps: [a_step("run_command", "{\"command\":\"ls\"}"), a_step("propose_file", "{\"path\":\"n.rs\",\"text\":\"\"}")] })
+        for x in k.r.s.chat.talk.said[1].steps { assert x.refused && x.did == "Not done: this agent only looks" }
+        assert k.r.s.plea().is_none() && k.r.s.tabs.len() == 1
+        for c in crew_choices(k.r.s) { assert !c.label.starts_with("Edit reader") && !c.label.starts_with("Delete") }
+        k.tells(.Chat(.Stop))
+        k.tells(.Guest(.Lore(false)))
+        assert k.r.s.who().is_none() && !k.r.s.only_looks()
+    }
+}

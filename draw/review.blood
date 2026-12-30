@@ -86,7 +86,8 @@ fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
 
 /// Accept and Reject at each change in sight. The one that the keys are about has the main button.
 fn draw_hunk_deeds(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
-    if t.blocks.is_empty() { return }
+    // The change of a guest is decided as a whole, at the foot.
+    if t.blocks.is_empty() || t.guest != 0 { return }
     let here = t.block_here()
     let before: u64 = 0
     for nth in 0..t.hunks.len() {
@@ -115,7 +116,8 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let at = t.block_here() ?? 0
     let changes = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
     let (words, no, yes) = match t.fate {
-        .Stays => (changes, "Reject file", "Accept file")
+        // A guest asked about all of it at once.
+        .Stays => if t.guest != 0 { (changes, "Reject", "Accept") } else { (changes, "Reject file", "Accept file") }
         .New => ("New file", "Reject file", "Accept file")
         .Goes => ("To be deleted", "Keep the file", "Delete the file")
         .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", if n > 0 { "Reject file" } else { "Don't rename" }, if n > 0 { "Accept file" } else { "Rename" })

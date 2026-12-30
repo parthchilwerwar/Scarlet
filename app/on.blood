@@ -37,6 +37,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     }
     for i in 0..s.tabs.len() {
         s.tabs[i].follow()
+        if s.tabs[i].guest != 0 { s.tabs[i].dropped = 0 }
         if s.tabs[i].dropped > 0 {
             s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.")
             s.tabs[i].dropped = 0
@@ -44,6 +45,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
         }
     }
+    s.tend_guest()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
     s.tend_offers()
@@ -107,7 +109,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.key.is_some() { s.key = .None } else if s.sheet.is_some() { s.sheet = .None } else if s.menu.is_some() { s.menu = .None } else if s.pick.is_some() {
                 s.pick = .None
                 s.asks.push(.Nothing)
-            } else if s.crew.form.is_some() {
+            } else if s.guest.typing.is_some() { s.guest.typing = .None } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
             } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }

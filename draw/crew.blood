@@ -5,14 +5,20 @@ namespace scarlet
 fn crew_choices(s: State) -> Vec<Choice> {
     let who = s.who()
     let here = if who is .Some(p) { p.id } else { 0u64 }
-    let out: Vec<Choice> = [Choice { label: "Agent", msg: .Crew(.Take(0)), sign: if here == 0 { .Some(.Check) } else { .None } }]
+    let out: Vec<Choice> = [Choice { label: "Agent", msg: .Crew(.Take(0)), sign: if here == 0 && !s.has_guest() { .Some(.Check) } else { .None } }]
     let most = std.num.max(((s.h - 160.0) / 30.0).to_u64(), 1)
     for p in s.crew.all { if out.len() < most { out.push(Choice { label: p.name.clone(), msg: .Crew(.Take(p.id)), sign: if p.id == here { .Some(.Check) } else { .None } }) } }
+    for i in 0..s.lore.agents.len() {
+        let p = s.lore.agents[i]
+        if i == 0 { out.push(Choice { label: "From this project", msg: .Nothing, line: true, quiet: true }) }
+        if out.len() < most { out.push(Choice { label: p.name.clone(), msg: .Crew(.Take(p.id)), sign: if p.id == here { .Some(.Check) } else { .None } }) }
+    }
+    out.append_move(guests_to_choose(s))
     out.push(Choice { label: "New agent", msg: .Crew(.New), sign: .Some(.Plus), line: true })
-    if who is .Some(p) {
+    if who is .Some(p) { if !p.project {
         out.push(Choice { label: "Edit ${p.name}", msg: .Crew(.Edit(p.id)), sign: .Some(.Pencil) })
         out.push(Choice { label: "Delete ${p.name}", msg: .Crew(.Delete(p.id)), sign: .Some(.Trash), grave: true })
-    }
+    } }
     out
 }
 
@@ -27,6 +33,10 @@ priv fn chooser(mut v: ui.View<Msg>, look: Look, key: str, label: str, told: str
 }
 /// Who answers, and with which model, side by side in `room`.
 fn draw_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+    if s.has_guest() {
+        draw_guest_choosers(mut v, look, s, room)
+        return
+    }
     let st = type_of(12.0, MEDIUM, DIM)
     let name = if s.who() is .Some(p) { p.name } else { "Agent" }
     let model = s.model()
