@@ -62,3 +62,16 @@ test "all that stands in the text can be read where the light is brightest, also
     assert shine(ground(700.0)) == shine(ink(BACK))
     for y in 1u64..700 { assert shine(ground(y.to_f32())) <= shine(ground(y.to_f32() - 1.0)) + 0.000001 }
 }
+
+test "the code font joins no signs, so that a command stands there letter for letter and every column is where the caret thinks" {
+    // Only Windows joins them, so no picture on Linux shows it. `tools/mono-font.py` takes them out.
+    let font = provide { std.sys.Host } { std.sys.Fs.read("fonts/geist-mono-regular.ttf")? }
+    assert font.len() > 100_000
+    // Such a list is called "liga", "clig", "dlig" or "calt" in the file. With a dot before it, it is only a part of a letter's name.
+    for name in ["liga", "clig", "dlig", "calt"] {
+        let want = std.bytes.of_str(name)
+        let there = false
+        for i in 1..font.len() - 3 { if font[i - 1] != 46 && font[i] == want[0] && font[i + 1] == want[1] && font[i + 2] == want[2] && font[i + 3] == want[3] { there = true } }
+        assert !there
+    }
+}

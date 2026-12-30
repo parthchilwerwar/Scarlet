@@ -202,6 +202,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
 
 ## Traps
+- **Windows joins signs when the font has lists for it, Linux doesn't.** Geist Mono joins 66 pairs (`--`, `->`, `!=` ...) into one sign that is one letter wide. A command
+  then isn't shown letter for letter, and what follows is left of the caret. So the lists are taken out of our copy: run `tools/mono-font.py` after every new version of
+  the font. A test looks at it.
 - `std.path.join`, `parent`, `file_name` and `relative` know only `/`, on Windows too. `project/tree.blood` has ours (`in_dir`, `dir_of`, `title_of`, `rel_of`).
   Tests with files in memory don't show it. Saving was broken on Windows because of it.
 - `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
