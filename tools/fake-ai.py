@@ -27,7 +27,7 @@ The model's name says what happens:
   newer     has tools only behind /responses          untold    400, the service was started without tools
   deep      like steps, but thinks before each reply, and wants its thoughts back
   signed    the same, and they are bound to everything that was sent before them
-Any other name is a model it doesn't have; behind /messages one that begins with "claude" is like good. With a key it must be "right-key", or what FAKE_AI_KEY says; the model "locked" doesn't answer without one.
+Any other name is a model it doesn't have; behind /messages one that begins with "claude" is like good. With a key it must be "right-key", or what FAKE_AI_KEY says; the model "locked" doesn't answer without one, and with FAKE_AI_STRICT=1 none does.
 """
 import hashlib
 import json
@@ -523,6 +523,9 @@ class Fake(BaseHTTPRequestHandler):
         key = self.key()
         if key and key != "Bearer " + os.environ.get("FAKE_AI_KEY", "right-key"):
             self.refuse(401, "Incorrect API key provided: " + key[7:])
+            return True
+        if not key and os.environ.get("FAKE_AI_STRICT"):
+            self.refuse(401, "You didn't provide an API key.")
             return True
         return False
 

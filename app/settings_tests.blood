@@ -568,6 +568,13 @@ test "everything on the page is reached with Tab, has room at every size, and is
                 assert x.x >= all.x && x.y >= all.y && x.x + x.w <= all.x + all.w + 0.5 && x.y + x.h <= all.y + all.h + 0.5
                 assert r.w.a11y.speak(at).len() > 3
             }
+            // Each stop is something to press or to write in. One that only listens to the pointer would be lost keys with nothing lit.
+            let dumb: Vec<str> = []
+            for (id, words) in r.spoken() { if seen.contains(id) && (words.is_empty() || words.starts_with("group")) {
+                let at = r.w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+                dumb.push("$name: $words at ${at.x},${at.y} ${at.w}x${at.h}")
+            } }
+            assert std.text.join(dumb, "; ") == ""
             // The four parts, the sign that closes it, and what the part has.
             assert seen.len() >= if name == "settings-about" { 7 } else if name == "settings-agent" { 8 } else { 9 }
             for t in TOPICS { assert seen.contains(topic_id(t)) }
@@ -618,5 +625,20 @@ test "nothing in a project changes the settings" {
         k.asks("Hello")
         assert k.went() == "say claude-opus-5-6"
         assert k.r.s.chat.service == was.0 && k.kept() == was.1 && k.r.s.settings.mine.len() == 3 && k.r.s.allowed_commands().is_empty() && !k.r.s.serve.trusted.contains("/q")
+    }
+}
+
+test "a sign to press is one stop for the Tab key, not two" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.sets(.Open)
+        let stops: Vec<ui.Id> = []
+        for _ in 0..6 {
+            k.r.hit(.Tab)
+            stops.push(k.r.w.focused())
+        }
+        assert stops[2] == topic_id(.About) && stops[4] == service_id(1)
+        k.r.hit(.Enter)
+        assert k.form().id == 1
     }
 }
