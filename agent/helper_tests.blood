@@ -217,3 +217,29 @@ test "what changed since the last commit is read from Git and from the window" {
         }?
     }
 }
+
+test "a helper gives a service its thoughts back, and asks it in the way that it wants" {
+    provide { std.sys.Host } { serving { url => for (wire, model) in [(Wire.Chat, "deep"), (.Chat, "signed"), (.Chat, "newer"), (.Messages, "signed"), (.Responses, "signed")] {
+        let out: Vec<Report> = []
+        std.r#test.with_temp_dir("scarlet") { d =>
+            std.sys.Fs.write(scarlet.project.join(d, "a.rs"), std.bytes.of_str("one\n"))?
+            let t = Task { task: "{\"steps\": [[[\"read_file\", {\"path\": \"a.rs\"}], [\"list_files\", {}]], [[\"list_files\", {}]]]}", model: model.clone(), root: d.clone() }
+            provide { Curl(env_without_key()) } { if help(t, Service { url: url.clone(), wire }, Key.new("right-key"), { => true }, { move _b => }) is .Some(r) { out.push(r) } }
+        }?
+        // The service refuses the second question when something is missing.
+        assert out.len() == 1 && out[0].trouble.is_none() && out[0].looked.len() == 3 && out[0].text.contains("one")
+    } }? }
+}
+
+test "a helper that looks at much goes on without the oldest of it, and says when its task is too long by itself" {
+    provide { std.sys.MemFs } {
+        small_project()?
+        std.sys.Fs.write("/p/big", std.bytes.of_str("0123456789\n".repeat(5_000)))?
+        let more = "do [[\"read_file\",{\"path\":\"big\"}]]"
+        let t = small_task("$more\n---\n$more\n---\n$more\n---\n$more\n---\n$more\n---\nsay Much of the same.")
+        let assert .Some(x) = helped(Task { room: 20_000, ..t.clone() }).0
+        assert x.trouble.is_none() && x.text == "Much of the same." && x.looked.len() == 5
+        let assert .Some(x) = helped(Task { room: 5_000, extras: [Extra { name: "big", text: "0123456789\n".repeat(5_000) }], ..t.clone() }).0
+        assert x.trouble == .Some(.TooLong) && x.looked.is_empty()
+    }
+}

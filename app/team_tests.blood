@@ -157,6 +157,8 @@ test "a helper sees what is proposed, takes the model it was given, and its toke
         let k = talk_desk()?
         k.asks("Change it")
         k.r.s.chat.models = ["m", "big"]
+        k.r.s.chat.service.price = agent.Price { into: 1_000_000, cached: 1_000_000, out: 1_000_000 }
+        k.r.s.chat.service.room = 50_000
         let _ = k.takes([read("a.rs"), edit("a.rs", "two", "TWO")])
         k.hear(.Words { no: k.r.s.chat.no, text: "" })
         let (name, args) = helper("Reader", "say x")
@@ -164,14 +166,19 @@ test "a helper sees what is proposed, takes the model it was given, and its toke
         let models: Vec<str> = []
         for a in k.r.s.team.asks { if a is .Help { task, .. } {
             models.push("${task.model}/${task.other}")
+            assert task.room == (if task.model == "m" { 50_000 } else { 0u64 })
             assert task.open.any({ x => x.0 == "a.rs" && x.1 == "one\nTWO\nthree\n" }) && task.root == "/p"
         } }
         assert models == ["big/m", "m/m"]
         k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 100, out: 7 }) }))
         k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 200, cached: 100, out: 3 }) }))
+        // What the other model costs isn't known; the second helper has the same as the agent.
+        assert k.r.s.chat.talk.cost() == 0
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 1, beat: .Used(agent.Used { into: 40, out: 2 }) }))
+        assert k.r.s.chat.talk.cost() == 42
         k.team_does()
         k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
-        let sum = agent.Used { into: 300, cached: 100, out: 10 }
+        let sum = agent.Used { into: 340, cached: 100, out: 12 }
         assert k.r.s.chat.talk.said[2].helped() == sum
         // They are there again when the chat is.
         let assert .Some(again) = agent.talk_in(k.r.s.chat.talk.id, k.r.s.chat.talk.kept())

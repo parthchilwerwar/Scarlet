@@ -1,0 +1,249 @@
+/// Anthropic's way to ask, `/messages`, which others speak too.
+namespace scarlet.agent
+
+/// The version of it that is spoken. Those who copied it know the first one.
+fn messages_version(url: str) -> str { if host_of(url) == "api.anthropic.com" { "2026-10-21" } else { "2023-06-01" } }
+
+/// It wants to be told how much it may write at most; this is for a model of which nobody said how much it can. And no reply needs
+/// more than that.
+const WRITES: u64 = 32_000
+const WRITES_MOST: u64 = 64_000
+
+/// These think only when they are told to; the newer ones do it by themselves, and the older ones can't in this way.
+priv fn thinks_when_told(model: str) -> bool {
+    for x in ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6"] { if model.contains(x) { return true } }
+    false
+}
+/// Letters, digits, "_" and "-", or it refuses the talk. Names from another service may have others in them.
+priv fn plain_name(s: str, none: str) -> str {
+    let out: str = ""
+    for c in s.chars() { if out.len() < 128 { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' { out.push_char(c) } else { out.push("_") } } }
+    if out.is_empty() { none.clone() } else { out }
+}
+
+/// Up to these places the service remembers what it has read: the rules with the tools before them, the end of the last question, and
+/// the end of this one. So the next step finds everything again, however many results come between two of them.
+fn messages_asking(all: Vec<Turn>, model: str, h: Hands, to: Service, bare: bool) -> Asking {
+    let whom = of_whom(to, model)
+    let w = std.json.Writer.new()
+    let (some, mark) = (false, 0u64)
+    w.begin_object()
+    w.field_str("model", model)
+    w.field_u64("max_tokens", if to.most == 0 { WRITES } else { std.num.min(to.most, WRITES_MOST) })
+    w.field_bool("stream", true)
+    if thinks_when_told(model) { w.field_raw("thinking", "{\"type\":\"adaptive\"}") ?? {} }
+    if !to.effort.is_empty() {
+        w.key("output_config")
+        w.begin_object()
+        w.field_str("effort", to.effort)
+        w.end_object()
+    }
+    // A talk with steps in it is refused when no tools are named.
+    let ts = tools(h)
+    let shut = h is .Closed
+    if ts.is_empty() && all.any({ x => !x.steps.is_empty() }) {
+        ts = tools(.Open)
+        shut = true
+    }
+    if !ts.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for t in ts {
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.about)
+            w.field_raw("input_schema", t.takes) ?? {}
+            w.end_object()
+            mark = marked("${t.name} ${t.about} ${t.takes}", mark)
+        }
+        w.end_array()
+    }
+    let first = 0u64
+    if !all.is_empty() { if all[0].who == "system" {
+        first = 1
+        w.key("system")
+        w.begin_array()
+        w.begin_object()
+        w.field_str("type", "text")
+        w.field_str("text", all[0].words)
+        remember(mut w)
+        w.end_object()
+        w.end_array()
+        mark = marked(all[0].words, mark)
+    } }
+    // The last part of each question; the results of steps are said by the person's side.
+    let ends: Vec<u64> = []
+    for i in first..all.len() { if all[i].who != "assistant" && (i + 1 == all.len() || all[i + 1].who == "assistant") { ends.push(i) } }
+    let from = if ends.len() > 2 { ends[ends.len() - 2] } else { 0 }
+    w.key("messages")
+    w.begin_array()
+    for i in first..all.len() {
+        let x = all[i]
+        let ours = x.who == "assistant"
+        if i == first || ours || all[i - 1].who == "assistant" {
+            w.begin_object()
+            w.field_str("role", if ours { "assistant" } else { "user" })
+            w.key("content")
+            w.begin_array()
+            mark = marked(if ours { "a" } else { "u" }, mark)
+        }
+        if ours {
+            let with = !bare && x.thoughts.of == whom && x.thoughts.before == before_reply(mark)
+            let ps = pieces(x, with)
+            // A reply can't end with a thought.
+            while ps.len() > 0 && ps[ps.len() - 1] is .Raw(_) { let _ = ps.try_pop() }
+            for p in ps { match p {
+                .Raw(raw) => {
+                    w.raw(raw) ?? w.null()
+                    mark = marked(raw, mark)
+                    some = true
+                }
+                .Text(t) => {
+                    w.begin_object()
+                    w.field_str("type", "text")
+                    w.field_str("text", t)
+                    w.end_object()
+                    mark = marked(t, mark)
+                }
+                .Call(s) => {
+                    let args = sound_args(s.args)
+                    w.begin_object()
+                    w.field_str("type", "tool_use")
+                    w.field_str("id", plain_name(s.id, "step"))
+                    w.field_str("name", plain_name(s.name, "unknown"))
+                    w.field_raw("input", args) ?? {}
+                    w.end_object()
+                    mark = marked(args, marked("${s.id} ${s.name}", mark))
+                }
+            } }
+        } else {
+            w.begin_object()
+            if x.to.is_empty() {
+                w.field_str("type", "text")
+                w.field_str("text", x.words)
+            } else {
+                w.field_str("type", "tool_result")
+                w.field_str("tool_use_id", plain_name(x.to, "step"))
+                w.field_str("content", x.words)
+                if x.bad { w.field_bool("is_error", true) }
+            }
+            if i >= from && ends.contains(i) { remember(mut w) }
+            w.end_object()
+            mark = marked("${x.to} ${x.words}", mark)
+        }
+        if ours || i + 1 == all.len() || all[i + 1].who == "assistant" {
+            w.end_array()
+            w.end_object()
+        }
+    }
+    w.end_array()
+    if shut { w.field_raw("tool_choice", "{\"type\":\"none\"}") ?? {} }
+    w.end_object()
+    Asking { path: "/messages", body: w.finish(), mark: before_reply(marked("a", mark)), thoughts: some }
+}
+/// Another number than 0, which a talk from before there were marks has.
+priv fn before_reply(mark: u64) -> u64 { std.num.max(mark, 1) }
+priv fn remember(mut w: std.json.Writer) { w.field_raw("cache_control", "{\"type\":\"ephemeral\"}") ?? {} }
+
+fn Reader.messages_piece(mut r: Reader, c: std.json.Cursor, mut out: str) fails { std.json.Bad } {
+    match c.opt_str("type")? ?? "" {
+        "message_start" => if c.opt_field("message")? is .Some(m) { if m.opt_field("usage")? is .Some(u) { r.messages_used(u)? } }
+        "content_block_start" => if c.opt_field("content_block")? is .Some(b) { r.block_begins(b, mut out)? }
+        "content_block_delta" => if c.opt_field("delta")? is .Some(d) {
+            if d.opt_str("text")? is .Some(t) { r.say(t, mut out) }
+            if d.opt_str("partial_json")? is .Some(t) { if r.part.kind == "tool_use" && !r.steps.is_empty() {
+                r.steps[r.steps.len() - 1].args.push(t)
+                if r.steps[r.steps.len() - 1].args.len() > ARGS_MOST { r.lose() }
+            } }
+            if d.opt_str("thinking")? is .Some(t) { r.part.words.push(t) }
+            if d.opt_str("signature")? is .Some(t) { r.part.sign.push(t) }
+            if r.part.words.len() > ARGS_MOST { r.lose() }
+        }
+        "content_block_stop" => r.block_ends()
+        "message_delta" => {
+            if c.opt_field("usage")? is .Some(u) { r.messages_used(u)? }
+            if c.opt_field("delta")? is .Some(d) { r.messages_stops(d)? }
+        }
+        // One whole answer.
+        "message" => {
+            if c.opt_field("content")? is .Some(all) { if all.kind()? is .Array {
+                let left = all
+                while left.next_elem()? is .Some(b) {
+                    r.block_begins(b, mut out)?
+                    r.block_ends()
+                }
+            } }
+            if c.opt_field("usage")? is .Some(u) { r.messages_used(u)? }
+            r.messages_stops(c)?
+        }
+        _ => {}
+    }
+}
+priv fn Reader.block_begins(mut r: Reader, b: std.json.Cursor, mut out: str) fails { std.json.Bad } {
+    r.part = Bit { kind: b.opt_str("type")? ?? "" }
+    match r.part.kind {
+        "text" => {
+            // Behind a step, or behind other text, a new part begins.
+            let last = if r.thoughts.is_empty() { Thought {} } else { r.thoughts[r.thoughts.len() - 1].clone() }
+            if r.size + r.steps.len() > 0 && (last.text != r.size || last.steps != r.steps.len()) { r.keep("") }
+            r.say(b.opt_str("text")? ?? "", mut out)
+        }
+        "tool_use" => {
+            if r.steps.len() == STEPS_AT_ONCE { return r.lose() }
+            r.thinks = true
+            // Whole when the answer is; in a stream an empty one stands here first.
+            let args = if b.opt_field("input")? is .Some(x) { x.raw()?.to_str() ?? "" } else { "" }
+            r.steps.push(Step { id: b.opt_str("id")? ?? "", name: b.opt_str("name")? ?? "", args: if args.replace(" ", "") == "{}" { "" } else { args.clone() } })
+        }
+        "thinking" => {
+            r.thinks = true
+            r.part.words = b.opt_str("thinking")? ?? ""
+            r.part.sign = b.opt_str("signature")? ?? ""
+        }
+        "redacted_thinking" => {
+            r.thinks = true
+            r.part.raw = (b.raw()?.to_str() ?? "").clone()
+        }
+        _ => {}
+    }
+}
+priv fn Reader.block_ends(mut r: Reader) {
+    let b = std.mem.replace(mut r.part, Bit {})
+    match b.kind {
+        // The words are empty with most models; the signature is what counts.
+        "thinking" => if !b.sign.is_empty() || !b.words.is_empty() {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("type", "thinking")
+            w.field_str("thinking", b.words)
+            w.field_str("signature", b.sign)
+            w.end_object()
+            r.keep(w.finish())
+        }
+        "redacted_thinking" => r.keep(b.raw)
+        "tool_use" => if !r.steps.is_empty() { if r.steps[r.steps.len() - 1].args.is_empty() { r.steps[r.steps.len() - 1].args = "{}" } }
+        _ => {}
+    }
+}
+priv fn Reader.messages_stops(mut r: Reader, d: std.json.Cursor) fails { std.json.Bad } {
+    let why = d.opt_str("stop_reason")? ?? ""
+    if why.is_empty() || r.finish == "error" { return }
+    r.finish = match why {
+        "end_turn" | "stop_sequence" | "pause_turn" => "stop"
+        "tool_use" => "tool_calls"
+        "max_tokens" => "length"
+        "model_context_window_exceeded" => "window"
+        "refusal" => "content_filter"
+        _ => why
+    }
+    // It asked for something, and then the service cut it off: that isn't done.
+    if r.finish != "tool_calls" { r.steps.clear() }
+    if d.opt_field("stop_details")? is .Some(x) { if x.kind()? is .Object { r.told = x.opt_str("explanation")? ?? "" } }
+}
+/// What is counted comes at the beginning and, as far as it grew, at the end.
+priv fn Reader.messages_used(mut r: Reader, u: std.json.Cursor) fails { std.json.Bad } {
+    if !(u.kind()? is .Object) { return }
+    let (fresh, read, put, wrote) = (count_in(u, "input_tokens")?, count_in(u, "cache_read_input_tokens")?, count_in(u, "cache_creation_input_tokens")?, count_in(u, "output_tokens")?)
+    if fresh + read + put > 0 { r.used = Used { into: fresh + read + put, cached: read, written: put, out: r.used.out } }
+    r.used.out = std.num.max(r.used.out, wrote)
+}
