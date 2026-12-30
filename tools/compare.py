@@ -177,6 +177,21 @@ def memory(pid):
         except (OSError, StopIteration): pass
     return round(kb / 1024), len(all_)
 
+def settle(pid, least):
+    """Waits at least that many seconds, and until the program has nothing more to do: some still read a large file long after it is on the screen."""
+    def used():
+        total = 0
+        for q in family(pid):
+            try: total += sum(map(int, open(f"/proc/{q}/stat").read().rsplit(")", 1)[1].split()[11:13]))
+            except OSError: pass
+        return total / os.sysconf("SC_CLK_TCK")
+    since = time.monotonic(); time.sleep(max(0, least - 3))
+    while time.monotonic() - since < 120:
+        before = used(); time.sleep(3)
+        # A blinking caret may cost something all the time.
+        if used() - before < 3 * 0.4: break
+    return time.monotonic() - since
+
 def finish(p):
     ours = family(p.pid)
     p.terminate()
@@ -201,6 +216,14 @@ def forget(paths):
 def save(screen, path):
     subprocess.run(["import", "-window", "root", path], env=screen.env, check=True)
 
+KNOWN, NOTES = {}, []
+def check(screen, name, what, at, run):
+    """A person looks at the first round's picture. The later ones have to be like it, else it is told and kept."""
+    p = screen.part(at); p = ink(p, np.median(p, axis=1, keepdims=True)); key = f"{name}-{what}"
+    if key not in KNOWN: KNOWN[key] = p; save(screen, f"{WORK}/{key}.png"); return
+    same = (p & KNOWN[key]).sum() / max(1, (p | KNOWN[key]).sum())
+    if same < 0.95: NOTES.append(f"round {run}, {key}: only {same:.0%} like the first picture"); save(screen, f"{WORK}/{key}-round-{run}.png")
+
 def late(v):
     """The 95th of a hundred."""
     return sorted(v)[max(0, -(-95 * len(v) // 100) - 1)]
@@ -217,24 +240,23 @@ def main():
                     os.sync(); forget(e["files"])
                 since, p = begin(name, screen)
                 o[kind].append(shown(watch(screen, e["at"], since)))
+                check(screen, name, "small", e["at"], run)
                 if kind == "start":
-                    time.sleep(12); o["memory"]["small"].append(memory(p.pid))
-                    if run == 0: save(screen, f"{WORK}/{name}-small.png")
+                    settle(p.pid, 12); o["memory"]["small"].append(memory(p.pid))
                     for size in ("large", "huge") if e["line"] else ():
                         # The same way in all: Ctrl+P, the name, Enter.
                         old = screen.part(e["at"])
                         screen.do("key", "ctrl+p"); time.sleep(1); screen.do("type", "--delay", "30", f"{size}.rs"); time.sleep(3)
                         t = time.monotonic(); screen.do("key", "Return")
                         o["open"][size].append(shown(watch(screen, e["at"], t, old), old))
-                        time.sleep(12); o["memory"][size].append(memory(p.pid))
-                        if run == 0: save(screen, f"{WORK}/{name}-{size}.png")
-                    if e["line"]: o["type"]["huge"] += typing(screen, e["line"])
+                        check(screen, name, size, e["at"], run)
+                        settle(p.pid, 12); o["memory"][size].append(memory(p.pid))
+                    if e["line"]: o["type"]["huge"] += typing(screen, e["line"]); time.sleep(5); check(screen, name, "typed-huge", e["line"], run)
                 elif e["line"]:
-                    time.sleep(5); o["type"]["small"] += typing(screen, e["line"])
-                if run == 0: save(screen, f"{WORK}/{name}-{kind}-end.png")
+                    settle(p.pid, 5); o["type"]["small"] += typing(screen, e["line"]); time.sleep(1); check(screen, name, "typed-small", e["line"], run)
                 finish(p); screen.end()
             print(run, name, json.dumps({k: (v[-1] if isinstance(v, list) else {a: b[-1:] for a, b in v.items()}) for k, v in o.items()}), flush=True)
-    json.dump(out, open(f"{WORK}/results.json", "w"), indent=1)
+    json.dump({"results": out, "notes": NOTES}, open(f"{WORK}/results.json", "w"), indent=1)
     for name, o in out.items():
         print(f"\n{name}   {sum(os.path.getsize(f) for f in files_of(EDITORS[name]['files'])) / 1e6:.1f} MB on the disk")
         word = "the text" if EDITORS[name]["line"] else "its first page, which asks for an account"
@@ -248,5 +270,6 @@ def main():
             if good: print(f"  typing in {s:20} middle {statistics.median(good):7.0f} ms   95 of 100 within {late(good):.0f}, longest {max(good):.0f}, {len(good)} of {len(v)} keys seen")
         for s, v in o["memory"].items():
             if v: print(f"  memory with {s:18} middle {statistics.median(x[0] for x in v):7.0f} MB   from {min(x[0] for x in v)} to {max(x[0] for x in v)}, {v[-1][1]} processes")
+    for n in NOTES: print("noted: " + n)
 
 if __name__ == "__main__": main()

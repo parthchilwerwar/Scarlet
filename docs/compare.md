@@ -52,6 +52,8 @@ searches, shows Git, runs terminals, talks to language servers and has an agent.
 - Without a graphics card, what a program draws, and how often, costs far more than on an ordinary PC. That can change the order, above all in typing.
 - No language server ran in any of them. One takes memory of its own, the same in all.
 - The colours of the code come later than the text in some of them. That was not measured.
+- They don't do the same with the largest file. VS Code says that it leaves out colours, folding and wrapping there. Zed shows it plain at first and reads all of
+  it in the background, for its colours and its outline, and again after each key. A file of 1,300,000 lines without any structure is the worst case for that.
 - The files are made up and very regular.
 - The panels are those that each shows by itself: Scarlet its files and its agent, VS Code its files and its chat, Zed its files.
 
@@ -62,17 +64,18 @@ large files, once for the time to the text and the typing. The files are written
 a folder with `src/small.rs` (200 lines), `large.rs` (150,000) and `huge.rs` (1,300,000).
 
 - **Looking.** A part of the screen is copied over and over and compared. No program is asked anything. On Windows that is `BitBlt` from the screen, on Linux
-  Xvfb's picture in a file. How long lay between two looks is measured and stands beside the results; no number is finer than that.
+  Xvfb's picture in a file. How long lay between two looks is measured and stands beside the results; no number is finer than that. On GitHub's computers
+  Windows puts a new picture together every 16 ms, so everything there is good to about 16 ms and no better.
 - **Start** is from starting the process until nine tenths of the letters of lines 3 to 20 stand where they stand in the end, whatever their colour.
   Scarlet opens the folder and file that were open last, the others get folder and file in the command.
 - **Opening** is from Enter in the Ctrl+P list until the same is true of the new file. Only places count where the old file had something else.
 - **Typing** is from sending a key until something wider than a caret has changed in the line: 50 letters in each round and file, in line 2, after `// `, with 120 to
-  250 ms between them. The first line of a file is the easiest place for some ways to keep a text; the end wasn't tried.
-- **Memory** is over all processes that the program started, 12 seconds after the picture stood still. On Windows "Working Set - Private", which Task Manager
-  calls Memory; on Linux what they hold with shared parts counted once (PSS). The two can't be compared with each other.
+  250 ms between them, also only when the program had nothing more to do. The first line of a file is the easiest place for some ways to keep a text; the end wasn't tried.
+- **Memory** is over all processes that the program started, 12 seconds after the picture stood still or later, when the program had nothing more to do (less than
+  four tenths of one processor for three seconds). On Windows "Working Set - Private", which Task Manager calls Memory; the log also has "Private Bytes". On Linux what they hold with shared parts counted once (PSS). The two can't be compared with each other.
 - **Size on disk** is the folder after installing, **download** the installer that winget names, for Scarlet the zip. MB are millions of bytes.
 - Pictures of the first round were looked at, so that what was timed is the text and not a question or an empty window. The other rounds were compared with them.
-- Before, each was started twice with these settings and closed, so that nothing is counted that happens only once. All windows are of the same size, 1280 by 800 on
+- Before, each was started twice (Zed on Windows three times) with these settings and closed, so that nothing is counted that happens only once. All windows are of the same size, 1280 by 800 on
   a screen of 1920 by 1080 on Windows; windows don't fly in there.
 
 | | Settings that differ from what it comes with |
@@ -80,7 +83,7 @@ a folder with `src/small.rs` (200 lines), `large.rs` (150,000) and `huge.rs` (1,
 | Scarlet | none |
 | VS Code, Cursor | `telemetry.telemetryLevel` off, `update.mode` none, `extensions.autoUpdate` off, `extensions.autoCheckUpdates` off, `workbench.startupEditor` none, `security.workspace.trust.enabled` off, `workbench.enableExperiments` off; own folders for settings and extensions |
 | VS Code without AI and extensions | the same, `chat.disableAIFeatures` on, and `--disable-extensions` |
-| Zed | `telemetry.diagnostics` and `telemetry.metrics` off, `auto_update` off, `session.trust_all_worktrees` on, `enable_language_server` off; `ZED_ALLOW_EMULATED_GPU=1`, without which it doesn't start on a computer without a graphics card |
+| Zed | `telemetry.diagnostics` and `telemetry.metrics` off, `auto_update` off, `session.trust_all_worktrees` on, `enable_language_server` off; `ZED_WINDOW_POSITION` and `ZED_WINDOW_SIZE`, because it doesn't remember where it was put; `ZED_ALLOW_EMULATED_GPU=1`, without which it doesn't start on a computer without a graphics card |
 
 On Linux all ran as the administrator, because the cloud's computer has nobody else. VS Code and Cursor advise against that and need `--no-sandbox`, Zed needs `ZED_ALLOW_ROOT=true`.
 

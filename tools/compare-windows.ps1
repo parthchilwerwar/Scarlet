@@ -3,12 +3,13 @@
 #
 #     pwsh tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work C:\compared -Rounds 7 [-Only scarlet,zed]
 #
-# How it looks: a part of the screen is copied (BitBlt, as for any picture of the screen) again and again, with a pause of a millisecond. No editor is asked
+# How it looks: a part of the screen is copied (BitBlt, as for any picture of the screen) again and again. No editor is asked
 # anything, and none knows. How many milliseconds really lay between two looks is measured and stands with the results.
 # - "Shown" is when nine tenths of the letters stand where they stand in the last picture, and nine tenths of the rest is empty as there. Which colour a letter
 #   has doesn't count, because colours may come later. When a file is opened, only the places count where the file before had something else.
 # - "Typing" is from sending a key until something wider than a caret has changed in the line.
 # - Memory is "Working Set - Private" of Windows' performance counters, the number that Task Manager calls Memory, over all processes of the program.
+#   "Private Bytes", what Windows has promised them whether it is in use or not, stands beside it.
 # Every picture of the first round goes into the log for a person to look at. The later rounds are compared with it, and what differs is told.
 #
 # Cursor wants an account before it shows a file. For it only the time to that first page and the memory there are measured, never as "the text".
@@ -112,16 +113,16 @@ public static class Eye {
             var before = part.Look(); long since = Stopwatch.GetTimestamp(); Hand.Press((ushort)char.ToUpper(letter));
             double last = 0;
             while (true) {
+                // No pause here: a look at the screen waits for the next picture that Windows puts together anyway.
                 var p = part.Look(); double now = Since(since); o.Gaps.Add(now - last); last = now;
                 int columns = 0;
-                for (int x = 0; x < part.W; x++) for (int y = 0; y < part.H; y++) {
+                if (!p.AsSpan().SequenceEqual(before)) for (int x = 0; x < part.W; x++) for (int y = 0; y < part.H; y++) {
                     int i = (y * part.W + x) * 4;
                     if (Math.Abs(p[i] - before[i]) > 40 || Math.Abs(p[i + 1] - before[i + 1]) > 40 || Math.Abs(p[i + 2] - before[i + 2]) > 40) { columns++; break; }
                 }
                 // A caret is two or three columns wide, a letter more.
                 if (columns >= 5) { o.Ms.Add(now); break; }
                 if (now > 5000) { o.Ms.Add(-1); break; }
-                Thread.Sleep(1);
             }
             Thread.Sleep(dice.Next(120, 250));
         }
@@ -171,6 +172,12 @@ public class Program {
             if (!QueryInformationJobObject(job, 3, b, 8192, IntPtr.Zero)) throw new Win32Exception();
             int n = Marshal.ReadInt32(b, 4); return Enumerable.Range(0, n).Select(i => (int)Marshal.ReadInt64(b, 8 + 8 * i)).ToArray();
         } finally { Marshal.FreeHGlobal(b); }
+    }
+    /// Seconds of processor time that all of them used, those that ended too.
+    public double Used() {
+        IntPtr b = Marshal.AllocHGlobal(48);
+        try { if (!QueryInformationJobObject(job, 1, b, 48, IntPtr.Zero)) throw new Win32Exception(); return (Marshal.ReadInt64(b, 0) + Marshal.ReadInt64(b, 8)) / 1e7; }
+        finally { Marshal.FreeHGlobal(b); }
     }
     public void End() { TerminateJobObject(job, 1); for (int i = 0; i < 100 && Pids().Length > 0; i++) Thread.Sleep(50); CloseHandle(job); }
 }
@@ -367,7 +374,17 @@ function Window($p, $seconds = 60) {
 function Memory($p) {
     $ours = $p.Pids()
     $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process | Where-Object { $_.IDProcess -in $ours -and $_.Name -ne "_Total" }
-    @{ mb = [Math]::Round(($all | Measure-Object WorkingSetPrivate -Sum).Sum / 1e6); processes = @($all).Count }
+    @{ mb = [Math]::Round(($all | Measure-Object WorkingSetPrivate -Sum).Sum / 1e6); promised = [Math]::Round(($all | Measure-Object PrivateBytes -Sum).Sum / 1e6); processes = @($all).Count }
+}
+# Waits at least that many seconds, and until the program has nothing more to do: some still read a large file long after it is on the screen.
+function Settle($p, $least) {
+    $clock = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep ([Math]::Max(0, $least - 3))
+    while ($clock.Elapsed.TotalSeconds -lt 120) {
+        $before = $p.Used(); Start-Sleep 3
+        # A blinking caret may cost something all the time.
+        if ($p.Used() - $before -lt 3 * 0.4) { return }
+    }
+    Note "still busy after two minutes"
 }
 function Put($at) { [int[]]@(($script:spot[0] + $at[0]), ($script:spot[1] + $at[1]), $at[2], $at[3]) }
 
@@ -453,7 +470,7 @@ for ($round = 1; $round -le $Rounds; $round++) {
             if (-not [Win]::Front($w)) { Note "round ${round}, ${name}: not in front, but '$([Win]::Title([Win]::GetForegroundWindow()))'" }
             Check $name "small" $at $seen.Last $round
             if ($part -eq "files") {
-                Start-Sleep 12
+                Settle $p 12
                 $o.memory.small += Memory $p
                 if ($e.line) {
                     foreach ($size in "large", "huge") {
@@ -466,11 +483,11 @@ for ($round = 1; $round -le $Rounds; $round++) {
                         $o.open[$size] += $seen.Ms; $o.looks += $seen.Every
                         Check $name $size $at $seen.Last $round
                     }
-                    Start-Sleep 12
+                    Settle $p 12
                     $o.memory.all += Memory $p
                     Letters $name "huge" $round
                 }
-            } elseif ($e.line) { Start-Sleep 5; Letters $name "small" $round }
+            } elseif ($e.line) { Settle $p 5; Letters $name "small" $round }
             $p.End()
             Start-Sleep 1
         }
@@ -501,6 +518,7 @@ $rows = [ordered]@{
     "Typing in the largest" = { param($n) Typing $out[$n].type.huge }
     "Memory at the start" = { param($n) "$(Told ($out[$n].memory.small | ForEach-Object mb) 'MB'), $($out[$n].memory.small[-1].processes) processes" }
     "Memory with all three files" = { param($n) if ($out[$n].memory.all) { "$(Told ($out[$n].memory.all | ForEach-Object mb) 'MB'), $($out[$n].memory.all[-1].processes) processes" } else { "not measured" } }
+    "Private Bytes at the start, and with all three" = { param($n) "$(Told ($out[$n].memory.small | ForEach-Object promised) 'MB'); $(if ($out[$n].memory.all) { Told ($out[$n].memory.all | ForEach-Object promised) 'MB' } else { 'not measured' })" }
     "Download" = { param($n) "$($sizes[$n].download) MB" }
     "On the disk" = { param($n) "$($sizes[$n].disk) MB" }
     "Between two looks" = { param($n) "{0:N1} ms, typing {1:N1}" -f ($out[$n].looks | Sort-Object)[[int]($out[$n].looks.Count / 2)], $(if ($out[$n].looksTyping) { ($out[$n].looksTyping | Sort-Object)[[int]($out[$n].looksTyping.Count / 2)] }) }
