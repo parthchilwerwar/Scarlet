@@ -125,7 +125,7 @@ priv fn steps_h(mut v: ui.View<Msg>, s: State, i: u64, x: agent.Said, room: f32)
 }
 priv fn sign_of(t: agent.Step) -> Sign {
     if t.refused { return .Warning }
-    match t.name { "list_files" => .Folder, "read_file" => .File, "search" => .Search, "propose_edit" | "propose_move" => .Pencil, "propose_file" => .Plus, "propose_delete" => .Trash, "run_command" => .Terminal, "problems" => .Check, _ => .Command }
+    match t.name { "list_files" => .Folder, "read_file" => .File, "search" => .Search, "propose_edit" | "propose_move" => .Pencil, "propose_file" => .Plus, "propose_delete" => .Trash, "run_command" => .Terminal, "problems" => .Info, _ => .Command }
 }
 /// As much of a line as there is room for.
 priv fn fitting(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> str {
@@ -192,7 +192,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
         let from = y
         let rows = rows_of(mut v, t.did, room - 26.0, step_font())
         // What still waits for the ones before it says nothing yet.
-        if y >= 0.0 && y < h { deeds.push((.Sign(sign_of(t), if t.refused { AMBER } else if t.done { DIM } else { FAINT }), left, y + 1.0)) }
+        if y >= 0.0 && y < h && !t.did.is_empty() { deeds.push((.Sign(sign_of(t), if t.refused { AMBER } else if t.done { DIM } else { FAINT }), left, y + 1.0)) }
         for (a, z) in rows {
             if y > 0.0 - STEP_ROW && y < h { let _ = v.paint_text(t.did[a..z], ui.PaintText { at: ui.Rect { x: left + 26.0, y, w: in_ - 20.0, h: STEP_ROW }, color: ink(if t.done { DIM } else { FAINT }), font: step_font() }) }
             y += STEP_ROW
@@ -240,6 +240,8 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
         }
         return
     }
+    // What is said by itself stands there instead.
+    if i + 1 < s.chat.talk.said.len() { if by_itself(s.chat.talk.said[i + 1]).is_some() { return } }
     if y >= 0.0 && y < h && !x.text.is_empty() && x.steps.is_empty() { deeds.push((.Reply(i), left - 6.0, y + 4.0)) }
 }
 

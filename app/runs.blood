@@ -139,7 +139,7 @@ fn State.take_run(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want
     s.runs.outs.retain { x => x.0 < said || (x.0 == said && x.1 < nth) }
     s.runs.no += 1
     let r = RunNow { no: s.runs.no, said, nth, command: command.clone(), why, limit }
-    let free = s.runs.always.contains((s.root.clone(), command.clone())) && s.count_all_proposed() == 0 && s.not_saved().is_empty()
+    let free = s.allowed_commands().contains(command) && s.count_all_proposed() == 0 && s.not_saved().is_empty()
     s.runs.now = .Some(r)
     step.did = "${if free { "Running" } else { "Wants to run" }} ${agent.in_marks(command)}"
     if free { s.start_run() }
@@ -178,7 +178,7 @@ fn State.run_plea(s: State) -> Option<Plea> {
     if n > 0 {
         words.push("${if n == 1 { "A proposed change waits" } else { "$n proposed changes wait" }} for your answer. The command sees only what is saved.")
         let gone = s.to_go()
-        if !gone.is_empty() { words.push("To accept all of them deletes ${and_so_on(gone)}.") }
+        if !gone.is_empty() { words.push("Accepting them all deletes ${and_so_on(gone)}.") }
         if !mine.is_empty() { words.push("Your own edits in ${and_so_on(mine)} are saved with them.") }
     } else if !mine.is_empty() { words.push("${if mine.len() == 1 { "${mine[0]} has edits that aren't" } else { "Edits in ${and_so_on(mine)} aren't" }} saved. The command sees only what is saved.") }
     let ways: Vec<PleaWay> = if n > 0 { [
@@ -315,12 +315,14 @@ priv fn State.heard_run(mut s: State, move n: RunNews) {
             s.look_git()
             if r.stage is .Leaving { return }
             let took = time_words(ms)
+            // The number and its unit stay on one line.
+            let near = took.replace(" ", "\u{a0}")
             let name = agent.in_marks(r.command)
             let (told, did) = match end {
-                .Code(0) => ("Exit code 0 after $took.", "Ran $name in $took")
-                .Code(x) => ("Exit code $x after $took.", "Ran $name in $took: exit code $x")
-                .Killed(x) => ("It was ended by signal $x after $took.", "Ran $name: ended by signal $x after $took")
-                .Late => ("It hadn't ended after $took and was stopped. If it needs longer, ask for more seconds, ${agent.LIMIT_MOST} at most. A server or a watcher never ends: tell the person to start it in the terminal.", "Ran $name: stopped after $took")
+                .Code(0) => ("Exit code 0 after $took.", "Ran $name in $near")
+                .Code(x) => ("Exit code $x after $took.", "Ran $name in $near: exit code $x")
+                .Killed(x) => ("It was ended by signal $x after $took.", "Ran $name: ended by signal $x after $near")
+                .Late => ("It hadn't ended after $took and was stopped. If it needs longer, ask for more seconds, ${agent.LIMIT_MOST} at most. A server or a watcher never ends: tell the person to start it in the terminal.", "Ran $name: stopped after $near")
                 .Stopped => ("It was stopped after $took.", "Stopped $name")
                 .NotRun(why) => ("It couldn't be started. $why", "Not run: $name. $why")
             }
@@ -389,8 +391,8 @@ priv fn State.show_output(mut s: State, command: str, words: str, more: bool = f
 @derive(std.Json)
 struct Allowed { folder: str, command: str }
 
-/// The commands that run without a question in the open project.
-pub fn State.allowed_commands(s: State) -> Vec<str> {
+/// The commands that run without a question in the open project: what `take_run` goes by, and what a settings page shows.
+fn State.allowed_commands(s: State) -> Vec<str> {
     let out: Vec<str> = []
     for (root, x) in s.runs.always { if root == s.root && !s.root.is_empty() { out.push(x.clone()) } }
     out

@@ -118,9 +118,9 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         .Stays => (changes, "Reject file", "Accept file")
         .New => ("New file", "Reject file", "Accept file")
         .Goes => ("To be deleted", "Keep the file", "Delete the file")
-        .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", "Reject file", if n > 0 { "Accept file" } else { "Rename" })
+        .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", if n > 0 { "Reject file" } else { "Don't rename" }, if n > 0 { "Accept file" } else { "Rename" })
     }
-    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no, st) + wide(mut v, yes, st) + 162.0, s.mid_w() - 24.0)
+    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no, st) + wide(mut v, yes, st) + (if t.fate is .Goes { 190.0 } else { 166.0 }), s.mid_w() - 24.0)
     // What the disk says stands below it.
     let up: f32 = if t.clash.is_some() || t.gone { 108.0 } else { 58.0 }
     float(mut v, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - up, w, 46.0) { v =>
@@ -128,7 +128,7 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
             if t.fate is .Goes { sign(mut v, look, "i", .Trash, 16.0, 15.0, GONE) }
             if t.fate is .Moves(_) { line(mut v, "t", words, .Fill, st) } else { word(mut v, "t", words, st) }
             draw_counts(mut v, more, less, 13.0)
-            v.space()
+            if !(t.fate is .Moves(_)) { v.space() }
             v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
                 icon(mut v, look, "up", .ChevronUp, "Previous change", .Review(.Go(.Back)), 26.0, 13.0)
                 icon(mut v, look, "down", .ChevronDown, "Next change", .Review(.Go(.Ahead)), 26.0, 13.0)

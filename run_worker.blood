@@ -120,7 +120,7 @@ priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: st
     out.add(wash.end())
     // Everything that it started ends with it, also what went on behind it.
     child.abort()
-    sweep(mark)
+    if !sweep(mark) { out.add("\nSome of what it started may still be running.\n") }
     let _ = news.try_send(.Over { no, end, ms: since.elapsed_ms(), out })
     wake(window)
     next
@@ -133,18 +133,19 @@ priv fn ended(x: std.sys.Exit) -> RunEnd {
     }
 }
 
-/// On Linux a program can leave the group it was started in. The mark in its environment stays.
-priv fn sweep(mark: str) needs { std.sys.Process, std.sys.Fs } {
-    if !(std.os.target() is .Linux) { return }
+/// On Linux a program can leave the group it was started in. The mark in its environment stays. False if one was found and couldn't be ended.
+priv fn sweep(mark: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return true }
     let ids: Vec<str> = []
     for e in std.sys.Fs.list("/proc") ?? [] {
         if (std.num.parse_u64(e.name) ?? 0) == 0 { continue }
         let env = std.Result.ok(try std.sys.Fs.read("/proc/${e.name}/environ")) ?? continue
         if std.bytes.rfind(env, std.bytes.of_str("SCARLET_RUN=$mark")).is_some() { ids.push(e.name.clone()) }
     }
-    if ids.is_empty() { return }
+    if ids.is_empty() { return true }
     let c = std.sys.command("/bin/sh")
     c.args = ["-c", "kill -9 \"$$@\"", "kill"]
     for x in ids { c.args.push(x.clone()) }
-    try { let _ = std.sys.Process.run(c)? } catch { _ => {} }
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    done.is_some()
 }
