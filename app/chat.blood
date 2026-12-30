@@ -55,7 +55,7 @@ pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
 /// What the agent may do with the next question, after `used` steps.
 pub fn State.hands(s: State, used: u64) -> agent.Hands {
-    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else { .Open }
+    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else if s.team.plan { .Plan } else { .Open }
 }
 
 pub enum ChatMsg {
@@ -90,6 +90,8 @@ pub enum ChatMsg {
     Open(str)
     /// All that would be sent now, as a text to read.
     Show
+    /// Any other text to read in full.
+    Read { title: str, text: str }
     Turn(f32)
     Heard(agent.News)
 }
@@ -142,7 +144,7 @@ priv fn State.here_extra(s: State) -> Option<agent.Extra> {
 pub fn State.outgoing(s: State) -> (u64, u64) {
     let files = s.chat.chips.len()
     let h = s.hands(0)
-    let n = agent.rules(h, s.who()).len() + (if h is .None { 0u64 } else { agent.TOOLS.len() }) + s.chat.past + s.chat.words.buf.len()
+    let n = agent.rules(h, s.who(), s.lore.words).len() + agent.tools_weight(h) + s.chat.past + s.chat.words.buf.len()
     for x in s.chat.chips { n += x.extra.text.len() + 60 }
     if s.has_tab() {
         let d = s.tabs[s.at].doc
@@ -295,7 +297,11 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Show => {
             let t = if s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0 { s.chat.talk.clone() } else { s.next_talk() }
             s.hush()
-            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who())) })
+            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore.words)) })
+        }
+        .Read { title, text: x } => {
+            s.hush()
+            s.sheet = .Some(Sheet { title, rows: rows_in(x) })
         }
         .Turn(dy) => {
             let .Some(x) = std.mem.take(mut s.sheet) else { return }
@@ -307,7 +313,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
 }
 
 /// A text to read, over the window.
-pub struct Sheet { pub rows: Vec<str>, pub top: f32 = 0.0 }
+/// Without a title it is what would be sent.
+pub struct Sheet { pub title: str = "", pub rows: Vec<str>, pub top: f32 = 0.0 }
 pub const SHEET_ROW: f32 = 18.0
 pub const SHEET_COLS: u64 = 100
 pub fn State.sheet_h(s: State) -> f32 { std.f32.max(s.h - 190.0, 100.0) }
@@ -477,7 +484,7 @@ priv fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
-    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who() })
+    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who(), lore: s.lore.words.clone() })
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
     s.chat.parts.push(agent.Parts.new())
     s.weigh()
@@ -517,6 +524,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
             s.chat.talk.said[last - 1].text.push(x)
             s.chat.parts[last - 1].grow(s.chat.talk.said[last - 1].text, mut s.chat.next)
         }
+        .Used { no: _, used: _ } => {}
         .Done { no, end } => if s.chat.busy && no == s.chat.no { s.end_reply(end) }
         .Plain { no, model } => {
             s.chat.plain = model
@@ -524,7 +532,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
         .Steps { no, steps } => if s.chat.busy && no == s.chat.no {
             s.chat.thinks = false
-            if !(s.hands(s.chat.talk.used()) is .Open) {
+            if s.hands(s.chat.talk.used()) is .None | .Closed {
                 s.end_reply(.Failed(.Enough))
                 return
             }
@@ -546,25 +554,41 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
 }
 /// Does the steps of the reply one after the other. One that has to look into files goes out, and this goes on when it is back.
 /// When all are done, the agent is asked again with what they found.
-priv fn State.take_steps(mut s: State) {
+fn State.take_steps(mut s: State) {
     let last = s.chat.talk.said.len() - 1
     let before = s.chat.talk.used() - s.chat.talk.said[last].steps.len()
+    // Looks and helpers begin side by side; anything else waits for the ones before it, and those after wait for it.
+    let waits = false
     for nth in 0..s.chat.talk.said[last].steps.len() {
         let step = s.chat.talk.said[last].steps[nth].clone()
         if step.done { continue }
         let want = step.want()
+        if step.out {
+            waits = true
+            if want.is_apart() { continue }
+            return
+        }
+        if waits && !want.is_apart() { return }
         if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else {
             step.did = want.doing()
             match want {
                 .Not(r, rel) => step.refuse(r, rel)
                 .Edit { rel, old, new } => if !s.propose(mut step, rel, old, new, .None) { s.chat.asks.push(.Fetch { no: s.chat.no, nth, root: s.root.clone(), rel: rel.clone(), given: s.chat.talk.given() }) }
-                _ => s.chat.asks.push(.See { step: step.clone(), look: agent.Look { no: s.chat.no, nth, root: s.root.clone(), want, given: s.chat.talk.given(), open: s.unwritten(want) } })
+                .Make { .. } | .Remove { .. } | .Move { .. } => s.take_file(mut step, nth, want)
+                .Run { .. } | .Problems { .. } => s.take_run(mut step, nth, want)
+                .Helper { .. } => s.take_helper(mut step, nth, want)
+                .Skill { .. } => s.take_skill(mut step, nth, want)
+                _ => s.chat.asks.push(.See { step: step.clone(), look: agent.Look { no: s.chat.no, nth, root: s.root.clone(), want: want.clone(), given: s.chat.talk.given(), open: s.unwritten(want) } })
             }
         }
-        let waits = !step.done
-        s.chat.talk.said[last].steps[nth] = step
-        if waits { return }
+        step.out = !step.done
+        s.chat.talk.said[last].steps[nth] = step.clone()
+        if step.out {
+            if !want.is_apart() { return }
+            waits = true
+        }
     }
+    if waits { return }
     s.chat.talk.said[last].end = .Whole
     s.question()
 }

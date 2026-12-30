@@ -1,0 +1,75 @@
+/// The card that asks something, over the box.
+namespace scarlet
+
+const CARD_CODE_ROW: f32 = 18.0
+const CARD_WORDS_ROW: f32 = 18.0
+/// So many rows of code; beyond them it says how many more there are, and all can be read.
+const CARD_ROWS: u64 = 10
+priv fn card_code_font() -> ui.Font { ui.Font.sized(12.5, MONO) }
+priv fn card_words_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
+
+/// The answers in rows, as many in each as fit.
+priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, x) = (0u64, 0.0f32)
+    for i in 0..cs.len() {
+        let w = wide(mut v, cs[i].name, type_of(12.5, HALF, TEXT)) + 28.0
+        if x > 0.0 && x + w > room {
+            out.push((from, i))
+            from = i
+            x = 0.0
+        }
+        x += w + 6.0
+    }
+    if !cs.is_empty() { out.push((from, cs.len())) }
+    out
+}
+priv fn choices_of(mut v: ui.View<Msg>, c: Plea, room: f32) -> Vec<PleaWay> {
+    let out = c.choices.clone()
+    if rows_of(mut v, c.code, room - 20.0, card_code_font()).len() > CARD_ROWS { out.push(PleaWay { name: "Read all of it", msg: .Chat(.Read { title: c.title.clone(), text: c.code.clone() }) }) }
+    out
+}
+
+fn plea_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 {
+    let .Some(c) = s.plea() else { return 0.0 }
+    let room = w - 24.0 - 24.0
+    let code = if c.code.is_empty() { 0u64 } else { rows_of(mut v, c.code, room - 20.0, card_code_font()).len() }
+    let words = if c.words.is_empty() { 0u64 } else { rows_of(mut v, c.words, room, card_words_font()).len() }
+    let cs = choices_of(mut v, c, room)
+    12.0 + 12.0 + 22.0 + (if code > 0 { std.num.min(code, CARD_ROWS).to_f32() * CARD_CODE_ROW + 14.0 + (if code > CARD_ROWS { 20.0 } else { 0.0 }) + 8.0 } else { 0.0 }) + (if words > 0 { words.to_f32() * CARD_WORDS_ROW + 6.0 } else { 0.0 }) + choice_rows(mut v, cs, room).len().to_f32() * 36.0 + 8.0
+}
+
+fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    let .Some(c) = s.plea() else { return }
+    let room = w - 24.0 - 24.0
+    v.col("card-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(BLOOD, 0.6)) }) }) { v =>
+            v.row("head", ui.Box { h: px(22.0), gap: 8.0, align: .Center }) { v =>
+                sign(mut v, look, "i", c.sign, 16.0, 14.0, AMBER)
+                line(mut v, "t", c.title, px(room - 26.0), type_of(13.0, HALF, TEXT))
+            }
+            if !c.code.is_empty() {
+                let rows = rows_of(mut v, c.code, room - 20.0, card_code_font())
+                let n = std.num.min(rows.len(), CARD_ROWS)
+                gap(mut v, "g", 4.0)
+                v.stack("code", ui.Box { h: px(n.to_f32() * CARD_CODE_ROW + 14.0 + (if rows.len() > n { 20.0 } else { 0.0 })), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+                    for i in 0..n { let _ = v.paint_text(c.code[rows[i].0..rows[i].1], ui.PaintText { at: ui.Rect { x: 10.0, y: 7.0 + i.to_f32() * CARD_CODE_ROW, w: room, h: CARD_CODE_ROW }, color: ink(TEXT), font: card_code_font() }) }
+                    if rows.len() > n { let _ = v.paint_text("and ${agent.count_of(rows.len() - n, "more line")}", ui.PaintText { at: ui.Rect { x: 10.0, y: 7.0 + n.to_f32() * CARD_CODE_ROW, w: room, h: 20.0 }, color: ink(AMBER), font: card_words_font() }) }
+                    holds(mut v, c.code)
+                }
+                gap(mut v, "g2", 4.0)
+            }
+            if !c.words.is_empty() {
+                let rows = rows_of(mut v, c.words, room, card_words_font())
+                v.stack("words", ui.Box { h: px(rows.len().to_f32() * CARD_WORDS_ROW + 6.0) }) { v =>
+                    for i in 0..rows.len() { let _ = v.paint_text(c.words[rows[i].0..rows[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
+                    holds(mut v, c.words)
+                }
+            }
+            let cs = choices_of(mut v, c, room)
+            for (a, z) in choice_rows(mut v, cs, room) {
+                v.row_ix(a, ui.Box { h: px(36.0), gap: 6.0, align: .Center }) { v => for i in a..z { pill(mut v, look, "c$i", cs[i].name, cs[i].msg.clone(), .None, if cs[i].main { .Main } else { .Plain }) } }
+            }
+        }
+    }
+}

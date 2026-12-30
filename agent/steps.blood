@@ -15,10 +15,12 @@ pub struct Step {
     /// What the person gets to read.
     pub did: str = ""
     pub refused: bool = false
+    /// It was given to somebody and isn't back yet.
+    pub out: bool = false
 }
 
 /// So many steps one request may take.
-pub const STEPS_MOST: u64 = 25
+pub const STEPS_MOST: u64 = 80
 
 pub fn Step.finish(mut s: Step, result: str, did: str, refused: bool = false) {
     s.done = true
@@ -43,6 +45,18 @@ pub enum Want {
     Read { rel: str, from: u64, to: u64 }
     Search { words: str, folder: str }
     Edit { rel: str, old: str, new: str }
+    /// A file that isn't there yet, one that shall go, and one that shall be called something else.
+    Make { rel: str, text: str }
+    Remove { rel: str }
+    Move { rel: str, to: str }
+    /// A command, exactly as it is run, and what it is for.
+    Run { command: str, why: str }
+    /// What the language server finds wrong; in all open files when `rel` is "".
+    Problems { rel: str }
+    /// Another agent, made by this one for one task. It only looks.
+    Helper { name: str, orders: str, task: str, model: str }
+    /// Instructions of the project for a kind of work, by their name.
+    Skill { name: str }
     /// It can't be done, for this reason; the text is the place it was about.
     Not(Refusal, str)
 }
@@ -150,9 +164,18 @@ pub fn Want.doing(w: Want) -> str {
         .Read { rel, .. } => "Reading $rel"
         .Search { words, .. } => "Looking for ${in_marks(words)}"
         .Edit { rel, .. } => "Proposing a change to $rel"
+        .Make { rel, .. } => "Proposing the new file $rel"
+        .Remove { rel } => "Proposing to delete $rel"
+        .Move { rel, to } => "Proposing to rename $rel to $to"
+        .Run { command, .. } => "Running ${in_marks(command)}"
+        .Problems { rel } => if rel.is_empty() { "Looking for problems" } else { "Looking for problems in $rel" }
+        .Helper { name, .. } => "$name is at work"
+        .Skill { name } => "Reading how ${in_marks(name)} is done"
         .Not(_, _) => "Checking a step"
     }
 }
+/// Whether the next steps may begin before this one is done.
+pub fn Want.is_apart(w: Want) -> bool { w is .List { .. } | .Read { .. } | .Search { .. } | .Helper { .. } }
 fn place_words(folder: str) -> str { if folder.is_empty() { "" } else { " in $folder" } }
 /// Words that somebody else wrote, on one line and not too long.
 fn in_marks(words: str) -> str {
@@ -219,5 +242,24 @@ priv fn joined_lines(ls: Vec<str>) -> str {
     out
 }
 
-/// How the tools are told to the service.
-pub const TOOLS: str = "[{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"The files of the open project, or of one folder in it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A folder of the project, like src. Leave it out for all files.\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"The text of a file of the project.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"from_line\":{\"type\":\"integer\",\"description\":\"The first line, counted from 1. Leave it out to begin at the top.\"},\"to_line\":{\"type\":\"integer\",\"description\":\"The last line. Leave it out to read on to the end.\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"search\",\"description\":\"The lines of the project that hold some words. Capitals don't matter.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\",\"description\":\"The words, exactly as they stand in the file. No patterns.\"},\"path\":{\"type\":\"string\",\"description\":\"A folder to look in. Leave it out to look everywhere.\"}},\"required\":[\"words\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_edit\",\"description\":\"Proposes a change to a file that you have read. The person sees it as a diff and accepts or rejects it; the file on the disk stays as it is.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"old_text\":{\"type\":\"string\",\"description\":\"The exact text to replace, letter for letter, with enough lines around it that it is in the file only once.\"},\"new_text\":{\"type\":\"string\",\"description\":\"The text to put in its place.\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}}]"
+/// Something the agent can do, as the service is told: `takes` is a JSON Schema.
+pub struct Tool { pub name: str, pub about: str, pub takes: str }
+
+/// The tools there are for these hands. All of them are listed here, and `Step.want` reads what is done with them.
+pub fn tools(h: Hands) -> Vec<Tool> {
+    if h is .None | .Lines { return [] }
+    let out = [
+        Tool { name: "list_files", about: "The files of the open project, or of one folder in it.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A folder of the project, like src. Leave it out for all files.\"}}}" }
+        Tool { name: "read_file", about: "The text of a file of the project.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"from_line\":{\"type\":\"integer\",\"description\":\"The first line, counted from 1. Leave it out to begin at the top.\"},\"to_line\":{\"type\":\"integer\",\"description\":\"The last line. Leave it out to read on to the end.\"}},\"required\":[\"path\"]}" }
+        Tool { name: "search", about: "The lines of the project that hold some words. Capitals don't matter.", takes: "{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\",\"description\":\"The words, exactly as they stand in the file. No patterns.\"},\"path\":{\"type\":\"string\",\"description\":\"A folder to look in. Leave it out to look everywhere.\"}},\"required\":[\"words\"]}" }
+    ]
+    if h is .Reads | .Plan { return out }
+    out.push(Tool { name: "propose_edit", about: "Proposes a change to a file that you have read. The person sees it as a diff and accepts or rejects it; the file on the disk stays as it is.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"old_text\":{\"type\":\"string\",\"description\":\"The exact text to replace, letter for letter, with enough lines around it that it is in the file only once.\"},\"new_text\":{\"type\":\"string\",\"description\":\"The text to put in its place.\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}" })
+    out
+}
+/// Bytes that the tools add to what is sent.
+pub fn tools_weight(h: Hands) -> u64 {
+    let n: u64 = 0
+    for t in tools(h) { n += t.name.len() + t.about.len() + t.takes.len() + 80 }
+    n
+}

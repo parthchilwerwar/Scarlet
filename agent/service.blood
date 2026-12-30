@@ -1,0 +1,52 @@
+/// The service that answers: where it is, which language it speaks, and what it costs. Pure.
+namespace scarlet.agent
+
+/// How a service wants to be asked.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum Wire {
+    /// OpenAI's older way, which nearly every service and every local model speaks.
+    Chat
+    /// Anthropic's.
+    Messages
+    /// OpenAI's newer way.
+    Responses
+}
+
+/// Millionths of a dollar for a million tokens; all 0 when nobody said. `cached` is what is read from the service's memory,
+/// `written` what is put there.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Price { pub into: u64 = 0, pub cached: u64 = 0, pub written: u64 = 0, pub out: u64 = 0 }
+
+/// The tokens of a reply, as the service counts them. `into` is all that was read, `cached` and `written` are parts of it.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Used { pub into: u64 = 0, pub cached: u64 = 0, pub written: u64 = 0, pub out: u64 = 0 }
+pub fn Used.add(mut a: Used, b: Used) {
+    a.into += b.into
+    a.cached += b.cached
+    a.written += b.written
+    a.out += b.out
+}
+
+/// The service that answers.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Service {
+    /// As in `http://localhost:11434/v1`.
+    pub url: str
+    pub model: str = ""
+    /// Whether there is a key. The key itself is only where the network is.
+    pub keyed: bool = false
+    /// What the person calls it; "" for the name of its computer.
+    pub name: str = ""
+    pub wire: Wire = .Chat
+    /// So many tokens the model can read, and so many it may write in one reply; 0 when nobody said.
+    pub room: u64 = 0
+    pub most: u64 = 0
+    pub price: Price = Price {}
+    /// How hard it shall think, in the service's own word; "" leaves it to the service.
+    pub effort: str = ""
+}
+
+pub const LOCAL: str = "http://localhost:11434/v1"
+
+/// The way in: the service that was chosen, and its key. All threads that ask share one, and the key never goes to the window.
+pub struct Door { pub to: Service, pub key: Key }

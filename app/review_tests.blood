@@ -20,7 +20,7 @@ fn Desk.looks(mut k: Desk) needs { std.sys.Fs } {
         k.r.s.chat.asks = keep
         if todo.is_empty() { return }
         let news = std.sync.Mutex.new(Vec<agent.News>.new())
-        for a in todo { provide { agent.NoNet } { agent.answer(a.clone(), "", agent.Key.new(""), { => true }) { move n => news.with { mut all => all.push(n.clone()) } } } }
+        for a in todo { provide { agent.NoNet } { agent.answer(a.clone(), agent.Service { url: "" }, agent.Key.new(""), { => true }) { move n => news.with { mut all => all.push(n.clone()) } } } }
         for n in std.sync.Mutex.into_inner(move news) { k.hear(n.clone()) }
     }
 }
@@ -175,16 +175,16 @@ test "any choice, in any order, comes to the same text as doing only the chosen 
     }
 }
 
-test "after 25 steps the agent has to come to an end" {
+test "when all steps are used up the agent has to come to an end" {
     provide { std.sys.MemFs } {
         let k = review_desk()?
-        let four: Vec<(str, str)> = [("list_files", "{}"), ("list_files", "{}"), ("list_files", "{}"), ("list_files", "{}")]
-        for _ in 0..6 { assert !k.takes(four)[3].refused && k.asked_with() == .Open }
-        // The 25th is still done, the ones after it aren't, and then there are no tools.
-        let done = k.takes(four)
-        assert !done[0].refused && done[1].refused && done[3].result == agent.Refusal.Enough.words("").0 && k.asked_with() == .Closed
+        let three: Vec<(str, str)> = [("list_files", "{}"), ("list_files", "{}"), ("list_files", "{}")]
+        for _ in 0..agent.STEPS_MOST / 3 { assert !k.takes(three)[2].refused && k.asked_with() == .Open }
+        // The last ones are still done, the one after them isn't, and then there are no tools.
+        let done = k.takes(three)
+        assert agent.STEPS_MOST % 3 == 2 && !done[1].refused && done[2].refused && done[2].result == agent.Refusal.Enough.words("").0 && k.asked_with() == .Closed
         // It asks all the same: that is the end.
-        let _ = k.takes(four)
+        let _ = k.takes(three)
         assert !k.r.s.chat.busy && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 1].end == .Failed(.Enough) && k.r.s.chat.asks.is_empty()
         // The next question begins anew.
         k.asks("Go on")

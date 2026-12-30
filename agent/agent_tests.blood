@@ -15,8 +15,9 @@ priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "") -> Told 
     let seen = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move seen) }
     provide { Curl(env_without_key()) } {
-        answer(a, url, Key.new(key), { => seen.with { mut n => n } < most }) { move n =>
+        answer(a, Service { url: url.clone() }, Key.new(key), { => seen.with { mut n => n } < most }) { move n =>
             match move n {
+                .Used { .. } => {}
                 .Words { text, .. } => {
                     out.text.push(text)
                     out.pieces += 1

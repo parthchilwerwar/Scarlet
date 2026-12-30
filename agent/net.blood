@@ -90,7 +90,8 @@ pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
 pub enum Ask {
     /// The next part of the talk `no`. Without a model the first one that the service has is taken.
     /// `by` is the agent of the person's own that answers, if it is one.
-    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None }
+    /// `lore` is what the project says about itself.
+    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "" }
     /// Looks into the project for a step.
     See { look: Look, step: Step }
     /// The text of a file that isn't open, for a change to it.
@@ -99,6 +100,8 @@ pub enum Ask {
     Models
     /// From now on this key goes along. An empty one: none.
     Keep(Key)
+    /// From now on this service answers, with the key that is kept for it.
+    Turn(Service)
 }
 pub enum News {
     /// The model that answers, when nobody had chosen one.
@@ -106,6 +109,8 @@ pub enum News {
     Thinks { no: u64 }
     Words { no: u64, text: str }
     Done { no: u64, end: End }
+    /// What the reply took. It comes before its end.
+    Used { no: u64, used: Used }
     /// The reply goes on when these are done.
     Steps { no: u64, steps: Vec<Step> }
     Seen { no: u64, nth: u64, seen: Seen }
@@ -118,7 +123,8 @@ pub enum News {
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
-pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } {
+pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } {
+    let url = to.url
     match move a {
         .See { look: l, step } => if look(l, step, on) is .Some(seen) { tell(.Seen { no: l.no, nth: l.nth, seen }) }
         .Fetch { no, nth, root, rel, given } => {
@@ -126,13 +132,13 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
             let content: scarlet.project.Content = if b.is_none() { scarlet.project.content_of(scarlet.project.join(root, rel)) } else { .Gone }
             tell(.Fetched { no, nth, rel, barred: b, content })
         }
-        // The thread that has the key does this one.
-        .Keep(_) => {}
+        // The thread that has the key does these.
+        .Keep(_) | .Turn(_) => {}
         .Models => match look_for_models(url, key, on) {
             .Ok(names) => tell(.Models { names, trouble: .None })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
-        .Say { no, talk, model, hands, by } => {
+        .Say { no, talk, model, hands, by, lore } => {
             if model.is_empty() {
                 match look_for_models(url, key, on) {
                     .Ok(names) => {
@@ -156,7 +162,7 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
             loop {
                 let r = Reader {}
                 let thought = false
-                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands, by) }, on) { bytes =>
+                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands, by, lore) }, on) { bytes =>
                     let text: str = ""
                     r.feed(bytes, mut text)
                     if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
@@ -166,7 +172,7 @@ pub fn answer(move a: Ask, url: str, key: Key, on: () -> bool, tell: (move News)
                 }
                 let text: str = ""
                 let end = r.end(gone, model, !key.is_empty(), mut text)
-                if hands is .Open | .Closed && r.wants_no_tools() {
+                if !(hands is .None | .Lines) && r.wants_no_tools() {
                     tell(.Plain { no, model: model.clone() })
                     hands = .None
                     continue

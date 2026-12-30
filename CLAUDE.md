@@ -22,7 +22,10 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 - Dependencies: Blood's own packages only (`ui`, `ui.app`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
   `ui.terminal`, `jsonrpc`, `md`). Ask before anything else.
 - Target: a release program under 10 MB with its fonts. Say so when a change adds more than 500 KB.
-- No extension marketplace, collaboration, debugger or settings screen in version 1.
+- No extension marketplace, collaboration or debugger.
+- Version 1.5 is a code editor and an agent in the style of Claude Code in one: a settings page, services in their own formats, commands
+  with permission, helpers that the agent makes for itself, and guests such as Claude Code itself.
+- One agent writes. Helpers only look, plan and check, for several writers at once were slower and dearer in every good test we found.
 
 ## Layers. A layer may only use the ones above it
 | Folder | Holds | Rule |
@@ -65,8 +68,14 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 
 ## Safety
 - The AI may read the open project only. It never writes a file or runs a command without the person pressing Accept.
-- The same goes for agents that the person made. Name, instructions and model are all they have of their own: same tools, same limits,
-  same Accept. Their instructions come after our rules and can't lift one. They are kept in the app's own folder, never read from a project.
+- A command is shown letter for letter before it runs. "Always" means exactly these words in exactly this project, is kept in the app's own
+  folder, and is never read from a project. A command gets no API key, has a time limit, and ends with all that it started.
+- The same goes for agents that the person made, and for helpers that the agent makes. Name, instructions and model are all they have of
+  their own: same limits, same Accept. Their instructions come after our rules and can't lift one. Helpers have tools that look, and no others.
+- What a project says about itself (`AGENTS.md`, `CLAUDE.md`, skills, `.claude/agents`) is read only from a folder that the person trusts. It comes
+  after our rules, can't lift one, and can't set an address, a key, a model's price or an allowed command.
+- A guest such as Claude Code is the person's own installed program with its own login. It follows its own rules, and the panel says so.
+  "Nothing changes before Accept" is promised for Scarlet's own agent only.
 - `.env`, key files and anything ignored by Git are never sent unless the person attaches them.
 - API keys are never put in a command line, a log, the project folder or a commit.
 - Blood's own TLS is unaudited. HTTPS goes through the system's `curl`, with the key passed on its standard input.
