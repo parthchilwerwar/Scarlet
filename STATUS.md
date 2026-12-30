@@ -295,6 +295,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   Tests with files in memory don't show it. Saving was broken on Windows because of it.
 - `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
 - `xprop` was missing here at first, and setting the scale did nothing without a word: look at the sizes in the picture.
+  The pretend screen needs `Xvfb -noreset`, or it forgets the scale before the window opens. Areas side by side have to end on whole pixels at every scale (128 dpi is a good one to try).
 - `blood lint` ends with an error for warnings too, and the workflow with it.
 - **Every point of a box costs much without a graphics card**: one box as large as the window about 125 ms of processor time in 2560 x 1600, all the text 25. So nothing
   large lies over something large. The ground (`draw/light.blood`) is a picture for the light and triangles for the rest, side by side, and the panels have no colour of their own.

@@ -20,13 +20,12 @@ priv fn much_at(y: f32) -> f32 {
 /// So many pixels wide is the strip of light that is drawn once and laid side by side.
 const STRIP: u64 = 128
 const LIGHT_H: f32 = FALL[FALL.len() - 1].0
-fn strip_h(k: u32) -> u64 { std.f32.ceil(LIGHT_H * k.to_f32() / 100.0).to_u64() }
 /// The light in the 256 steps that a screen has. It is so dark that the steps would show as bands, so each point is a little lighter or
 /// darker than it should be, by less than a step.
-fn light_strip(k: u32) -> Vec<u8> {
+fn light_strip(high: u32) -> Vec<u8> {
     let out: Vec<u8> = []
-    for y in 0..strip_h(k) {
-        let much = much_at((y.to_f32() + 0.5) * 100.0 / k.to_f32())
+    for y in 0..high.to_u64() {
+        let much = much_at((y.to_f32() + 0.5) * LIGHT_H / high.to_f32())
         for x in 0..STRIP {
             let a = 0.06711056 * x.to_f32() + 0.00583715 * y.to_f32()
             let b = 52.9829189 * (a - std.f32.floor(a))
@@ -49,9 +48,10 @@ priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
     let (w, h) = (v.width(), v.height())
     let mid = w - left - right
-    let k = std.f32.round(look.k * 100.0).to_u32()
-    let light = look.signs.get(.Light(k))
-    let from = if light.is_none() { 0.0 } else { LIGHT_H }
+    // Whole pixels, whatever the scale: between the light and what is below it nothing would be painted, or half of something.
+    let high = std.f32.round(LIGHT_H * look.k).to_u32()
+    let light = look.signs.get(.Light(high))
+    let from = if light.is_none() { 0.0 } else { high.to_f32() / look.k }
     v.stack("ground", ui.Box { w: .Fill, h: .Fill }) { v =>
         v.decorative()
         // What lies outside of the window costs nothing, so a single triangle covers a panel, which lies at its edge.
@@ -64,10 +64,10 @@ fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
             }
         }
         if light.is_none() || mid <= 0.0 { return }
-        v.row("in", ui.Box { w: .Fill, h: px(LIGHT_H) }) { v =>
+        v.row("in", ui.Box { w: .Fill, h: px(from) }) { v =>
             v.col("beside", ui.Box { w: px(left), h: .Fill }) { _v => }
             v.row("light", ui.Box { w: px(mid), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
-                let one = ui.Size { w: STRIP.to_f32() / look.k, h: strip_h(k).to_f32() / look.k }
+                let one = ui.Size { w: STRIP.to_f32() / look.k, h: from }
                 for i in 0..std.f32.ceil(mid / one.w).to_u64() { v.row_ix(i, ui.Box { w: px(one.w), h: .Fill }) { v => v.image("i", one, light) } }
             }
         }
