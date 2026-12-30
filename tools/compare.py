@@ -74,6 +74,14 @@ class Screen:
         x, y, w, h = at
         return self.all[y:y + h, x:x + w, :3].copy()
     def do(self, *words): subprocess.run(["xdotool", *words], env=self.env, check=True)
+    def front(self):
+        """Tells the largest window that it is the one that is typed in, which nobody else does here. Some blink their caret only then."""
+        best = (0, None)
+        for w in subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], env=self.env, capture_output=True, text=True).stdout.split():
+            size = dict(l.split("=") for l in subprocess.run(["xdotool", "getwindowgeometry", "--shell", w], env=self.env, capture_output=True, text=True).stdout.split() if "=" in l)
+            best = max(best, (int(size.get("WIDTH", 0)) * int(size.get("HEIGHT", 0)), w))
+        if best[1]: self.do("windowfocus", best[1])
+        else: NOTES.append("no window to type in")
     def press(self, letter):
         """Presses and lets go, and says when it was sent."""
         code = self.lib.XKeysymToKeycode(self.door, ord(letter))
@@ -249,7 +257,7 @@ def main():
                     os.sync(); forget(e["files"])
                 since, p = begin(name, screen)
                 o[kind].append(shown(watch(screen, e["at"], since)))
-                check(screen, name, "small", e["at"], run)
+                check(screen, name, "small", e["at"], run); screen.front()
                 if kind == "start":
                     o["rest"].append(settle(name, p.pid, 12, True)); o["memory"]["small"].append(memory(p.pid))
                     for size in ("large", "huge") if e["line"] else ():
