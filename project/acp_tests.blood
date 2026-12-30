@@ -206,12 +206,17 @@ test "a command as it was typed" {
     assert command_name("\"C:\\Program Files\\Ag ent\\ag.EXE\" --acp") == "ag" && command_name("/usr/bin/x y") == "x" && command_name(" ") == ""
 }
 
-/// A program that does nothing, in the folder `dir`.
-priv fn put_program(dir: str, rel: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+/// A program that does nothing, in the folder `dir`. Windows knows by the end of a name what can be started.
+priv fn put_program(dir: str, rel: str, end: str = ".cmd") needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.path.host_flavor() is .Windows { return put(dir, "$rel$end", "@echo off\r\n")? }
     put(dir, rel, "#!/bin/sh\n")?
     let c = std.sys.command("chmod")
     c.args = ["+x", join(dir, rel)]
     let _ = std.sys.Process.run(c)?
+}
+/// Whether `path` is that program. Windows writes the end of the name as it likes.
+priv fn is_program(path: str, dir: str, rel: str, end: str = ".cmd") -> bool {
+    if std.path.host_flavor() is .Windows { path.lower() == join(dir, "$rel$end").lower() } else { path == "$dir/$rel" }
 }
 priv fn seen(all: Vec<GuestHere>) -> str {
     let out: str = ""
@@ -222,21 +227,32 @@ priv fn seen(all: Vec<GuestHere>) -> str {
 test "guests are found where the system looks, and never in the open folder" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
-            for f in ["bin/claude", "bin/gemini", "open/codex-acp"] { put_program(d, f)? }
-            let env: Vec<str> = ["PATH=$d/bin:$d/open"]
-            let root = "$d/open"
+            for f in ["bin/gemini", "open/codex-acp", "open/codex", "open/sub/goose"] { put_program(d, f)? }
+            put_program(d, "bin/claude", ".exe")?
+            let windows = std.path.host_flavor() is .Windows
+            let places: str = ""
+            for x in ["bin", "open", "open/sub"] { places.push("${join(d, x)}${if windows { ";" } else { ":" }}") }
+            let env: Vec<str> = ["PATH=$places"]
+            let root = join(d, "open")
             assert seen(guests_here(root, env, "")) == "Claude Code (not ready); Gemini CLI; "
+            // Those of the folder are there when another one is open, also on a system that writes this name another way.
+            assert seen(guests_here(join(d, "bin"), env, "")) == "Codex; goose; "
+            if windows { assert seen(guests_here(root.upper(), ["Path=$places"], "")) == "Claude Code (not ready); Gemini CLI; " }
             let assert .Err(why) = guest_program("claude", "", root, env, "")
             assert why.contains("npm install -g @agentclientprotocol/claude-agent-acp")
             // The place where programs of one person are is looked at too.
+            let home = join(d, "home")
             put_program(d, "home/.local/bin/claude-agent-acp")?
-            assert seen(guests_here(root, env, "$d/home")) == "Claude Code; Gemini CLI; "
-            let assert .Ok((p, around)) = guest_program("claude", "", root, env, "$d/home")
-            assert p.path == "$d/home/.local/bin/claude-agent-acp" && around.any { x => x == "CLAUDE_CODE_EXECUTABLE=$d/bin/claude" }
+            assert seen(guests_here(root, env, home)) == "Claude Code; Gemini CLI; "
+            let assert .Ok((p, around)) = guest_program("claude", "", root, env, home)
+            assert is_program(p.path, d, "home/.local/bin/claude-agent-acp")
+            let told = for x in around { if x.starts_with("CLAUDE_CODE_EXECUTABLE=") { break x[23..].clone() } } else { "" }
+            assert is_program(told, d, "bin/claude", ".exe")
             let assert .Err(no) = guest_program("own", "codex-acp --x", root, env, "")
             assert no.contains("no program codex-acp")
             let assert .Ok((q, _)) = guest_program("own", "gemini --acp \"a b\"", root, env, "")
-            assert q.path == "$d/bin/gemini" && q.args == ["--acp", "a b"]
+            // What runs scripts on Windows needs the marks around a word with a space.
+            assert is_program(q.path, d, "bin/gemini") && q.args == ["--acp", if windows { "\"a b\"" } else { "a b" }]
         }?
     }
 }

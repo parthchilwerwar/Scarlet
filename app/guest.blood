@@ -683,6 +683,18 @@ priv fn lines_of_part(t: str) -> Vec<str> {
     out
 }
 
+/// What can be done about guests by its name. The answers are those of the card in sight. Other programs name some of them, so ours
+/// stands before each: none can look like one of our own commands.
+fn State.guest_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if !s.root.is_empty() && !s.chat.busy {
+        if s.guest.here is .Some(all) { for g in all { if g.id != s.chat.talk.guest { out.push(Command { name: "Ask ${g.name}", msg: .Guest(.Take(g.id.clone())) }) } } }
+        out.push(Command { name: "Ask another program", msg: .Guest(.Own) })
+    }
+    if s.agent.shown { if s.guest_plea() is .Some(p) { for x in p.choices { out.push(Command { name: "Answer: ${x.name}", msg: x.msg.clone() }) } } }
+    out
+}
+
 /// The card: what is missing before it can begin, or its first question.
 fn State.guest_plea(s: State) -> Option<Plea> {
     if !s.has_guest() { return s.lore_plea() }

@@ -75,6 +75,7 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
     if s.lore_allowed() is .Some(yes) { out.push(Command { name: if yes { "Don't follow this project's instructions" } else { "Follow this project's instructions" }, msg: .Guest(.Lore(!yes)) }) }
+    for x in s.guest_commands() { out.push(x.clone()) }
     if !s.has_guest() { out.push(Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }) }
     if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", msg: .Crew(.Edit(p.id)) }) } }
     let (changed, _, _) = s.changes()
@@ -92,8 +93,7 @@ pub fn commands(s: State) -> Vec<Command> {
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
         } }
     }
-    // The answers about a command, as long as its card is in sight. Not those of every card: names that come from another
-    // program could be the same as one of ours here.
+    // The answers about a command, as long as its card is in sight. Those of a guest's card stand in `guest_commands`.
     if s.agent.shown { if s.run_plea() is .Some(p) { for x in p.choices { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) } } }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     if s.has_tab() && !s.root.is_empty() { out.push(Command { name: "Check this file", msg: .Team(.Check(.File)) }) }

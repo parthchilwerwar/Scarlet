@@ -16,6 +16,16 @@ HERE = {"cwd": "", "n": 0, "stop": threading.Event(), "in": not "login" in MOODS
 LOCK = threading.Lock()
 
 
+# On Windows Python would write other letters and other line ends than on the other systems, and than real agents.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+
+
+def text_of(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
 def send(x):
     if "slow" in MOODS:
         time.sleep(0.5)
@@ -61,13 +71,14 @@ def work(no, words, blocks):
         r = ask("fs/read_text_file", {"path": os.path.join(HERE["cwd"], ".env") if "secret" in words else "/etc/hostname" if "outside" in words else path})
         say("It says: " + (r.get("result", {}).get("content") if "result" in r else "refused, " + r["error"]["message"]))
     if "edit" in words:
-        old = open(path).read().split("\n")[0]
+        old = text_of(path).split("\n")[0]
         call = {"toolCallId": "t1", "title": "Edit a.txt", "kind": "edit", "status": "pending", "content": [{"type": "diff", "path": path, "oldText": old, "newText": old.upper()}], "locations": [{"path": path}]}
         tell(sessionUpdate="tool_call", **call)
         got = may(call)
         if got.startswith("allow"):
-            text = open(path).read().replace(old, old.upper(), 1)
-            open(path, "w").write(text)
+            text = text_of(path).replace(old, old.upper(), 1)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
         tell(sessionUpdate="tool_call_update", toolCallId="t1", status="completed" if got.startswith("allow") else "failed")
         say("Chosen: " + got)
     if "write" in words:

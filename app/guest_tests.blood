@@ -10,8 +10,12 @@ priv fn guest_line(moods: str) -> GuestLine needs { std.sys.Fs, std.sys.Env } fa
     let tool = std.sys.Fs.resolve("tools/fake-guest.py")?
     let dir = std.r#test.TempDir.with_prefix("scarlet")?
     let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin"}"]
+    // Without these no script finds a program on Windows.
+    for k in ["SystemRoot", "ComSpec", "PATHEXT"] { if std.sys.Env.var(k) is .Some(x) { env.push("$k=$x") } }
     GuestLine { asks: std.sync.Channel.unbounded(), news: std.sync.Channel.unbounded(), dir, env, tool: "python3 $tool $moods" }
 }
+/// What `npm install -g` puts into the folder for programs on Windows (its `cmd-shim` 9), with Python in the place of Node.
+const NPM_SCRIPT: str = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\nIF EXIST \"%dp0%\\python3.exe\" (\n  SET \"_prog=%dp0%\\python3.exe\"\n) ELSE (\n  SET \"_prog=python3\"\n)\n\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & \"%_prog%\"  \"%dp0%\\node_modules\\claude-agent-acp\\index.py\" gate %*\n"
 /// The system's store, which has a key for one service.
 layer OneKey: agent.Safe {
     fn get(name: str) -> Vec<u8> fails { agent.SafeError } { if name == "Scarlet:other.example.com" { std.bytes.of_str("sk-other") } else { fail .NotThere } }
@@ -63,6 +67,13 @@ priv fn GuestDesk.until(mut g: GuestDesk, l: GuestLine, done: (State) -> bool) -
 priv fn GuestDesk.asks_it(mut g: GuestDesk, words: str) needs { std.sys.Fs } {
     g.k.keys('l')
     g.k.type_in(words)
+    g.k.r.hit(.Enter)
+    g.k.settle()
+}
+/// A command by its name, as it is typed.
+priv fn GuestDesk.picks(mut g: GuestDesk, name: str) needs { std.sys.Fs } {
+    g.k.r.ctrl_shift('p')
+    g.k.type_in(name)
     g.k.r.hit(.Enter)
     g.k.settle()
 }
@@ -143,14 +154,25 @@ test "a guest is asked for only when the person trusts it here, and that is kept
                 // It works in the mode that asks, though it began in another.
                 assert g.k.r.s.guest.mode == "default" && g.k.r.s.guest.commands.len() == 2
                 // The next window knows it, but another command is another one.
-                let kept = on_disk("${g.dir}/app/guests")
-                assert kept.contains("trust\town ${g.k.r.s.guest.own}\t${g.dir}/p\n")
-                let s = State { shelf: "${g.dir}/app", root: "${g.dir}/p" }
-                assert s.heard_guests("${g.dir}/app/guests", kept)
-                s.chat.talk.guest = "own"
-                assert s.guest_may_hear()
-                s.guest.own.push(" --more")
-                assert !s.guest_may_hear()
+                let list = project.in_dir("${g.dir}/app", "guests")
+                let kept = on_disk(list)
+                assert kept.contains("trust\town ${g.k.r.s.guest.own}\t${g.k.r.s.root}\n")
+                // However the folder is written when it is opened again. Two folders stay two.
+                let ways: Vec<str> = ["${g.dir}/p", "${g.dir}/p/", "${g.dir}/app/../p"]
+                if std.path.host_flavor() is .Windows { for x in ["${g.dir}/P", "${g.dir.replace("\\", "/").upper()}/p", "${g.dir.lower()}\\p"] { ways.push(x.clone()) } }
+                for way in ways {
+                    let k = Desk { r: rig(State { shelf: "${g.dir}/app" }), d: project.Disk {} }
+                    assert k.r.s.heard_guests(list, kept)
+                    k.does(.Open(way.clone()))
+                    k.r.s.chat.talk.guest = "own"
+                    assert k.r.s.root == g.k.r.s.root
+                    assert k.r.s.guest_may_hear()
+                    k.does(.Open("${g.dir}/app"))
+                    assert !k.r.s.guest_may_hear()
+                    k.does(.Open(way.clone()))
+                    k.r.s.guest.own.push(" --more")
+                    assert !k.r.s.guest_may_hear()
+                }
             }
         }
     }
@@ -223,6 +245,47 @@ test "a change it asks for is seen in the file, and the file follows when it was
                 assert g.until(l) { s => !s.chat.busy }
                 assert g.reply() == "[Edit a.txt +1 −1]Chosen: allow" && g.file("a.txt") == "HELLO\nworld\n"
             }
+        }
+    }
+}
+
+test "a guest is chosen and answered with keys alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let l = guest_line("")?
+        defer l.over()
+        let (env, home) = (l.env.clone(), l.dir.path())
+        let asks = l.asks
+        let news = l.news
+        scope {
+            let host = fork { work_line(asks, news, env, home) }
+            defer {
+                std.sync.Channel.close(l.asks)
+                let _ = host.join()
+            }
+            let g = l.desk()?
+            g.k.r.s.guest.own = ""
+            g.picks("Ask another program")
+            g.k.type_in(l.tool)
+            g.k.r.hit(.Enter)
+            g.k.settle()
+            assert g.card().starts_with("Let python3 work in p?")
+            g.picks("Answer: Let it work here")
+            assert g.card() == ""
+            g.k.type_in("edit")
+            g.k.r.hit(.Enter)
+            assert g.until(l) { s => !s.guest.pleas.is_empty() }
+            // "Yes, always" stands before it, and isn't what was typed.
+            g.picks("Answer: Yes")
+            assert g.until(l) { s => !s.chat.busy }
+            assert g.reply() == "[Edit a.txt +1 −1]Chosen: allow" && g.file("a.txt") == "HELLO\nworld\n"
+            // Without a card there is nothing to answer, and a program's words never stand alone.
+            for x in commands(g.k.r.s) { assert !x.name.starts_with("Answer: ") }
+            g.asks_it("edit")
+            assert g.until(l) { s => !s.guest.pleas.is_empty() }
+            for x in commands(g.k.r.s) { assert x.name != "Yes" && x.name != "No" && x.name != "Yes, always" }
+            g.picks("Answer: No")
+            assert g.until(l) { s => !s.chat.busy }
+            assert g.reply().ends_with("Chosen: no") && g.file("a.txt") == "HELLO\nworld\n"
         }
     }
 }
@@ -479,12 +542,20 @@ test "Claude Code answers through a service that fits, with the key of that one 
         let l = guest_line("gate")?
         defer l.over()
         let (env, home) = (l.env.clone(), l.dir.path())
-        // Installed for the person, and not in the project.
-        std.sys.Fs.make_dir_all("$home/.local/bin")?
-        put("$home/.local/bin/claude-agent-acp", "#!/bin/sh\nexec ${l.tool}\n")?
-        let may = std.sys.command("chmod")
-        may.args = ["+x", "$home/.local/bin/claude-agent-acp"]
-        let _ = std.sys.Process.run(may)?
+        // Installed for the person, and not in the project. On Windows it is a script as npm writes them, in a folder with a space in its name.
+        if std.path.host_flavor() is .Windows {
+            let at = project.join(home, "npm of Ada/node_modules/claude-agent-acp")
+            std.sys.Fs.make_dir_all(at)?
+            std.sys.Fs.write(project.join(at, "index.py"), std.sys.Fs.read("tools/fake-guest.py")?)?
+            put(project.join(home, "npm of Ada/claude-agent-acp.cmd"), NPM_SCRIPT.replace("\n", "\r\n"))?
+            env[0] = "${env[0]};${project.join(home, "npm of Ada")}"
+        } else {
+            std.sys.Fs.make_dir_all("$home/.local/bin")?
+            put("$home/.local/bin/claude-agent-acp", "#!/bin/sh\nexec ${l.tool}\n")?
+            let may = std.sys.command("chmod")
+            may.args = ["+x", "$home/.local/bin/claude-agent-acp"]
+            let _ = std.sys.Process.run(may)?
+        }
         env.push("ANTHROPIC_API_KEY=its-own")
         let asks = l.asks
         let news = l.news

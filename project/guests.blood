@@ -41,11 +41,14 @@ pub fn guest_speaks(id: str) -> str { if kind_of_guest(id) is .Some(k) { if k.sp
 @derive(Eq, Show)
 pub struct GuestHere { pub id: str, pub name: str, pub path: str, pub ready: bool }
 
-/// The surroundings with one more place for programs, which a window that wasn't started from a terminal often doesn't know.
+/// The surroundings with one more place for programs, which a window that wasn't started from a terminal often doesn't know. On Windows
+/// Claude Code's own installer puts it there, and leaves the list of places as it was.
 priv fn with_local(env: Vec<str>, home: str) -> Vec<str> {
-    if std.path.host_flavor() is .Windows || home.is_empty() { return env.clone() }
+    if home.is_empty() { return env.clone() }
+    let windows = std.path.host_flavor() is .Windows
+    let own = in_dir(in_dir(home, ".local"), "bin")
     let out: Vec<str> = []
-    for x in env { out.push(if x.starts_with("PATH=") { "$x:$home/.local/bin" } else { x.clone() }) }
+    for x in env { out.push(if x.starts_with("PATH=") || (windows && x.upper().starts_with("PATH=")) { "$x${if windows { ";" } else { ":" }}$own" } else { x.clone() }) }
     out
 }
 /// Those that are here, for somebody who works in the folder `root`.

@@ -50,6 +50,52 @@ function Look($name) {
 }
 function Keys($k, $wait = 500) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait }
 function Read($path) { if (Test-Path $path) { Get-Content -Raw -LiteralPath $path } else { "" } }
+# Another program as the agent: the made-up one, which speaks the Agent Client Protocol. In a project of its own, in a folder with a space in
+# its name, and with a folder of its own for what the app keeps. All by keys.
+function Guest {
+    $here = Join-Path $at "with a guest"
+    $file = Join-Path $here "a.txt"
+    New-Item -ItemType Directory -Force $here, (Join-Path $at "guest-app") | Out-Null
+    Set-Content $file "hello`nworld`n" -NoNewline
+    $kept = $env:APPDATA
+    $env:APPDATA = Join-Path $at "guest-app"
+    $trust = Join-Path $env:APPDATA "Scarlet\guests"
+    # What stands for a key in SendKeys is put in braces.
+    $command = [regex]::Replace("python `"$(Join-Path $PSScriptRoot "fake-guest.py")`"", "[+^%~(){}\[\]]", '{$0}')
+    function Guests { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like "py*" -and $_.CommandLine -match "fake-guest\.py" }) }
+    $w = Start-Process -FilePath $Exe -ArgumentList "`"$here`"" -PassThru -RedirectStandardError (Join-Path $Pictures "guest-errors.txt")
+    try {
+        $there = Until { $w.Refresh(); $w.HasExited -or $w.MainWindowHandle -ne 0 } 30
+        if (-not $there -or $w.HasExited) { Say $false "the window for the guest opens"; return }
+        Start-Sleep 2
+        [Win]::SetForegroundWindow($w.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 500
+        Choose "Ask another program" 800
+        Keys $command; Look "guest-command"; Keys "{ENTER}" 1500; Look "guest-trust"
+        Say ((Guests).Count -eq 0) "another program doesn't start before the yes"
+        Choose "Answer: Let it work here"
+        Say (Until { (Guests).Count -gt 0 }) "after it, it does: $((Guests | ForEach-Object Name) -join ', ')"
+        Say (Until { (Read $trust) -match "trust\t[^\n]*\\with a guest\n" }) "the yes is kept for this folder"
+        Keys "^l"; Keys "Who is there?"; Keys "{ENTER}"
+        Say (Until { (Talk) -match "Hello from \*\*somebody else\*\*" }) "it answers in the panel"
+        Keys "^l"; Keys "edit"; Keys "{ENTER}" 3000; Look "guest-asks"
+        Say ((Read $file) -eq "hello`nworld`n") "a change that it asks for waits"
+        Choose "Answer: Yes"
+        Say (Until { (Read $file) -eq "HELLO`nworld`n" }) "after a yes the file is changed, and its line ends are the same"
+        Say (Until { (Talk) -match "Chosen: allow" }) "and the program was told so"
+        Keys "^l"; Keys "wait"; Keys "{ENTER}" 2000; Keys "{ESC}" 1000; Look "guest-stopped"
+        Keys "^l"; Keys "And now?"; Keys "{ENTER}"
+        Say (Until { (Talk) -match "I wait\." -and ([regex]::Matches((Talk), "Hello from")).Count -eq 2 }) "Escape stops it, and it goes on with the next question"
+        $w.CloseMainWindow() | Out-Null
+        Say ($w.WaitForExit(10000) -and $w.ExitCode -eq 0) "the window with a guest closes (exit code $($w.ExitCode))"
+        Say (Until { (Guests).Count -eq 0 } 5) "and nothing of the other program is left"
+        Read (Join-Path $Pictures "guest-errors.txt")
+    } finally {
+        if (-not $w.HasExited) { Look "guest-left"; Stop-Process -Id $w.Id }
+        $env:APPDATA = $kept
+    }
+}
+
 # A command of Scarlet's by its name, the answers on the agent's card among them.
 function Choose($name, $wait = 500) { Keys "^+p"; Keys $name 300; Keys "{ENTER}" $wait }
 # What the last talk holds on the disk, and the processes of the long command.
@@ -435,4 +481,5 @@ if (-not $p.HasExited) { Stop-Process -Id $p.Id }
 Team
 Settings
 if (-not $ai.HasExited) { Stop-Process -Id $ai.Id }
+Guest
 exit $script:bad
