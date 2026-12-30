@@ -245,7 +245,18 @@ def late(v):
     """The 95th of a hundred."""
     return sorted(v)[max(0, -(-95 * len(v) // 100) - 1)]
 
+def busy(seconds=5):
+    """How much of one processor this computer uses while nothing is measured: a forgotten program would spoil every number."""
+    def now():
+        with open("/proc/stat") as f: x = [int(n) for n in f.readline().split()[1:9]]
+        return (sum(x) - x[3] - x[4]) / os.sysconf("SC_CLK_TCK")
+    a = now(); time.sleep(seconds)
+    return (now() - a) / seconds
+
 def main():
+    used = busy()
+    print(f"before the start this computer uses {used * 100:.0f} % of one processor", flush=True)
+    if used > 0.15: sys.exit("Something else is running here. Stop it first.")
     prepare()
     out = {n: {"start": [], "cold": [], "rest": [], "open": {"large": [], "huge": []}, "type": {"small": [], "huge": []}, "memory": {"small": [], "large": [], "huge": []}} for n in EDITORS}
     for run in range(RUNS):
