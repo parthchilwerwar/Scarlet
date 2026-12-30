@@ -68,7 +68,8 @@ pub enum GuestMsg {
     Menu
     Mode(str)
     Knob { id: str, to: str }
-    Through(bool)
+    /// The address of the service, or "" for its own login.
+    Through(str)
     /// The command for one that we don't know.
     Own
     OwnText(str)
@@ -77,7 +78,7 @@ pub enum GuestMsg {
     Lore(bool)
 }
 
-pub struct GuestStart { pub run: u64, pub id: str, pub own: str, pub root: str, pub session: str, pub mode: str, pub through: str }
+pub struct GuestStart { pub run: u64, pub id: str, pub own: str, pub root: str, pub session: str, pub mode: str, pub through: Option<agent.Service> = .None }
 pub enum GuestAsk {
     /// Which are installed, for somebody who works in this folder?
     Look(str)
@@ -174,6 +175,14 @@ fn State.guest_may_hear(mut s: State) -> bool {
     s.guest.card = .Nothing
     true
 }
+/// The services that Claude Code can answer through: the chosen one, and the others that were set up.
+pub fn State.guest_ways(s: State) -> Vec<agent.Service> {
+    let out: Vec<agent.Service> = []
+    let all: Vec<agent.Service> = [s.chat.service.clone()]
+    for x in s.settings.mine { all.push(x.to.clone()) }
+    for x in all { if !x.model.is_empty() && agent.guest_gate(x).is_some() && !out.any({ o => o.url == x.url }) { out.push(x.clone()) } }
+    out
+}
 /// Starts its program, unless it runs.
 priv fn State.start_guest(mut s: State) {
     if s.guest.run != 0 || s.root.is_empty() || !s.guest_trusted() { return }
@@ -181,7 +190,9 @@ priv fn State.start_guest(mut s: State) {
     s.guest.run = s.guest.runs
     let id = s.guest_key()
     let mode = for (k, m) in s.guest.modes_kept { if k == id { break m.clone() } } else { "" }
-    s.guest.asks.push(.Begin(GuestStart { run: s.guest.run, id: s.chat.talk.guest.clone(), own: s.guest.own.clone(), root: s.root.clone(), session: s.chat.talk.session.clone(), mode, through: if s.chat.talk.guest == "claude" { s.guest.through.clone() } else { "" } }))
+    // One that isn't set up any more has no address, and the thread says so. It never falls back to the login by itself.
+    let through: Option<agent.Service> = if s.chat.talk.guest != "claude" || s.guest.through.is_empty() { .None } else { .Some(for x in s.guest_ways() { if x.url == s.guest.through { break x.clone() } } else { agent.Service { url: "" } }) }
+    s.guest.asks.push(.Begin(GuestStart { run: s.guest.run, id: s.chat.talk.guest.clone(), own: s.guest.own.clone(), root: s.root.clone(), session: s.chat.talk.session.clone(), mode, through }))
 }
 /// Another talk is shown, or none: whoever was there leaves.
 fn State.guest_leaves(mut s: State) {
@@ -309,11 +320,11 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             s.tell_guest(.Knob { id, to })
             c.focus(ask_id())
         }
-        .Through(yes) => {
+        .Through(url) => {
             s.menu = .None
             if s.chat.busy { return }
-            if yes && agent.guest_gate(s.chat.service).is_none() { return }
-            s.guest.through = if yes { s.chat.service.url.clone() } else { "" }
+            if !url.is_empty() && !s.guest_ways().any({ x => x.url == url }) { return }
+            s.guest.through = url
             s.keep_guests()
             // It is said when the program starts.
             s.guest_leaves()

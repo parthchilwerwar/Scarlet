@@ -24,17 +24,15 @@ fn guest_choices(s: State) -> Vec<Choice> {
         for (id, name) in k.all { if out.len() < most { out.push(Choice { label: name.clone(), msg: .Guest(.Knob { id: k.id.clone(), to: id.clone() }), sign: if id == k.now { .Some(.Check) } else { .None } }) } }
     } }
     if s.chat.talk.guest == "claude" {
-        let to = s.chat.service
-        let fits = agent.guest_gate(to).is_some()
+        let ways = s.guest_ways()
         out.push(Choice { label: "Answers through", msg: .Nothing, line: true, quiet: true })
-        out.push(Choice { label: "Its own login", msg: .Guest(.Through(false)), sign: if s.guest.through.is_empty() { .Some(.Check) } else { .None } })
-        // Its key goes to that program, and to what it runs.
-        let name = "${service_called(to)}${if to.keyed { ", with your key" } else { "" }}"
-        out.push(if fits { Choice { label: name, msg: .Guest(.Through(true)), sign: if s.guest.through == to.url { .Some(.Check) } else { .None } } } else { Choice { label: "Not ${service_called(to)}: another language", msg: .Nothing, quiet: true } })
+        out.push(Choice { label: "Its own login", msg: .Guest(.Through("")), sign: if s.guest.through.is_empty() { .Some(.Check) } else { .None } })
+        for to in ways { if out.len() < most + 4 { out.push(Choice { label: "${called(to)}: ${to.model}", msg: .Guest(.Through(to.url.clone())), sign: if s.guest.through == to.url { .Some(.Check) } else { .None } }) } }
+        // The key goes to that program, and to what it runs.
+        if ways.is_empty() { out.push(Choice { label: "No other service fits", msg: .Nothing, quiet: true }) } else if ways.any({ x => x.keyed }) { out.push(Choice { label: "It gets the key of a service", msg: .Nothing, quiet: true }) }
     }
     out
 }
-priv fn service_called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() } else if agent.is_here(to.url) { if to.url.contains(":11434") { "Ollama" } else { "This computer" } } else { agent.host_of(to.url) } }
 
 /// Who answers and how freely, side by side in `room`.
 fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {

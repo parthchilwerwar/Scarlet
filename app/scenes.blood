@@ -1,0 +1,45 @@
+/// The page of settings with made-up services on it, for tests and pictures.
+namespace scarlet
+
+fn made_up(n: u64) -> agent.Service {
+    let m = agent.MAKERS[n].clone()
+    agent.Service { url: m.url.clone(), name: m.name.clone(), wire: m.wire, keyed: !m.keys.is_empty() }.with_model(agent.known_model(m.url, agent.first_model(m.url)) ?? agent.Known { name: "qwen3-coder:30b", room: 64_000 })
+}
+fn pretend_settings(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.shelf = "/home/ada/.local/state/scarlet"
+    s.serve.trusted = ["/home/ada/disk-size", "/home/ada/garden"]
+    if name == "first" || name == "settings-first" { s.settings.lost = true } else {
+        s.settings.mine = [Owned { id: 1, to: made_up(0) }, Owned { id: 2, to: made_up(1) }, Owned { id: 3, to: made_up(8) }]
+        s.settings.at = 1
+        s.chat.service = made_up(0)
+    }
+    if name == "first" { return }
+    s.on_settings(.Open, mut c)
+    if name.starts_with("setup") {
+        if name == "setup-other" { s.on_settings(.Add(agent.MAKERS.len()), mut c) } else if name == "setup-bad" { s.on_settings(.Add(4), mut c) } else { s.on_settings(.Edit(1), mut c) }
+    }
+    match name {
+        "settings-agent" => {
+            s.root = "/home/ada/disk-size"
+            for x in ["npm test", "cargo build --release"] { s.runs.always.push((s.root.clone(), x.clone())) }
+            s.on_settings(.Show(.Agent), mut c)
+        }
+        "settings-editor" => s.on_settings(.Show(.Editor), mut c)
+        "settings-about" => s.on_settings(.Show(.About), mut c)
+        "setup" => {
+            s.on_settings(.Test, mut c)
+            s.heard_test(s.settings.tests, .Works { model: "claude-opus-5-6", ms: 812, tools: true })
+        }
+        "setup-list" => {
+            s.on_settings(.List, mut c)
+            s.heard_test(s.settings.tests, .Names(agent.known_at("https://api.anthropic.com/v1")))
+        }
+        "setup-more" => s.on_settings(.More(true), mut c)
+        "setup-bad" => {
+            s.key_in_setup(.Put("sk-not-a-real-one-000000"), mut c)
+            s.on_settings(.Test, mut c)
+            s.heard_test(s.settings.tests, .Bad(.WrongKey))
+        }
+        _ => {}
+    }
+}

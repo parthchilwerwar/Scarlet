@@ -4,9 +4,10 @@
     fake-guest.py [MOOD ...]
 
 Without a mood it behaves. What it does with a message is in the message itself, one word of these or several:
-  think, plan, read, edit, write, command, long, wait (until it is stopped), deaf (it doesn't stop either), crash, fail, usage
+  think, plan, read, edit, write, command, long, wait (until it is stopped), deaf (it doesn't stop either), crash, fail, usage,
+  through (says by which service it was told to answer)
 Moods: silent (never answers), slow (half a second for everything), old (another protocol), rubbish (prints what is no message),
-login (wants a login first), forgets (knows no earlier chat), replays (tells an earlier chat again), stubborn (stays when its input ends),
+login (wants a login first), gate (can answer through a service that it is told), forgets (knows no earlier chat), replays (tells an earlier chat again), stubborn (stays when its input ends),
 garbled (sends messages that make no sense among the good ones)."""
 import json, os, sys, threading, time
 
@@ -83,6 +84,10 @@ def work(no, words, blocks):
             if stop.is_set():
                 break
             say(f"word{i} ")
+    if "through" in words:
+        gate = (HERE.get("gate") or {}).get("gateway") or {}
+        said = json.dumps([gate.get("baseUrl"), gate.get("headers"), os.environ.get("ANTHROPIC_MODEL"), sorted(k for k in os.environ if "KEY" in k or "TOKEN" in k), any("key" in a for a in sys.argv)])
+        say("Through: " + said)
     if "usage" in words:
         tell(sessionUpdate="usage_update", used=23400, size=200000, cost={"amount": 0.1249, "currency": "USD"})
     if "crash" in words:
@@ -96,7 +101,7 @@ def work(no, words, blocks):
         stop.wait()
     if "fail" in words:
         return send({"jsonrpc": "2.0", "id": no, "error": {"code": -32603, "message": "Internal error", "data": {"details": "The model is away."}}})
-    if not any(w in words for w in ["read", "edit", "write", "command", "long", "wait", "blocks"]):
+    if not any(w in words for w in ["read", "edit", "write", "command", "long", "wait", "blocks", "through"]):
         say("Hello from **somebody else**.")
     send({"jsonrpc": "2.0", "id": no, "result": {"stopReason": "cancelled" if stop.is_set() else "end_turn"}})
 

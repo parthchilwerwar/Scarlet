@@ -64,5 +64,8 @@ pub fn Service.called(s: Service) -> str { if !s.name.is_empty() { s.name.clone(
 
 pub const LOCAL: str = "http://localhost:11434/v1"
 
-/// The way in: the service that was chosen, and its key. All threads that ask share one, and the key never goes to the window.
-pub struct Door { pub to: Service, pub key: Key }
+/// The way in: the service that was chosen, its key, and the keys that are only in memory. All threads that ask share one, and no key
+/// ever goes to the window.
+pub struct Door { pub to: Service, pub key: Key, pub ring: Ring = Ring {} }
+/// The key for a service, which needn't be the one that was chosen.
+pub fn Door.key_for(d: Door, to: Service) -> Key needs { Safe } { if same_door(to.url, d.to.url) && !d.key.is_empty() { d.key.clone() } else { d.ring.key_for(to) } }

@@ -19,14 +19,7 @@ fn draw_key(mut v: ui.View<Msg>, look: Look, s: State, k: KeyBox) {
             }
             line(mut v, "w", if here { "For the service on this computer. Ollama needs none." } else { "For $to. It is sent nowhere else, and never shown." }, .Fill, type_of(13.0, REGULAR, DIM))
             gap(mut v, "g", 12.0)
-            v.stack("box", ui.Box { h: px(36.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(0.2)), clip_children: true }) }) { v =>
-                let n = std.num.min(k.words.len(), DOTS)
-                if n == 0 { let _ = v.paint_text("Paste the key here", ui.PaintText { at: ui.Rect { x: 14.0, y: 8.0, w: KEY_W, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) }) }
-                for i in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 14.0 + i.to_f32() * 10.0, y: 15.0, w: 6.0, h: 6.0 }, fill: ink(TEXT), radius: 3.0 }) }
-                if s.lit && s.focused { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 13.0 + n.to_f32() * 10.0, y: 9.0, w: 2.0, h: 18.0 }, fill: ink(BRIGHT) }) }
-                unseen(mut v, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
-                v.on_input { move e => key_input(e) }
-            }
+            draw_dots(mut v, k, "Paste the key here", KEY_W, true, s.lit && s.focused) { e => key_input(e) }
             gap(mut v, "g2", 8.0)
             line(mut v, "lack", lack, .Fill, type_of(12.5, REGULAR, AMBER))
             v.space()
@@ -37,6 +30,17 @@ fn draw_key(mut v: ui.View<Msg>, look: Look, s: State, k: KeyBox) {
                 pill(mut v, look, "yes", "Save", .Key(.Save), .None, if ready { .Main } else { .Resting })
             }
         }
+    }
+}
+/// The box with the dots; `on` while the keyboard is in it, `lit` while its caret shows.
+fn draw_dots(mut v: ui.View<Msg>, k: KeyBox, hint: str, w: f32, on: bool, lit: bool, send: (ui.InputEvent) -> ui.Reply<Msg>) {
+    v.stack("box", ui.Box { h: px(36.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(if on { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
+        let n = std.num.min(k.words.len(), DOTS)
+        if n == 0 { let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: 14.0, y: 8.0, w, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) }) }
+        for i in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 14.0 + i.to_f32() * 10.0, y: 15.0, w: 6.0, h: 6.0 }, fill: ink(TEXT), radius: 3.0 }) }
+        if lit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 13.0 + n.to_f32() * 10.0, y: 9.0, w: 2.0, h: 18.0 }, fill: ink(BRIGHT) }) }
+        unseen(mut v, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        v.on_input { move e => send(e) }
     }
 }
 priv fn key_input(e: ui.InputEvent) -> ui.Reply<Msg> {

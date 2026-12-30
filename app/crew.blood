@@ -86,10 +86,10 @@ pub fn State.persona(s: State, id: u64) -> Option<agent.Persona> {
 }
 /// The one of the person's own that answers in this chat.
 pub fn State.who(s: State) -> Option<agent.Persona> { s.persona(s.chat.talk.who) }
-/// The model that answers: the agent's own, or else the one that is chosen in the panel.
+/// The model that answers: the agent's own, if the service has it, or else the one that is chosen in the panel.
 pub fn State.model(s: State) -> str {
-    // What a project names is only taken when the service has it.
-    if s.who() is .Some(p) { if !p.model.is_empty() && (!p.project || s.chat.models.contains(p.model)) { return p.model } }
+    // What a project names is only taken when the service is known to have it.
+    if s.who() is .Some(p) { if !p.model.is_empty() && s.has_model(p.model) && !(p.project && s.chat.models.is_empty()) { return p.model } }
     s.chat.service.model.clone()
 }
 
@@ -174,7 +174,7 @@ priv fn State.write_agent(mut s: State) {
             s.team.no = s.chat.no
             f.writing = true
             f.trouble = ""
-            s.team.asks.push(.Write { no: s.team.no, task: agent.Task { orders: agent.WRITER.clone(), name: "a writer of instructions", task: f.wish.trim().clone(), hands: .None, model: s.chat.service.model.clone() } })
+            s.team.asks.push(.Write { no: s.team.no, task: agent.Task { orders: agent.WRITER.clone(), name: "a writer of instructions", task: f.wish.trim().clone(), hands: .None, to: s.chat.service.clone(), model: s.chat.service.model.clone() } })
         }
     }
     s.crew.form = .Some(f)
@@ -189,7 +189,7 @@ priv fn State.stop_writing(mut s: State) {
 fn State.agent_written(mut s: State, r: agent.Report) {
     let .Some(f) = std.mem.take(mut s.crew.form) else { return }
     f.writing = false
-    if r.trouble.is_some() { f.trouble = s.trouble_words(r.trouble) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
+    if r.trouble.is_some() { f.trouble = trouble_words(r.trouble, s.chat.service) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
     s.crew.form = .Some(f)
 }
 /// The instructions from before can be had back with Ctrl+Z.
@@ -269,12 +269,12 @@ fn State.delete_persona(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
 }
 /// The model is chosen for whoever answers: an agent with a model of its own gets this one.
 fn State.take_model(mut s: State, name: str) {
-    if s.who() is .Some(p) { if !p.model.is_empty() {
+    if s.who() is .Some(p) { if !p.model.is_empty() && s.has_model(p.model) {
         for i in 0..s.crew.all.len() { if s.crew.all[i].id == p.id { s.crew.all[i].model = name.clone() } }
         s.hold(agent.Persona { model: name.clone(), ..p }, false)
         return
     } }
-    s.chat.service.model = name.clone()
+    s.model_taken(name)
 }
 
 // Each is kept in a file of its own in the app's folder, so that two windows don't undo what the other wrote

@@ -175,7 +175,7 @@ pub fn State.outgoing(s: State) -> (u64, u64) {
 /// What would be sent now and roughly how much that is, what the talk cost so far, and how full the model is with it: on one line.
 pub fn State.sizes(s: State) -> str {
     let (files, tokens) = s.outgoing()
-    let to = s.chat.service
+    let to = s.in_use()
     let said = !s.chat.talk.said.is_empty()
     let after: str = ""
     let cost = s.chat.talk.cost()
@@ -320,6 +320,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .CopiedOff(id) => if s.chat.copied == id { s.chat.copied = 0 }
         .Models => if !s.chat.busy {
             s.agent.shown = true
+            s.settings.why = ""
+            s.tune()
             s.chat.asks.push(.Models)
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Models }, mut c)
         }
@@ -544,12 +546,13 @@ fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
-    s.team_begins()
     s.chat.waits = 0
     let fits = true
     if s.has_guest() { s.ask_guest() } else {
+        s.tune()
+        s.team_begins()
         let h = s.hands(s.chat.talk.used())
-        let (room, rest) = (s.chat.service.room, s.around(h))
+        let (room, rest) = (s.in_use().room, s.around(h))
         let _ = s.chat.talk.make_room(room, rest)
         fits = s.chat.talk.fits(room, rest)
         if fits { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now() }) }
@@ -579,15 +582,21 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
     if s.heard_quick(n) { return }
     match move n {
         .Keyed { there, kept } => s.heard_key(there, kept)
-        .Models { names, trouble } => {
+        .Locked { url, there, kept } => s.heard_lock(url, there, kept)
+        .Tested { no, trial } => s.heard_test(no, trial)
+        .Models { names, trouble, known } => {
             s.chat.models = names
+            s.heard_models(known)
             if trouble is .Some(t) {
-                if s.menu is .Some(m) { if m.of is .Models | .Kinds | .Checkers { s.menu = .None } }
                 let (what, why) = t.words(s.chat.service)
+                s.settings.why = what.clone()
+                // The menu has other services to choose from.
+                if s.menu is .Some(m) { if m.of is .Models && !s.settings.mine.is_empty() { return } }
+                if s.menu is .Some(m) { if m.of is .Models | .Kinds | .Checkers { s.menu = .None } }
                 s.tell(what, why)
             }
         }
-        .Model { no, name } => if s.chat.busy && no == s.chat.no { s.chat.service.model = name }
+        .Model { no, name } => if s.chat.busy && no == s.chat.no { s.model_taken(name) }
         .Thinks { no } => if s.chat.busy && no == s.chat.no { s.chat.thinks = true }
         .Words { no, text: x } => if s.chat.busy && no == s.chat.no {
             s.chat.thinks = false
@@ -595,13 +604,12 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
         .Used { no, used } => if s.chat.busy && no == s.chat.no {
             s.chat.talk.said[last - 1].used = used
-            s.chat.talk.said[last - 1].cost += s.chat.service.price.of(used)
+            s.chat.talk.said[last - 1].cost += s.in_use().price.of(used)
         }
         .Kept { no, thoughts } => if s.chat.busy && no == s.chat.no { s.chat.talk.said[last - 1].thoughts = thoughts }
         .Forget { no } => if s.chat.busy && no == s.chat.no { for i in 0..last { s.chat.talk.said[i].thoughts = agent.Thoughts {} } }
         .Learned { no: _, to } => if to.url == s.chat.service.url {
-            s.chat.service.wire = to.wire
-            s.chat.service.counts = to.counts
+            s.amend(agent.Service { wire: to.wire, counts: to.counts, ..s.base() })
         }
         .Waits { no, seconds, busy } => if s.chat.busy && no == s.chat.no {
             s.chat.waits = seconds

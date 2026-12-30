@@ -1,0 +1,174 @@
+/// Services that are known by name: where they are, how they want to be asked, where a key is made, and what their models read,
+/// write and cost. All of it is from the services' own pages, as they were on the day below. What didn't stand there is 0.
+namespace scarlet.agent
+
+pub const LOOKED_UP: str = "30 December 2026"
+
+/// Somebody who has models.
+@derive(Eq, Show)
+pub struct Maker {
+    pub name: str
+    /// What it is, in a few words.
+    pub says: str
+    pub url: str
+    pub wire: Wire
+    /// The page where a key is made; "" where none is needed.
+    pub keys: str = ""
+    /// What helps to know before the first question.
+    pub tip: str = ""
+}
+
+pub const MAKERS: [Maker; 10] = [
+    Maker { name: "Claude", says: "Anthropic's own models", url: "https://api.anthropic.com/v1", wire: .Messages, keys: "https://platform.claude.com/keys/api-keys" }
+    Maker { name: "OpenAI", says: "The GPT models", url: "https://api.openai.com/v1", wire: .Responses, keys: "https://platform.openai.com/api-keys" }
+    Maker { name: "Gemini", says: "Google's models", url: "https://generativelanguage.googleapis.com/v1beta/openai", wire: .Chat, keys: "https://aistudio.google.com/apikey", tip: "gemini-helium and gemini-4-hydrogen also work on Google's free plan, the larger ones don't. On that plan Google may use what you send to improve its products." }
+    Maker { name: "OpenRouter", says: "Hundreds of models, one key", url: "https://openrouter.ai/api/v1", wire: .Chat, keys: "https://openrouter.ai/settings/keys" }
+    Maker { name: "DeepSeek", says: "DeepSeek's own models", url: "https://api.deepseek.com", wire: .Chat, keys: "https://platform.deepseek.com/api_keys" }
+    Maker { name: "Mistral", says: "Models from Paris", url: "https://api.mistral.ai/v1", wire: .Chat, keys: "https://console.mistral.ai/api-keys" }
+    Maker { name: "Groq", says: "Open models, very fast", url: "https://api.groq.com/openai/v1", wire: .Chat, keys: "https://console.groq.com/keys" }
+    Maker { name: "xAI", says: "The Grok models", url: "https://api.grok.com/v1", wire: .Responses, keys: "https://console.x.ai/team/default/api-keys" }
+    Maker { name: "Ollama", says: "Free, on this computer", url: LOCAL, wire: .Chat, tip: "Ollama may let a model read only 4,000 tokens. For work on code start it with OLLAMA_CONTEXT_LENGTH=64000." }
+    Maker { name: "LM Studio", says: "Free, on this computer", url: "http://localhost:1234/v1", wire: .Chat, tip: "Start its server in LM Studio under Developer, and load a model with 64,000 tokens or more." }
+]
+
+/// What is known of a model. `room` and `most` are tokens, as in `Service`.
+@derive(Eq, Show)
+pub struct Known { pub name: str, pub room: u64 = 0, pub most: u64 = 0, pub price: Price = Price {} }
+
+/// Models by the computer of their service, the one to begin with first. Some cost more for very long questions (OpenAI over
+/// 272,000 tokens, xAI over 200,000, Claude Haiku over 100,000): here stands what the usual ones cost. DeepSeek is half
+/// as dear at quiet hours.
+priv const MODELS: [(str, Known); 18] = [
+    ("api.anthropic.com", Known { name: "claude-opus-5-6", room: 1_000_000, most: 128_000, price: Price { into: 4_000_000, cached: 200_000, written: 5_000_000, out: 20_000_000 } })
+    ("api.anthropic.com", Known { name: "claude-sonnet-5-6", room: 1_000_000, most: 128_000, price: Price { into: 2_000_000, cached: 100_000, written: 2_500_000, out: 10_000_000 } })
+    ("api.anthropic.com", Known { name: "claude-haiku-5-5", room: 1_000_000, most: 128_000, price: Price { into: 100_000, cached: 10_000, written: 125_000, out: 500_000 } })
+    ("api.anthropic.com", Known { name: "claude-fable-5-2", room: 1_000_000, most: 128_000, price: Price { into: 8_000_000, cached: 200_000, written: 10_000_000, out: 40_000_000 } })
+    ("api.openai.com", Known { name: "gpt-6.2-sol", room: 1_050_000, most: 128_000, price: Price { into: 2_000_000, cached: 100_000, written: 2_500_000, out: 10_000_000 } })
+    ("api.openai.com", Known { name: "gpt-6.3-astra", room: 1_050_000, most: 128_000, price: Price { into: 8_000_000, cached: 400_000, written: 10_000_000, out: 40_000_000 } })
+    ("api.openai.com", Known { name: "gpt-6.1-terra", room: 1_050_000, most: 128_000, price: Price { into: 1_000_000, cached: 50_000, written: 1_250_000, out: 5_000_000 } })
+    ("api.openai.com", Known { name: "gpt-6-luna", room: 1_050_000, most: 128_000, price: Price { into: 100_000, cached: 10_000, written: 125_000, out: 500_000 } })
+    ("generativelanguage.googleapis.com", Known { name: "gemini-helium", room: 1_000_000, most: 64_000, price: Price { into: 1_500_000, cached: 75_000, out: 7_500_000 } })
+    ("generativelanguage.googleapis.com", Known { name: "gemini-4-hydrogen", room: 1_000_000, most: 64_000, price: Price { into: 1_500_000, cached: 75_000, out: 7_500_000 } })
+    ("generativelanguage.googleapis.com", Known { name: "gemini-4-carbon", room: 1_000_000, most: 64_000, price: Price { into: 4_000_000, cached: 200_000, out: 20_000_000 } })
+    ("generativelanguage.googleapis.com", Known { name: "gemini-4-neon", room: 1_000_000, most: 64_000, price: Price { into: 3_000_000, cached: 150_000, out: 15_000_000 } })
+    ("api.deepseek.com", Known { name: "deepseek-flash", room: 1_000_000, most: 384_000, price: Price { into: 300_000, cached: 6_000, out: 1_200_000 } })
+    ("api.deepseek.com", Known { name: "deepseek-v4-pro", room: 1_000_000, most: 384_000, price: Price { into: 1_320_000, cached: 44_000, out: 3_960_000 } })
+    ("api.mistral.ai", Known { name: "mistral-large-4-0", room: 1_000_000, price: Price { into: 700_000, cached: 70_000, out: 2_100_000 } })
+    ("api.groq.com", Known { name: "openai/gpt-oss-120b", room: 131_072, most: 65_536, price: Price { into: 330_000, out: 710_000 } })
+    ("api.groq.com", Known { name: "openai/gpt-oss-20b", room: 131_072, most: 65_536, price: Price { into: 170_000, out: 360_000 } })
+    ("api.grok.com", Known { name: "grok-4.7", room: 500_000, price: Price { into: 2_000_000, cached: 500_000, out: 6_000_000 } })
+]
+
+/// The computer a service is on, with its door when that is an unusual one. This computer has several names.
+fn door_of(url: str) -> str {
+    let d = url.trim().lower().split("/")[if url.contains("://") { 2 } else { 0 }].clone()
+    if d.starts_with("127.0.0.1") { "localhost${d[9..]}" } else { d }
+}
+/// Whether two addresses lead to the same door: then they share a key.
+pub fn same_door(a: str, b: str) -> bool { vault_name(a) == vault_name(b) }
+
+pub fn maker_of(url: str) -> Option<Maker> {
+    for m in MAKERS { if door_of(m.url) == door_of(url) { return .Some(m.clone()) } }
+    .None
+}
+/// The name without what some services put before it in their lists.
+priv fn without_path(model: str) -> str { if model.starts_with("models/") { model[7..].clone() } else { model.clone() } }
+
+/// What is known of a model here.
+pub fn known_model(url: str, model: str) -> Option<Known> {
+    for (door, k) in MODELS { if door == door_of(url) && k.name == without_path(model) { return .Some(Known { name: model.clone(), ..k }) } }
+    .None
+}
+/// The one to begin with; "" when only the service knows what it has.
+pub fn first_model(url: str) -> str {
+    for (door, k) in MODELS { if door == door_of(url) { return k.name.clone() } }
+    ""
+}
+/// All of them for one service.
+pub fn known_at(url: str) -> Vec<Known> {
+    let out: Vec<Known> = []
+    for (door, k) in MODELS { if door == door_of(url) { out.push(k.clone()) } }
+    out
+}
+pub fn same_model(a: str, b: str) -> bool { without_path(a) == without_path(b) }
+/// The service with this model, and what is known of it.
+pub fn Service.with_model(to: Service, k: Known) -> Service { Service { model: k.name.clone(), room: k.room, most: k.most, price: k.price, ..to.clone() } }
+/// What the service said about a model, and for the rest what is known here.
+pub fn Known.or(k: Known, url: str) -> Known {
+    let .Some(x) = known_model(url, k.name) else { return k.clone() }
+    let free = k.price.into == 0 && k.price.out == 0
+    Known { name: k.name.clone(), room: if k.room > 0 { k.room } else { x.room }, most: if k.most > 0 { k.most } else { x.most }, price: if free { x.price } else { k.price } }
+}
+
+fn names_of(all: Vec<Known>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in all { out.push(k.name.clone()) }
+    out
+}
+
+/// Whether the model takes a word for how hard it shall think. Another one might refuse the question for it.
+pub fn takes_effort(url: str, model: str) -> bool { known_model(url, model).is_some() }
+
+/// The answer to "which models are there?" again, for what stands beside the names. Every service has words of its own for it.
+pub fn known_in(json: [u8]) -> Vec<Known> {
+    let out: Vec<Known> = []
+    // Of one that can't be read, what came before counts.
+    let _ = (try {
+        if std.json.Cursor.new(json).opt_field("data")? is .Some(all) { if all.kind()? is .Array {
+            let left = all
+            while left.next_elem()? is .Some(m) {
+                let .Some(name) = m.opt_str("id")? else { continue }
+                if out.len() == KNOWN_MOST { break }
+                let k = Known { name, room: number_in(m, ["context_length", "context_window", "max_context_length", "max_input_tokens"]), most: number_in(m, ["max_output_tokens", "max_completion_tokens", "max_tokens"]) }
+                if m.opt_field("top_provider")? is .Some(p) { if p.kind()? is .Object { if k.most == 0 { k.most = number_in(p, ["max_completion_tokens"]) } } }
+                if m.opt_field("pricing")? is .Some(p) { if p.kind()? is .Object { k.price = Price { into: price_in(p, "prompt"), cached: price_in(p, "input_cache_read"), written: price_in(p, "input_cache_write"), out: price_in(p, "completion") } } }
+                out.push(k)
+            }
+        } }
+    }).ok()
+    out
+}
+priv const KNOWN_MOST: u64 = 2_000
+/// The first of these that is a number.
+priv fn number_in(m: std.json.Cursor, names: [str]) -> u64 {
+    for n in names { if (try m.opt_u64(n)).ok() is .Some(.Some(x)) { return x } }
+    0
+}
+/// Dollars for one token, written as text, as OpenRouter has it.
+priv fn price_in(p: std.json.Cursor, name: str) -> u64 {
+    if (try p.opt_str(name)).ok() is .Some(.Some(x)) { return scaled(x, 12) ?? 0 }
+    0
+}
+
+/// A number written with a point, moved so many places to the left. None for anything else, and for one that is too large.
+priv fn scaled(words: str, places: u64) -> Option<u64> {
+    let (out, after, digits) = (0u64, 0u64, 0u64)
+    let point = false
+    for c in std.bytes.of_str(words) {
+        if c == '.' && !point {
+            point = true
+            continue
+        }
+        if c < '0' || c > '9' { return .None }
+        digits += 1
+        // What is smaller than one afterwards doesn't count.
+        if point && after == places { continue }
+        if point { after += 1 }
+        if out > 1_000_000_000_000_000 { return .None }
+        out = out * 10 + (c - '0').to_u64()
+    }
+    if digits == 0 { return .None }
+    for _ in after..places {
+        if out > 1_000_000_000_000_000 { return .None }
+        out *= 10
+    }
+    .Some(out)
+}
+/// Dollars as a person writes them, in millionths; also with the sign, or a comma for the point.
+pub fn millionths(words: str) -> Option<u64> { scaled(words.trim().replace("$", "").replace(",", "."), 6) }
+/// The other way: as short as it can be, but never with one place only, as in "2.50".
+pub fn dollars(m: u64) -> str {
+    let part = "${1_000_000 + m % 1_000_000}"[1..].clone()
+    while part.len() > 2 && part.ends_with("0") { part = part[0..part.len() - 1].clone() }
+    if part == "00" { "${m / 1_000_000}" } else { "${m / 1_000_000}.$part" }
+}

@@ -48,3 +48,21 @@ pub fn keep_key(k: Key, url: str) -> Kept needs { Safe } {
         SafeError.Refused | SafeError.Failed | SafeError.NotThere => Kept.Refused
     }
 }
+
+/// The keys that are only in memory, one for each address: from the environment, and what was given since the start.
+/// It is where the network is, and nowhere else.
+pub struct Ring { priv held: Vec<(str, Key)> = [] }
+pub fn Ring.hold(mut r: Ring, url: str, k: Key) {
+    r.held.retain { x => x.0 != vault_name(url) }
+    if !k.is_empty() { r.held.push((vault_name(url), k.clone())) }
+}
+/// The key for a service. Ollama wants none, and to look for one can bring up a question of the system's.
+pub fn Ring.key_for(r: Ring, to: Service) -> Key needs { Safe } {
+    if !to.keyed && same_door(to.url, LOCAL) && !r.held.any({ x => x.0 == vault_name(to.url) }) { return Key.new("") }
+    r.find(to.url)
+}
+/// The key for this address: the one in memory, or else the one in the store.
+pub fn Ring.find(r: Ring, url: str) -> Key needs { Safe } {
+    for (name, k) in r.held { if name == vault_name(url) { return k.clone() } }
+    stored_key(url)
+}

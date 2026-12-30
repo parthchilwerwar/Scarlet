@@ -649,6 +649,8 @@ class Fake(BaseHTTPRequestHandler):
             v.say("The loop left out the last file. I proposed `0..files.len()` and a line with the number of files.")
         elif m == "steps" and "/new problems" in q["messages"][last]["content"]:
             v.say("I heard: " + q["messages"][last]["content"])
+        elif m == "newer" and '{"steps"' not in q["messages"][last]["content"]:
+            v.ask([("list_files", {})])
         elif m in ("steps", "newer", "deep", "signed"):
             words = q["messages"][last]["content"]
             plan = json.loads(words[words.index('{"steps"') :])["steps"]

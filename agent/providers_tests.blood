@@ -1,0 +1,95 @@
+/// The services that are known by name, what they say about their models, and the test of one of them against `tools/fake-ai.py`.
+namespace scarlet.agent
+
+test "every service in the table is whole, and every model belongs to one" {
+    for m in MAKERS {
+        assert !m.name.is_empty() && !m.says.is_empty() && !host_of(m.url).is_empty() && !m.url.ends_with("/")
+        // What needs a key goes over https, and says where the key is made.
+        assert if is_here(m.url) { m.keys.is_empty() } else { m.url.starts_with("https://") && m.keys.starts_with("https://") }
+        assert maker_of(m.url) == .Some(m.clone())
+    }
+    for (door, k) in MODELS {
+        assert MAKERS.any({ m => door_of(m.url) == door })
+        // One or the other price alone would make a wrong sum.
+        assert k.room > 0 && (k.price.into > 0) == (k.price.out > 0) && k.price.cached <= k.price.into && k.most < k.room
+    }
+    // The keys of two of them never meet.
+    for a in MAKERS { for b in MAKERS { assert same_door(a.url, b.url) == (a.name == b.name) } }
+}
+
+test "a service is known by its address, however that is written, and nobody else can take its place" {
+    for u in ["https://api.anthropic.com/v1", "HTTPS://API.Anthropic.com", "https://api.anthropic.com/v1/"] { assert (if maker_of(u) is .Some(m) { m.name } else { "" }) == "Claude" }
+    for u in ["https://api.anthropic.com.evil.example/v1", "https://evil.example/api.anthropic.com", "https://api.anthropic.com@evil.example/v1", "https://api.anthropic.com:444/v1", ""] { assert maker_of(u).is_none() && known_model(u, "claude-opus-5-6").is_none() }
+    assert (if maker_of("http://127.0.0.1:11434/v1") is .Some(m) { m.name } else { "" }) == "Ollama"
+    assert takes_effort("https://generativelanguage.googleapis.com/v1beta/openai", "models/gemini-helium") && !takes_effort(LOCAL, "gemini-helium")
+}
+
+test "what services say beside the names of their models is understood, whatever they call it" {
+    let all = known_in(std.bytes.of_str("{\"data\":[{\"id\":\"a/b\",\"context_length\":200000,\"pricing\":{\"prompt\":\"0.00000125\",\"completion\":\"0.000005\",\"input_cache_read\":\"0.0000001\"},\"top_provider\":{\"max_completion_tokens\":8192}},{\"id\":\"c\",\"context_window\":131072,\"max_completion_tokens\":65536},{\"id\":\"d\",\"max_context_length\":\"many\",\"pricing\":null,\"top_provider\":[]},{\"name\":\"nameless\"},{\"id\":\"e\",\"pricing\":{\"prompt\":\"-1\",\"completion\":\"free\"}}]}"))
+    assert names_of(all) == ["a/b", "c", "d", "e"]
+    assert all[0] == Known { name: "a/b", room: 200_000, most: 8_192, price: Price { into: 1_250_000, cached: 100_000, out: 5_000_000 } }
+    assert all[1] == Known { name: "c", room: 131_072, most: 65_536 }
+    // What can't be understood isn't known, and never guessed.
+    assert all[2] == Known { name: "d" } && all[3] == Known { name: "e" }
+    for bad in ["", "[]", "{}", "{\"data\":{}}", "<html>"] { assert known_in(std.bytes.of_str(bad)).is_empty() }
+    // Of an answer that breaks off counts what was there.
+    assert known_in(std.bytes.of_str("{\"data\":[{\"id\":\"a\"},{\"id\":")).len() <= 1
+    let many: str = "{\"data\":["
+    for i in 0..3_000u64 { many.push("${if i > 0 { "," } else { "" }}{\"id\":\"m$i\"}") }
+    many.push("]}")
+    assert known_in(std.bytes.of_str(many)).len() == KNOWN_MOST
+}
+
+test "prices are read as a person writes them, and written as short as they can be" {
+    for (words, n) in [("2.50", 2_500_000u64), ("2,5", 2_500_000), ("$$4", 4_000_000), (" 0.075 ", 75_000), (".5", 500_000), ("0.0000001", 0), ("20", 20_000_000)] { assert millionths(words) == .Some(n) }
+    for bad in ["", ".", "1.2.3", "free", "-1", "1e3", "99999999999999999999"] { assert millionths(bad) == .None }
+    for (n, words) in [(4_000_000u64, "4"), (2_500_000, "2.50"), (75_000, "0.075"), (100_000, "0.10"), (1_320_000, "1.32"), (1, "0.000001")] { assert dollars(n) == words && millionths(words) == .Some(n) }
+}
+
+/// Starts the fake service and tries it, or tries what is at `at`.
+priv fn tried(model: str, key: str, whole: bool, at: str = "", wire: Wire = .Chat) -> Vec<Trial> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("python3")
+    cmd.args = ["tools/fake-ai.py"]
+    let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let line = std.bytes.Bytes.new()
+    while std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try server.read_stdout_some(mut line)).ok() ?? 0u64) == 0 { break } }
+    let url = if at.is_empty() { (line.view_of().to_str() ?? "").trim().clone() } else { at.clone() }
+    let out: Vec<Trial> = []
+    provide { Curl(env_without_key()) } { try_out(Service { url: url.clone(), model: model.clone(), wire }, Key.new(key), whole, { => true }) { move t => out.push(t) } }
+    server.abort()
+    out
+}
+priv fn last(all: Vec<Trial>) -> Trial { if all.is_empty() { .Stopped } else { all[all.len() - 1].clone() } }
+
+test "a service is tried: its models, its key, whether it answers and whether it can use tools" {
+    provide { std.sys.Host } {
+        let all = tried("", "", false)?
+        assert all.len() == 1 && (if all[0] is .Names(n) { n.len() > 10 && n[0].name == "good" } else { false })
+        let all = tried("loop", "right-key", true)?
+        assert all.len() == 2 && all[0] is .Names(_) && (if all[1] is .Works { model, ms, tools } { model == "loop" && ms > 0 && tools } else { false })
+        // One that only talks, and one that refuses tools.
+        for m in ["good", "notools"] { assert if last(tried(m, "", true)?) is .Works { tools, .. } { !tools } else { false } }
+        // Without a model of its own choice it is the first there is.
+        assert if last(tried("", "", true)?) is .Works { model, .. } { model == "good" } else { false }
+        assert last(tried("good", "wrong", true)?) == .Bad(.WrongKey)
+        assert last(tried("locked", "", true)?) == .Bad(.NoKey)
+        assert last(tried("nobody", "", true)?) == .Bad(.NoModel("nobody"))
+        assert last(tried("m", "", true, "http://localhost:1/v1")?) == .Bad(.NoServer)
+        // A key isn't sent where others can read it, not even for a test.
+        assert last(tried("m", "sk-1", true, "http://192.0.2.1/v1")?) == .Bad(.OpenKey)
+    }
+}
+
+test "the test speaks every format, and finds out when a service wants another one" {
+    provide { std.sys.Host } {
+        for wire in [Wire.Chat, .Messages, .Responses] {
+            let all = tried("loop", "right-key", true, "", wire)?
+            assert all.len() == 2 && all[0] is .Names(_) && (if all[1] is .Works { tools, .. } { tools } else { false })
+            assert if last(tried("good", "right-key", true, "", wire)?) is .Works { tools, .. } { !tools } else { false }
+            assert last(tried("good", "wrong", true, "", wire)?) == .Bad(.WrongKey)
+        }
+        let all = tried("newer", "", true)?
+        assert all.len() == 3 && (if all[1] is .Learned(to) { to.wire == .Responses } else { false }) && all[2] is .Works { .. }
+        assert if tried("shy", "", true)?[1] is .Learned(to) { !to.counts } else { false }
+    }
+}

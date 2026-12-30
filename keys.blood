@@ -1,4 +1,6 @@
-/// Where the key for the agent's service is kept: in the Credential Manager of Windows.
+/// Where the keys for the agent's services are kept: in the Credential Manager of Windows, and on Linux in the keyring of the
+/// desktop, which is reached with the program `secret-tool`. A Mac has a program for its keychain too, but that one wants the key
+/// on its command line, where every program can read it.
 namespace scarlet
 
 /// Windows allows these calls from any thread, and each of ours has its own memory.
@@ -14,9 +16,35 @@ priv fn key_failure(n: i32) -> agent.SafeError { if n == 1 { .NotThere } else if
 /// The most that Windows takes.
 const KEY_MOST: u64 = 2560
 
-layer Vault: agent.Safe needs { WinKeys } {
+/// How long the keyring may take: it may have to ask the person for a password first.
+const KEYRING_NS: u64 = 30_000_000_000
+
+/// Does one thing with the keyring. A key goes in through the program's standard input and comes out of its standard output:
+/// what stands on its command line, everyone may know.
+priv fn keyring(tool: str, what: str, name: str, secret: [u8], env: Vec<str>) -> (u8, Vec<u8>) needs { std.sys.Process } fails { agent.SafeError } {
+    if !(std.os.target() is .Linux) { fail .NoStore }
+    let cmd = std.sys.command(tool)
+    cmd.args = [what.clone()]
+    if what == "store" { cmd.args.push("--label=$name") }
+    for x in ["application", "scarlet", "name", name.clone()] { cmd.args.push(x.clone()) }
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = KEYRING_NS
+    let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { fail .NoStore }
+    // One that stops listening says why with its number.
+    if !secret.is_empty() { let _ = try child.write_all(secret) }
+    child.close_stdin()
+    let .Some(out) = std.Result.ok(try child.close()) else { fail .Failed }
+    if out.status is .Code { code } { (code, std.bytes.of_str(out.stdout).clone()) } else { fail .Failed }
+}
+
+/// `tool` is the program for the keyring, and `env` what it gets to see: `env_without_key`.
+layer Vault(move tool: str, move env: Vec<str>): agent.Safe needs { WinKeys, std.sys.Process } {
     fn get(name: str) -> Vec<u8> fails { agent.SafeError } {
-        if !(std.os.target() is .Windows) { fail .NoStore }
+        if !(std.os.target() is .Windows) {
+            let (code, out) = keyring(tool, "lookup", name, [], env)?
+            if code != 0 || out.is_empty() { fail .NotThere }
+            return out
+        }
         let room = std.bytes.Bytes.zeroed(KEY_MOST)
         let n = 0u64
         let r = WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n)
@@ -27,12 +55,20 @@ layer Vault: agent.Safe needs { WinKeys } {
     }
     fn put(name: str, secret: [u8]) fails { agent.SafeError } {
         if secret.is_empty() || secret.len() > KEY_MOST { fail .Refused }
-        if !(std.os.target() is .Windows) { fail .NoStore }
+        if !(std.os.target() is .Windows) {
+            let (code, _) = keyring(tool, "store", name, secret, env)?
+            if code != 0 { fail .Refused }
+            return
+        }
         let r = WinKeys.write_key(name, secret)
         if r != 0 { fail key_failure(r) }
     }
     fn forget(name: str) fails { agent.SafeError } {
-        if !(std.os.target() is .Windows) { fail .NoStore }
+        if !(std.os.target() is .Windows) {
+            let (code, _) = keyring(tool, "clear", name, [], env)?
+            if code != 0 { fail .NotThere }
+            return
+        }
         let r = WinKeys.delete_key(name)
         if r != 0 { fail key_failure(r) }
     }

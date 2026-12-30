@@ -12,11 +12,17 @@ priv fn guest_line(moods: str) -> GuestLine needs { std.sys.Fs, std.sys.Env } fa
     let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin"}"]
     GuestLine { asks: std.sync.Channel.unbounded(), news: std.sync.Channel.unbounded(), dir, env, tool: "python3 $tool $moods" }
 }
-/// The thread, as the window has it.
+/// The system's store, which has a key for one service.
+layer OneKey: agent.Safe {
+    fn get(name: str) -> Vec<u8> fails { agent.SafeError } { if name == "Scarlet:other.example.com" { std.bytes.of_str("sk-other") } else { fail .NotThere } }
+    fn put(_name: str, _secret: [u8]) fails { agent.SafeError } {}
+    fn forget(_name: str) fails { agent.SafeError } {}
+}
+/// The thread, as the window has it. The service that was chosen there has another key.
 priv fn work_line(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, env: Vec<str>, home: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let door = std.sync.Mutex.new(agent.Door { to: agent.Service { url: agent.LOCAL }, key: agent.Key.new("") })
+    let door = std.sync.Mutex.new(agent.Door { to: agent.Service { url: "https://chosen.example.com/v1", keyed: true }, key: agent.Key.new("sk-chosen") })
     defer { let _ = std.sync.Mutex.into_inner(move door) }
-    tend_guests(asks, door, env, home) { n => let _ = news.try_send(n.clone()) }
+    provide { OneKey } { tend_guests(asks, door, env, home) { n => let _ = news.try_send(n.clone()) } }
 }
 priv fn GuestLine.over(move l: GuestLine) needs { std.sys.Fs } {
     let GuestLine { asks, news, dir, env: _, tool: _ } = move l
@@ -464,6 +470,62 @@ test "a chat with a guest is kept, and goes on where the guest still knows it" {
                 assert g.gets(l, "Hi") == "Hello from **somebody else**." && g.k.r.s.chat.talk.session == "s1"
                 assert g.k.r.s.note.is_some()
             }
+        }
+    }
+}
+
+test "Claude Code answers through a service that fits, with the key of that one and no other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let l = guest_line("gate")?
+        defer l.over()
+        let (env, home) = (l.env.clone(), l.dir.path())
+        // Installed for the person, and not in the project.
+        std.sys.Fs.make_dir_all("$home/.local/bin")?
+        put("$home/.local/bin/claude-agent-acp", "#!/bin/sh\nexec ${l.tool}\n")?
+        let may = std.sys.command("chmod")
+        may.args = ["+x", "$home/.local/bin/claude-agent-acp"]
+        let _ = std.sys.Process.run(may)?
+        env.push("ANTHROPIC_API_KEY=its-own")
+        let asks = l.asks
+        let news = l.news
+        scope {
+            let host = fork { work_line(asks, news, env, home) }
+            defer {
+                std.sync.Channel.close(l.asks)
+                let _ = host.join()
+            }
+            let g = l.desk()?
+            g.k.r.s.chat.service = agent.Service { url: "https://chosen.example.com/v1", model: "big", wire: .Messages, keyed: true }
+            for (id, url, wire, keyed) in [(1u64, "https://other.example.com", agent.Wire.Messages, true), (2, "https://chat.example.com/v1", .Chat, true), (3, "https://none.example.com", .Messages, false), (4, "http://open.example.com", .Messages, true)] {
+                g.k.r.s.settings.mine.push(Owned { id, to: agent.Service { url: url.clone(), model: "small", wire, keyed } })
+            }
+            let names: str = ""
+            for x in g.k.r.s.guest_ways() { names.push("${x.url} ") }
+            assert names == "https://chosen.example.com/v1 https://other.example.com "
+            // Those that don't fit can't be chosen either.
+            g.does(.Take("claude"))
+            g.does(.Trust)
+            for bad in ["https://chat.example.com/v1", "http://open.example.com", "https://evil.example.com"] {
+                g.does(.Through(bad.clone()))
+                assert g.k.r.s.guest.through == ""
+            }
+            let own = g.gets(l, "through")
+            assert own == "Through: [null, null, null, [\"ANTHROPIC_API_KEY\"], false]"
+            g.does(.Through("https://other.example.com"))
+            let other = g.gets(l, "through")
+            assert other.starts_with("Through: [\"https://other.example.com\", ") && other.contains("\"sk-other\"") && !other.contains("sk-chosen") && other.ends_with(", \"small\", [], false]")
+            g.does(.Through("https://chosen.example.com/v1"))
+            let chosen = g.gets(l, "through")
+            assert chosen.starts_with("Through: [\"https://chosen.example.com\", ") && chosen.contains("\"sk-chosen\"") && chosen.ends_with(", \"big\", [], false]")
+            // One that was taken away since doesn't answer, and its own login isn't used in its place.
+            g.does(.Through("https://other.example.com"))
+            g.k.r.s.settings.mine = []
+            g.k.r.s.guest_leaves()
+            g.asks_it("through")
+            assert g.until(l) { s => !s.chat.busy }
+            assert g.ended.contains("isn't set up in Scarlet any more")
+            // No key in what is kept.
+            for f in ["guests"] { assert !on_disk("$home/app/$f").contains("sk-") }
         }
     }
 }

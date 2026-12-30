@@ -1,7 +1,7 @@
 /// The thread that has the program of a guest: one at a time. It ends with the talk, with the window, or by itself.
 namespace scarlet
 
-fn guest_on(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+fn guest_on(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, window: std.sync.Mutex<u64>) needs { Bell, agent.Safe, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     tend_guests(asks, door, env, home) { n =>
         let _ = news.try_send(n.clone())
         wake(window)
@@ -9,7 +9,7 @@ fn guest_on(asks: std.sync.Channel<GuestAsk>, news: std.sync.Channel<GuestNews>,
 }
 
 /// Does what is asked for as long as somebody can ask.
-fn tend_guests(asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+fn tend_guests(asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { agent.Safe, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let next: Option<GuestAsk> = .None
     loop {
         let one = std.mem.take(mut next)
@@ -48,7 +48,7 @@ priv fn outside_by_link(root: str, rel: str) -> Option<agent.Refusal> needs { st
 }
 
 /// Runs a guest until its talk is over. Gives back what it was asked that isn't for this one.
-priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) -> Option<GuestAsk> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door>, env: Vec<str>, home: str, tell: (GuestNews) -> ()) -> Option<GuestAsk> needs { agent.Safe, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let run = b.run
     let (p, around) = match project.guest_program(b.id, b.own, b.root, env, home) {
         .Ok(x) => x
@@ -58,16 +58,14 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
         }
     }
     let gate: Option<project.GuestGate> = .None
-    if !b.through.is_empty() {
-        let d = door.with { mut d => d.clone() }
-        // The person chose this service, and not whatever may have come after it.
-        let to = agent.guest_gate(d.to)
-        if d.to.url != b.through || to.is_none() {
-            tell(.Over { run, why: "The service in Scarlet is another one now. Choose again what it answers through." })
+    if b.through is .Some(to) {
+        let .Some(url) = agent.guest_gate(to) else {
+            tell(.Over { run, why: "That service isn't set up in Scarlet any more. Choose again what it answers through." })
             return .None
         }
-        around = project.through_env(around, d.to.model)
-        gate = .Some(project.GuestGate { url: to ?? "", key: d.key.for_guest() })
+        around = project.through_env(around, to.model)
+        // The window says which service it is. Its key is only found here.
+        gate = .Some(project.GuestGate { url, key: door.with { mut d => d.clone() }.key_for(to).for_guest() })
     }
     let c = project.GuestClient.new(project.GuestBegin { root: b.root.clone(), session: b.session.clone(), mode: b.mode.clone(), gate: std.mem.take(mut gate) })
     let next: Option<GuestAsk> = .None

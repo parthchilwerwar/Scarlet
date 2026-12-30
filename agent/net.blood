@@ -118,6 +118,10 @@ pub enum Ask {
     Keep(Key)
     /// From now on this service answers, with the key that is kept for it.
     Turn(Service)
+    /// A key for the service at this address, whether it answers or not. None: only whether there is one.
+    Lock { url: str, key: Option<Key> }
+    /// Whether this service would answer, with this key or else the one that is kept for it. Not `whole`: only its models.
+    Test { no: u64, to: Service, key: Option<Key>, whole: bool }
 }
 pub enum News {
     /// The model that answers, when nobody had chosen one.
@@ -141,9 +145,12 @@ pub enum News {
     Waits { no: u64, seconds: u64, busy: bool }
     /// The model can't use tools: it is asked again without them.
     Plain { no: u64, model: str }
-    Models { names: Vec<str>, trouble: Option<Trouble> }
+    /// `known` is what the service says about them besides.
+    Models { names: Vec<str>, trouble: Option<Trouble>, known: Vec<Known> = [] }
     /// Whether there is a key now, and what became of the one that was given.
     Keyed { there: bool, kept: Option<Kept> }
+    Locked { url: str, there: bool, kept: Option<Kept> }
+    Tested { no: u64, trial: Trial }
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
@@ -160,20 +167,20 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             tell(.Fetched { no, nth, rel, barred: b, content })
         }
         // The thread that has the key does these.
-        .Keep(_) | .Turn(_) => {}
+        .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => {}
         .Models => match look_for_models(to, key, on) {
-            .Ok(names) => tell(.Models { names, trouble: .None })
+            .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
         .Say { no, talk, model, hands, by, lore } => {
             if model.is_empty() {
                 match look_for_models(to, key, on) {
-                    .Ok(names) => {
-                        if names.is_empty() {
+                    .Ok(known) => {
+                        if known.is_empty() {
                             tell(.Done { no, end: .Failed(.NoModel("")) })
                             return
                         }
-                        model = names[0].clone()
+                        model = known[0].name.clone()
                         tell(.Model { no, name: model.clone() })
                     }
                     .Err(t) => {
@@ -281,9 +288,9 @@ priv fn refused(url: str, key: Key) -> Option<Trouble> {
 }
 /// So many lists of models are read, one after the other, from a service that tells them in parts.
 const PAGES_MOST: u64 = 10
-priv fn look_for_models(to: Service, key: Key, on: () -> bool) -> std.Result<Vec<str>, Trouble> needs { Net } {
+priv fn look_for_models(to: Service, key: Key, on: () -> bool) -> std.Result<Vec<Known>, Trouble> needs { Net } {
     if refused(to.url, key) is .Some(t) { return .Err(t) }
-    let names: Vec<str> = []
+    let all: Vec<Known> = []
     let more = ""
     for _ in 0..PAGES_MOST {
         let r = Reader { wire: to.wire }
@@ -296,11 +303,11 @@ priv fn look_for_models(to: Service, key: Key, on: () -> bool) -> std.Result<Vec
                 _ => .Err(.Server(r.status, ""))
             }
         }
-        for n in models_in(r.plain) { if !names.contains(n) { names.push(n.clone()) } }
+        for k in known_in(r.plain) { all.push(k.clone()) }
         let .Some(last) = next_page(r.plain) else { break }
         if to.wire is .Messages { more = "&after_id=$last" } else { break }
     }
-    .Ok(names)
+    .Ok(all)
 }
 /// The name after which the list goes on, if it does. It goes into an address, so it holds only what may stand there.
 priv fn next_page(json: [u8]) -> Option<str> {

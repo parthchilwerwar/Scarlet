@@ -4,13 +4,15 @@ namespace scarlet
 
 const HELPERS: u64 = 4
 
-fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, std.sys.Fs } {
+fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, agent.Safe, std.sys.Fs } {
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
         let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
-        // The service and its key may have been changed since the last one.
+        // The window says which service it is. Its key is only found here.
+        let to = match a { .Help { task, .. } | .Check { task, .. } | .Write { task, .. } => task.to.clone() }
         let at = door.with { mut d => d.clone() }
-        help_out(a, at.to, at.key, { => !asks.is_closed() && wanted.with { mut w => w } == no }) { move n =>
+        let key = at.key_for(to)
+        help_out(a, to, key, { => !asks.is_closed() && wanted.with { mut w => w } == no }) { move n =>
             let _ = news.try_send(move n)
             wake(window)
         }
