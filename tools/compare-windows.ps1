@@ -110,7 +110,8 @@ public static class Eye {
     /// Types the letters one after the other, and says for each how long it took until the line had changed. -1: not within 5 seconds.
     public static void Type(int[] at, string letters, Random dice, Typed o) {
         using (var part = new Part(at)) foreach (char letter in letters) {
-            var before = part.Look(); long since = Stopwatch.GetTimestamp(); Hand.Press((ushort)char.ToUpper(letter));
+            // A look ends with a picture of the screen. The key comes at any time after that, not always at the same.
+            var before = part.Look(); Thread.Sleep(dice.Next(0, 17)); long since = Stopwatch.GetTimestamp(); Hand.Press((ushort)char.ToUpper(letter));
             double last = 0;
             while (true) {
                 // No pause here: a look at the screen waits for the next picture that Windows puts together anyway.
@@ -377,14 +378,21 @@ function Memory($p) {
     @{ mb = [Math]::Round(($all | Measure-Object WorkingSetPrivate -Sum).Sum / 1e6); promised = [Math]::Round(($all | Measure-Object PrivateBytes -Sum).Sum / 1e6); processes = @($all).Count }
 }
 # Waits at least that many seconds, and until the program has nothing more to do: some still read a large file long after it is on the screen.
-function Settle($p, $least) {
-    $clock = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep ([Math]::Max(0, $least - 3))
+# With only the small file open it is at rest when it uses the same twice in a row; later when it uses hardly more than that. A blinking caret may cost something
+# all the time. Returns what it used at last, in parts of one processor.
+$rests = @{}
+function Settle($name, $p, $least, [bool]$first) {
+    $clock = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep ([Math]::Max(0, $least - 6)); $last = -9
     while ($clock.Elapsed.TotalSeconds -lt 120) {
-        $before = $p.Used(); Start-Sleep 3
-        # A blinking caret may cost something all the time.
-        if ($p.Used() - $before -lt 3 * 0.4) { return }
+        $before = $p.Used(); $from = $clock.Elapsed.TotalSeconds; Start-Sleep 3
+        $use = ($p.Used() - $before) / ($clock.Elapsed.TotalSeconds - $from)
+        if ($first) { if ([Math]::Abs($use - $last) -lt 0.1) { $rests[$name] = $use; return [Math]::Round($use, 2) } }
+        elseif ($use -le [Math]::Max(0.4, $rests[$name] + 0.3)) { return [Math]::Round($use, 2) }
+        $last = $use
     }
-    Note "still busy after two minutes"
+    Note ("{0}: still uses {1:N1} processors after two minutes" -f $name, $use)
+    if ($first) { $rests[$name] = $use }
+    return [Math]::Round($use, 2)
 }
 function Put($at) { [int[]]@(($script:spot[0] + $at[0]), ($script:spot[1] + $at[1]), $at[2], $at[3]) }
 
@@ -433,7 +441,7 @@ $dice = [Random]::new(7)
 $letters = "mwnhuaegskmwnhuaegskmwnhu"
 $known = @{}
 $out = [ordered]@{}
-foreach ($n in $editors.Keys) { $out[$n] = [ordered]@{ start = @(); open = [ordered]@{ large = @(); huge = @() }; type = [ordered]@{ small = @(); huge = @() }; memory = [ordered]@{ small = @(); all = @() }; looks = @(); looksTyping = @() } }
+foreach ($n in $editors.Keys) { $out[$n] = [ordered]@{ start = @(); open = [ordered]@{ large = @(); huge = @() }; type = [ordered]@{ small = @(); huge = @() }; memory = [ordered]@{ small = @(); all = @() }; rest = @(); looks = @(); looksTyping = @() } }
 
 # The first round's picture is looked at by a person; the others have to be like it.
 function Check($name, $what, $at, $picture, $round) {
@@ -470,7 +478,7 @@ for ($round = 1; $round -le $Rounds; $round++) {
             if (-not [Win]::Front($w)) { Note "round ${round}, ${name}: not in front, but '$([Win]::Title([Win]::GetForegroundWindow()))'" }
             Check $name "small" $at $seen.Last $round
             if ($part -eq "files") {
-                Settle $p 12
+                $o.rest += Settle $name $p 12 $true
                 $o.memory.small += Memory $p
                 if ($e.line) {
                     foreach ($size in "large", "huge") {
@@ -483,11 +491,11 @@ for ($round = 1; $round -le $Rounds; $round++) {
                         $o.open[$size] += $seen.Ms; $o.looks += $seen.Every
                         Check $name $size $at $seen.Last $round
                     }
-                    Settle $p 12
+                    Settle $name $p 12 $false | Out-Null
                     $o.memory.all += Memory $p
                     Letters $name "huge" $round
                 }
-            } elseif ($e.line) { Settle $p 5; Letters $name "small" $round }
+            } elseif ($e.line) { Settle $name $p 6 $true | Out-Null; Letters $name "small" $round }
             $p.End()
             Start-Sleep 1
         }
@@ -518,6 +526,7 @@ $rows = [ordered]@{
     "Typing in the largest" = { param($n) Typing $out[$n].type.huge }
     "Memory at the start" = { param($n) "$(Told ($out[$n].memory.small | ForEach-Object mb) 'MB'), $($out[$n].memory.small[-1].processes) processes" }
     "Memory with all three files" = { param($n) if ($out[$n].memory.all) { "$(Told ($out[$n].memory.all | ForEach-Object mb) 'MB'), $($out[$n].memory.all[-1].processes) processes" } else { "not measured" } }
+    "Processor used while nothing happens" = { param($n) Told ($out[$n].rest | ForEach-Object { $_ * 100 }) "% of one" }
     "Private Bytes at the start, and with all three" = { param($n) "$(Told ($out[$n].memory.small | ForEach-Object promised) 'MB'); $(if ($out[$n].memory.all) { Told ($out[$n].memory.all | ForEach-Object promised) 'MB' } else { 'not measured' })" }
     "Download" = { param($n) "$($sizes[$n].download) MB" }
     "On the disk" = { param($n) "$($sizes[$n].disk) MB" }

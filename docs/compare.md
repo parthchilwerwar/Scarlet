@@ -21,6 +21,7 @@ all of them would draw with a graphics card if there were one.
 | Memory with one small file open | | | | |
 | Memory with all three files open | | | | |
 | Processes | | | | |
+| Processor used while nothing happens, in parts of one processor | | | | |
 | Download | | | | |
 | Size on disk | | | | |
 
@@ -65,14 +66,15 @@ a folder with `src/small.rs` (200 lines), `large.rs` (150,000) and `huge.rs` (1,
 
 - **Looking.** A part of the screen is copied over and over and compared. No program is asked anything. On Windows that is `BitBlt` from the screen, on Linux
   Xvfb's picture in a file. How long lay between two looks is measured and stands beside the results; no number is finer than that. On GitHub's computers
-  Windows puts a new picture together every 16 ms, so everything there is good to about 16 ms and no better.
+  Windows puts a new picture together every 16 ms, and a look waits for it, sometimes for the next but one. So the times there are good to about 16 ms, and those of typing may be up to 31 ms too long,
+  for all alike.
 - **Start** is from starting the process until nine tenths of the letters of lines 3 to 20 stand where they stand in the end, whatever their colour.
   Scarlet opens the folder and file that were open last, the others get folder and file in the command.
 - **Opening** is from Enter in the Ctrl+P list until the same is true of the new file. Only places count where the old file had something else.
 - **Typing** is from sending a key until something wider than a caret has changed in the line: 50 letters in each round and file, in line 2, after `// `, with 120 to
   250 ms between them, also only when the program had nothing more to do. The first line of a file is the easiest place for some ways to keep a text; the end wasn't tried.
-- **Memory** is over all processes that the program started, 12 seconds after the picture stood still or later, when the program had nothing more to do (less than
-  four tenths of one processor for three seconds). On Windows "Working Set - Private", which Task Manager calls Memory; the log also has "Private Bytes". On Linux what they hold with shared parts counted once (PSS). The two can't be compared with each other.
+- **Memory** is over all processes that the program started, 12 seconds after the picture stood still, or later, when the program had nothing more to do: when it used
+  hardly more of the processor than it does with only the small file open. What it uses then, with a blinking caret, is a row of its own. On Windows "Working Set - Private", which Task Manager calls Memory; the log also has "Private Bytes". On Linux what they hold with shared parts counted once (PSS). The two can't be compared with each other.
 - **Size on disk** is the folder after installing, **download** the installer that winget names, for Scarlet the zip. MB are millions of bytes.
 - Pictures of the first round were looked at, so that what was timed is the text and not a question or an empty window. The other rounds were compared with them.
 - Before, each was started twice (Zed on Windows three times) with these settings and closed, so that nothing is counted that happens only once. All windows are of the same size, 1280 by 800 on
@@ -85,7 +87,8 @@ a folder with `src/small.rs` (200 lines), `large.rs` (150,000) and `huge.rs` (1,
 | VS Code without AI and extensions | the same, `chat.disableAIFeatures` on, and `--disable-extensions` |
 | Zed | `telemetry.diagnostics` and `telemetry.metrics` off, `auto_update` off, `session.trust_all_worktrees` on, `enable_language_server` off; `ZED_WINDOW_POSITION` and `ZED_WINDOW_SIZE`, because it doesn't remember where it was put; `ZED_ALLOW_EMULATED_GPU=1`, without which it doesn't start on a computer without a graphics card |
 
-On Linux all ran as the administrator, because the cloud's computer has nobody else. VS Code and Cursor advise against that and need `--no-sandbox`, Zed needs `ZED_ALLOW_ROOT=true`.
+On Linux all ran as the administrator, because the cloud's computer has nobody else. VS Code and Cursor advise against that and need `--no-sandbox`; with
+`--password-store=basic` they don't ask where to keep passwords, of which there are none. Zed needs `ZED_ALLOW_ROOT=true`.
 
 ## Do it yourself
 

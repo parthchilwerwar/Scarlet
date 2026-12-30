@@ -27,7 +27,8 @@ WORK, FROM, RUNS = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), i
 PROJECT, NOW = f"{WORK}/project", f"{WORK}/now"
 SMALL = f"{PROJECT}/src/small.rs"
 CODE, ZED, CURSOR = f"{FROM}/code/usr/share/code", f"{FROM}/zed/zed.app", f"{FROM}/cursor/usr/share/cursor"
-CODE_ARGS = ["--no-sandbox", f"--user-data-dir={NOW}/data", f"--extensions-dir={NOW}/extensions"]
+# This computer has no place for passwords, and Cursor asks about that. None is kept.
+CODE_ARGS = ["--no-sandbox", "--password-store=basic", f"--user-data-dir={NOW}/data", f"--extensions-dir={NOW}/extensions"]
 
 QUIET = {"telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": "off", "extensions.autoCheckUpdates": False,
          "workbench.startupEditor": "none", "security.workspace.trust.enabled": False, "workbench.enableExperiments": False}
@@ -177,20 +178,28 @@ def memory(pid):
         except (OSError, StopIteration): pass
     return round(kb / 1024), len(all_)
 
-def settle(pid, least):
-    """Waits at least that many seconds, and until the program has nothing more to do: some still read a large file long after it is on the screen."""
+REST = {}
+def settle(name, pid, least, first):
+    """Waits at least that many seconds, and until the program has nothing more to do: some still read a large file long after it is on the screen.
+    With only the small file open it is at rest when it uses the same twice in a row; later when it uses hardly more than that. A blinking caret may cost
+    something all the time. Returns what it used at last, in parts of one processor."""
     def used():
         total = 0
         for q in family(pid):
             try: total += sum(map(int, open(f"/proc/{q}/stat").read().rsplit(")", 1)[1].split()[11:13]))
             except OSError: pass
         return total / os.sysconf("SC_CLK_TCK")
-    since = time.monotonic(); time.sleep(max(0, least - 3))
+    since, last = time.monotonic(), -9
+    time.sleep(max(0, least - 6))
     while time.monotonic() - since < 120:
-        before = used(); time.sleep(3)
-        # A blinking caret may cost something all the time.
-        if used() - before < 3 * 0.4: break
-    return time.monotonic() - since
+        before, start = used(), time.monotonic(); time.sleep(3)
+        use = (used() - before) / (time.monotonic() - start)
+        if first and abs(use - last) < 0.1: REST[name] = use; return round(use, 2)
+        if not first and use <= max(0.4, REST[name] + 0.3): return round(use, 2)
+        last = use
+    NOTES.append(f"{name}: still uses {use:.1f} processors after two minutes")
+    if first: REST[name] = use
+    return round(use, 2)
 
 def finish(p):
     ours = family(p.pid)
@@ -230,7 +239,7 @@ def late(v):
 
 def main():
     prepare()
-    out = {n: {"start": [], "cold": [], "open": {"large": [], "huge": []}, "type": {"small": [], "huge": []}, "memory": {"small": [], "large": [], "huge": []}} for n in EDITORS}
+    out = {n: {"start": [], "cold": [], "rest": [], "open": {"large": [], "huge": []}, "type": {"small": [], "huge": []}, "memory": {"small": [], "large": [], "huge": []}} for n in EDITORS}
     for run in range(RUNS):
         for name in list(EDITORS)[run % len(EDITORS):] + list(EDITORS)[:run % len(EDITORS)]:
             e, o = EDITORS[name], out[name]
@@ -242,7 +251,7 @@ def main():
                 o[kind].append(shown(watch(screen, e["at"], since)))
                 check(screen, name, "small", e["at"], run)
                 if kind == "start":
-                    settle(p.pid, 12); o["memory"]["small"].append(memory(p.pid))
+                    o["rest"].append(settle(name, p.pid, 12, True)); o["memory"]["small"].append(memory(p.pid))
                     for size in ("large", "huge") if e["line"] else ():
                         # The same way in all: Ctrl+P, the name, Enter.
                         old = screen.part(e["at"])
@@ -250,10 +259,10 @@ def main():
                         t = time.monotonic(); screen.do("key", "Return")
                         o["open"][size].append(shown(watch(screen, e["at"], t, old), old))
                         check(screen, name, size, e["at"], run)
-                        settle(p.pid, 12); o["memory"][size].append(memory(p.pid))
+                        settle(name, p.pid, 12, False); o["memory"][size].append(memory(p.pid))
                     if e["line"]: o["type"]["huge"] += typing(screen, e["line"]); time.sleep(5); check(screen, name, "typed-huge", e["line"], run)
                 elif e["line"]:
-                    settle(p.pid, 5); o["type"]["small"] += typing(screen, e["line"]); time.sleep(1); check(screen, name, "typed-small", e["line"], run)
+                    settle(name, p.pid, 6, True); o["type"]["small"] += typing(screen, e["line"]); time.sleep(1); check(screen, name, "typed-small", e["line"], run)
                 finish(p); screen.end()
             print(run, name, json.dumps({k: (v[-1] if isinstance(v, list) else {a: b[-1:] for a, b in v.items()}) for k, v in o.items()}), flush=True)
     json.dump({"results": out, "notes": NOTES}, open(f"{WORK}/results.json", "w"), indent=1)
@@ -268,6 +277,7 @@ def main():
         for s, v in o["type"].items():
             good = [x for x in v if x is not None]
             if good: print(f"  typing in {s:20} middle {statistics.median(good):7.0f} ms   95 of 100 within {late(good):.0f}, longest {max(good):.0f}, {len(good)} of {len(v)} keys seen")
+        print(f"  while nothing happens          middle {statistics.median(o['rest']) * 100:7.0f} % of one processor   from {min(o['rest']) * 100:.0f} to {max(o['rest']) * 100:.0f}")
         for s, v in o["memory"].items():
             if v: print(f"  memory with {s:18} middle {statistics.median(x[0] for x in v):7.0f} MB   from {min(x[0] for x in v)} to {max(x[0] for x in v)}, {v[-1][1]} processes")
     for n in NOTES: print("noted: " + n)
