@@ -29,7 +29,7 @@ fn guest_choices(s: State) -> Vec<Choice> {
         out.push(Choice { label: "Its own login", msg: .Guest(.Through("")), sign: if s.guest.through.is_empty() { .Some(.Check) } else { .None } })
         for to in ways { if out.len() < most + 4 { out.push(Choice { label: "${called(to)}: ${to.model}", msg: .Guest(.Through(to.url.clone())), sign: if s.guest.through == to.url { .Some(.Check) } else { .None } }) } }
         // The key goes to that program, and to what it runs.
-        if ways.is_empty() { out.push(Choice { label: "No other service fits", msg: .Nothing, quiet: true }) } else if ways.any({ x => x.keyed }) { out.push(Choice { label: "It gets the key of a service", msg: .Nothing, quiet: true }) }
+        if ways.is_empty() { out.push(Choice { label: "No other service fits", msg: .Nothing, quiet: true }) } else if ways.any({ x => x.keyed }) { out.push(Choice { label: "It then gets the service's key", msg: .Nothing, quiet: true }) }
     }
     out
 }
@@ -40,19 +40,19 @@ fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     // Two words are too many here; the title has all of it.
     let whole = s.guest_called()
     let name = if whole == "Claude Code" { "Claude" } else { whole.clone() }
-    let mode = for m in s.guest.modes { if m.id == s.guest.mode { break m.name.clone() } } else { "Settings" }
+    let mode = for m in s.guest.modes { if m.id == s.guest.mode { break m.name.clone() } } else { "Mode" }
     let (a, b) = (wide(mut v, name, st) + 35.0, wide(mut v, mode, st) + 35.0)
     if a + b > room {
         a = std.f32.min(a, std.f32.max(room * 0.5, room - b))
         b = room - a
     }
     chooser(mut v, look, "who", name, "Who answers: $whole", a, s.chat.busy, .Crew(.Menu))
-    chooser(mut v, look, "model", mode, if mode == "Settings" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu))
+    chooser(mut v, look, "model", mode, if mode == "Mode" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu))
 }
 
 /// Before the first message.
 fn draw_no_guest(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
-    empty(mut v, look, "none", w, .Terminal, "Ask ${s.guest_called()}", "A program of yours that follows its own rules, not Scarlet's. It can change files and run commands by itself; “Settings” below says when it asks you first.") { _v => {} }
+    empty(mut v, look, "none", w, .Terminal, "Ask ${s.guest_called()}", "A program of yours that follows its own rules, not Scarlet's. It can change files and run commands by itself; the menu beside its name says when it asks you first.") { _v => {} }
 }
 
 /// Where a message goes, and how full the guest's memory is.
