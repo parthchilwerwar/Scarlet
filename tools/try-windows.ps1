@@ -149,6 +149,179 @@ function Team {
     }
 }
 
+# The page of settings: a service with a key, from Ctrl+, to "Remove". The service refuses everyone who comes without this key. It is
+# made up here for this once, and is in the environment of the service alone. Nothing here prints it.
+function Settings {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+// Reads the command line of every process as soon as it is there: curl lives for a moment only.
+public static class Lines {
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int rights, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int what, IntPtr to, int size, out int needs);
+    public static volatile int Curls, Ours, Told;
+    static volatile bool on; static Thread thread;
+    static string Of(int id) {
+        IntPtr h = OpenProcess(0x1000, false, id);
+        if (h == IntPtr.Zero) return "";
+        IntPtr to = Marshal.AllocHGlobal(70000);
+        try {
+            int needs;
+            if (NtQueryInformationProcess(h, 60, to, 70000, out needs) != 0) return "";
+            return Marshal.PtrToStringUni(Marshal.ReadIntPtr(to, 8), (ushort)Marshal.ReadInt16(to) / 2) ?? "";
+        } finally { Marshal.FreeHGlobal(to); CloseHandle(h); }
+    }
+    public static void Watch(string key) {
+        on = true;
+        thread = new Thread(() => {
+            var seen = new HashSet<int>();
+            while (on) {
+                foreach (var p in Process.GetProcesses()) {
+                    using (p) {
+                        if (seen.Contains(p.Id)) continue;
+                        string line = Of(p.Id);
+                        if (line == "") continue;
+                        seen.Add(p.Id);
+                        if (line.Contains(key)) Told++;
+                        if (p.ProcessName == "curl") Curls++;
+                        if (p.ProcessName == "scarlet") Ours++;
+                    }
+                }
+                Thread.Sleep(2);
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void Stop() { on = false; if (thread != null) thread.Join(); }
+}
+'@
+    $here = Join-Path $at "for settings"
+    $app = Join-Path $at "settings-app"
+    New-Item -ItemType Directory -Force $here, $app | Out-Null
+    Set-Content (Join-Path $here "README.md") "files`n" -NoNewline
+    $port = 18766
+    $name = "Scarlet:127.0.0.1:$port"
+    $key = "sk-try-" + [guid]::NewGuid().ToString("N")
+    $began = Get-Date
+    $kept = $env:APPDATA, $env:SCARLET_AI_URL, $env:SCARLET_AI_MODEL, $env:SCARLET_AI_KEY
+    $env:APPDATA = $app
+    # They count more than the page.
+    $env:SCARLET_AI_URL = $env:SCARLET_AI_MODEL = $env:SCARLET_AI_KEY = $null
+    $env:FAKE_AI_KEY = $key; $env:FAKE_AI_STRICT = "1"
+    $service = Start-Process -FilePath python -ArgumentList "`"$PSScriptRoot\fake-ai.py`"", "$port" -PassThru -WindowStyle Hidden
+    $env:FAKE_AI_KEY = $env:FAKE_AI_STRICT = $null
+    $script:w = $null
+
+    function Start-Window($which) {
+        $script:w = Start-Process -FilePath $Exe -ArgumentList "`"$here`"" -PassThru -RedirectStandardError (Join-Path $Pictures "settings-errors-$which.txt")
+        $there = Until { $w.Refresh(); $w.HasExited -or $w.MainWindowHandle -ne 0 } 30
+        Start-Sleep 2
+        if (-not $there -or $w.HasExited) { return $false }
+        [Win]::SetForegroundWindow($w.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 500
+        return $true
+    }
+    # What a screen reader would be given.
+    function Tree($what) { [System.Windows.Automation.AutomationElement]::FromHandle($w.MainWindowHandle).FindAll([System.Windows.Automation.TreeScope]::Descendants, $what) }
+    function Words {
+        $written = [System.Windows.Automation.ValuePattern]::ValueProperty
+        (@(Tree ([System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { try { $_.Current.Name; $_.Current.HelpText; $_.GetCurrentPropertyValue($written) } catch {} }) -join "`n")
+    }
+    function Focus {
+        $has = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty, $true)
+        (@(Tree $has | ForEach-Object { $_.Current.Name }) -join ", ")
+    }
+    function Kept { (cmdkey /list | Out-String).Contains($name) }
+    function Answers { ([regex]::Matches((Talk), "The loop left out the last file")).Count }
+    # The files that hold these words, in either of the two ways that Windows writes letters.
+    function Holding($words) {
+        $latin = [Text.Encoding]::Latin1
+        $two = $latin.GetString([Text.Encoding]::Unicode.GetBytes($words))
+        $files = @(Get-ChildItem $app, $here, $Pictures -Recurse -File -Force) + @(Get-ChildItem ([IO.Path]::GetTempPath()) -File -Force -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $began)
+        foreach ($file in $files) {
+            try {
+                $f = [IO.File]::Open($file.FullName, "Open", "Read", "ReadWrite, Delete")
+                try { $m = New-Object IO.MemoryStream; $f.CopyTo($m) } finally { $f.Dispose() }
+                $text = $latin.GetString($m.ToArray())
+                if ($text.Contains($words) -or $text.Contains($two)) { $file.Name }
+            } catch {
+                # Another program's, in the temporary folder, may be shut. Not one of ours.
+                if ($file.FullName.StartsWith($at)) { "$($file.Name), which can't be read" }
+            }
+        }
+    }
+
+    try {
+        [Lines]::Watch($key)
+        $refused = Until { try { Invoke-WebRequest "http://127.0.0.1:$port/v1/models" -TimeoutSec 3 | Out-Null; $false } catch { $_.Exception.Response.StatusCode -eq 401 } } 15
+        Say $refused "the service refuses who comes without the key"
+        if (-not (Start-Window 1)) { Say $false "the window for the settings opens"; return }
+
+        Keys "^," 1000; Look "settings"
+        Keys "+{TAB}" 300; Keys "+{TAB}" 300; Keys "{ENTER}" 1000
+        Keys "http://127.0.0.1:$port/v1"; Keys "{TAB}"
+        Set-Clipboard $key
+        Keys "^v"
+        Set-Clipboard "-"
+        Keys "{TAB}"; Keys "helper"; Keys "{ENTER}"
+        $script:said = ""
+        $works = Until { $script:said = (Words) -split "`n" | Where-Object { $_ -match "^Works\." } | Select-Object -First 1; $script:said } 15
+        Say $works "Ctrl+, and a service by keys, its key pasted with Ctrl+V. 'Test' says: '$script:said'"
+        Look "service"
+        Say (-not (Words).Contains($key)) "a screen reader isn't told the key"
+        Say (-not (Kept)) "before 'Save' nothing is in the Credential Manager"
+        Keys "^s" 1500; Look "service-saved"
+        Say (Until { Kept } 5) "'Save' puts $name into the Credential Manager"
+        Keys "{ESC}"; Keys "^l"; Keys "hello"; Keys "{ENTER}"
+        Say (Until { (Answers) -eq 1 } 20) "a question is answered with this key"
+        Start-Sleep 1; Look "service-answered"
+        $w.CloseMainWindow() | Out-Null
+        Say ($w.WaitForExit(10000) -and $w.ExitCode -eq 0) "Scarlet closes (exit code $($w.ExitCode))"
+
+        if (-not (Start-Window 2)) { Say $false "the window opens a second time"; return }
+        Keys "^l"; Keys "again"; Keys "{ENTER}"
+        Say (Until { (Answers) -eq 2 } 20) "started again, the key still counts"
+        Start-Sleep 1; Look "service-again"
+
+        $where = @(Holding "127.0.0.1:$port")
+        Say ($where -contains "settings.json") "the address is kept in: $($where -join ', ')"
+        $where = @(Holding $key)
+        Say ($where.Count -eq 0) "the key is in no file of the app, the project or the temporary folder$(if ($where) { ', but in ' + ($where -join ', ') })"
+
+        Keys "^," 1000
+        for ($i = 0; $i -lt 6; $i++) { Keys "{TAB}" 200 }
+        Say ((Focus) -match "^Change") "six times Tab, and the pencil has the focus: '$(Focus)'"
+        Keys "{ENTER}" 1000
+        for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
+        Look "service-change"
+        Say ((Focus) -eq "Remove") "three times more: '$(Focus)'"
+        Keys "{ENTER}" 1000
+        for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
+        Look "service-remove"
+        Say (Kept) "'Remove' asks first"
+        Keys "{ENTER}" 1000
+        Say (Until { -not (Kept) } 5) "then $name is out of the Credential Manager"
+        Say (Until { @(Holding "127.0.0.1:$port") -notcontains "settings.json" } 5) "and out of the settings"
+        Look "service-removed"
+        $w.CloseMainWindow() | Out-Null
+        Say ($w.WaitForExit(10000) -and $w.ExitCode -eq 0) "Scarlet closes again (exit code $($w.ExitCode))"
+        [Lines]::Stop()
+        Say ([Lines]::Told -eq 0 -and [Lines]::Curls -ge 3 -and [Lines]::Ours -ge 2) "the key was in no command line, of $([Lines]::Curls) curl.exe and $([Lines]::Ours) scarlet.exe among others"
+        foreach ($i in 1, 2) { Read (Join-Path $Pictures "settings-errors-$i.txt") }
+    } finally {
+        [Lines]::Stop()
+        if ($w -and -not $w.HasExited) { Look "settings-left"; Stop-Process -Id $w.Id }
+        if (-not $service.HasExited) { Stop-Process -Id $service.Id }
+        if (Kept) { cmdkey "/delete:$name" | Out-Null }
+        $env:APPDATA = $kept[0]
+        $env:SCARLET_AI_URL = $kept[1]
+        $env:SCARLET_AI_MODEL = $kept[2]
+        $env:SCARLET_AI_KEY = $kept[3]
+    }
+}
+
 $at = Join-Path ([IO.Path]::GetTempPath()) "scarlet-try-$PID"
 $one = Join-Path $at "first folder"
 $two = Join-Path $at "second"
@@ -260,5 +433,6 @@ Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit co
 Read (Join-Path $Pictures "errors.txt")
 if (-not $p.HasExited) { Stop-Process -Id $p.Id }
 Team
+Settings
 if (-not $ai.HasExited) { Stop-Process -Id $ai.Id }
 exit $script:bad
