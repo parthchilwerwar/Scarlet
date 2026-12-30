@@ -5,13 +5,23 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      compare:
+        description: Compare with VS Code, Zed and Cursor instead of testing
+        type: boolean
+        default: false
+      rounds:
+        description: Rounds of the comparison
+        type: string
+        default: "7"
 
 permissions:
   contents: read
 
+# A comparison takes more than an hour: it has a group of its own, so that it and a normal run don't stop each other.
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.ref }}${{ inputs.compare && '-compare' || '' }}
+  cancel-in-progress: ${{ !inputs.compare }}
 
 env:
   BLOOD_VERSION: "0.0.26"
@@ -23,6 +33,7 @@ env:
 jobs:
   test:
     name: Check, lint and test
+    if: ${{ !inputs.compare }}
     runs-on: windows-2025
     timeout-minutes: 40
     defaults:
@@ -102,6 +113,7 @@ jobs:
       # what happened and never hides it, and the rest of the build doesn't hang on it.
       - name: Picture, if the runner's graphics allow it
         id: shot
+        if: ${{ !inputs.compare }}
         continue-on-error: true
         timeout-minutes: 3
         run: |
@@ -114,14 +126,14 @@ jobs:
           if ($code -ne 0) { Write-Warning "No picture on this runner (exit code $code)."; exit 1 }
 
       - name: Drive the real window
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.compare }}
         timeout-minutes: 5
         env:
           PICTURES_IN_LOG: "1"
         run: ./tools/try-windows.ps1 dist\Scarlet\scarlet.exe tried
 
       - name: Pictures of that
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.compare }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pictures
@@ -136,3 +148,40 @@ jobs:
           name: scarlet-windows-x86_64
           path: dist/Scarlet
           if-no-files-found: error
+
+  # Only by hand, with `compare` on. On a computer of its own, where nothing was built before.
+  compare:
+    name: Compare
+    needs: build
+    if: ${{ inputs.compare }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Scarlet as it was just built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scarlet-windows-x86_64
+          path: dist/Scarlet
+
+      - name: Compare
+        env:
+          PICTURES_IN_LOG: "1"
+          ROUNDS: ${{ inputs.rounds }}
+        run: ./tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work "$env:RUNNER_TEMP\compared" -Rounds ([int]$env:ROUNDS)
+
+      - name: Pictures and numbers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compared
+          path: |
+            ${{ runner.temp }}/compared/pictures
+            ${{ runner.temp }}/compared/results.json
+          if-no-files-found: ignore
