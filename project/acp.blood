@@ -1,0 +1,658 @@
+/// Talks with somebody else's agent, as the Agent Client Protocol says (version 1): one message a line. Nothing here waits, reads a
+/// file or starts a program: bytes come in, bytes and news go out. Whatever a guest sends, the worst it can do is to end the talk.
+namespace scarlet.project
+
+/// A longer message is no message.
+const GUEST_LINE_MOST: u64 = 64_000_000
+/// So much of what a step printed is kept, and so much of a file that it changes.
+const GUEST_OUT_MOST: u64 = 20_000
+const GUEST_DIFF_MOST: u64 = 1_000_000
+/// How long a guest may take to introduce itself or to open a chat, and to stop when it is told to.
+const GUEST_START_NS: u64 = 60_000_000_000
+const GUEST_STOP_NS: u64 = 5_000_000_000
+
+/// A change to a file. `old` may be a part of it; `fresh` when there was none.
+@derive(Eq, Show)
+pub struct GuestDiff { pub path: str, pub old: str, pub new: str, pub fresh: bool }
+
+@derive(Copy, Eq, Show)
+pub enum ActState { Waits, Runs, Done, Failed }
+
+/// Something that a guest does with its own tools, as far as it is known.
+@derive(Eq, Show)
+pub struct Act {
+    pub id: str
+    pub title: str = ""
+    /// The protocol's word: read, edit, delete, move, search, execute, think, fetch.
+    pub kind: str = ""
+    pub state: ActState = .Waits
+    /// Letter for letter.
+    pub command: str = ""
+    /// What came out.
+    pub words: str = ""
+    pub diffs: Vec<GuestDiff> = []
+    pub paths: Vec<str> = []
+}
+/// An answer that a guest offers for its question.
+@derive(Eq, Show)
+pub struct GuestChoice { pub id: str, pub name: str, pub kind: str }
+/// How freely it acts, in its own words.
+@derive(Eq, Show)
+pub struct GuestMode { pub id: str, pub name: str, pub about: str = "" }
+/// Something else that can be chosen, such as its model.
+@derive(Eq, Show)
+pub struct GuestKnob { pub id: str, pub name: str, pub now: str, pub all: Vec<(str, str)> }
+@derive(Eq, Show)
+pub struct GuestCommand { pub name: str, pub about: str, pub hint: str }
+/// A way to log in: with these words in a terminal, or by itself when there are none.
+@derive(Eq, Show)
+pub struct GuestLogin { pub id: str, pub name: str, pub args: Option<Vec<str>> }
+/// `state` is 0 for later, 1 for now, 2 for done.
+@derive(Eq, Show)
+pub struct PlanRow { pub words: str, pub state: u64 }
+
+/// A part of a message to a guest: words, a file that it can read by itself, or a text that goes along.
+@derive(Eq, Show)
+pub enum GuestPart { Words(str), File(str), Text { path: str, text: str } }
+
+/// The way to another service, for this one program. It is said to the program itself and to nobody else.
+pub struct GuestGate { pub url: str, pub key: str }
+
+/// How a talk begins.
+pub struct GuestBegin {
+    pub root: str
+    /// The chat that goes on; "" for a new one.
+    pub session: str = ""
+    /// Its mode; "" for the one that asks.
+    pub mode: str = ""
+    pub gate: Option<GuestGate> = .None
+}
+
+pub enum GuestTell {
+    Say { no: u64, parts: Vec<GuestPart> }
+    /// The answer to question `q`; "" gives none.
+    Choose { q: u64, option: str }
+    /// The text of a file, or why there is none.
+    Text { q: u64, text: str, trouble: str }
+    /// A file was written, or why not.
+    Wrote { q: u64, trouble: str }
+    Mode(str)
+    Knob { id: str, to: str }
+    Login(str)
+    Cancel
+}
+
+pub enum GuestSays {
+    /// It is there. `known` when it went on with the chat that it was asked for.
+    Open { name: str, session: str, known: bool }
+    Modes { now: str, all: Vec<GuestMode> }
+    Knobs(Vec<GuestKnob>)
+    Commands(Vec<GuestCommand>)
+    Words(str)
+    Thinks(str)
+    Act(Act)
+    Plan(Vec<PlanRow>)
+    /// The tokens of the talk, of so many there is room for, and what it cost.
+    Room { used: u64, size: u64, cost: str }
+    Asks { q: u64, act: Act, choices: Vec<GuestChoice> }
+    /// It wants to read a file through us: `limit` lines from `line` on, or all of it.
+    Reads { q: u64, path: str, line: u64, limit: u64 }
+    /// It wants us to write one.
+    Writes { q: u64, path: str, text: str }
+    /// Nobody waits for the answer to this question any more.
+    Never(u64)
+    Login(Vec<GuestLogin>)
+    /// The reply ended: "" when all was well, or the protocol's word for why.
+    Done(str)
+    Failed(str)
+}
+
+@derive(Copy, Eq)
+priv enum GuestWant { Hello, Gate, Know, New, Say, Set, Login }
+@derive(Copy)
+priv struct GuestOwed { id: i64, want: GuestWant, since: u64 }
+@derive(Copy, Eq)
+priv enum GuestAsked { Choice, Read, Write }
+
+pub struct GuestClient {
+    pub name: str = ""
+    pub session: str = ""
+    /// Why there is no talking with it; "" while there is.
+    pub odd: str = ""
+    /// The number of the reply that it is working on; 0 for none.
+    pub no: u64 = 0
+    priv begin: GuestBegin
+    priv open: bool = false
+    /// It tells the old chat once more, which we have.
+    priv deaf: bool = false
+    priv takes_text: bool = false
+    priv loads: bool = false
+    priv resumes: bool = false
+    priv ways: Vec<GuestLogin> = []
+    priv modes: Vec<GuestMode> = []
+    priv mode: str = ""
+    priv acts: Vec<Act> = []
+    priv next: Option<(u64, Vec<GuestPart>)> = .None
+    /// Since when it is to stop; 0 when it isn't.
+    priv stops: u64 = 0
+    priv asked: Vec<(u64, jsonrpc.Id, GuestAsked)> = []
+    priv last: i64 = 0
+    priv last_q: u64 = 0
+    priv owed: Vec<GuestOwed> = []
+    priv buf: std.bytes.Bytes
+    /// So many bytes of `buf` have no line end in them.
+    priv read: u64 = 0
+    priv out: std.bytes.Bytes
+    priv news: Vec<(u64, GuestSays)> = []
+    priv now: u64 = 1
+}
+
+pub fn GuestClient.new(move begin: GuestBegin) -> GuestClient {
+    let c = GuestClient { session: begin.session.clone(), begin, buf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+    // It writes files through us where it can, and leaves commands to its own tools.
+    c.ask("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,\"writeTextFile\":true},\"terminal\":false,\"auth\":{\"terminal\":true,\"_meta\":{\"gateway\":true}}},\"clientInfo\":{\"name\":\"scarlet\",\"title\":\"Scarlet\",\"version\":\"1.5\"}}", .Hello)
+    c
+}
+pub fn GuestClient.take_out(mut c: GuestClient) -> Vec<u8> { std.mem.replace(mut c.out, std.bytes.Bytes.new()).into_vec() }
+/// Each with the number of the reply that it belongs to.
+pub fn GuestClient.take_news(mut c: GuestClient) -> Vec<(u64, GuestSays)> { std.mem.replace(mut c.news, []) }
+
+priv fn GuestClient.line(mut c: GuestClient, b: std.bytes.Bytes) {
+    c.out.push_bytes(b.view_of())
+    c.out.push_str("\n")
+}
+priv fn GuestClient.ask(mut c: GuestClient, method: str, params: str, want: GuestWant) {
+    c.last += 1
+    c.owed.push(GuestOwed { id: c.last, want, since: c.now })
+    let b = std.bytes.Bytes.new()
+    // Our own words, which are JSON.
+    jsonrpc.encode_request_raw_into(.Int { value: c.last }, method, .Some(params.clone()), mut b) ?? {}
+    c.line(b)
+}
+priv fn GuestClient.answer(mut c: GuestClient, id: jsonrpc.Id, result: str) {
+    let b = std.bytes.Bytes.new()
+    jsonrpc.encode_result_raw_into(id, result, mut b) ?? {}
+    c.line(b)
+}
+priv fn GuestClient.deny(mut c: GuestClient, id: jsonrpc.Id, code: i64, words: str) {
+    let b = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(id, jsonrpc.RpcError.new(code.to_i32(), words.clone()), mut b)
+    c.line(b)
+}
+priv fn GuestClient.say(mut c: GuestClient, move n: GuestSays) {
+    // Small pieces that come together are one.
+    let last = c.news.len()
+    if last > 0 { if c.news[last - 1].0 == c.no { if n is .Words(x) { if c.news[last - 1].1 is .Words(w) {
+        c.news[last - 1].1 = .Words("$w$x")
+        return
+    } } } }
+    c.news.push((c.no, n))
+}
+
+// What it is told
+
+pub fn GuestClient.take(mut c: GuestClient, move t: GuestTell) {
+    match move t {
+        .Say { no, parts } => {
+            c.next = .Some((no, parts))
+            c.go_on()
+        }
+        .Choose { q, option } => if c.closed(q, .Choice) is .Some(id) { c.answer(id, if option.is_empty() { "{\"outcome\":{\"outcome\":\"cancelled\"}}" } else { "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${j(option)}}}" }) }
+        .Text { q, text, trouble } => if c.closed(q, .Read) is .Some(id) { if trouble.is_empty() { c.answer(id, "{\"content\":${j(text)}}") } else { c.deny(id, -32002, trouble) } }
+        .Wrote { q, trouble } => if c.closed(q, .Write) is .Some(id) { if trouble.is_empty() { c.answer(id, "{}") } else { c.deny(id, -32000, trouble) } }
+        .Mode(id) => c.set_mode(id)
+        .Knob { id, to } => if c.open { c.ask("session/set_config_option", "{\"sessionId\":${j(c.session)},\"configId\":${j(id)},\"value\":${j(to)}}", .Set) }
+        .Login(id) => c.ask("authenticate", "{\"methodId\":${j(id)}}", .Login)
+        .Cancel => c.cancel()
+    }
+}
+/// The question `q`, which is answered now. None when nobody waits for that.
+priv fn GuestClient.closed(mut c: GuestClient, q: u64, kind: GuestAsked) -> Option<jsonrpc.Id> {
+    for i in 0..c.asked.len() { if c.asked[i].0 == q && c.asked[i].2 == kind {
+        let (_, id, _) = c.asked.remove(i) ?? return .None
+        return .Some(id)
+    } }
+    .None
+}
+/// Sends what waits, when there is a chat and nothing else is going on in it.
+priv fn GuestClient.go_on(mut c: GuestClient) {
+    if !c.open || c.no != 0 || c.stops != 0 { return }
+    let .Some((no, parts)) = std.mem.take(mut c.next) else { return }
+    let all: str = ""
+    for p in parts {
+        if !all.is_empty() { all.push(",") }
+        let uri = match p { .Words(_) => "", .File(path) | .Text { path, .. } => uri_of(std.path.host_flavor(), path) }
+        all.push(match p {
+            .Words(x) => "{\"type\":\"text\",\"text\":${j(x)}}"
+            .File(path) => "{\"type\":\"resource_link\",\"uri\":${j(uri)},\"name\":${j(name_of(path.replace("\\", "/")))}}"
+            .Text { path, text } => if c.takes_text { "{\"type\":\"resource\",\"resource\":{\"uri\":${j(uri)},\"mimeType\":\"text/plain\",\"text\":${j(text)}}}" } else { "{\"type\":\"text\",\"text\":${j("$path:\n\n$text")}}" }
+        })
+    }
+    c.no = no
+    c.acts = []
+    c.ask("session/prompt", "{\"sessionId\":${j(c.session)},\"prompt\":[$all]}", .Say)
+}
+priv fn GuestClient.cancel(mut c: GuestClient) {
+    c.next = .None
+    if c.no == 0 || c.stops != 0 { return }
+    c.stops = c.now
+    let b = std.bytes.Bytes.new()
+    jsonrpc.encode_notification_raw_into("session/cancel", .Some("{\"sessionId\":${j(c.session)}}"), mut b) ?? {}
+    c.line(b)
+    c.forget_asked()
+}
+/// Its questions get the answer that there is none.
+priv fn GuestClient.forget_asked(mut c: GuestClient) {
+    for (q, id, kind) in std.mem.replace(mut c.asked, []) {
+        if kind is .Choice { c.answer(id, "{\"outcome\":{\"outcome\":\"cancelled\"}}") } else { c.deny(id, -32800, "The person stopped this.") }
+        c.say(.Never(q))
+    }
+}
+priv fn GuestClient.set_mode(mut c: GuestClient, id: str) {
+    if !c.open || c.mode == id { return }
+    for m in c.modes { if m.id == id {
+        c.ask("session/set_mode", "{\"sessionId\":${j(c.session)},\"modeId\":${j(id)}}", .Set)
+        c.mode = id.clone()
+        c.say(.Modes { now: id.clone(), all: c.modes.clone() })
+        return
+    } }
+}
+
+/// Time goes by.
+pub fn GuestClient.tick(mut c: GuestClient, now: u64) {
+    c.now = std.num.max(now, 1)
+    if c.stops != 0 && c.now - std.num.min(c.stops, c.now) >= GUEST_STOP_NS { c.odd = "It didn't stop when it was told to, so it was ended." }
+    for x in c.owed { if !(x.want is .Say | .Set | .Login) && c.now - std.num.min(x.since, c.now) >= GUEST_START_NS { c.odd = "It didn't answer for a minute." } }
+}
+
+// What it says
+
+pub fn GuestClient.hear(mut c: GuestClient, bytes: [u8]) {
+    if !c.odd.is_empty() || bytes.len() == 0 { return }
+    c.buf.push_bytes(bytes)
+    let from: u64 = 0
+    loop {
+        let all = c.buf.view_of()
+        let end = std.bytes.find_byte(all, std.num.max(c.read, from), all.len(), '\n')
+        if end >= all.len() { break }
+        let l = all[from..end].to_vec()
+        from = end + 1
+        c.read = from
+        c.heard_line(l)
+        if !c.odd.is_empty() { return }
+    }
+    c.buf.consume(from)
+    c.read = c.buf.len()
+    if c.read > GUEST_LINE_MOST { c.odd = "It sent more at once than can be right." }
+}
+priv fn GuestClient.heard_line(mut c: GuestClient, l: Vec<u8>) {
+    // Some print a word of their own before they begin, or a line that makes no sense. Those are passed over.
+    let opts = jsonrpc.Options { max_payload_bytes: GUEST_LINE_MOST }
+    let .Some(m) = (try jsonrpc.parse_message_bytes_with(l, opts)).ok() else { return }
+    match move m {
+        .Response { response } => c.answered(response)
+        .Notification { notification: n } => if n.method == "session/update" {
+            let raw = n.params ?? "{}"
+            let _ = (try c.told(std.json.Cursor.new(std.bytes.of_str(raw)))).ok()
+        }
+        .Request { request: r } => {
+            let raw = r.params.clone() ?? "{}"
+            let known = std.Result.ok(try c.asks(r.id, r.method, std.json.Cursor.new(std.bytes.of_str(raw))))
+            if known.is_none() { c.deny(r.id, -32602, "The words of this question make no sense.") } else if known == .Some(false) { c.deny(r.id, -32601, "Scarlet can't do ${r.method}.") }
+        }
+    }
+}
+
+/// False when it is something that we don't do.
+priv fn GuestClient.asks(mut c: GuestClient, id: jsonrpc.Id, method: str, p: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(method == "session/request_permission" || method == "fs/read_text_file" || method == "fs/write_text_file") { return false }
+    // Whatever is asked while nobody listens is refused.
+    let idle = c.no == 0 || c.stops != 0
+    match method {
+        "session/request_permission" => {
+            let choices: Vec<GuestChoice> = []
+            let left = p.field("options")?
+            while left.next_elem()? is .Some(x) { choices.push(GuestChoice { id: x.field("optionId")?.as_str()?, name: one_line(x.str_or("name", "")?, 60), kind: x.str_or("kind", "")? }) }
+            if idle || choices.is_empty() {
+                c.answer(id, "{\"outcome\":{\"outcome\":\"cancelled\"}}")
+                return true
+            }
+            let act = c.act(p.field("toolCall")?)?
+            c.last_q += 1
+            c.asked.push((c.last_q, id.clone(), .Choice))
+            c.say(.Asks { q: c.last_q, act, choices })
+        }
+        "fs/read_text_file" => {
+            let (path, line, limit) = (p.field("path")?.as_str()?, number_in(p, "line")?, number_in(p, "limit")?)
+            if idle {
+                c.deny(id, -32800, "The person stopped this.")
+                return true
+            }
+            c.last_q += 1
+            c.asked.push((c.last_q, id.clone(), .Read))
+            c.say(.Reads { q: c.last_q, path, line, limit })
+        }
+        _ => {
+            let (path, text) = (p.field("path")?.as_str()?, p.field("content")?.as_str()?)
+            if idle {
+                c.deny(id, -32800, "The person stopped this.")
+                return true
+            }
+            c.last_q += 1
+            c.asked.push((c.last_q, id.clone(), .Write))
+            c.say(.Writes { q: c.last_q, path, text })
+        }
+    }
+    true
+}
+/// 0 when it isn't there.
+priv fn number_in(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(x) = there_in(c, key)? else { return 0 }
+    (std.f64.max(x.as_f64()?, 0.0)).to_u64()
+}
+/// None also for null.
+priv fn there_in(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(x) = c.opt_field(key)? else { return .None }
+    if x.kind()? is .Null { .None } else { .Some(x) }
+}
+priv fn words_in(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(x) = there_in(c, key)? else { return "" }
+    if x.kind()? is .Str { x.as_str()? } else { "" }
+}
+/// Somebody else's words on one line, not longer than `most`.
+priv fn one_line(words: str, most: u64) -> str {
+    let w = std.text.join(std.text.split_whitespace(words), " ")
+    if w.len() <= most { w } else { "${w[0..w.floor_char_boundary(most)]}…" }
+}
+priv fn cut_to(words: str, most: u64) -> str { if words.len() <= most { words.clone() } else { "${words[0..words.floor_char_boundary(most)]}\n…" } }
+
+/// Brings what is known about a step up to date with what it says, which may be a part only.
+priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor) -> Act fails { std.json.Bad } {
+    let id = p.field("toolCallId")?.as_str()?
+    let at = for i in 0..c.acts.len() { if c.acts[i].id == id { break i } } else {
+        c.acts.push(Act { id })
+        c.acts.len() - 1
+    }
+    let a = c.acts[at].clone()
+    let title = one_line(words_in(p, "title")?, 300)
+    if !title.is_empty() { a.title = title }
+    let kind = words_in(p, "kind")?
+    if !kind.is_empty() { a.kind = kind }
+    match words_in(p, "status")? {
+        "pending" => a.state = .Waits
+        "in_progress" => a.state = .Runs
+        "completed" => a.state = .Done
+        "failed" => a.state = .Failed
+        _ => {}
+    }
+    if there_in(p, "rawInput")? is .Some(x) { if x.kind()? is .Object { if there_in(x, "command")? is .Some(w) {
+        if w.kind()? is .Str { a.command = w.as_str()? } else if w.kind()? is .Array {
+            let all: Vec<str> = []
+            let left = w
+            while left.next_elem()? is .Some(e) { if e.kind()? is .Str { all.push(e.as_str()?) } }
+            a.command = std.text.join(all, " ")
+        }
+    } } }
+    if there_in(p, "locations")? is .Some(x) {
+        a.paths = []
+        let left = x
+        while left.next_elem()? is .Some(e) { if a.paths.len() < 20 { a.paths.push(words_in(e, "path")?) } }
+    }
+    if there_in(p, "content")? is .Some(x) {
+        let words: str = ""
+        let diffs: Vec<GuestDiff> = []
+        let left = x
+        while left.next_elem()? is .Some(e) {
+            match words_in(e, "type")? {
+                "diff" => {
+                    let (old, new) = (words_in(e, "oldText")?, words_in(e, "newText")?)
+                    if old.len() + new.len() <= GUEST_DIFF_MOST { diffs.push(GuestDiff { path: e.field("path")?.as_str()?, fresh: there_in(e, "oldText")?.is_none(), old, new }) }
+                }
+                "content" => if there_in(e, "content")? is .Some(w) { if words_in(w, "type")? == "text" { words.push(words_in(w, "text")?) } }
+                _ => {}
+            }
+        }
+        a.words = cut_to(words, GUEST_OUT_MOST)
+        if !diffs.is_empty() { a.diffs = diffs }
+    }
+    c.acts[at] = a.clone()
+    a
+}
+
+priv fn GuestClient.told(mut c: GuestClient, p: std.json.Cursor) fails { std.json.Bad } {
+    // What another chat of the same program does is not shown.
+    if c.open && words_in(p, "sessionId")? != c.session { return }
+    let u = p.field("update")?
+    let kind = words_in(u, "sessionUpdate")?
+    match kind {
+        "available_commands_update" => {
+            let all: Vec<GuestCommand> = []
+            let left = u.field("availableCommands")?
+            while left.next_elem()? is .Some(x) { if all.len() < 300 {
+                let hint = if there_in(x, "input")? is .Some(i) { if i.kind()? is .Object { words_in(i, "hint")? } else { "" } } else { "" }
+                all.push(GuestCommand { name: x.field("name")?.as_str()?, about: one_line(words_in(x, "description")?, 200), hint: one_line(hint, 60) })
+            } }
+            c.say(.Commands(all))
+        }
+        "current_mode_update" => {
+            c.mode = u.field("currentModeId")?.as_str()?
+            c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
+        }
+        "config_option_update" => c.knobs(u)?
+        "usage_update" => {
+            let cost = if there_in(u, "cost")? is .Some(x) { money(x.field("amount")?.as_f64()?, words_in(x, "currency")?) } else { "" }
+            c.say(.Room { used: number_in(u, "used")?, size: number_in(u, "size")?, cost })
+        }
+        _ => if !c.deaf && c.no != 0 { match kind {
+            "agent_message_chunk" => c.say(.Words(piece_of(u)?))
+            "agent_thought_chunk" => c.say(.Thinks(piece_of(u)?))
+            "tool_call" | "tool_call_update" => {
+                let a = c.act(u)?
+                c.say(.Act(a))
+            }
+            "plan" => {
+                let rows: Vec<PlanRow> = []
+                let left = u.field("entries")?
+                while left.next_elem()? is .Some(x) { if rows.len() < 100 { rows.push(PlanRow { words: one_line(words_in(x, "content")?, 200), state: match words_in(x, "status")? { "completed" => 2, "in_progress" => 1, _ => 0 } }) } }
+                c.say(.Plan(rows))
+            }
+            _ => {}
+        } }
+    }
+}
+/// The words of a piece; for a picture or a file its name or nothing.
+priv fn piece_of(u: std.json.Cursor) -> str fails { std.json.Bad } {
+    let x = u.field("content")?
+    match words_in(x, "type")? { "text" => words_in(x, "text")?, "resource_link" => words_in(x, "name")?, _ => "" }
+}
+/// As "$0.12", or with the money's own name.
+priv fn money(x: f64, name: str) -> str {
+    let c = (std.f64.max(x, 0.0) * 100.0 + 0.5).to_u64()
+    let n = "${c / 100}.${c / 10 % 10}${c % 10}"
+    if name == "USD" || name.is_empty() { "$$$n" } else { "$n $name" }
+}
+
+priv fn GuestClient.modes_of(mut c: GuestClient, p: std.json.Cursor) fails { std.json.Bad } {
+    let .Some(m) = there_in(p, "modes")? else { return }
+    c.modes = []
+    let left = m.field("availableModes")?
+    while left.next_elem()? is .Some(x) { if c.modes.len() < 30 { c.modes.push(GuestMode { id: x.field("id")?.as_str()?, name: one_line(words_in(x, "name")?, 60), about: one_line(words_in(x, "description")?, 200) }) } }
+    c.mode = words_in(m, "currentModeId")?
+}
+priv fn GuestClient.knobs(mut c: GuestClient, p: std.json.Cursor) fails { std.json.Bad } {
+    let .Some(all) = there_in(p, "configOptions")? else { return }
+    let out: Vec<GuestKnob> = []
+    let left = all
+    while left.next_elem()? is .Some(x) {
+        // Its mode is told by itself.
+        if words_in(x, "type")? != "select" || words_in(x, "category")? == "mode" || out.len() >= 8 { continue }
+        let k = GuestKnob { id: x.field("id")?.as_str()?, name: one_line(words_in(x, "name")?, 40), now: words_in(x, "currentValue")?, all: [] }
+        let ways = x.field("options")?
+        while ways.next_elem()? is .Some(o) {
+            if there_in(o, "options")? is .Some(g) {
+                let group = g
+                while group.next_elem()? is .Some(y) { k.all.push((y.field("value")?.as_str()?, one_line(words_in(y, "name")?, 60))) }
+            } else { k.all.push((o.field("value")?.as_str()?, one_line(words_in(o, "name")?, 60))) }
+        }
+        k.all.truncate(60)
+        out.push(k)
+    }
+    c.say(.Knobs(out))
+}
+
+priv fn GuestClient.answered(mut c: GuestClient, r: jsonrpc.Response) {
+    let .Some(id) = r.id.as_i64() else { return }
+    let k: u64 = 0
+    while k < c.owed.len() && c.owed[k].id != id { k += 1 }
+    if k == c.owed.len() { return }
+    let x = c.owed.remove(k) ?? return
+    let raw = match r.outcome {
+        .Result { raw } => raw.clone()
+        .Error { error } => {
+            c.failed(x.want, error.code.to_i64(), trouble_in(error))
+            return
+        }
+    }
+    let good = std.Result.ok(try c.went_well(x.want, std.json.Cursor.new(std.bytes.of_str(raw))))
+    if good.is_none() && x.want is .Hello | .Know | .New { c.odd = "It introduced itself with words that make no sense." }
+    if good.is_none() && x.want is .Say { c.ended("") }
+}
+/// Its own words for what went wrong. Some hide the best ones.
+priv fn trouble_in(e: jsonrpc.RpcError) -> str {
+    let more: str = ""
+    if e.data is .Some(d) {
+        let c = std.json.Cursor.new(std.bytes.of_str(d))
+        more = std.Result.ok(try words_in(c, "details")) ?? ""
+        if more.is_empty() { more = std.Result.ok(try words_in(c, "message")) ?? "" }
+    }
+    let told = if more.is_empty() { e.message.clone() } else if e.message.is_empty() || e.message == "Internal error" { more } else { "${e.message}: $more" }
+    if told.trim().is_empty() { "It didn't say why." } else { one_line(told, 600) }
+}
+/// The protocol's number for somebody who isn't logged in.
+const NO_LOGIN: i64 = -32000
+
+priv fn GuestClient.failed(mut c: GuestClient, want: GuestWant, code: i64, words: str) {
+    match want {
+        .Hello => c.odd = words.clone()
+        .Gate => c.odd = "It didn't take the other service. $words"
+        // The chat is no longer there, or never was: a new one begins.
+        .Know => {
+            c.session = ""
+            c.deaf = false
+            c.begin_new()
+        }
+        .New => if code == NO_LOGIN { c.wants_login() } else { c.odd = words.clone() }
+        .Say => if c.stops != 0 { c.ended("cancelled") } else if code == NO_LOGIN {
+            c.wants_login()
+            c.no = 0
+        } else {
+            c.say(.Failed(words.clone()))
+            c.rest()
+        }
+        .Login => c.say(.Failed("The login didn't work. $words"))
+        .Set => c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
+    }
+}
+priv fn GuestClient.wants_login(mut c: GuestClient) {
+    // Whoever waits for a reply is told, also when it hasn't been sent.
+    if c.next is .Some((no, _)) { if c.no == 0 { c.no = no } }
+    c.next = .None
+    c.say(.Login(c.ways.clone()))
+    c.no = 0
+}
+priv fn GuestClient.begin_new(mut c: GuestClient) { c.ask("session/new", "{\"cwd\":${j(c.begin.root)},\"mcpServers\":[]}", .New) }
+priv fn GuestClient.rest(mut c: GuestClient) {
+    c.forget_asked()
+    c.no = 0
+    c.stops = 0
+    c.acts = []
+    c.go_on()
+}
+priv fn GuestClient.ended(mut c: GuestClient, why: str) {
+    c.say(.Done(why.clone()))
+    c.rest()
+}
+
+priv fn GuestClient.went_well(mut c: GuestClient, want: GuestWant, p: std.json.Cursor) fails { std.json.Bad } {
+    match want {
+        .Hello => c.met(p)?
+        .Gate => c.enter()
+        .Know | .New => {
+            let known = want is .Know
+            c.deaf = false
+            if !known { c.session = p.field("sessionId")?.as_str()? }
+            c.modes_of(p)?
+            c.open = true
+            c.say(.Open { name: c.name.clone(), session: c.session.clone(), known })
+            c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
+            c.knobs(p)?
+            // Before anything is asked of it, it goes into the mode that asks before it acts, or the one the person chose.
+            let wish = c.begin.mode.clone()
+            if wish.is_empty() { for m in c.modes { if wish.is_empty() && (m.id == "default" || m.id == "read-only") { wish = m.id.clone() } } }
+            if !wish.is_empty() { c.set_mode(wish) }
+            c.go_on()
+        }
+        .Say => {
+            let why = words_in(p, "stopReason")?
+            c.ended(if why == "end_turn" { "" } else { why })
+        }
+        .Login => c.enter()
+        .Set => c.knobs(p)?
+    }
+}
+/// It says who it is and what it can do.
+priv fn GuestClient.met(mut c: GuestClient, p: std.json.Cursor) fails { std.json.Bad } {
+    let version = number_in(p, "protocolVersion")?
+    if version != 1 {
+        c.odd = "It speaks version $version of the protocol, and Scarlet version 1. An update of one of them may help."
+        return
+    }
+    if there_in(p, "agentInfo")? is .Some(x) { c.name = one_line("${words_in(x, "title")?} ${words_in(x, "version")?}", 60) }
+    if there_in(p, "agentCapabilities")? is .Some(a) {
+        c.loads = a.bool_or("loadSession", false)?
+        if there_in(a, "sessionCapabilities")? is .Some(x) { c.resumes = there_in(x, "resume")?.is_some() }
+        if there_in(a, "promptCapabilities")? is .Some(x) { c.takes_text = x.bool_or("embeddedContext", false)? }
+    }
+    let gate = false
+    if there_in(p, "authMethods")? is .Some(all) {
+        let left = all
+        while left.next_elem()? is .Some(x) {
+            let id = x.field("id")?.as_str()?
+            if id == "gateway" {
+                gate = true
+                continue
+            }
+            let args: Option<Vec<str>> = .None
+            if words_in(x, "type")? == "terminal" {
+                let ws: Vec<str> = []
+                if there_in(x, "args")? is .Some(a) {
+                    let more = a
+                    while more.next_elem()? is .Some(w) { ws.push(w.as_str()?) }
+                }
+                args = .Some(ws)
+            }
+            if c.ways.len() < 6 { c.ways.push(GuestLogin { id, name: one_line(words_in(x, "name")?, 50), args }) }
+        }
+    }
+    if std.mem.take(mut c.begin.gate) is .Some(g) {
+        if !gate {
+            c.odd = "This version can't answer through another service. An update may help."
+            return
+        }
+        // It counts more than what the project's own settings say, so that those can't send the key somewhere else.
+        c.ask("authenticate", "{\"methodId\":\"gateway\",\"_meta\":{\"gateway\":{\"baseUrl\":${j(g.url)},\"headers\":{${if g.key.is_empty() { "" } else { "\"x-api-key\":${j(g.key)}" }}}}}}", .Gate)
+        return
+    }
+    c.enter()
+}
+/// Goes on with the old chat where it can, or begins one.
+priv fn GuestClient.enter(mut c: GuestClient) {
+    if c.open { return }
+    if !c.session.is_empty() && (c.resumes || c.loads) {
+        c.deaf = true
+        c.ask(if c.resumes { "session/resume" } else { "session/load" }, "{\"sessionId\":${j(c.session)},\"cwd\":${j(c.begin.root)},\"mcpServers\":[]}", .Know)
+        return
+    }
+    c.session = ""
+    c.begin_new()
+}

@@ -1,0 +1,248 @@
+/// The protocol without a program: what is said, and what is made of whatever comes back.
+namespace scarlet.project
+
+priv struct GuestTalk { c: GuestClient, said: Vec<str> = [], heard: Vec<(u64, GuestSays)> = [] }
+priv fn GuestTalk.pump(mut g: GuestTalk) {
+    for l in std.text.from_utf8_lossy(g.c.take_out()).split("\n") { if !l.is_empty() { g.said.push(l.clone()) } }
+    for x in g.c.take_news() { g.heard.push(x.clone()) }
+}
+priv fn GuestTalk.says(mut g: GuestTalk, line: str) {
+    g.c.hear(std.bytes.of_str("$line\n"))
+    g.pump()
+}
+priv fn GuestTalk.last(g: GuestTalk) -> str { if g.said.is_empty() { "" } else { g.said[g.said.len() - 1].clone() } }
+/// The number of the last question we asked.
+priv fn GuestTalk.id(g: GuestTalk) -> str {
+    let l = g.last()
+    let at = std.text.find(l, "\"id\":") ?? return ""
+    let end = at + 5
+    while end < l.len() && l.byte(end) >= '0' && l.byte(end) <= '9' { end += 1 }
+    l[at + 5..end].clone()
+}
+priv fn GuestTalk.answers(mut g: GuestTalk, result: str) { g.says("{\"jsonrpc\":\"2.0\",\"id\":${g.id()},\"result\":$result}") }
+priv fn GuestTalk.refuses(mut g: GuestTalk, code: i64, words: str) { g.says("{\"jsonrpc\":\"2.0\",\"id\":${g.id()},\"error\":{\"code\":$code,\"message\":\"$words\"}}") }
+priv fn GuestTalk.updates(mut g: GuestTalk, u: str) { g.says("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":$u}}") }
+priv const MET: str = "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true},\"sessionCapabilities\":{\"resume\":{}}},\"agentInfo\":{\"name\":\"x\",\"title\":\"X\",\"version\":\"1\"},\"authMethods\":[{\"id\":\"gateway\",\"name\":\"G\"},{\"id\":\"t\",\"name\":\"Log in\",\"type\":\"terminal\",\"args\":[\"login\"]}]}"
+priv const OPENED: str = "{\"sessionId\":\"s\",\"modes\":{\"currentModeId\":\"auto\",\"availableModes\":[{\"id\":\"auto\",\"name\":\"Auto\"},{\"id\":\"default\",\"name\":\"Ask\"}]},\"configOptions\":[]}"
+priv fn guest_talk(move b: GuestBegin) -> GuestTalk {
+    let g = GuestTalk { c: GuestClient.new(b) }
+    g.pump()
+    g
+}
+/// One that is asked something as number 7.
+priv fn guest_at_work() -> GuestTalk {
+    let g = guest_talk(GuestBegin { root: "/p" })
+    g.answers(MET)
+    g.answers(OPENED)
+    g.answers("{}")
+    g.c.take(.Say { no: 7, parts: [.Words("hi")] })
+    g.pump()
+    g.heard = []
+    g
+}
+
+test "a guest is met, goes into the mode that asks, and gets what waited" {
+    let g = guest_talk(GuestBegin { root: "/p" })
+    assert g.said.len() == 1 && g.last().contains("\"method\":\"initialize\"") && g.last().contains("\"protocolVersion\":1") && g.last().contains("\"terminal\":false")
+    g.c.take(.Say { no: 1, parts: [.Words("Say \"hi\"\n"), .File("/p/a b.rs"), .Text { path: "/p/c.rs", text: "new" }] })
+    g.pump()
+    assert g.said.len() == 1
+    g.answers(MET)
+    assert g.last().contains("\"method\":\"session/new\"") && g.last().contains("\"cwd\":\"/p\"")
+    g.answers(OPENED)
+    let n = g.said.len()
+    assert g.said[n - 2].contains("\"session/set_mode\"") && g.said[n - 2].contains("\"modeId\":\"default\"")
+    assert g.last().contains("\"session/prompt\"") && g.last().contains("Say \\\"hi\\\"\\n") && g.last().contains("\"type\":\"resource_link\",\"uri\":\"file:///p/a%20b.rs\",\"name\":\"a b.rs\"") && g.last().contains("\"type\":\"resource\"")
+    let assert (0, .Open { name, session, known: false }) = g.heard[0]
+    assert name == "X 1" && session == "s"
+}
+
+test "a chat goes on where it can, and what it tells again is not heard twice" {
+    let g = guest_talk(GuestBegin { root: "/p", session: "old", mode: "auto" })
+    g.answers(MET)
+    assert g.last().contains("\"session/resume\"") && g.last().contains("\"sessionId\":\"old\"")
+    g.answers("{}")
+    let assert (0, .Open { known: true, .. }) = g.heard[0]
+    // One that can only load tells all of it once more.
+    let h = guest_talk(GuestBegin { root: "/p", session: "s" })
+    h.answers(MET.replace("\"sessionCapabilities\":{\"resume\":{}}", "\"sessionCapabilities\":{}"))
+    assert h.last().contains("\"session/load\"")
+    h.updates("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"before\"}}")
+    h.answers("null")
+    for (_, x) in h.heard { assert !(x is .Words(_)) }
+    // And one that has forgotten it begins a new one.
+    let k = guest_talk(GuestBegin { root: "/p", session: "old" })
+    k.answers(MET)
+    k.refuses(-32002, "gone")
+    assert k.last().contains("\"session/new\"") && k.c.odd == ""
+    k.answers(OPENED)
+    let assert (0, .Open { known: false, .. }) = k.heard[0]
+}
+
+test "words, thoughts, steps, a plan and what is used" {
+    let g = guest_at_work()
+    g.updates("{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hm\"}}")
+    g.updates("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"title\":\"Edit\\na.rs\",\"kind\":\"edit\",\"status\":\"pending\",\"rawInput\":{\"command\":[\"ls\",\"-l\"]},\"locations\":[{\"path\":\"/p/a.rs\"}],\"content\":[{\"type\":\"diff\",\"path\":\"/p/a.rs\",\"oldText\":null,\"newText\":\"x\"}]}")
+    g.updates("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"title\":null,\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"done\"}}]}")
+    g.updates("{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"One\",\"status\":\"completed\"},{\"content\":\"Two\",\"status\":\"in_progress\"}]}")
+    g.updates("{\"sessionUpdate\":\"usage_update\",\"used\":1200,\"size\":200000,\"cost\":{\"amount\":0.126,\"currency\":\"USD\"}}")
+    g.updates("{\"sessionUpdate\":\"something_new\",\"x\":1}")
+    let assert (7, .Thinks(_)) = g.heard[0]
+    let assert (7, .Act(a)) = g.heard[2]
+    assert a.title == "Edit a.rs" && a.state is .Done && a.words == "done" && a.command == "ls -l" && a.diffs == [GuestDiff { path: "/p/a.rs", old: "", new: "x", fresh: true }] && a.paths == ["/p/a.rs"]
+    let assert (7, .Plan(rows)) = g.heard[3]
+    assert rows == [PlanRow { words: "One", state: 2 }, PlanRow { words: "Two", state: 1 }]
+    let assert (7, .Room { used: 1200, size: 200000, cost }) = g.heard[4]
+    assert cost == "$$0.13" && g.heard.len() == 5
+    // Many small pieces that came together are one.
+    let piece = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ab\"}}}}"
+    g.says("$piece\n$piece")
+    let assert (7, .Words(w)) = g.heard[5]
+    assert w == "abab" && g.heard.len() == 6
+    g.answers("{\"stopReason\":\"max_tokens\"}")
+    let assert (7, .Done(why)) = g.heard[6]
+    assert why == "max_tokens" && g.c.no == 0
+    // What comes after the end belongs to nobody.
+    g.says(piece)
+    assert g.heard.len() == 7
+}
+
+test "a question is answered once, with what it offers, and Stop answers what is left" {
+    let g = guest_at_work()
+    let q = "\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t\",\"title\":\"ls\",\"rawInput\":{\"command\":\"ls  -la\"}},\"options\":[{\"optionId\":\"y\",\"name\":\"Yes\",\"kind\":\"allow_once\"}]}}"
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":0,$q")
+    let assert (7, .Asks { q: n, act, choices }) = g.heard[0]
+    assert act.command == "ls  -la" && choices[0].id == "y"
+    g.c.take(.Choose { q: n, option: "y" })
+    g.pump()
+    assert g.last().contains("\"id\":0") && g.last().contains("\"optionId\":\"y\"")
+    let sent = g.said.len()
+    g.c.take(.Choose { q: n, option: "y" })
+    g.pump()
+    assert g.said.len() == sent
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":\"b\",$q")
+    g.c.take(.Cancel)
+    g.pump()
+    assert g.said[sent].contains("\"session/cancel\"") && g.said[sent + 1].contains("\"id\":\"b\"") && g.said[sent + 1].contains("cancelled")
+    // Until it has stopped nothing new is sent, and what it asks now is refused at once.
+    g.c.take(.Say { no: 8, parts: [.Words("next")] })
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":3,$q")
+    assert g.last().contains("\"id\":3") && g.last().contains("cancelled")
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"cancelled\"}}")
+    assert g.last().contains("next") && g.c.no == 8
+}
+
+test "files are read and written through us, and nothing else is" {
+    let g = guest_at_work()
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s\",\"path\":\"/p/a\",\"line\":3,\"limit\":null}}")
+    let assert (7, .Reads { q, path, line: 3, limit: 0 }) = g.heard[0]
+    assert path == "/p/a"
+    g.c.take(.Text { q, text: "it", trouble: "" })
+    g.pump()
+    assert g.last() == "{\"jsonrpc\":\"2.0\",\"result\":{\"content\":\"it\"},\"id\":1}" || g.last().contains("\"content\":\"it\"")
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fs/write_text_file\",\"params\":{\"sessionId\":\"s\",\"path\":\"/p/a\",\"content\":\"new\"}}")
+    let assert (7, .Writes { q: w, text, .. }) = g.heard[1]
+    assert text == "new"
+    // Another kind of answer doesn't count.
+    let n = g.said.len()
+    g.c.take(.Text { q: w, text: "", trouble: "" })
+    g.pump()
+    assert g.said.len() == n
+    g.c.take(.Wrote { q: w, trouble: "No." })
+    g.pump()
+    assert g.last().contains("\"error\"") && g.last().contains("No.")
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"terminal/create\",\"params\":{\"command\":\"ls\"}}")
+    assert g.last().contains("-32601")
+    g.says("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"fs/read_text_file\",\"params\":{}}")
+    assert g.last().contains("-32602") && g.c.odd == ""
+}
+
+test "one that makes no sense, is too old, silent or won't stop is given up" {
+    let g = guest_talk(GuestBegin { root: "/p" })
+    g.says("npm warn old\n{not json\n[]\n")
+    assert g.c.odd == ""
+    g.answers("{\"protocolVersion\":2}")
+    assert g.c.odd.contains("version 2")
+    let h = guest_talk(GuestBegin { root: "/p" })
+    h.answers("7")
+    assert h.c.odd.contains("no sense")
+    let k = guest_talk(GuestBegin { root: "/p" })
+    k.c.tick(1_000_000_000)
+    assert k.c.odd == ""
+    k.c.tick(61_000_000_000)
+    assert k.c.odd.contains("a minute")
+    let w = guest_at_work()
+    w.c.tick(500_000_000_000)
+    assert w.c.odd == ""
+    w.c.take(.Cancel)
+    w.c.tick(504_000_000_000)
+    assert w.c.odd == ""
+    w.c.tick(506_000_000_000)
+    assert w.c.odd.contains("didn't stop")
+}
+
+test "a login that is missing, and the way through another service" {
+    let g = guest_talk(GuestBegin { root: "/p" })
+    g.c.take(.Say { no: 3, parts: [.Words("hi")] })
+    g.answers(MET)
+    g.refuses(-32000, "Authentication required")
+    let assert (3, .Login(ways)) = g.heard[0]
+    assert ways == [GuestLogin { id: "t", name: "Log in", args: .Some(["login"]) }] && g.c.odd == ""
+    // The key is said to the program and is in nothing that comes back.
+    let h = guest_talk(GuestBegin { root: "/p", gate: .Some(GuestGate { url: "https://api.x", key: "k\"ey" }) })
+    assert !h.said[0].contains("api.x")
+    h.answers(MET)
+    assert h.last().contains("\"authenticate\"") && h.last().contains("\"baseUrl\":\"https://api.x\"") && h.last().contains("\"x-api-key\":\"k\\\"ey\"")
+    h.answers("{}")
+    assert h.last().contains("session/new") && !h.heard.any { x => if x.1 is .Failed(w) { w.contains("k\"ey") } else { false } }
+    // One that can't do that is not asked anything.
+    let k = guest_talk(GuestBegin { root: "/p", gate: .Some(GuestGate { url: "https://api.x", key: "key" }) })
+    k.answers("{\"protocolVersion\":1}")
+    assert k.c.odd.contains("another service") && k.said.len() == 1
+}
+
+test "a command as it was typed" {
+    assert words_of_command("  my-agent  --acp \"two words\" \"\" ") == ["my-agent", "--acp", "two words", ""]
+    assert command_name("\"C:\\Program Files\\Ag ent\\ag.EXE\" --acp") == "ag" && command_name("/usr/bin/x y") == "x" && command_name(" ") == ""
+}
+
+/// A program that does nothing, in the folder `dir`.
+priv fn put_program(dir: str, rel: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    put(dir, rel, "#!/bin/sh\n")?
+    let c = std.sys.command("chmod")
+    c.args = ["+x", join(dir, rel)]
+    let _ = std.sys.Process.run(c)?
+}
+priv fn seen(all: Vec<GuestHere>) -> str {
+    let out: str = ""
+    for g in all { out.push("${g.name}${if g.ready { "" } else { " (not ready)" }}; ") }
+    out
+}
+
+test "guests are found where the system looks, and never in the open folder" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            for f in ["bin/claude", "bin/gemini", "open/codex-acp"] { put_program(d, f)? }
+            let env: Vec<str> = ["PATH=$d/bin:$d/open"]
+            let root = "$d/open"
+            assert seen(guests_here(root, env, "")) == "Claude Code (not ready); Gemini CLI; "
+            let assert .Err(why) = guest_program("claude", "", root, env, "")
+            assert why.contains("npm install -g @agentclientprotocol/claude-agent-acp")
+            // The place where programs of one person are is looked at too.
+            put_program(d, "home/.local/bin/claude-agent-acp")?
+            assert seen(guests_here(root, env, "$d/home")) == "Claude Code; Gemini CLI; "
+            let assert .Ok((p, around)) = guest_program("claude", "", root, env, "$d/home")
+            assert p.path == "$d/home/.local/bin/claude-agent-acp" && around.any { x => x == "CLAUDE_CODE_EXECUTABLE=$d/bin/claude" }
+            let assert .Err(no) = guest_program("own", "codex-acp --x", root, env, "")
+            assert no.contains("no program codex-acp")
+            let assert .Ok((q, _)) = guest_program("own", "gemini --acp \"a b\"", root, env, "")
+            assert q.path == "$d/bin/gemini" && q.args == ["--acp", "a b"]
+        }?
+    }
+}
+
+test "another service's surroundings hold nothing of its own login" {
+    let env = through_env(["PATH=/bin", "ANTHROPIC_API_KEY=mine", "anthropic_base_url=x", "CLAUDE_CODE_USE_BEDROCK=1", "CLAUDE_CODE_OAUTH_TOKEN=t", "HOME=/h"], "qwen3")
+    assert env.contains("PATH=/bin") && env.contains("HOME=/h") && env.contains("ANTHROPIC_MODEL=qwen3") && env.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3")
+    for x in env { assert !x.contains("mine") && !x.lower().contains("base_url") && !x.contains("BEDROCK") && !x.contains("OAUTH") }
+}
