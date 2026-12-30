@@ -215,9 +215,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     }
     if x.end is .Open {
         if ps.all.is_empty() && x.steps.is_empty() {
-            let model = s.model()
-            let name = if model.is_empty() { "the model" } else { model }
-            let _ = v.paint_text(if s.chat.thinks { "Thinking" } else { "Waiting for $name" }, ui.PaintText { at: ui.Rect { x: left, y: y + 2.0, w: in_, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) })
+            let _ = v.paint_text(s.waiting(), ui.PaintText { at: ui.Rect { x: left, y: y + 2.0, w: in_, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) })
         }
         return
     }
@@ -332,15 +330,9 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 
 /// What would be sent, and roughly how much it is.
 priv fn draw_size(mut v: ui.View<Msg>, s: State, w: f32) {
-    let (files, tokens) = s.outgoing()
-    let said = s.chat.talk.said.len()
-    let host = agent.host_of(s.chat.service.url)
     v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
         v.on_click(.Chat(.Show))
-        let what = if files == 0 && said == 0 { "only what you write" } else {
-            "${if files == 0 { "" } else if files == 1 { "1 file, " } else { "$files files, " }}${if said > 0 { "this chat, " } else { "" }}about ${short(tokens)} tokens"
-        }
-        line(mut v, "t", "To ${if agent.is_here(s.chat.service.url) { "this computer" } else { host }}: $what", px(w - 34.0), type_of(11.5, REGULAR, FAINT))
+        line(mut v, "t", s.sizes(), px(w - 34.0), type_of(11.5, REGULAR, FAINT))
     }
     tip(mut v, "See what is sent", v.hover_within(v.scope_id().child("size")))
 }

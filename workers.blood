@@ -121,9 +121,12 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         }
         let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Keep(_) | .Turn(_) => 0 }
         agent.answer(a, at.to, at.key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
+            // The helpers ask through the same door.
+            if n is .Learned { to, .. } { door.with { mut d => if d.to.url == to.url { d.to = to.clone() } } }
             let _ = news.try_send(move n)
             wake(window)
         }
+        at.to = door.with { mut d => d.to.clone() }
     }
 }
 

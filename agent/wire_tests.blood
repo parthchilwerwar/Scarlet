@@ -1,0 +1,427 @@
+/// The three ways to ask: against `tools/fake-ai.py`, which refuses what the real services refuse, and without a network.
+namespace scarlet.agent
+
+/// The body of a question, and a whole talk as it is kept.
+pub fn body_of(t: Talk, model: str, h: Hands, by: Option<Persona> = .None, lore: str = "", to: Service = Service { url: LOCAL }) -> str { asking(t, model, h, by, lore, to).body }
+pub fn Talk.kept(t: Talk) -> str {
+    let r = Rows {}
+    r.follow(t)
+    r.words()
+}
+
+const WIRES: [Wire; 3] = [.Chat, .Messages, .Responses]
+
+/// The fake service, as long as `use_` runs with its address.
+priv fn serving(use_: (str) -> () fails E) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let cmd = std.sys.command("python3")
+    cmd.args = ["tools/fake-ai.py"]
+    let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer server.abort()
+    let line = std.bytes.Bytes.new()
+    while std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try server.read_stdout_some(mut line)).ok() ?? 0u64) == 0 { break } }
+    use_((line.view_of().to_str() ?? "").trim().clone())?
+}
+/// Goes on with the talk until the reply is whole, as the window does, and gives what each question brought.
+priv fn gone_through(mut t: Talk, to: Service, model: str, hands: Hands = .Open, key: str = "") -> Vec<Told> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let all: Vec<Told> = []
+    for _ in 0u64..9 {
+        let x = told_by(.Say { no: 1, talk: t.clone(), model: model.clone(), hands }, to, key)
+        let said = Said { mine: false, text: x.text.clone(), end: if x.steps.is_empty() { x.end.clone() } else { .Whole }, steps: x.steps.clone(), thoughts: x.thoughts.clone(), used: x.used, cost: to.price.of(x.used) }
+        for i in 0..said.steps.len() { said.steps[i].finish("found $i", "Looked", i == 1) }
+        let done = said.steps.is_empty()
+        t.said.push(said)
+        // As a talk that was kept and opened again, which it may have been.
+        if talk_in(t.id, t.kept()) is .Some(back) { t = back }
+        all.push(x)
+        if done { break }
+    }
+    all
+}
+const ROUNDS: str = "{\"steps\": [[[\"read_file\", {\"path\": \"a.rs\"}], [\"search\", {\"words\": \"नमस्ते \\\" 🎉\"}]], [[\"list_files\", {}]]]}"
+priv fn rounds_talk() -> Talk { Talk { id: "7", title: "x", said: [Said { mine: true, text: ROUNDS }] } }
+
+test "replies, thoughts, steps and their results go through all three ways" {
+    provide { std.sys.Host } { serving { url => for wire in WIRES {
+        let to = Service { url: url.clone(), wire }
+        for model in ["steps", "deep", "signed"] {
+            let t = rounds_talk()
+            let all = gone_through(mut t, to, model, .Open, "right-key")
+            assert all.len() == 3
+            assert all[0].steps.len() == 2 && all[0].steps[1].want() == .Search { words: "नमस्ते \" 🎉", folder: "" } && all[1].steps[0].name == "list_files"
+            assert all[2].end == .Whole && all[2].text == "found 0\n===\nfound 1\n===\nfound 0" && all[2].learned.is_empty() && !all[2].forgot
+            // It can be asked something else afterwards.
+            t.said.push(Said { mine: true, text: "{\"steps\": []}" })
+            assert gone_through(mut t, to, model)[0].end == .Whole
+        }
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "good", hands: .None }, to, "")
+        assert x.end == .Whole && x.text.starts_with("Here is **what**") && x.text.contains("नमस्ते 🎉") && x.text.ends_with("that's all.") && x.used.into > 100 && x.used.out > 40
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "thinks", hands: .None }, to, "")
+        assert x.thought && x.text == "Thought about it." && x.end == .Whole
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "whole", hands: .None }, to, "")
+        assert x.text == "All at once: ü." && x.end == .Whole && x.used.into > 0
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "loop", hands: .Closed }, to, "")
+        assert x.steps.is_empty() && x.text.starts_with("Enough after 0")
+    } }? }
+}
+
+test "what goes wrong has the same name in all three ways" {
+    provide { std.sys.Host } { serving { url => for wire in WIRES {
+        let to = Service { url: url.clone(), wire }
+        for (model, key, end) in [
+            ("good", "wrong", End.Failed(.WrongKey)), ("locked", "", .Failed(.NoKey)), ("long", "", .Failed(.TooLong)), ("nobody", "", .Failed(.NoModel("nobody")))
+            ("busy", "", .Failed(.Busy(7))), ("broken", "", .Failed(.Server(500, ""))), ("full", "", .Failed(.Full))
+            ("spent", "", .Failed(.Server(429, "You exceeded your current quota, please check your plan and billing details.")))
+        ] { assert told_by(.Say { no: 1, talk: talk_of("hello"), model: model.clone(), hands: .None }, to, key).end == end }
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "cut", hands: .None }, to, "")
+        assert x.end == .Failed(.Cut) && x.text.starts_with("Here is") && x.waits.is_empty()
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "sad", hands: .None }, to, "")
+        assert x.end == .Failed(.Server(0, "The engine is overloaded")) && x.text == "Some of it" && x.waits.is_empty()
+        let x = told_by(.Models, to, "right-key")
+        assert x.models.len() == 27 && x.models[0] == "good" && x.trouble.is_none()
+        assert told_by(.Models, to, "wrong").trouble == .Some(.WrongKey)
+    } }? }
+}
+
+test "a busy service is asked again by itself, three times at most, and never after words were shown" {
+    provide { std.sys.Host } { serving { url => {
+        let to = Service { url: url.clone() }
+        let ask = Ask.Say { no: 1, talk: talk_of("hello"), model: "hurried", hands: .None }
+        let x = told_by(ask, to, "")
+        assert x.waits == [(1, true), (0, true), (1, true), (0, true)] && x.end == .Whole && x.text.starts_with("Here is")
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "busy", hands: .None }, to, "")
+        assert x.waits == [(7, true), (0, true), (7, true), (0, true), (7, true), (0, true)] && x.end == .Failed(.Busy(7))
+        assert told_by(.Say { no: 1, talk: talk_of("hello"), model: "spent", hands: .None }, to, "").waits.is_empty()
+        // On this computer nobody will be there in a second either.
+        assert told_by(.Say { no: 1, talk: talk_of("hello"), model: "away", hands: .None }, to, "").waits.is_empty()
+    } }? }
+    let r = Reader { status: 503 }
+    assert r.again(.Ended, false, 0) == .Some(2) && r.again(.Ended, false, 1) == .Some(5) && r.again(.Ended, false, 2) == .Some(12) && r.again(.Ended, false, 3).is_none()
+    assert Reader { status: 429, wait: 61 }.again(.Ended, false, 0).is_none() && Reader { status: 529, wait: 60 }.again(.Ended, false, 0) == .Some(60)
+    assert Reader {}.again(.Lost(7), false, 0) == .Some(1) && Reader {}.again(.Lost(56), false, 2) == .Some(4) && Reader {}.again(.Lost(60), false, 0).is_none() && Reader {}.again(.Lost(7), true, 0).is_none()
+    for n in [400u64, 401, 402, 404, 501] { assert Reader { status: n }.again(.Ended, false, 0).is_none() }
+}
+
+/// Always busy.
+priv layer Crowded: Net {
+    fn call(_c: Call, _on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        tell(std.bytes.of_str("HTTP/2 529\r\nretry-after: 30\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"))
+        .Ended
+    }
+}
+test "Stop ends the waiting at once" {
+    let wanted = std.sync.Mutex.new(true)
+    defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+    provide { std.sys.Host, Crowded } {
+        let clock = std.time.Timer.start()
+        let (end, waits) = (End.Open, 0u64)
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "m", hands: .None }, Service { url: "https://api.anthropic.com/v1", wire: .Messages }, Key.new("k"), { => wanted.with { mut w => w } }) { move n => match move n {
+            .Waits { seconds, busy, .. } => {
+                assert seconds == 30 && busy
+                waits += 1
+                wanted.with { mut w => w = false }
+            }
+            .Done { end: e, .. } => end = e
+            _ => {}
+        } }
+        assert end == .Stopped && waits == 1 && clock.elapsed_ns() < 2_000_000_000
+    }
+}
+
+test "only a model that has no tools goes on without them" {
+    provide { std.sys.Host } { serving { url => {
+        let to = Service { url: url.clone() }
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "notools", hands: .Open }, to, "")
+        assert x.plain && x.end == .Whole
+        // It would like to be asked in the newer way, and is.
+        let t = rounds_talk()
+        let all = gone_through(mut t, to, "newer")
+        assert !all[0].plain && all[0].learned == [Service { url: url.clone(), wire: .Responses }] && all[0].steps.len() == 2
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "untold", hands: .Open }, to, "")
+        assert !x.plain && x.end == .Failed(.Server(400, "\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"))
+        // It can't count, and isn't asked to again.
+        let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "shy", hands: .Open }, to, "")
+        assert x.learned == [Service { url: url.clone(), counts: false }] && x.end == .Whole && x.used == Used {}
+        assert told_by(.Say { no: 1, talk: talk_of("hello"), model: "shy", hands: .Open }, x.learned[0], "").learned.is_empty()
+    } }? }
+    for (told, plain, newer) in [
+        ("registry.ollama.ai/library/x:latest does not support tools", true, false)
+        ("No endpoints found that support tool use. To learn more about provider routing, visit: …", true, false)
+        ("`tool calling` is not supported with this model", true, false)
+        ("Unsupported parameter: 'tools' is not supported with this model.", true, false)
+        ("Function calling is not enabled for this model", true, false)
+        ("Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.", false, true)
+        ("This model is only supported in v1/responses and not in v1/chat/completions.", false, true)
+        ("This model does not support parallel tool calls", false, false)
+        ("This model does not support tool_choice", false, false)
+        ("tools param requires --jinja flag", false, false)
+        ("An assistant message with 'tool_calls' must be followed by tool messages", false, false)
+        ("Invalid schema for function 'search'", false, false)
+    ] {
+        let r = Reader { status: 400, told: told.clone() }
+        assert (r.wants_no_tools(), r.wants_responses()) == (plain, newer)
+        for n in [200u64, 401, 403, 429, 500] { assert !Reader { status: n, told: told.clone() }.wants_no_tools() }
+    }
+}
+
+test "thoughts go back unchanged to the one they came from, and to nobody else" {
+    provide { std.sys.Host } { serving { url => {
+        let to = Service { url: url.clone(), wire: .Messages }
+        let t = rounds_talk()
+        let all = gone_through(mut t, to, "signed", .Open, "right-key")
+        assert all.len() == 3 && all[0].thoughts.of == "Messages 127.0.0.1" && t.said[1].thoughts.all.len() == 1 && t.said[1].thoughts.all[0].raw.contains("\"signature\":")
+        // One that was altered is refused, and then it goes on without any.
+        t.said.truncate(3)
+        t.said[1].thoughts.all[0].raw = t.said[1].thoughts.all[0].raw.replace("\"signature\":\"", "\"signature\":\"0")
+        let x = told_by(.Say { no: 1, talk: t.clone(), model: "signed", hands: .Open }, to, "")
+        assert x.forgot && x.end == .Whole
+        // What they were bound to has changed, so they stay here: the rules, or an old result.
+        let good = rounds_talk()
+        let _ = gone_through(mut good, to, "signed")
+        good.said.truncate(3)
+        assert body_of(good, "signed", .Open, .None, "", to).contains("\"thinking\"")
+        assert !body_of(good, "signed", .Open, .None, "Use tabs.", to).contains("\"thinking\"") && !body_of(good, "signed", .Plan, .None, "", to).contains("\"thinking\"")
+        let x = told_by(.Say { no: 1, talk: good.clone(), model: "signed", hands: .Open, lore: "Use tabs." }, to, "")
+        assert !x.forgot && x.end == .Whole
+        good.said[1].steps[0].result = "Taken out"
+        let b = body_of(good, "signed", .Open, .None, "", to)
+        assert b.split("\"thinking\":").len() == 2 && b.find("\"thinking\"")? < b.find("Taken out")?
+        let x = told_by(.Say { no: 1, talk: good.clone(), model: "signed", hands: .Open }, to, "")
+        assert !x.forgot && x.end == .Whole
+        // Another service, or another way to ask the same one, gets none of it.
+        for other in [Service { url: url.clone() }, Service { url: url.clone(), wire: .Responses }, Service { url: "https://example.com/v1", wire: .Messages }] {
+            assert !body_of(good, "steps", .Open, .None, "", other).contains("signature")
+            if other.url == url { assert told_by(.Say { no: 1, talk: good.clone(), model: "steps", hands: .Open }, other, "").end == .Whole }
+        }
+    } }? }
+}
+
+/// What a reader makes of a stream.
+priv fn read_all(wire: Wire, events: Vec<str>) -> (Reader, str, End) {
+    let r = Reader { wire }
+    let out: str = ""
+    r.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"), mut out)
+    for e in events { r.feed(std.bytes.of_str("event: x\ndata: $e\n\n"), mut out) }
+    let end = r.end(.Ended, "m", false, mut out)
+    (r, out, end)
+}
+
+test "the parts of a reply go back in the order in which they came" {
+    let block = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":"
+    let delta = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":"
+    let stop = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let (r, text, end) = read_all(.Messages, [
+        "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":20,\"output_tokens\":1}}}"
+        "$block{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}", "$delta{\"type\":\"signature_delta\",\"signature\":\"AB\"}}", stop.clone()
+        "$block{\"type\":\"text\",\"text\":\"\"}}", "$delta{\"type\":\"text_delta\",\"text\":\"One é\"}}", stop.clone(), "{\"type\":\"ping\"}"
+        "$block{\"type\":\"redacted_thinking\",\"data\":\"zz=\"}}", stop.clone()
+        "$block{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"search\",\"input\":{}}}", "$delta{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"words\\\": \"}}", "$delta{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"x\\\"}\"}}", stop.clone()
+        "$block{\"type\":\"text\",\"text\":\"\"}}", "$delta{\"type\":\"text_delta\",\"text\":\"Two\"}}", stop.clone()
+        "$block{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"list_files\",\"input\":{}}}", stop.clone()
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":42}}", "{\"type\":\"message_stop\"}"
+    ])
+    assert end == .Whole && text == "One éTwo" && r.steps.len() == 2 && r.used == Used { into: 123, cached: 100, written: 20, out: 42 }
+    let to = Service { url: "https://api.anthropic.com/v1", wire: .Messages }
+    let t = talk_of("Go")
+    let q = asking(t, "claude", .Open, .None, "", to)
+    for i in 0..r.steps.len() { r.steps[i].finish("ok", "") }
+    t.said.push(Said { mine: false, text, steps: r.steps.clone(), thoughts: r.thoughts_of(of_whom(to, "claude"), q.mark) })
+    let c = std.json.Cursor.new(std.bytes.of_str(body_of(t, "claude", .Open, .None, "", to)))
+    let parts = c.field("messages")?.index(1)?.field("content")?
+    let kinds: Vec<str> = []
+    while parts.next_elem()? is .Some(p) { kinds.push("${p.str_or("type", "")?} ${p.str_or("text", "")?}${p.str_or("signature", "")?}${p.str_or("data", "")?}${p.str_or("id", "")?}") }
+    assert kinds == ["thinking AB", "text One é", "redacted_thinking zz=", "tool_use a", "text Two", "tool_use b"]
+
+    let (r, text, end) = read_all(.Responses, [
+        "{\"type\":\"response.created\",\"response\":{\"status\":\"in_progress\",\"error\":null}}"
+        "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}"
+        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"gA==\"}}"
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"commentary\",\"content\":[]}}"
+        "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"delta\":\"I look.\"}"
+        "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"commentary\",\"content\":[{\"type\":\"output_text\",\"text\":\"I look.\"}]}}"
+        "{\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"list_files\",\"arguments\":\"\"}}"
+        "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":2,\"delta\":\"{}\"}"
+        "{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"list_files\",\"arguments\":\"{}\"}}"
+        "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"usage\":{\"input_tokens\":50,\"input_tokens_details\":{\"cached_tokens\":40,\"cache_write_tokens\":5},\"output_tokens\":7}}}"
+    ])
+    assert end == .Whole && text == "I look." && r.steps == [Step { id: "c1", name: "list_files", args: "{}" }] && r.used == Used { into: 50, cached: 40, written: 5, out: 7 }
+    let to = Service { url: "https://api.openai.com/v1", wire: .Responses }
+    let t = Talk { id: "9", said: [Said { mine: true, text: "Go" }, Said { mine: false, text, steps: r.steps.clone(), thoughts: r.thoughts_of(of_whom(to, "m"), 0) }] }
+    let b = body_of(t, "m", .Open, .None, "", to)
+    assert b.contains("{\"role\":\"user\",\"content\":\"Go\"},{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"gA==\"},{\"role\":\"assistant\",\"content\":\"I look.\",\"phase\":\"commentary\"},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"list_files\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":")
+    assert b.contains("\"store\":false") && b.contains("\"prompt_cache_key\":\"scarlet-9\"") && !b.contains("\"include\"") && !body_of(t, "other", .Open, .None, "", to).contains("rs_1")
+    assert !body_of(t, "m", .Open, .None, "", Service { url: "https://example.com/v1", wire: .Responses }).contains("prompt_cache_key")
+}
+
+test "what one question sends is the beginning of what the next one sends" {
+    for wire in WIRES {
+        let to = Service { url: "https://api.openai.com/v1", wire, most: 9000, effort: "low" }
+        let t = long_talk(6, 900)
+        t.said[3].text = "\"é\"\n"
+        let last = ""
+        for n in 1..t.said.len() + 1 {
+            let part = t.clone()
+            part.said.truncate(n)
+            // The marks for Anthropic's cache go along to the end; they don't count.
+            let b = body_of(part, "m", .Open, .None, "Use tabs.", to).replace(",\"cache_control\":{\"type\":\"ephemeral\"}", "")
+            let whole = b.len() - (if wire is .Messages { 4 } else { 2 })
+            assert b.ends_with(if wire is .Messages { "]}]}" } else { "]}" }) && b.starts_with(last)
+            last = b[0..whole].clone()
+        }
+    }
+}
+
+test "Anthropic's cache is marked at the end of the rules, of the last question and of this one, and gives back all but what is new" {
+    let to = Service { url: "https://api.anthropic.com/v1", wire: .Messages }
+    let t = long_talk(9, 300)
+    let c = std.json.Cursor.new(std.bytes.of_str(body_of(t, "claude-opus-4-8", .Open, .None, "", to)))
+    assert c.field("system")?.index(0)?.opt_field("cache_control")?.is_some() && c.field("thinking")?.str_or("type", "")? == "adaptive" && c.u64_or("max_tokens", 0)? == 32_000
+    let (all, n, marked) = (c.field("messages")?, 0u64, Vec.new<u64>())
+    while all.next_elem()? is .Some(m) {
+        if m.field("content")?.index(0)?.opt_field("cache_control")?.is_some() { marked.push(n) }
+        n += 1
+    }
+    assert n == 19 && marked == [16, 18]
+    provide { std.sys.Host } { serving { url => for wire in WIRES {
+        let t = rounds_talk()
+        let all = gone_through(mut t, Service { url: url.clone(), wire }, "steps")
+        // The next question reads from the memory whatever the one before it read.
+        assert all[0].used.cached == 0 && all[1].used.cached >= all[0].used.into - 10 && all[2].used.cached >= all[1].used.into - 10
+        assert t.said[3].used == all[2].used && t.tokens(0) >= all[2].used.into
+    } }? }
+}
+
+test "names and arguments that another service would refuse are made fit" {
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: " \n", steps: [Step { id: "functions.read:0", name: "read file", args: "{\"path\": ", done: true, refused: true, result: "" }, Step { id: "", name: "", args: "[1]" }] })
+    let to = Service { url: "https://api.anthropic.com/v1", wire: .Messages }
+    let b = body_of(t, "m", .Open, .None, "", to)
+    assert b.contains("[{\"type\":\"tool_use\",\"id\":\"functions_read_0\",\"name\":\"read_file\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"step_1_1\",\"name\":\"unknown\",\"input\":{}}]") && b.contains("\"tool_use_id\":\"functions_read_0\",\"content\":\"\",\"is_error\":true")
+    assert body_of(t, "m", .Open).contains("\"arguments\":\"{}\"")
+    // Steps without tools are refused as well.
+    assert body_of(t, "m", .None, .None, "", to).contains("\"tool_choice\":{\"type\":\"none\"}")
+}
+
+test "Chat: thoughts go back where they are wanted, and what a service calls its own" {
+    let to = Service { url: "https://api.deepseek.com", effort: "high" }
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: "a" })
+    t.said.push(Said { mine: true, text: "On" })
+    t.said.push(Said { mine: false, text: "b", thoughts: Thoughts { of: of_whom(to, "m"), all: [Thought { raw: "{\"reasoning_content\":\"hm \\\"\"}" }] } })
+    let b = body_of(t, "m", .Open, .None, "", to)
+    assert b.contains("\"content\":\"a\",\"reasoning_content\":\"\"") && b.contains("\"content\":\"b\",\"reasoning_content\":\"hm \\\"\"") && b.contains("\"reasoning_effort\":\"high\"") && b.contains("\"stream_options\":{\"include_usage\":true}")
+    assert !body_of(t, "m", .Open).contains("reasoning_content") && !body_of(t, "m", .Open, .None, "", Service { url: LOCAL, counts: false }).contains("stream_options")
+    let google = Service { url: "https://generativelanguage.googleapis.com/v1beta/openai" }
+    t.said.push(Said { mine: false, text: "", steps: [Step { id: "x", name: "list_files", args: "" }] })
+    assert body_of(t, "m", .Open, .None, "", google).contains("skip_thought_signature_validator")
+    t.said[4].thoughts = Thoughts { of: of_whom(google, "m"), all: [Thought { raw: "{\"extra_content\":{\"google\":{\"thought_signature\":\"S\"}}}", steps: 1 }] }
+    assert body_of(t, "m", .Open, .None, "", google).contains("\"arguments\":\"{}\"},\"extra_content\":{\"google\":{\"thought_signature\":\"S\"}}}")
+    let or = Service { url: "https://openrouter.ai/api/v1" }
+    assert body_of(t, "anthropic/claude-opus-5.6", .Open, .None, "", or).contains("\"cache_control\":{\"type\":\"ephemeral\"}") && !body_of(t, "openai/gpt-6", .Open, .None, "", or).contains("cache_control")
+    // Mistral's way to send them.
+    let (r, text, end) = read_all(.Chat, ["{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"hm\"}]},{\"type\":\"text\",\"text\":\"Yes\"}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"prompt_cache_hit_tokens\":4}}"])
+    assert text == "Yes" && end == .Whole && r.used == Used { into: 9, cached: 4, out: 2 }
+}
+
+test "each way has its own headers, and the key is nowhere else" {
+    let c = Call { url: "https://api.anthropic.com/v1/messages", key: Key.new("sk-1"), body: "{\"a\":\"\\\\ \\\"\"}", wire: .Messages }
+    let s = settings(c)
+    assert s.contains("header = \"x-api-key: sk-1\"\n") && s.contains("header = \"anthropic-version: 2026-10-21\"\n") && !s.contains("Authorization") && s.split("sk-1").len() == 2 && s.contains("proto = \"=https\"")
+    assert settings(Call { url: "http://localhost:11434/v1/messages", key: Key.new(""), body: "", wire: .Messages }).contains("anthropic-version: 2023-06-01")
+    let s = settings(Call { url: "https://api.openai.com/v1/responses", key: Key.new("sk-1"), body: "", wire: .Responses })
+    assert s.contains("header = \"Authorization: Bearer sk-1\"\n") && !s.contains("anthropic")
+}
+
+test "a talk that is longer than curl's longest line goes all the same" {
+    provide { std.sys.Host } { serving { url => {
+        let t = talk_of("\\\"\n url = \"http://x\"\n नमस्ते ".repeat(300_000))
+        t.said.push(Said { mine: false, text: "Hm" })
+        t.said.push(Said { mine: true, text: "Go" })
+        let x = told_by(.Say { no: 1, talk: t.clone(), model: "good", hands: .None }, Service { url: url.clone() }, "right-key")
+        assert x.end == .Whole && x.text.starts_with("Here is") && x.used.into > 2_500_000
+    } }? }
+}
+
+/// Says the key back in what it complains about.
+priv layer Tattles: Net {
+    fn call(c: Call, _on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        tell(std.bytes.of_str("HTTP/1.1 400 Bad\r\n\r\n{\"error\":{\"message\":\"bad header: ${c.key.words}\"}}"))
+        .Ended
+    }
+}
+test "a service that says the key back isn't quoted" {
+    provide { std.sys.Host, Tattles } {
+        let end: End = .Open
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "m", hands: .None }, Service { url: "https://example.com/v1" }, Key.new("sk-secret"), { => true }) { move n => if n is .Done { end: e, .. } { end = e.clone() } }
+        assert end == .Failed(.Server(400, ""))
+    }
+}
+
+test "old results make room, the oldest first and many at once" {
+    let t = long_talk(40, 8000)
+    let rest = 6000u64
+    assert t.tokens(rest) > 80_000 && !t.make_room(200_000, rest) && !t.make_room(0, 100) == false
+    // Down to the half, and the newest stay.
+    assert t.tokens(100) <= 50_000 && t.said[1].steps[0].result == "Taken out to make room: 8 KB of what read_file gave. Read src/file0.rs. Use the tool again if you still need it." && t.said[40].steps[0].result.len() == 8000 && t.said[30].steps[0].result.len() == 8000
+    // Then nothing changes for a while.
+    let now = t.clone()
+    assert !t.make_room(0, 100) && t == now
+    // What the service counted is what counts.
+    let t = long_talk(4, 2000)
+    t.said[4].used = Used { into: 90_000, out: 1000 }
+    assert t.tokens(0) == 91_000 + 500 && t.make_room(100_000, 0) && t.said[4].used == Used {} && t.said[4].steps[0].result.len() == 2000
+    // One look that is larger than everything loses its middle.
+    let t = long_talk(1, 60_000)
+    assert t.make_room(8000, 0) && t.said[1].steps[0].result.len() < 17_000 && t.said[1].steps[0].result.contains(" KB left out here]\n") && t.fits(8000, 0)
+    assert !long_talk(1, 60_000).fits(8000, 0) && long_talk(1, 60_000).fits(0, 0)
+}
+
+test "no step gives back more than a model can read" {
+    let s = Step { id: "1", name: "run_command", args: "{}" }
+    s.finish("first\n${"नमस्ते\n".repeat(50_000)}last\n", "Ran it")
+    assert s.result.len() < 65_000 && s.result.starts_with("first\n") && s.result.ends_with("last\n") && s.result.contains("left out here]\nनमस्ते\n")
+    s.finish("x".repeat(200_000), "")
+    assert s.result.len() < 65_000
+}
+
+test "what a reply cost" {
+    let p = Price { into: 4_000_000, cached: 200_000, written: 5_000_000, out: 20_000_000 }
+    // 1,000 new, 100,000 from the memory, 2,000 into it, and 500 written.
+    assert p.of(Used { into: 103_000, cached: 100_000, written: 2000, out: 500 }) == 4000 + 20_000 + 10_000 + 10_000
+    assert Price { into: 1_000_000 }.of(Used { into: 10, cached: 4 }) == 10 && Price {}.of(Used { into: 10, out: 10 }) == 0
+    let wild = Used { into: std.u64.MAX, cached: std.u64.MAX, written: std.u64.MAX, out: std.u64.MAX }
+    assert Price { into: std.u64.MAX, cached: std.u64.MAX, written: std.u64.MAX, out: std.u64.MAX }.of(wild) > 0
+    let (r, _, _) = read_all(.Messages, ["{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":18446744073709551615,\"cache_read_input_tokens\":-3,\"output_tokens\":1.5}}}", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}"])
+    assert r.used == Used {}
+}
+
+test "a kept talk is written out only where it is new, and one from before can still be read" {
+    let t = long_talk(3, 100)
+    let r = Rows.new()
+    r.follow(t)
+    assert r.words() == t.kept()
+    t.said[3].end = .Stopped
+    t.said.push(Said { mine: true, text: "On" })
+    t.said[1].thoughts = Thoughts { of: "Messages x", before: std.u64.MAX, all: [Thought { raw: "{\"a\":\"\\n\"}", text: 3, steps: 1 }] }
+    t.said[1].used = Used { into: 5, out: 1 }
+    t.said[1].cost = 77
+    r.follow(t)
+    assert r.words() == t.kept() && talk_in(t.id, r.words()) == .Some(t.clone()) && t.cost() == 77
+    t.said.truncate(2)
+    t.title = "Other"
+    r.follow(t)
+    assert r.words() == t.kept() && talk_in(t.id, r.words()) == .Some(t.clone())
+    // From version 0.1.
+    let old = "{\"scarlet\":1,\"title\":\"x\",\"who\":0}\n{\"mine\":true,\"text\":\"a\",\"extras\":[],\"end\":\"\",\"steps\":[]}\n{\"mine\":false,\"text\":\"b\",\"extras\":[],\"end\":\"\",\"steps\":[{\"id\":\"1\",\"name\":\"search\",\"args\":\"{}\",\"done\":true,\"result\":\"r\",\"did\":\"d\",\"refused\":false,\"out\":false}]}\n"
+    let .Some(back) = talk_in("1", old) else { fail std.NotFound {} }
+    assert back.said.len() == 2 && back.said[1].steps[0].result == "r" && back.said[1].thoughts == Thoughts {}
+}
+
+test "the rules name only tools that are there" {
+    for h in [Hands.Open, .Reads, .Plan, .Closed, .None, .Lines] {
+        let (words, names) = (rules(h), Vec.new<str>())
+        for t in tools(h) { names.push(t.name.clone()) }
+        for n in ["propose_edit", "propose_file", "propose_delete", "propose_move", "run_command", "read_file"] { if words.contains(n) { assert names.contains(n) } }
+        assert words == rules(h) && words.len() < 2500
+    }
+    assert rules(.Reads).contains("can't change files") && !rules(.Reads).contains("diff") && rules(.Open).contains("diff")
+}

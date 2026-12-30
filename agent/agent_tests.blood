@@ -1,23 +1,33 @@
 /// The talk with a service: against `tools/fake-ai.py` through the real curl, and without either.
 namespace scarlet.agent
 
-priv struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false }
+struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false, used: Used = Used {}, thoughts: Thoughts = Thoughts {}, forgot: bool = false, learned: Vec<Service> = [], waits: Vec<(u64, bool)> = [] }
 
 /// Starts the fake service and asks it one thing.
-priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "") -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command("python3")
     cmd.args = ["tools/fake-ai.py"]
     let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     let line = std.bytes.Bytes.new()
     while std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try server.read_stdout_some(mut line)).ok() ?? 0u64) == 0 { break } }
     let url = if at.is_empty() { (line.view_of().to_str() ?? "").trim().clone() } else { at.clone() }
+    let out = told_by(a, Service { url, wire }, key, most)
+    server.abort()
+    out
+}
+/// What a service that is there tells. A second of waiting takes a millisecond here.
+fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let out = Told {}
     let seen = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move seen) }
     provide { Curl(env_without_key()) } {
-        answer(a, Service { url: url.clone() }, Key.new(key), { => seen.with { mut n => n } < most }) { move n =>
+        answer_with(a, to, Key.new(key), 1_000_000, { => seen.with { mut n => n } < most }) { move n =>
             match move n {
-                .Used { .. } => {}
+                .Used { used, .. } => out.used = used
+                .Kept { thoughts, .. } => out.thoughts = thoughts
+                .Forget { .. } => out.forgot = true
+                .Learned { to, .. } => out.learned.push(to)
+                .Waits { seconds, busy, .. } => out.waits.push((seconds, busy))
                 .Words { text, .. } => {
                     out.text.push(text)
                     out.pieces += 1
@@ -36,12 +46,11 @@ priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "") -> Told 
             }
         }
     }
-    server.abort()
     out
 }
 priv fn talk_of(words: str) -> Talk { Talk { said: [Said { mine: true, text: words.clone() }] } }
-priv fn say(model: str, key: str = "", most: u64 = 100_000, at: str = "", hands: Hands = .None) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    asked(.Say { no: 1, talk: talk_of("hello"), model: model.clone(), hands }, key, most, at)?
+priv fn say(model: str, key: str = "", most: u64 = 100_000, at: str = "", hands: Hands = .None, wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    asked(.Say { no: 1, talk: talk_of("hello"), model: model.clone(), hands }, key, most, at, wire)?
 }
 
 test "a reply streams in, without a key, from the first model there is" {
@@ -112,7 +121,7 @@ test "the key goes to the service, and nothing in a message can become a setting
         let c = std.json.Cursor.new(std.bytes.of_str(t.text))
         assert c.bool_or("key", false)? && c.field("messages")?.index(1)?.str_or("content", "")? == odd
         let t = asked(.Models, "")?
-        assert t.models.len() == 19 && t.models[0] == "good" && t.trouble.is_none()
+        assert t.models.len() == 27 && t.models[0] == "good" && t.trouble.is_none()
         assert asked(.Models, "wrong")?.trouble == .Some(.WrongKey)
     }
 }

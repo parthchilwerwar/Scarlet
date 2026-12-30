@@ -16,6 +16,18 @@ pub enum Wire {
 /// `written` what is put there.
 @derive(Copy, std.Eq, std.Show, std.Json)
 pub struct Price { pub into: u64 = 0, pub cached: u64 = 0, pub written: u64 = 0, pub out: u64 = 0 }
+/// No model is this dear, and no reply this long: what a stranger says can't make the numbers run over.
+const DEAREST: u64 = 1_000_000_000
+/// What a reply cost, in millionths of a dollar. When nobody said what the service's memory costs, it counts like the rest.
+pub fn Price.of(p: Price, u: Used) -> u64 {
+    let all = std.num.min(u.into, DEAREST)
+    let read = std.num.min(u.cached, all)
+    let put = std.num.min(u.written, all - read)
+    let sum = (all - read - put) * p.at(p.into) + read * p.at(p.cached) + put * p.at(p.written) + std.num.min(u.out, DEAREST) * std.num.min(p.out, DEAREST)
+    (sum + 999_999) / 1_000_000
+}
+
+priv fn Price.at(p: Price, each: u64) -> u64 { std.num.min(if each == 0 { p.into } else { each }, DEAREST) }
 
 /// The tokens of a reply, as the service counts them. `into` is all that was read, `cached` and `written` are parts of it.
 @derive(Copy, std.Eq, std.Show, std.Json)
@@ -44,7 +56,11 @@ pub struct Service {
     pub price: Price = Price {}
     /// How hard it shall think, in the service's own word; "" leaves it to the service.
     pub effort: str = ""
+    /// Whether it may be asked for the tokens of a reply. One that refused a question because of that isn't asked for them again.
+    pub counts: bool = true
 }
+/// What the person calls it.
+pub fn Service.called(s: Service) -> str { if !s.name.is_empty() { s.name.clone() } else if is_here(s.url) { "this computer" } else { host_of(s.url) } }
 
 pub const LOCAL: str = "http://localhost:11434/v1"
 

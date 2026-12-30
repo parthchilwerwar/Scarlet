@@ -14,7 +14,7 @@ fn plain(s: str) -> bool {
 }
 
 /// One question to the service. Without a body it only fetches.
-pub struct Call { pub url: str, pub key: Key, pub body: str }
+pub struct Call { pub url: str, pub key: Key, pub body: str, pub wire: Wire = .Chat }
 
 /// How a call ended: by itself, because nobody wants it any more, or with curl's own number for what went wrong.
 @derive(Copy, Eq, Show)
@@ -42,47 +42,61 @@ pub fn key_names() -> Vec<str> needs { std.sys.Env } {
 /// A value in the text that curl reads its settings from.
 priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
 
-fn settings(c: Call) -> str {
+/// `loose` leaves the body out of it: then it has to follow after the last line, just as it is.
+fn settings(c: Call, loose: bool = false) -> str {
     let out = "url = ${quoted(c.url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nspeed-limit = 1\nspeed-time = 600\n"
     out.push("proto = \"=${if c.url.lower().starts_with("https:") { "https" } else { "http" }}\"\n")
     // This computer is not reached through somebody else's.
     if is_here(c.url) { out.push("noproxy = \"*\"\n") }
-    if !c.key.is_empty() { out.push("header = ${quoted("Authorization: Bearer ${c.key.words}")}\n") }
-    if !c.body.is_empty() { out.push("header = \"Content-Type: application/json\"\nheader = \"Expect:\"\ndata-raw = ${quoted(c.body)}\n") }
+    if c.wire is .Messages { out.push("header = ${quoted("anthropic-version: ${messages_version(c.url)}")}\n") }
+    if !c.key.is_empty() { out.push("header = ${quoted(if c.wire is .Messages { "x-api-key: ${c.key.words}" } else { "Authorization: Bearer ${c.key.words}" })}\n") }
+    if !c.body.is_empty() {
+        out.push("header = \"Content-Type: application/json\"\nheader = \"Expect:\"\n")
+        if loose { out.push("data-binary = \"@-\"\n") } else { out.push("data-raw = ${quoted(c.body)}\n") }
+    }
     out
 }
 
 /// How long it waits before it looks at `on` again.
 const LOOK_NS: u64 = 40_000_000
 
+/// curl's number for a line that is too long for it, before it asked anything: 100 KB until version 8.2, and 10 MB since then.
+const LONG_LINE: u8 = 26
+
 /// `env` is what curl gets to see: `env_without_key`.
 pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
     fn call(c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone {
-        let cmd = std.sys.command("curl")
-        // The first says that settings of the person's own, which may write a log, don't count.
-        cmd.args = ["--disable", "--config", "-"]
-        cmd.env = .Some(env.clone())
-        let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { return .NoCurl }
-        let _ = try child.write_all(std.bytes.of_str(settings(c)))
-        child.close_stdin()
-        loop {
-            if !on() {
-                child.abort()
-                return .Stopped
-            }
-            let got = std.bytes.Bytes.new()
-            let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
-                std.sys.IoError { kind: .TimedOut, .. } => continue
-                std.sys.IoError { .. } => 0
-            }
-            if n == 0 { break }
-            tell(got.view_of())
+        let gone = run_curl(env, c, false, on, tell)
+        // What follows the settings may have any length. It isn't the first choice only because the other way is the older one.
+        if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(env, c, true, on, tell) } else { gone }
+    }
+}
+priv fn run_curl(env: Vec<str>, c: Call, loose: bool, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    // The first says that settings of the person's own, which may write a log, don't count.
+    cmd.args = ["--disable", "--config", "-"]
+    cmd.env = .Some(env.clone())
+    let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { return .NoCurl }
+    let _ = try child.write_all(std.bytes.of_str(settings(c, loose)))
+    if loose { let _ = try child.write_all(std.bytes.of_str(c.body)) }
+    child.close_stdin()
+    loop {
+        if !on() {
+            child.abort()
+            return .Stopped
         }
-        match std.Result.ok(try child.close_exit()) {
-            .Some(.Code { code: 0 }) => .Ended
-            .Some(.Code { code }) => .Lost(code)
-            _ => .Lost(56)
+        let got = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
         }
+        if n == 0 { break }
+        tell(got.view_of())
+    }
+    match std.Result.ok(try child.close_exit()) {
+        .Some(.Code { code: 0 }) => .Ended
+        .Some(.Code { code }) => .Lost(code)
+        _ => .Lost(56)
     }
 }
 
@@ -115,6 +129,14 @@ pub enum News {
     Steps { no: u64, steps: Vec<Step> }
     Seen { no: u64, nth: u64, seen: Seen }
     Fetched { no: u64, nth: u64, rel: str, barred: Option<Refusal>, content: scarlet.project.Content }
+    /// What the service wants back with the next question, to go with the reply. It comes before its end.
+    Kept { no: u64, thoughts: Thoughts }
+    /// It doesn't take that back: what is kept of this talk is worth nothing any more.
+    Forget { no: u64 }
+    /// The service wants to be asked in another way than thought. It is, from now on.
+    Learned { no: u64, to: Service }
+    /// It is asked again in so many seconds, because it is busy or can't be reached; with 0 it is asked now.
+    Waits { no: u64, seconds: u64, busy: bool }
     /// The model can't use tools: it is asked again without them.
     Plain { no: u64, model: str }
     Models { names: Vec<str>, trouble: Option<Trouble> }
@@ -123,8 +145,11 @@ pub enum News {
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
-pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } {
-    let url = to.url
+pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } { answer_with(a, to, key, SECOND_NS, on) { move n => tell(move n) } }
+const SECOND_NS: u64 = 1_000_000_000
+
+/// `second` is how long a second of waiting takes.
+fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, tell: (move News) -> ()) needs { Net, std.sys.Fs } {
     match move a {
         .See { look: l, step } => if look(l, step, on) is .Some(seen) { tell(.Seen { no: l.no, nth: l.nth, seen }) }
         .Fetch { no, nth, root, rel, given } => {
@@ -134,13 +159,13 @@ pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move Ne
         }
         // The thread that has the key does these.
         .Keep(_) | .Turn(_) => {}
-        .Models => match look_for_models(url, key, on) {
+        .Models => match look_for_models(to, key, on) {
             .Ok(names) => tell(.Models { names, trouble: .None })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
         .Say { no, talk, model, hands, by, lore } => {
             if model.is_empty() {
-                match look_for_models(url, key, on) {
+                match look_for_models(to, key, on) {
                     .Ok(names) => {
                         if names.is_empty() {
                             tell(.Done { no, end: .Failed(.NoModel("")) })
@@ -155,14 +180,16 @@ pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move Ne
                     }
                 }
             }
-            if refused(url, key) is .Some(t) {
+            if refused(to.url, key) is .Some(t) {
                 tell(.Done { no, end: .Failed(t) })
                 return
             }
+            let way = to.clone()
+            let (tries, bare) = (0u64, false)
             loop {
-                let r = Reader {}
-                let thought = false
-                let gone = Net.call(Call { url: "${at_root(url)}/chat/completions", key: Key { words: key.words.clone() }, body: body_of(talk, model, hands, by, lore) }, on) { bytes =>
+                let q = asking(talk, model, hands, by, lore, way, bare)
+                let (r, thought) = (Reader { wire: way.wire }, false)
+                let gone = Net.call(Call { url: "${at_root(way.url)}${q.path}", key: Key { words: key.words.clone() }, body: q.body.clone(), wire: way.wire }, on) { bytes =>
                     let text: str = ""
                     r.feed(bytes, mut text)
                     if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
@@ -172,17 +199,69 @@ pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move Ne
                 }
                 let text: str = ""
                 let end = r.end(gone, model, !key.is_empty(), mut text)
+                // Asked again in another way; each of these can happen once.
+                if end is .Failed(_) && r.wants_responses() {
+                    way.wire = .Responses
+                    tell(.Learned { no, to: way.clone() })
+                    continue
+                }
+                if end is .Failed(_) && way.counts && r.minds_counting() {
+                    way.counts = false
+                    tell(.Learned { no, to: way.clone() })
+                    continue
+                }
+                if end is .Failed(_) && q.thoughts && !bare && r.minds_thoughts() {
+                    bare = true
+                    tell(.Forget { no })
+                    continue
+                }
                 if !(hands is .None | .Lines) && r.wants_no_tools() {
                     tell(.Plain { no, model: model.clone() })
                     hands = .None
                     continue
                 }
+                // And in the same way, when it is only busy.
+                if end is .Failed(_) { if r.again(gone, is_here(way.url), tries) is .Some(n) {
+                    tries += 1
+                    let busy = r.status > 0
+                    tell(.Waits { no, seconds: n, busy })
+                    if !waited(n * second, on) {
+                        tell(.Done { no, end: .Stopped })
+                        return
+                    }
+                    tell(.Waits { no, seconds: 0, busy })
+                    continue
+                } }
                 if !text.is_empty() { tell(.Words { no, text }) }
-                if end is .Whole && !r.steps.is_empty() { tell(.Steps { no, steps: std.mem.replace(mut r.steps, []) }) } else { tell(.Done { no, end }) }
+                if r.used != (Used {}) { tell(.Used { no, used: r.used }) }
+                if end is .Whole {
+                    let thoughts = r.thoughts_of(of_whom(way, model), q.mark)
+                    if !thoughts.all.is_empty() { tell(.Kept { no, thoughts }) }
+                }
+                if end is .Whole && !r.steps.is_empty() { tell(.Steps { no, steps: std.mem.replace(mut r.steps, []) }) } else { tell(.Done { no, end: hushed(end, key) }) }
                 return
             }
         }
     }
+}
+/// Waits so long; false when nobody wants it any more.
+priv fn waited(ns: u64, on: () -> bool) -> bool {
+    // Nothing ever comes in here: it is the waiting itself.
+    let bell: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move bell)
+    let left = ns
+    while left > 0 {
+        if !on() { return false }
+        let nap = std.num.min(left, LOOK_NS)
+        let _ = bell.recv_timeout(nap)
+        left -= nap
+    }
+    on()
+}
+/// A service that says the key back in what it complains about isn't quoted.
+priv fn hushed(move end: End, key: Key) -> End {
+    if end is .Failed(.Server(n, told)) { if !key.is_empty() && told.contains(key.words) { return .Failed(.Server(n, "")) } }
+    end
 }
 priv fn at_root(url: str) -> str {
     let u = url.trim().clone()
@@ -198,15 +277,35 @@ priv fn refused(url: str, key: Key) -> Option<Trouble> {
     if !key.is_empty() && !safe && !is_here(u) { return .Some(.OpenKey) }
     .None
 }
-priv fn look_for_models(url: str, key: Key, on: () -> bool) -> std.Result<Vec<str>, Trouble> needs { Net } {
-    if refused(url, key) is .Some(t) { return .Err(t) }
-    let r = Reader {}
-    let none: str = ""
-    let gone = Net.call(Call { url: "${at_root(url)}/models", key: Key { words: key.words.clone() }, body: "" }, on) { bytes => r.feed(bytes, mut none) }
-    if !r.rest.is_empty() { r.feed(['\n'], mut none) }
-    if r.status == 200 && gone is .Ended { return .Ok(models_in(r.plain)) }
-    match r.end(gone, "", !key.is_empty(), mut none) {
-        .Failed(t) => .Err(t)
-        _ => .Err(.Server(r.status, ""))
+/// So many lists of models are read, one after the other, from a service that tells them in parts.
+const PAGES_MOST: u64 = 10
+priv fn look_for_models(to: Service, key: Key, on: () -> bool) -> std.Result<Vec<str>, Trouble> needs { Net } {
+    if refused(to.url, key) is .Some(t) { return .Err(t) }
+    let names: Vec<str> = []
+    let more = ""
+    for _ in 0..PAGES_MOST {
+        let r = Reader { wire: to.wire }
+        let none: str = ""
+        let gone = Net.call(Call { url: "${at_root(to.url)}/models${if to.wire is .Messages { "?limit=1000$more" } else { "" }}", key: Key { words: key.words.clone() }, body: "", wire: to.wire }, on) { bytes => r.feed(bytes, mut none) }
+        if !r.rest.is_empty() { r.feed(['\n'], mut none) }
+        if !(r.status == 200 && gone is .Ended) {
+            return match r.end(gone, "", !key.is_empty(), mut none) {
+                .Failed(t) => .Err(t)
+                _ => .Err(.Server(r.status, ""))
+            }
+        }
+        for n in models_in(r.plain) { if !names.contains(n) { names.push(n.clone()) } }
+        let .Some(last) = next_page(r.plain) else { break }
+        if to.wire is .Messages { more = "&after_id=$last" } else { break }
     }
+    .Ok(names)
+}
+/// The name after which the list goes on, if it does. It goes into an address, so it holds only what may stand there.
+priv fn next_page(json: [u8]) -> Option<str> {
+    let last = (try {
+        let c = std.json.Cursor.new(json)
+        if c.bool_or("has_more", false)? { c.str_or("last_id", "")? } else { "" }
+    }).ok() ?? ""
+    for c in std.bytes.of_str(last) { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') { return .None } }
+    if last.is_empty() { .None } else { .Some(last) }
 }

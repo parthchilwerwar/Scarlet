@@ -1,0 +1,54 @@
+/// What a step costs us when the talk is long: 80 steps with 1 MB of results. `blood bench -k step_`
+namespace scarlet.agent
+
+/// A talk of `rounds` replies with a look each, and `each` bytes of code for every look.
+pub fn long_talk(rounds: u64, each: u64) -> Talk {
+    let t = Talk { id: "20261230120000", title: "Long", said: [Said { mine: true, text: "Look at everything." }] }
+    let code = "    let part = list(\"src\", files)?; // the \\ next one\n".repeat(each / 52 + 1)
+    for i in 0..rounds { t.said.push(Said { mine: false, text: "Reading on.", steps: [Step { id: "call_$i", name: "read_file", args: "{\"path\":\"src/file$i.rs\"}", done: true, result: code[0..each].clone(), did: "Read src/file$i.rs" }] }) }
+    t
+}
+
+pub fn bench_step_body(mut b: std.perf.Bencher) -> u64 {
+    let t = long_talk(80, 12_800)
+    let n: u64 = 0
+    while b.step() { n += body_of(t, "m", .Open).len() }
+    n
+}
+/// With what curl is told.
+pub fn bench_step_body_and_settings(mut b: std.perf.Bencher) -> u64 {
+    let t = long_talk(80, 12_800)
+    let n: u64 = 0
+    while b.step() { n += settings(Call { url: "http://localhost/v1", key: Key.new(""), body: body_of(t, "m", .Open) }).len() }
+    n
+}
+pub fn bench_step_kept(mut b: std.perf.Bencher) -> u64 {
+    let t = long_talk(80, 12_800)
+    let n: u64 = 0
+    while b.step() { n += t.kept().len() }
+    n
+}
+/// What is new in a long talk, as each question does it: one more reply.
+pub fn bench_step_kept_on(mut b: std.perf.Bencher) -> u64 {
+    let t = long_talk(80, 12_800)
+    let r = Rows.new()
+    r.follow(t)
+    let n: u64 = 0
+    while b.step() {
+        t.said[80].text.push(".")
+        r.follow(t)
+        n += r.words().len()
+    }
+    n
+}
+pub fn bench_step_room(mut b: std.perf.Bencher) -> u64 {
+    let t = long_talk(80, 12_800)
+    let n: u64 = 0
+    while b.step() { if t.make_room(1_000_000, 8000) { n += 1 } }
+    n
+}
+pub fn bench_step_rules(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() { n += rules(.Open).len() + tools_weight(.Open) }
+    n
+}
