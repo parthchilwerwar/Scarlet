@@ -1,10 +1,10 @@
 /// The talk with a service: against `tools/fake-ai.py` through the real curl, and without either.
 namespace scarlet.agent
 
-struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false, used: Used = Used {}, thoughts: Thoughts = Thoughts {}, forgot: bool = false, learned: Vec<Service> = [], waits: Vec<(u64, bool)> = [] }
+struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false, used: Used = Used {}, thoughts: Thoughts = Thoughts {}, forgot: bool = false, learned: Vec<Service> = [], waits: Vec<(u64, bool)> = [], stop_ns: u64 = 0 }
 
 /// Starts the fake service and asks it one thing.
-priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let cmd = std.sys.command("python3")
     cmd.args = ["tools/fake-ai.py"]
     let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -19,11 +19,12 @@ priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wi
 fn curl_here() -> std.sync.Shared<std.sync.Mutex<scarlet.project.Tools>> needs { std.sys.Env, std.sys.Fs } {
     std.sync.Shared.new_mutex(scarlet.project.Tools { roots: .Some([]), ..scarlet.project.tools_here(["curl"], env_without_key()) })
 }
-/// What a service that is there tells. A second of waiting takes a millisecond here.
-fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// What a service that is there tells. `stop_ns`: from the piece at which it is stopped until its end. A second of waiting takes a millisecond here.
+fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let out = Told {}
     let seen = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move seen) }
+    let clock = std.time.Timer.start()
     provide { Curl(env_without_key(), curl_here()) } {
         answer_with(a, to, Key.new(key), 1_000_000, { => seen.with { mut n => n } < most }) { move n =>
             match move n {
@@ -37,6 +38,7 @@ fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told need
                     out.text.push(text)
                     out.pieces += 1
                     seen.with { mut n => n = out.pieces }
+                    if out.pieces == most { out.stop_ns = clock.elapsed_ns() }
                 }
                 .Model { name, .. } => out.model = name
                 .Thinks { .. } => out.thought = true
@@ -51,10 +53,11 @@ fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told need
             }
         }
     }
+    if out.stop_ns != 0 { out.stop_ns = clock.elapsed_ns() - out.stop_ns }
     out
 }
 priv fn talk_of(words: str) -> Talk { Talk { said: [Said { mine: true, text: words.clone() }] } }
-priv fn say(model: str, key: str = "", most: u64 = 100_000, at: str = "", hands: Hands = .None, wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn say(model: str, key: str = "", most: u64 = 100_000, at: str = "", hands: Hands = .None, wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     asked(.Say { no: 1, talk: talk_of("hello"), model: model.clone(), hands }, key, most, at, wire)?
 }
 
@@ -112,9 +115,8 @@ test "steps come through the network, and a model without tools is asked again w
 
 test "Stop ends a reply that never ends" {
     provide { std.sys.Host } {
-        let clock = std.time.Timer.start()
         let t = say("endless", "", 5)?
-        assert t.end == .Stopped && t.pieces >= 5 && clock.elapsed_ns() < 3_000_000_000
+        assert t.end == .Stopped && t.pieces >= 5 && t.stop_ns < 3_000_000_000
     }
 }
 

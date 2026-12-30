@@ -298,7 +298,11 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   The pretend screen needs `Xvfb -noreset`, or it forgets the scale before the window opens. Areas side by side have to end on whole pixels at every scale (128 dpi is a good one to try).
 - `blood lint` ends with an error for warnings too, and the workflow with it.
 - **Every point of a box costs much without a graphics card**: one box as large as the window about 125 ms of processor time in 2560 x 1600, all the text 25. So nothing
-  large lies over something large. The ground (`draw/light.blood`) is a picture for the light and triangles for the rest, side by side, and the panels have no colour of their own.
+  large lies over something large. The ground (`draw/light.blood`) is a picture for the light, and for the rest small stretched pictures on Windows and triangles elsewhere, side by side, and the panels have no colour of their own.
+  What is quicker differs without a graphics card: on Windows 61 ms a picture against 88 with triangles, on Linux 97 ms of the processor against 142 with pictures. So a change to the
+  ground is timed on both: "Run workflow" with the numbers of earlier runs in "older" times them beside the new one on the same computer (`--speed`).
+- On X11 the toolkit can miss a key that comes in while a picture is handed over: another thread reads it from the connection, and the window sleeps on. Four of 6,900
+  letters showed only with the next blink of the caret. `main.blood` wakes three times after each picture (8, 30, 120 ms); then none of 9,200 was late. Not seen on Windows.
 - Every message paints the window, also one that changes nothing. What has a clock belongs on a worker that speaks up only when there is news.
 - The caret stays lit after 20 beats without a key (`State.beats_on`).
 - The text has a clipped box of its own beside the line numbers. A cover painted over text would have to repeat the light.

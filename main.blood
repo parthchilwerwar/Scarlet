@@ -243,6 +243,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let spent = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move spent) }
     let own: Vec<u64> = []
+    // Turns since the last picture.
+    let quiet = 0u64
     // The project whose Git is looked at, while the window is in front.
     let watching = 0u64
     loop {
@@ -257,6 +259,13 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         }
         look.k = s.scale
         if turns < 8 { r.wake_now() }
+        // On X11 a key that comes in just while a picture is handed over is noticed only at the next wake: about one in a thousand stood still
+        // until the caret blinked. So after each picture the window looks three times by itself, which costs nothing when there is nothing.
+        if real && !std.os.windows() {
+            let painted = spent.with { mut n => std.mem.replace(mut n, 0) }
+            quiet = if painted > 0 { 0 } else { quiet + 1 }
+            r.set_idle_wait_ms(match quiet { 0 => 8, 1 => 30, 2 => 120, _ => ui.app.DEFAULT_IDLE_WAIT_MS })
+        }
         let window = r.window_handle(ui.app.MAIN)
         let on_ = r.next(
             mut s,
