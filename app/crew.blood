@@ -169,7 +169,7 @@ priv fn State.write_agent(mut s: State) {
             s.team.no = s.chat.no
             f.writing = true
             f.trouble = ""
-            s.team.asks.push(.Write { no: s.team.no, task: agent.Task { orders: agent.WRITER.clone(), name: "a writer of instructions", task: f.wish.trim().clone(), hands: .None, model: s.chat.service.model.clone() } })
+            s.team.asks.push(.Write { no: s.team.no, task: agent.Task { orders: agent.WRITER.clone(), name: "a writer of instructions", task: f.wish.trim().clone(), hands: .None, to: s.chat.service.clone(), model: s.chat.service.model.clone() } })
         }
     }
     s.crew.form = .Some(f)
@@ -184,7 +184,7 @@ priv fn State.stop_writing(mut s: State) {
 fn State.agent_written(mut s: State, r: agent.Report) {
     let .Some(f) = std.mem.take(mut s.crew.form) else { return }
     f.writing = false
-    if r.trouble.is_some() { f.trouble = s.trouble_words(r.trouble) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
+    if r.trouble.is_some() { f.trouble = trouble_words(r.trouble, s.chat.service) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
     s.crew.form = .Some(f)
 }
 /// The instructions from before can be had back with Ctrl+Z.

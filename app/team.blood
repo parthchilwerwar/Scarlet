@@ -16,6 +16,8 @@ pub struct Team {
     pub check: Option<Check> = .None
     /// The model that checks; "" for the one that is chosen in the panel.
     pub checker: str = ""
+    /// The address of the service it belongs to; "" for the one that is chosen in the panel.
+    pub checker_at: str = ""
 }
 
 /// A look for bugs, and what came of it.
@@ -29,6 +31,9 @@ pub struct Check {
     pub now: str = "Thinking"
     pub looks: u64 = 0
     pub model: str
+    /// Who is asked, and what the person calls it when that isn't the service of the panel.
+    pub to: agent.Service = agent.Service { url: agent.LOCAL }
+    pub at: str = ""
     /// What was found, and whether it shall be fixed.
     pub found: Vec<(agent.Finding, bool)> = []
     pub lost: u64 = 0
@@ -62,6 +67,8 @@ pub enum TeamMsg {
     Roll { dy: f32, most: f32 }
     Checkers
     Checker(str)
+    /// The model that was set up for the service with this address.
+    CheckerAt(str)
 }
 
 /// What the threads of the helpers are asked. Whatever is no longer wanted by its number is left.
@@ -135,12 +142,8 @@ fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
             s.chat.asks.push(.Models)
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Checkers }, mut c)
         }
-        .Checker(name) => {
-            s.team.checker = name.clone()
-            s.menu = .None
-            if !s.shelf.is_empty() { s.jobs.push(.Keep { path: project.in_dir(s.shelf, "checker"), text: name }) }
-            s.go_home(mut c)
-        }
+        .Checker(name) => s.take_checker(name, "", mut c)
+        .CheckerAt(url) => if s.set_up_at(url) is .Some(to) { s.take_checker(to.model, to.url, mut c) }
     }
 }
 
@@ -159,12 +162,13 @@ fn State.take_helper(mut s: State, mut step: agent.Step, nth: u64, want: agent.W
         return
     }
     step.did = "$name\n\nWaiting for its turn"
-    s.team.asks.push(.Help { no: s.chat.no, nth, task: agent.Task { name: name.clone(), orders: orders.clone(), task: task.clone(), ..s.bare_task(s.model_for(model)) } })
+    s.team.asks.push(.Help { no: s.chat.no, nth, task: agent.Task { name: name.clone(), orders: orders.clone(), task: task.clone(), ..s.bare_task(s.served(s.model_for(model)), s.model()) } })
 }
 /// The one that was asked for, if the service has it. As long as its list isn't there, the service itself says when it hasn't.
 priv fn State.model_for(s: State, name: str) -> str { if name.is_empty() || !(s.chat.models.is_empty() || s.chat.models.contains(name)) { s.model() } else { name.clone() } }
 /// What every helper gets: the project, as the agent sees it.
-priv fn State.bare_task(s: State, model: str) -> agent.Task { agent.Task { task: "", model: model.clone(), other: s.model(), room: if model == s.model() { s.chat.service.room } else { 0 }, lore: s.lore.words.clone(), root: s.root.clone(), open: s.unwritten(.Search { words: "", folder: "" }), given: s.chat.talk.given() } }
+/// `other` does it when the service doesn't have the model.
+priv fn State.bare_task(s: State, to: agent.Service, other: str) -> agent.Task { agent.Task { task: "", to: to.clone(), model: to.model.clone(), other: other.clone(), room: to.room, lore: s.lore.words.clone(), root: s.root.clone(), open: s.unwritten(.Search { words: "", folder: "" }), given: s.chat.talk.given() } }
 
 pub fn name_in(x: agent.Step) -> str { line_in(x.did, 0) }
 /// The line `n` of what a helper's step says.
@@ -201,16 +205,18 @@ priv fn State.heard_team(mut s: State, move n: HelpNews) {
             let mine = s.has_helper(no, nth)
             if !mine && (no == 0 || s.team.no != no) { return }
             match move beat {
-                .Model(name) => if s.chat.service.model.is_empty() { s.chat.service.model = name }
+                .Model(name) => {
+                    let far = if mine { false } else if s.team.check is .Some(k) { !k.at.is_empty() } else { false }
+                    if !far && s.chat.service.model.is_empty() { s.model_taken(name) }
+                }
                 .Looks { looks, now } => if mine { s.helper_says(nth, looks, now) } else { s.check_says(looks, now) }
-                .Used(x) => if mine {
+                .Used { used: x, model } => if mine {
                     let last = s.chat.talk.said.len() - 1
                     s.chat.talk.said[last].steps[nth].used.add(x)
-                    // What another model costs isn't known here.
-                    if s.chat.talk.said[last].steps[nth].want() is .Helper { model, .. } { if s.model_for(model) == s.model() { s.chat.talk.said[last].cost += s.chat.service.price.of(x) } }
+                    s.chat.talk.said[last].cost += s.price_at(s.chat.service, model).of(x)
                 } else if std.mem.take(mut s.team.check) is .Some(k) {
                     k.used.add(x)
-                    if k.model == s.model() { k.cost += s.chat.service.price.of(x) }
+                    k.cost += s.price_at(k.to, model).of(x)
                     s.team.check = .Some(k)
                 }
             }
@@ -248,7 +254,7 @@ priv fn State.helper_done(mut s: State, nth: u64, r: agent.Report) {
     let name = name_in(step)
     let from = s.now
     for (k, at) in s.team.began { if k == nth { from = at } }
-    let why = s.trouble_words(r.trouble)
+    let why = trouble_words(r.trouble, s.chat.service)
     let told = r.told(name, why)
     let short = if !why.is_empty() { why } else if r.blind { "Saw nothing: ${r.model} can't use tools" } else { agent.first_words(r.text) }
     step.finish(told, "$name\n${agent.count_of(r.looked.len(), "look")}, ${took_words(if s.now > from { s.now - from } else { 0 })}\n$short${if r.looked.is_empty() { "" } else { "\n${std.text.join(r.looked, "\n")}" }}", !why.is_empty() || r.blind)
@@ -256,13 +262,13 @@ priv fn State.helper_done(mut s: State, nth: u64, r: agent.Report) {
     s.chat.talk.said[last].steps[nth] = step
 }
 /// What went wrong with a helper, in one or two sentences; "" when nothing did.
-fn State.trouble_words(s: State, t: Option<agent.Trouble>) -> str {
+fn trouble_words(t: Option<agent.Trouble>, to: agent.Service) -> str {
     match t {
         .None => ""
         .Some(.Enough) => "It looked ${agent.LOOKS_MOST} times and still wanted more."
         .Some(.Missed) => "Its answer was empty."
         .Some(x) => {
-            let (what, why) = x.words(s.chat.service)
+            let (what, why) = x.words(to)
             "$what. $why"
         }
     }
@@ -332,11 +338,45 @@ fn State.say_this(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
 
 // The check
 
+/// The service that checks, with its model, and what the person calls it when it isn't the one of the panel. One that isn't set up any
+/// more gives way to the agent's own: the code goes to nobody else than the person has chosen.
+fn State.who_checks(s: State) -> (agent.Service, str) {
+    if s.team.checker_at.is_empty() { return (if s.team.checker.is_empty() { s.in_use() } else { s.served(s.team.checker) }, "") }
+    let .Some(to) = s.set_up_at(s.team.checker_at) else { return (s.in_use(), "") }
+    if to.url == s.chat.service.url { (s.served(to.model), "") } else { (s.with_effort(to), called(to)) }
+}
+/// The service that was set up with this address. Of two, it is the one with the model that checks.
+fn State.set_up_at(s: State, url: str) -> Option<agent.Service> {
+    let out: Option<agent.Service> = .None
+    for x in s.settings.mine { if x.to.url == url && (out.is_none() || x.to.model == s.team.checker) { out = .Some(x.to.clone()) } }
+    out
+}
+priv fn State.take_checker(mut s: State, model: str, url: str, mut c: ui.Cmds<Msg>) {
+    s.team.checker = model.clone()
+    s.team.checker_at = url.clone()
+    s.menu = .None
+    if !s.shelf.is_empty() { s.jobs.push(.Keep { path: project.in_dir(s.shelf, "checker"), text: if url.is_empty() { model.clone() } else { "$model\n$url" } }) }
+    s.go_home(mut c)
+}
+/// From the file of the last time.
+fn State.bring_checker(mut s: State, text: str) {
+    let rows = text.split("\n")
+    s.team.checker = rows[0].trim().clone()
+    s.team.checker_at = if rows.len() > 1 { rows[1].trim().clone() } else { "" }
+}
+/// What this model of the service costs.
+priv fn State.price_at(s: State, to: agent.Service, model: str) -> agent.Price {
+    if to.url == s.chat.service.url { return s.served(model).price }
+    if agent.same_model(to.model, model) { return to.price }
+    if agent.known_model(to.url, model) is .Some(k) { k.price } else { agent.Price {} }
+}
+
 priv fn State.start_check(mut s: State, of: CheckOf) {
     s.menu = .None
     s.hush()
     if !s.may_say() { return }
-    let t = s.bare_task(if s.team.checker.is_empty() { s.model() } else { s.team.checker.clone() })
+    let (to, at) = s.who_checks()
+    let t = s.bare_task(to, if at.is_empty() { s.model() } else { "" })
     let what = "the changes"
     let pairs: Vec<agent.Pair> = []
     let asked: str = ""
@@ -372,7 +412,7 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
     s.agent.shown = true
     s.chat.no += 1
     s.team.no = s.chat.no
-    s.team.check = .Some(Check { no: s.team.no, root: s.root.clone(), what, model: t.model.clone() })
+    s.team.check = .Some(Check { no: s.team.no, root: s.root.clone(), what, model: t.model.clone(), to, at })
     s.team.asks.push(.Check { no: s.team.no, of, task: t, pairs, asked })
 }
 /// The files with proposed changes, before and after.
@@ -405,7 +445,7 @@ priv fn State.check_done(mut s: State, r: agent.Checked) {
     x.looks = r.report.looked.len()
     x.lost = r.lost
     x.skipped = r.skipped.len()
-    let why = s.trouble_words(r.report.trouble)
+    let why = trouble_words(r.report.trouble, x.to)
     if !why.is_empty() { x.trouble = .Some(("The check did not come to an end", why)) } else if r.odd { x.trouble = .Some(("The check came to nothing", "${if x.model.is_empty() { "The model" } else { x.model }} didn't answer with a list of bugs. Try another model.")) }
     for f in r.found { x.found.push((f.clone(), true)) }
     s.team.check = .Some(x)

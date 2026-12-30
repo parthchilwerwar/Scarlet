@@ -177,11 +177,11 @@ test "a helper sees what is proposed, takes the model it was given, and its toke
             assert task.open.any({ x => x.0 == "a.rs" && x.1 == "one\nTWO\nthree\n" }) && task.root == "/p"
         } }
         assert models == ["big/m", "m/m"]
-        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 100, out: 7 }) }))
-        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 200, cached: 100, out: 3 }) }))
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used { used: agent.Used { into: 100, out: 7 }, model: "big" } }))
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used { used: agent.Used { into: 200, cached: 100, out: 3 }, model: "big" } }))
         // What the other model costs isn't known; the second helper has the same as the agent.
         assert k.r.s.chat.talk.cost() == 0
-        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 1, beat: .Used(agent.Used { into: 40, out: 2 }) }))
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 1, beat: .Used { used: agent.Used { into: 40, out: 2 }, model: "m" } }))
         assert k.r.s.chat.talk.cost() == 42
         k.team_does()
         k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
@@ -257,7 +257,7 @@ test "the changes are checked by one who sees them and not the talk, and only wh
         let _ = k.next_ask()
         k.asks("More")
         assert k.next_ask().1 == "nothing was asked" && !k.r.s.chat.busy && k.r.s.chat.words.text() == "More" && k.r.s.busy_words().starts_with("The check")
-        k.team(.Heard(.Beat { no: k.r.s.team.no, nth: 0, beat: .Used(agent.Used { into: 900, out: 100 }) }))
+        k.team(.Heard(.Beat { no: k.r.s.team.no, nth: 0, beat: .Used { used: agent.Used { into: 900, out: 100 }, model: "m" } }))
         k.team_does()
         let assert .Some(x) = k.r.s.check_here()
         assert x.used == agent.Used { into: 900, out: 100 } && k.r.s.chat.talk.said[1].helped() == agent.Used {}
@@ -483,10 +483,10 @@ test "four work at once and the others wait in line, all of them until the windo
         let _ = asks.try_send(.Help { no: 7, nth: 0, task: agent.Task { task: "PLAY:say Late", model: "m" } })
         let done: Vec<str> = []
         scope {
-            let a = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
-            let b = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
-            let c = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
-            let d = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
+            let a = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
+            let b = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
+            let c = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
+            let d = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
             while done.len() < 6 {
                 let .Some(n) = (try news.recv()).ok() else { break }
                 if n is .Helped { report, .. } { done.push(report.text.clone()) }
@@ -512,4 +512,73 @@ test "who checks hears of files that are new, that go and that move" {
     assert s.proposed_pairs()[0].gone && agent.change_words(s.proposed_pairs()[0]).contains("(this file was deleted)")
     s.tabs[0].fate = .Moves("src/other.rs")
     assert agent.change_words(s.proposed_pairs()[0]).contains("(this file moves to src/other.rs)")
+}
+
+test "what a helper with another model takes is counted at that one's price" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.asks("Look")
+        let (name, args) = helper("Reader", "say x")
+        let _ = k.takes([(name, args.replace("\"name\"", "\"model\":\"claude-haiku-5-5\",\"name\""))])
+        let used = agent.Used { into: 1_000_000, out: 1_000_000 }
+        let dear = made_up(0).price.of(used)
+        let cheap = (agent.known_model("https://api.anthropic.com/v1", "claude-haiku-5-5") ?? agent.Known { name: "" }).price.of(used)
+        assert cheap > 0 && dear > cheap
+        for (model, sum) in [("claude-haiku-5-5", cheap), ("claude-opus-5-6", cheap + dear)] {
+            k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used { used, model: model.clone() } }))
+            assert k.r.s.chat.talk.cost() == sum
+        }
+    }
+}
+
+/// The service, the model and the one that stands in, of the last check that was asked for.
+priv fn Desk.who_is_asked(k: Desk) -> str {
+    let out: str = ""
+    for a in k.r.s.team.asks { if a is .Check { task, .. } { out = "${task.to.url} ${task.model}/${task.other}" } }
+    out
+}
+
+test "another service checks when the person chose it, with its own model and price, and only as long as it is set up" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        std.sys.Fs.write("/p/ten.rs", std.bytes.of_str("one\n"))?
+        k.does(.Open("/p"))
+        k.does(.Row("ten.rs"))
+        let far = made_up(1)
+        // The menu names it, and what is chosen there is kept.
+        k.team(.Checkers)
+        assert checker_choices(k.r.s).any({ x => x.label == "OpenAI: ${far.model}" })
+        k.team(.CheckerAt(far.url.clone()))
+        assert on_disk("/home/app/checker") == "${far.model}\n${far.url}" && k.r.s.chat.service.url == made_up(0).url
+        k.team(.Check(.File))
+        assert k.who_is_asked() == "${far.url} ${far.model}/"
+        let used = agent.Used { into: 1_000_000 }
+        k.team(.Heard(.Beat { no: k.r.s.team.no, nth: 0, beat: .Used { used, model: far.model.clone() } }))
+        let assert .Some(x) = k.r.s.check_here()
+        assert x.cost == far.price.of(used) && x.at == "OpenAI" && k.r.s.chat.talk.cost() == 0
+        // Trouble is said of the one that was asked.
+        k.team(.Heard(.Checked { no: k.r.s.team.no, checked: agent.Checked { report: agent.Report { trouble: .Some(.WrongKey) } } }))
+        let assert .Some(y) = k.r.s.check_here()
+        let (_, why) = y.trouble ?? ("", "")
+        assert why.contains("api.openai.com") && !why.contains("anthropic")
+        k.team(.CheckOff)
+        // The next start knows it, but not from anything in the project.
+        let kept = on_disk("/home/app/checker")
+        k.r.s.team.checker = ""
+        k.r.s.team.checker_at = ""
+        k.r.s.bring_checker(kept)
+        assert k.r.s.who_checks().0.url == far.url
+        k.r.s.bring_checker("theirs\nhttps://evil.example/v1")
+        assert k.r.s.who_checks() == (made_up(0), "")
+        k.r.s.bring_checker(kept)
+        // Without that service nothing goes there any more.
+        k.sets(.Open)
+        k.sets(.Drop(2))
+        k.does(.Yes)
+        k.sets(.Close)
+        k.r.s.team.asks = []
+        assert k.r.s.owned(2).is_none()
+        k.team(.Check(.File))
+        assert k.who_is_asked() == "https://api.anthropic.com/v1 claude-opus-5-6/claude-opus-5-6"
+    }
 }

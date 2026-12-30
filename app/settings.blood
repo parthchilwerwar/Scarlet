@@ -260,7 +260,7 @@ priv fn State.settle_service(mut s: State) {
     s.chat.service = s.with_effort(to)
 }
 /// How hard a model shall think is only said to one that is known to take it, or when it was said for this service.
-priv fn State.with_effort(s: State, to: agent.Service) -> agent.Service {
+fn State.with_effort(s: State, to: agent.Service) -> agent.Service {
     if !to.effort.is_empty() || !agent.takes_effort(to.url, to.model) { return to.clone() }
     agent.Service { effort: s.settings.effort.clone(), ..to.clone() }
 }
@@ -270,8 +270,9 @@ priv fn State.facts(s: State, model: str) -> agent.Known {
     agent.known_model(s.chat.service.url, model) ?? agent.Known { name: model.clone() }
 }
 /// The service as it answers here, with the model of whoever answers: what that one reads, writes and costs is its own.
-pub fn State.in_use(s: State) -> agent.Service {
-    let model = s.model()
+pub fn State.in_use(s: State) -> agent.Service { s.served(s.model()) }
+/// The same with this model of it.
+fn State.served(s: State, model: str) -> agent.Service {
     if model == s.chat.service.model { return s.chat.service.clone() }
     s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) })
 }

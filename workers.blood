@@ -93,11 +93,13 @@ fn kept_path() -> str needs { std.sys.Env } {
 /// Asks the service, and does the steps of its replies that look into files. The reply numbered `wanted` is the only one anybody still wants to read.
 fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, agent.Safe, std.sys.Fs, std.sys.Clock } {
     // The one from the environment counts more than the one that is kept.
-    let at = door.with { mut d => d.clone() }
-    let ring = agent.Ring.new()
-    ring.hold(at.to.url, at.key)
+    let at = door.with { mut d =>
+        let (url, key) = (d.to.url.clone(), d.key.clone())
+        d.ring.hold(url, key)
+        d.clone()
+    }
     if at.key.is_empty() {
-        at.key = ring.key_for(at.to)
+        at.key = at.ring.key_for(at.to)
         door.with { mut d => d.key = at.key.clone() }
         if !at.key.is_empty() {
             let _ = news.try_send(.Keyed { there: true, kept: .None })
@@ -108,15 +110,15 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         let .Some(a) = (try asks.recv()).ok() else { return }
         if a is .Keep(k) {
             let kept = agent.keep_key(k, at.to.url)
-            ring.hold(at.to.url, k)
+            at.ring.hold(at.to.url, k)
             at.key = k.clone()
-            door.with { mut d => d.key = at.key.clone() }
+            door.with { mut d => d = at.clone() }
             let _ = news.try_send(.Keyed { there: !at.key.is_empty(), kept: .Some(kept) })
             wake(window)
             continue
         }
         if a is .Turn(to) {
-            at = agent.Door { to: to.clone(), key: if agent.same_door(to.url, at.to.url) { at.key.clone() } else { ring.key_for(to) } }
+            at = agent.Door { to: to.clone(), key: if agent.same_door(to.url, at.to.url) { at.key.clone() } else { at.ring.key_for(to) }, ring: at.ring.clone() }
             door.with { mut d => d = at.clone() }
             let _ = news.try_send(.Keyed { there: !at.key.is_empty(), kept: .None })
             wake(window)
@@ -126,18 +128,16 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
             let kept: Option<agent.Kept> = .None
             if key is .Some(k) {
                 kept = .Some(agent.keep_key(k, url))
-                ring.hold(url, k)
-                if agent.same_door(url, at.to.url) {
-                    at.key = k.clone()
-                    door.with { mut d => d.key = at.key.clone() }
-                }
+                at.ring.hold(url, k)
+                if agent.same_door(url, at.to.url) { at.key = k.clone() }
+                door.with { mut d => d = at.clone() }
             }
-            let _ = news.try_send(.Locked { url: url.clone(), there: !ring.find(url).is_empty(), kept })
+            let _ = news.try_send(.Locked { url: url.clone(), there: !at.ring.find(url).is_empty(), kept })
             wake(window)
             continue
         }
         if a is .Test { no, to, key, whole } {
-            let k = if key is .Some(x) { x.clone() } else { ring.key_for(to) }
+            let k = if key is .Some(x) { x.clone() } else { at.ring.key_for(to) }
             agent.try_out(to, k, whole, { => !asks.is_closed() && asks.len() == 0 }) { move t =>
                 let _ = news.try_send(.Tested { no, trial: t })
                 wake(window)
@@ -146,7 +146,6 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         }
         let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => 0 }
         agent.answer(a, at.to, at.key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
-            // The helpers ask through the same door.
             if n is .Learned { to, .. } { door.with { mut d => if d.to.url == to.url { d.to = to.clone() } } }
             let _ = news.try_send(move n)
             wake(window)

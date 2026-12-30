@@ -139,7 +139,7 @@ fn draw_check(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let (over_, under) = check_notes(x)
     let fix: u64 = 0
     for (_, on_) in x.found { if on_ { fix += 1 } }
-    let name = if x.no != 0 { "Checking ${x.what}" } else if x.trouble is .Some((what, _)) { what } else if x.found.is_empty() { "No bugs found" } else { "${agent.count_of(x.found.len(), "possible bug")}" }
+    let name = if x.no != 0 { "Checking ${x.what}${if x.at.is_empty() { "" } else { " with ${x.at}" }}" } else if x.trouble is .Some((what, _)) { what } else if x.found.is_empty() { "No bugs found" } else { "${agent.count_of(x.found.len(), "possible bug")}" }
     v.col("check", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
         v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
             v.row("head", ui.Box { h: px(38.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { v =>
@@ -155,7 +155,7 @@ fn draw_check(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             draw_notes(mut v, "under", under, w, FAINT)
             if x.no == 0 {
                 v.row("who", ui.Box { h: px(28.0), align: .Center }) { v =>
-                    let told = "Checked by ${if x.model.is_empty() { "the first model there is" } else { x.model }}${tokens_of(x.used)}${if x.cost > 0 { ", ${money(x.cost)}" } else { "" }}"
+                    let told = "Checked by ${if x.model.is_empty() { "the first model there is" } else { x.model }}${if x.at.is_empty() { "" } else { " at ${x.at}" }}${tokens_of(x.used)}${if x.cost > 0 { ", ${money(x.cost)}" } else { "" }}"
                     chooser(mut v, look, "by", told, "Choose the model that checks", std.f32.min(wide(mut v, told, type_of(12.0, MEDIUM, DIM)) + 35.0, w - 40.0), false, .Team(.Checkers))
                 }
                 if s.team.checker.is_empty() { v.row("more", ui.Box { h: px(18.0), pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "A second, strong model finds more.", .Fill, type_of(12.0, REGULAR, FAINT)) } }
@@ -232,14 +232,22 @@ priv fn draw_mark(mut v: ui.View<Msg>, look: Look, k: u64, on_: bool) {
     }
     tip(mut v, if on_ { "Leave this one out" } else { "Fix this one, too" }, v.hover_within(v.scope_id().child("box")))
 }
-/// Who can check: the model of the panel, or another one of the service.
+/// Who can check: the model of the panel, another one of its service, or the one that was set up for another service.
 fn checker_choices(s: State) -> Vec<Choice> {
-    let had = s.team.checker
-    let out: Vec<Choice> = [Choice { label: "The one chosen in the panel", msg: .Team(.Checker("")), sign: if had.is_empty() { .Some(.Check) } else { .None } }]
+    let had = if s.team.checker_at.is_empty() { s.team.checker.clone() } else { "" }
+    let others: Vec<Owned> = []
+    for x in s.settings.mine { if x.to.url != s.chat.service.url && !x.to.model.is_empty() && !others.any({ o => o.to.url == x.to.url }) { others.push(x.clone()) } }
+    let most = std.num.max(((s.h - 100.0) / 30.0).to_u64(), 4)
+    others.truncate(most / 2)
+    let out: Vec<Choice> = [Choice { label: "The one chosen in the panel", msg: .Team(.Checker("")), sign: if s.team.checker.is_empty() { .Some(.Check) } else { .None } }]
     if s.chat.models.is_empty() { out.push(Choice { label: "Looking for models", msg: .Close, line: true, quiet: true }) }
-    for i in 0..std.num.min(s.chat.models.len(), std.num.max(((s.h - 100.0) / 30.0).to_u64(), 1)) {
+    for i in 0..std.num.min(s.chat.models.len(), most - others.len()) {
         let m = s.chat.models[i].clone()
         out.push(Choice { label: m.clone(), msg: .Team(.Checker(m.clone())), sign: if m == had { .Some(.Check) } else { .None }, line: i == 0 })
+    }
+    for i in 0..others.len() {
+        let to = others[i].to.clone()
+        out.push(Choice { label: "${called(to)}: ${to.model}", msg: .Team(.CheckerAt(to.url.clone())), sign: if to.url == s.team.checker_at { .Some(.Check) } else { .None }, line: i == 0 })
     }
     out
 }

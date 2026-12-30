@@ -20,6 +20,8 @@ pub const WRITER: str = "Write the instructions for an agent that helps a person
 
 /// Everything that a helper starts with. It knows nothing else of the talk.
 pub struct Task {
+    /// The service that is asked, as the window knows it now.
+    pub to: Service = Service { url: LOCAL }
     pub name: str = ""
     pub orders: str = ""
     pub task: str
@@ -57,7 +59,8 @@ pub enum Beat {
     Model(str)
     /// So many looks are done, and this is the next.
     Looks { looks: u64, now: str }
-    Used(Used)
+    /// What an answer took, and the model it came from.
+    Used { used: Used, model: str }
 }
 
 /// The first message: who it is, and what it shall do.
@@ -102,7 +105,7 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
                 }
                 .Used { used, .. } => {
                     spent = used
-                    tell(.Used(used))
+                    tell(.Used { used, model: out.model.clone() })
                 }
                 .Learned { to: x, .. } => way = x
                 .Kept { thoughts: x, .. } => thoughts = x

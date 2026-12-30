@@ -12,7 +12,7 @@ priv fn empty_drawer() -> InDrawer { InDrawer { held: [], why: .None } }
 priv fn clear_drawer(move d: std.sync.Shared<std.sync.Mutex<InDrawer>>) { std.sync.Shared.release_mutex(move d) }
 
 /// A store in memory.
-priv layer Drawer: agent.Safe, Peek {
+layer Drawer: agent.Safe, Peek {
     let d: std.sync.Shared<std.sync.Mutex<InDrawer>> = std.sync.Shared.new_mutex(empty_drawer())
     defer clear_drawer(move d)
 
@@ -124,7 +124,7 @@ test "each address has its own key, and the store isn't asked about a service th
         let claude = agent.Service { url: "https://api.anthropic.com/v1" }
         let ollama = agent.Service { url: agent.LOCAL }
         assert agent.keep_key(agent.Key.new("one"), claude.url) == .Stored && agent.keep_key(agent.Key.new("two"), agent.LOCAL) == .Stored
-        let r = agent.Ring.new()
+        let r = agent.Door { to: agent.Service { url: "" }, key: agent.Key.new("") }.ring
         assert !r.key_for(claude).is_empty() && r.key_for(ollama).is_empty()
         assert !r.key_for(agent.Service { keyed: true, ..ollama.clone() }).is_empty() && r.key_for(agent.Service { url: "https://api.openai.com/v1" }).is_empty()
         // One of the environment is only in memory, and counts more.
@@ -176,5 +176,18 @@ test "the keyring of Linux keeps a key, and no command line ever holds it" {
             // Without the program the key counts until the window closes.
             provide { WinKeys, Vault("$d/nothing", []) } { assert agent.keep_key(agent.Key.new("sk-1"), url) == .ForNow }
         }?
+    }
+}
+
+test "each service gets its own key, whichever is chosen, also before the agent's thread knows of the choice" {
+    provide { Drawer } {
+        let (a, b) = (agent.Service { url: "https://a.example/v1", keyed: true }, agent.Service { url: "https://b.example/v1", keyed: true })
+        agent.keep_key(agent.Key.new("key-of-b"), b.url)
+        let d = agent.Door { to: a.clone(), key: agent.Key.new("key-of-a") }
+        assert d.key_for(a).words == "key-of-a" && d.key_for(b).words == "key-of-b"
+        assert d.key_for(agent.Service { url: "https://c.example/v1" }).is_empty() && d.key_for(agent.Service { url: agent.LOCAL }).is_empty()
+        // One that the store didn't take is in memory only.
+        d.ring.hold(b.url, agent.Key.new("newer"))
+        assert d.key_for(b).words == "newer"
     }
 }
