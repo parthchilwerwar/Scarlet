@@ -16,6 +16,7 @@ The model's name says what happens:
   long      400, too much to read                     sad       an error in the middle of a stream
   echo      says back what it was sent, and whether a key came with it
   helper    lists the files, reads src/main.rs and README.md, proposes a change to each, and says so
+            asked for a note, it proposes notes/note.txt and prints it, says "again" twice, and then waits for a long time
             asked about calc.py, it proposes tests for it and runs them, puts right what they find, and runs them again
   steps     asks for what the message says: {"steps": [[["read_file", {"path": "a.rs"}]], ...]}, a list for each round
   loop      asks for the files again and again, until it may not        stubborn  also when it may not
@@ -591,6 +592,18 @@ class Fake(BaseHTTPRequestHandler):
                 return v.ask([("propose_edit", {"path": "calc.py", "old_text": "(len(xs) - 1)", "new_text": "len(xs)"}), run])
             else:
                 v.say("All tests pass now." if "Exit code 0" in results[-1] else "It didn't work out: " + results[-1])
+        elif m == "helper" and "note" in q["messages"][last]["content"].split("\n")[-1]:
+            here = os.name == "nt"
+            plan = [
+                [("propose_file", {"path": "notes/note.txt", "text": "from the agent नमस्ते\n"}), ("run_command", {"command": "type notes\\note.txt" if here else "cat notes/note.txt", "why": "To see whether it is there."})],
+                [("run_command", {"command": "echo again", "why": "To say it once more."})],
+                [("run_command", {"command": "echo again", "why": "To say it once more."})],
+                [("run_command", {"command": "ping -n 300 127.0.0.1>waits.txt" if here else "sleep 300", "seconds": 600, "why": "To wait for a long time."})],
+            ]
+            if rounds < len(plan):
+                v.phase = "commentary"
+                return v.ask(plan[rounds])
+            v.say("That was all.")
         elif m == "helper":
             plan = [
                 [("list_files", {})],

@@ -88,6 +88,9 @@ pub fn commands(s: State) -> Vec<Command> {
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
         } }
     }
+    // The answers about a command, as long as its card is in sight. Not those of every card: names that come from another
+    // program could be the same as one of ours here.
+    if s.agent.shown { if s.run_plea() is .Some(p) { for x in p.choices { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) } } }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     if changed > 0 {
         for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), (if s.to_go().is_empty() { "Accept all changes" } else { "Accept all changes and delete ${agent.count_of(s.to_go().len(), "file")}" }, ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }

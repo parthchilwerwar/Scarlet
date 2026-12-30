@@ -277,3 +277,43 @@ test "all that was printed can be read, while it runs and after it" {
         k.r.show()
     }
 }
+
+/// What the list of commands offers about a command that waits.
+priv fn answers_listed(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in commands(s) { if x.msg is .Run(_) { out.push(x.name.clone()) } }
+    out
+}
+
+test "the list of commands has the answers of the card, as long as the card can be seen" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        assert answers_listed(k.r.s).is_empty()
+        let _ = k.takes([a_run("npm test")])
+        assert answers_listed(k.r.s) == ["Run", "Always run this here", "Don't run"]
+        // Each name means one thing.
+        let seen: Vec<str> = []
+        for x in commands(k.r.s) {
+            assert !seen.contains(x.name)
+            seen.push(x.name.clone())
+        }
+        k.tells(.Toggle(.Agent))
+        assert answers_listed(k.r.s).is_empty()
+        k.tells(.Toggle(.Agent))
+        // Typed and chosen with keys alone.
+        k.tells(.Pick(.Open(.Commands)))
+        k.type_in("Always run")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.ran() == "[1 /p 120 npm test]" && k.r.s.allowed_commands() == ["npm test"]
+    }
+}
+
+test "a command of several lines comes on a card, or back with a reason where the shell takes only one" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let done = k.takes([a_run("echo one\necho two")])
+        assert if std.os.windows() { done[0].refused && done[0].did == "Not run. Here a command has to be one line." && k.card() == "" } else { !done[0].done && k.asked().0 == "echo one\necho two" }
+        assert k.ran() == ""
+    }
+}
