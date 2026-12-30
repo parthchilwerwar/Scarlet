@@ -279,6 +279,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .CopiedOff(id) => if s.chat.copied == id { s.chat.copied = 0 }
         .Models => if !s.chat.busy {
             s.agent.shown = true
+            s.settings.why = ""
+            s.tune()
             s.chat.asks.push(.Models)
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Models }, mut c)
         }
@@ -484,6 +486,7 @@ priv fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
+    s.tune()
     s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who(), lore: s.lore.words.clone() })
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
     s.chat.parts.push(agent.Parts.new())
@@ -509,15 +512,21 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
     if s.heard_quick(n) { return }
     match move n {
         .Keyed { there, kept } => s.heard_key(there, kept)
-        .Models { names, trouble } => {
+        .Locked { url, there, kept } => s.heard_lock(url, there, kept)
+        .Tested { no, trial } => s.heard_test(no, trial)
+        .Models { names, trouble, known } => {
             s.chat.models = names
+            s.heard_models(known)
             if trouble is .Some(t) {
-                if s.menu is .Some(m) { if m.of is .Models | .Kinds { s.menu = .None } }
                 let (what, why) = t.words(s.chat.service)
+                s.settings.why = what.clone()
+                // The menu has other services to choose from.
+                if s.menu is .Some(m) { if m.of is .Models && !s.settings.mine.is_empty() { return } }
+                if s.menu is .Some(m) { if m.of is .Models | .Kinds { s.menu = .None } }
                 s.tell(what, why)
             }
         }
-        .Model { no, name } => if s.chat.busy && no == s.chat.no { s.chat.service.model = name }
+        .Model { no, name } => if s.chat.busy && no == s.chat.no { s.model_taken(name) }
         .Thinks { no } => if s.chat.busy && no == s.chat.no { s.chat.thinks = true }
         .Words { no, text: x } => if s.chat.busy && no == s.chat.no {
             s.chat.thinks = false

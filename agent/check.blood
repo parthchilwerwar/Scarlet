@@ -1,0 +1,73 @@
+/// Tries a service before anything depends on it: is it there, does it take the key, does the model answer, and can it use tools?
+namespace scarlet.agent
+
+/// How it went so far. All but the first end it.
+@derive(Eq, Show)
+pub enum Trial {
+    /// These models there are. When everything is tried, the question is on its way now.
+    Names(Vec<Known>)
+    /// `model` answered after so many milliseconds. Without `tools` it can talk, and not work on a project.
+    Works { model: str, ms: u64, tools: bool }
+    Bad(Trouble)
+    Late
+    /// Something else was asked in between.
+    Stopped
+}
+
+/// One that has to look into a project to answer. There is none, and nothing is looked at: it is enough that the model asks for it.
+priv const QUESTION: str = "Call the tool list_files once, for the whole project. Say nothing."
+/// How long is waited for an answer. A model on this computer may have to be loaded first.
+priv const PATIENCE_NS: u64 = 60_000_000_000
+priv const PATIENCE_HERE_NS: u64 = 180_000_000_000
+
+/// Asks for the models, which costs nothing, and then, if the `whole` is wanted, one very small question.
+pub fn try_out(to: Service, key: Key, whole: bool, on: () -> bool, tell: (move Trial) -> ()) needs { Net, std.sys.Fs, std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    let patience = if is_here(to.url) { PATIENCE_HERE_NS } else { PATIENCE_NS }
+    let (all, trouble) = models_of(to, key, { => on() && clock.elapsed_ns() < patience })
+    let asks = whole
+    if trouble is .Some(t) {
+        // Some services have no list. With a model that was typed in, the question decides.
+        if !whole || to.model.is_empty() || !(t is .Server(404 | 405, _) | .NoModel(_)) {
+            tell(if !on() { .Stopped } else if clock.elapsed_ns() < patience { .Bad(t.clone()) } else { .Late })
+            asks = false
+        }
+    } else { tell(.Names(all.clone())) }
+    if asks {
+        let end = ask_little(to, key, model_for(to, names_of(all)), { => on() && clock.elapsed_ns() < patience })
+        tell(if !on() { .Stopped } else if clock.elapsed_ns() < patience { end } else { .Late })
+    }
+}
+priv fn models_of(to: Service, key: Key, on: () -> bool) -> (Vec<Known>, Option<Trouble>) needs { Net, std.sys.Fs } {
+    let trouble: Option<Trouble> = .None
+    let all: Vec<Known> = []
+    answer(.Models, to, key, on) { move n => match move n {
+        .Models { trouble: t, known, .. } => {
+            trouble = t
+            all = known
+        }
+        _ => {}
+    } }
+    (all, trouble)
+}
+/// The model that was chosen, or else the one to begin with.
+priv fn model_for(to: Service, names: Vec<str>) -> str {
+    let best = first_model(to.url)
+    if !to.model.is_empty() { to.model.clone() } else if names.contains(best) { best } else if names.is_empty() { "" } else { names[0].clone() }
+}
+priv fn ask_little(to: Service, key: Key, model: str, on: () -> bool) -> Trial needs { Net, std.sys.Fs, std.sys.Clock } {
+    if model.is_empty() { return .Bad(.NoModel("")) }
+    let talk = Talk { said: [Said { mine: true, text: QUESTION }] }
+    let clock = std.time.Timer.start()
+    let first: u64 = 0
+    let tools = false
+    let end: End = .Open
+    answer(.Say { no: 1, talk, model: model.clone(), hands: .Reads }, to, key, on) { move n =>
+        if first == 0 && n is .Thinks { .. } | .Words { .. } | .Steps { .. } { first = std.num.max(clock.elapsed_ns() / 1_000_000, 1) }
+        if n is .Steps { .. } { tools = true }
+        if n is .Done { end: e, .. } { end = e }
+    }
+    // One that is cut off for its length has answered all the same.
+    if end is .Failed(t) { if !(t is .Full) || first == 0 { return .Bad(t) } }
+    if first == 0 { .Bad(.Cut) } else { .Works { model: model.clone(), ms: first, tools } }
+}

@@ -11,10 +11,13 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
             title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
+            icon(mut v, look, "settings", .Settings, "Settings", .Settings(.Open))
             icon(mut v, look, "talks", .History, "Earlier chats", .MenuOpen { x: s.w - MENU_W - 8.0, y: 40.0, of: .Talks })
             icon(mut v, look, "new", .Plus, "New chat", .Chat(.New))
         }
-        if s.chat.talk.said.is_empty() {
+        if s.chat.talk.said.is_empty() && s.settings.lost {
+            empty(mut v, look, "lost", w, .Spark, "Which model shall answer?", "None runs on this computer yet. Take one from Claude, OpenAI, Gemini or another service, or a free one for this computer.") { v => pill(mut v, look, "choose", "Choose a model", .Settings(.Open), .None, .Main) }
+        } else if s.chat.talk.said.is_empty() {
             let who = s.who()
             empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, "${if who.is_some() { "It follows your instructions. " } else { "" }}It reads this project only, and changes nothing without your Accept.") { v =>
                 if who is .Some(p) { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } else { pill(mut v, look, "new", "New agent", .Crew(.New), .Some(.Plus)) }

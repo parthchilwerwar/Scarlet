@@ -102,6 +102,10 @@ pub enum Ask {
     Keep(Key)
     /// From now on this service answers, with the key that is kept for it.
     Turn(Service)
+    /// A key for the service at this address, whether it answers or not. None: only whether there is one.
+    Lock { url: str, key: Option<Key> }
+    /// Whether this service would answer, with this key or else the one that is kept for it. Not `whole`: only its models.
+    Test { no: u64, to: Service, key: Option<Key>, whole: bool }
 }
 pub enum News {
     /// The model that answers, when nobody had chosen one.
@@ -117,9 +121,12 @@ pub enum News {
     Fetched { no: u64, nth: u64, rel: str, barred: Option<Refusal>, content: scarlet.project.Content }
     /// The model can't use tools: it is asked again without them.
     Plain { no: u64, model: str }
-    Models { names: Vec<str>, trouble: Option<Trouble> }
+    /// `known` is what the service says about them besides.
+    Models { names: Vec<str>, trouble: Option<Trouble>, known: Vec<Known> = [] }
     /// Whether there is a key now, and what became of the one that was given.
     Keyed { there: bool, kept: Option<Kept> }
+    Locked { url: str, there: bool, kept: Option<Kept> }
+    Tested { no: u64, trial: Trial }
 }
 
 /// Does what is asked, and tells how it goes. It stops as soon as `on` is false.
@@ -133,20 +140,20 @@ pub fn answer(move a: Ask, to: Service, key: Key, on: () -> bool, tell: (move Ne
             tell(.Fetched { no, nth, rel, barred: b, content })
         }
         // The thread that has the key does these.
-        .Keep(_) | .Turn(_) => {}
+        .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => {}
         .Models => match look_for_models(url, key, on) {
-            .Ok(names) => tell(.Models { names, trouble: .None })
+            .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
         }
         .Say { no, talk, model, hands, by, lore } => {
             if model.is_empty() {
                 match look_for_models(url, key, on) {
-                    .Ok(names) => {
-                        if names.is_empty() {
+                    .Ok(known) => {
+                        if known.is_empty() {
                             tell(.Done { no, end: .Failed(.NoModel("")) })
                             return
                         }
-                        model = names[0].clone()
+                        model = known[0].name.clone()
                         tell(.Model { no, name: model.clone() })
                     }
                     .Err(t) => {
@@ -198,13 +205,13 @@ priv fn refused(url: str, key: Key) -> Option<Trouble> {
     if !key.is_empty() && !safe && !is_here(u) { return .Some(.OpenKey) }
     .None
 }
-priv fn look_for_models(url: str, key: Key, on: () -> bool) -> std.Result<Vec<str>, Trouble> needs { Net } {
+priv fn look_for_models(url: str, key: Key, on: () -> bool) -> std.Result<Vec<Known>, Trouble> needs { Net } {
     if refused(url, key) is .Some(t) { return .Err(t) }
     let r = Reader {}
     let none: str = ""
     let gone = Net.call(Call { url: "${at_root(url)}/models", key: Key { words: key.words.clone() }, body: "" }, on) { bytes => r.feed(bytes, mut none) }
     if !r.rest.is_empty() { r.feed(['\n'], mut none) }
-    if r.status == 200 && gone is .Ended { return .Ok(models_in(r.plain)) }
+    if r.status == 200 && gone is .Ended { return .Ok(known_in(r.plain)) }
     match r.end(gone, "", !key.is_empty(), mut none) {
         .Failed(t) => .Err(t)
         _ => .Err(.Server(r.status, ""))

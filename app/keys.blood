@@ -27,8 +27,23 @@ pub fn KeyBox.lacks(k: KeyBox) -> str {
     ""
 }
 
+/// What is written goes in.
+fn KeyBox.take(mut k: KeyBox, m: KeyMsg) {
+    match m {
+        .Put(x) => k.words.push(x.trim())
+        .Back => if !k.words.is_empty() { k.words = k.words[0..k.words.floor_char_boundary(k.words.len() - 1)].clone() }
+        .Clear => k.words = ""
+        _ => {}
+    }
+}
+
 fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
-    match move m {
+    // On the page of settings the box is a part of a form.
+    if s.settings.form.is_some() {
+        s.key_in_setup(m, mut c)
+        return
+    }
+    match m {
         .Open => {
             s.pick = .None
             s.menu = .None
@@ -36,15 +51,10 @@ fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
             s.key = .Some(KeyBox {})
             c.focus(key_id())
         }
-        .Put(x) => if std.mem.take(mut s.key) is .Some(k) {
-            k.words.push(x.trim())
+        .Put(_) | .Back | .Clear => if std.mem.take(mut s.key) is .Some(k) {
+            k.take(m)
             s.key = .Some(k)
         }
-        .Back => if std.mem.take(mut s.key) is .Some(k) {
-            if !k.words.is_empty() { k.words = k.words[0..k.words.floor_char_boundary(k.words.len() - 1)].clone() }
-            s.key = .Some(k)
-        }
-        .Clear => if s.key.is_some() { s.key = .Some(KeyBox {}) }
         .Save => {
             let .Some(k) = std.mem.take(mut s.key) else { return }
             if k.words.is_empty() || !k.lacks().is_empty() {
@@ -64,13 +74,16 @@ fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
 
 /// The thread that asks says what became of it.
 fn State.heard_key(mut s: State, there: bool, kept: Option<agent.Kept>) {
-    s.chat.service.keyed = there
-    let to = agent.host_of(s.chat.service.url)
-    let .Some(k) = kept else { return }
+    s.heard_lock(s.chat.service.url.clone(), there, kept)
+}
+/// Where this system keeps secrets.
+fn store_name() -> str { if std.os.windows() { "the Credential Manager of Windows" } else { "this computer's keyring" } }
+fn State.key_note(mut s: State, k: agent.Kept, url: str) {
+    let to = agent.host_of(url)
     let (what, why) = match k {
-        .Stored => ("The key is kept", "It is in the Credential Manager of Windows, and goes to $to only.")
-        .ForNow => ("The key is used until you close Scarlet", "This system has no key store that Scarlet can use. SCARLET_AI_KEY works at every start.")
-        .Refused => ("The key could not be kept", "Windows didn't take it. It is used until you close Scarlet.")
+        .Stored => ("The key is kept", "It is in ${store_name()}, and goes to $to only.")
+        .ForNow => ("The key is used until you close Scarlet", if std.os.target() is .Linux { "To keep it, install the program secret-tool, which comes with libsecret." } else { "This system has no key store that Scarlet can use. SCARLET_AI_KEY works at every start." })
+        .Refused => ("The key could not be kept", "It was not taken by ${store_name()}. It is used until you close Scarlet.")
         .Forgotten => ("The key is forgotten", "Scarlet asks $to without one now.")
     }
     s.note = .Some(Note { what, why, fine: k is .Stored | .Forgotten })

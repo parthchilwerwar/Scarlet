@@ -91,10 +91,12 @@ fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost }
     }
 }
 
-/// The service that answers, from the environment, and the key, which goes nowhere but to the thread that asks.
-priv fn service() -> (agent.Service, str) needs { std.sys.Env } {
-    let key = std.sys.Env.var_non_empty("SCARLET_AI_KEY") ?? ""
-    (agent.Service { url: std.sys.Env.var_non_empty("SCARLET_AI_URL") ?? agent.LOCAL, model: std.sys.Env.var_non_empty("SCARLET_AI_MODEL") ?? "", keyed: !key.trim().is_empty() }, key)
+/// The service that answers, from the settings and the environment, and the key of the environment, which goes nowhere but to the thread that asks.
+priv fn service() -> (agent.Service, str) needs { std.sys.Env, std.sys.Fs } {
+    (first_service(saved_in(settings_text(project.dir_of(kept_path()) ?? "")) ?? Saved {}, from_env()), std.sys.Env.var_non_empty("SCARLET_AI_KEY") ?? "")
+}
+priv fn from_env() -> FromEnv needs { std.sys.Env } {
+    FromEnv { url: std.sys.Env.var_non_empty("SCARLET_AI_URL") ?? "", model: std.sys.Env.var_non_empty("SCARLET_AI_MODEL") ?? "", key: !(std.sys.Env.var_non_empty("SCARLET_AI_KEY") ?? "").trim().is_empty() }
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
@@ -159,7 +161,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
         let disk = fork { disk_on(jobs, news, watched, window) }
         let eyes = fork { watch_on(watched, news, window) }
         let seeker = fork { seek_on(asks, answers, window) }
-        let speaker = fork { provide { agent.Curl(env.clone()), Vault } { talk_on(questions, replies, door, wanted, window) } }
+        let speaker = fork { provide { agent.Curl(env.clone()), Vault("secret-tool", env.clone()) } { talk_on(questions, replies, door, wanted, window) } }
         let hand = fork { run_on(run_asks, run_news, env, window) }
         let h1 = fork { provide { agent.Curl(env.clone()) } { help_on(help_asks, help_news, door, wanted, window) } }
         let h2 = fork { provide { agent.Curl(env.clone()) } { help_on(help_asks, help_news, door, wanted, window) } }
@@ -219,7 +221,9 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     if real {
         s.shelf = project.dir_of(place) ?? ""
         for x in (std.sys.Fs.read_text(project.in_dir(s.shelf, "trusted")) ?? "").split("\n") { if !x.is_empty() { s.serve.trusted.push(x.clone()) } }
+        s.now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
         s.chat.service = to.clone()
+        s.recall(settings_text(s.shelf), from_env())
         s.look_for_crew()
         let none = ui.Cmds.new<Msg>()
         if !how.path.is_empty() { on(mut s, .Files(.Open(how.path.clone())), mut none) } else { let _ = s.bring_back(std.sys.Fs.read_text(place) ?? "", mut none) }

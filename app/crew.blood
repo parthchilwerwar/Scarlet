@@ -68,9 +68,9 @@ pub fn State.persona(s: State, id: u64) -> Option<agent.Persona> {
 }
 /// The one of the person's own that answers in this chat.
 pub fn State.who(s: State) -> Option<agent.Persona> { s.persona(s.chat.talk.who) }
-/// The model that answers: the agent's own, or else the one that is chosen in the panel.
+/// The model that answers: the agent's own, if the service has it, or else the one that is chosen in the panel.
 pub fn State.model(s: State) -> str {
-    if s.who() is .Some(p) { if !p.model.is_empty() { return p.model } }
+    if s.who() is .Some(p) { if !p.model.is_empty() && s.has_model(p.model) { return p.model } }
     s.chat.service.model.clone()
 }
 
@@ -180,12 +180,12 @@ fn State.delete_persona(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
 }
 /// The model is chosen for whoever answers: an agent with a model of its own gets this one.
 fn State.take_model(mut s: State, name: str) {
-    if s.who() is .Some(p) { if !p.model.is_empty() {
+    if s.who() is .Some(p) { if !p.model.is_empty() && s.has_model(p.model) {
         for i in 0..s.crew.all.len() { if s.crew.all[i].id == p.id { s.crew.all[i].model = name.clone() } }
         s.hold(agent.Persona { model: name.clone(), ..p }, false)
         return
     } }
-    s.chat.service.model = name.clone()
+    s.model_taken(name)
 }
 
 // Each is kept in a file of its own in the app's folder, so that two windows don't undo what the other wrote

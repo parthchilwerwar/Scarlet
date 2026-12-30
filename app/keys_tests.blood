@@ -119,9 +119,26 @@ test "a store that says no, or isn't there, still lets the key be used" {
     }
 }
 
+test "each address has its own key, and the store isn't asked about a service that wants none" {
+    provide { Drawer } {
+        let claude = agent.Service { url: "https://api.anthropic.com/v1" }
+        let ollama = agent.Service { url: agent.LOCAL }
+        assert agent.keep_key(agent.Key.new("one"), claude.url) == .Stored && agent.keep_key(agent.Key.new("two"), agent.LOCAL) == .Stored
+        let r = agent.Ring.new()
+        assert !r.key_for(claude).is_empty() && r.key_for(ollama).is_empty()
+        assert !r.key_for(agent.Service { keyed: true, ..ollama.clone() }).is_empty() && r.key_for(agent.Service { url: "https://api.openai.com/v1" }).is_empty()
+        // One of the environment is only in memory, and counts more.
+        r.hold(agent.LOCAL, agent.Key.new("three"))
+        r.hold("https://api.openai.com/v1", agent.Key.new("four"))
+        assert !r.key_for(ollama).is_empty() && !r.key_for(agent.Service { url: "https://api.openai.com/v1" }).is_empty()
+        r.hold(agent.LOCAL, agent.Key.new(""))
+        assert r.key_for(ollama).is_empty() && Peek.held().len() == 2
+    }
+}
+
 test "the Credential Manager of Windows keeps a key, changes it, gives it back and forgets it" {
     if !std.os.windows() { return }
-    provide { WinKeys } { provide { Vault } {
+    provide { WinKeys, std.sys.Host } { provide { Vault("", []) } {
         // A name of its own, so that nobody's key is touched.
         let url = "https://scarlet-test-of-its-own.invalid/v1"
         assert agent.stored_key(url).is_empty()
@@ -132,4 +149,32 @@ test "the Credential Manager of Windows keeps a key, changes it, gives it back a
         assert agent.keep_key(agent.Key.new(""), url) == .Forgotten
         assert (try agent.Safe.get(name)) == .Err(.NotThere)
     } }
+}
+
+test "the keyring of Linux keeps a key, and no command line ever holds it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let tool = "$d/secret-tool"
+            let c = std.sys.command("cp")
+            c.args = ["tools/fake-keyring.sh", tool.clone()]
+            std.sys.Process.run(c)?
+            let url = "https://api.example.com/v1"
+            provide { WinKeys, Vault(tool.clone(), ["PATH=/usr/bin:/bin"]) } {
+                assert agent.stored_key(url).is_empty()
+                assert agent.keep_key(agent.Key.new("sk-first"), url) == .Stored
+                assert agent.keep_key(agent.Key.new("sk-second"), url) == .Stored
+                assert std.sys.Fs.read_text("$d/kept-Scarlet:api.example.com")? == "sk-second"
+                assert std.text.from_utf8_lossy(agent.Safe.get("Scarlet:api.example.com")?) == "sk-second" && agent.stored_key("https://example.com").is_empty()
+                std.sys.Fs.write("$d/locked", [])?
+                assert agent.keep_key(agent.Key.new("sk-third"), url) == .Refused
+                assert agent.keep_key(agent.Key.new(""), url) == .Forgotten && agent.stored_key(url).is_empty()
+            }
+            let called = std.sys.Fs.read_text("$d/called")?
+            assert called.contains("store --label=Scarlet:api.example.com application scarlet name Scarlet:api.example.com") && called.contains("lookup application") && called.contains("clear application")
+            assert !called.contains("sk-") && !std.sys.Fs.read_text("$d/around")?.contains("sk-")
+            // Without the program the key counts until the window closes.
+            provide { WinKeys, Vault("$d/nothing", []) } { assert agent.keep_key(agent.Key.new("sk-1"), url) == .ForNow }
+        }?
+    }
 }

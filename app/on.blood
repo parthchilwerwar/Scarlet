@@ -7,8 +7,8 @@ fn naming_id() -> ui.Id { ui.key("window").child("all").child("files").child("na
 fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("q").child("f") }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
-    // What is pasted while the box for the key is open goes there and nowhere else.
-    if s.key.is_some() {
+    // What is pasted while the box for the key is open goes there and nowhere else. Other fields on the page of settings paste by themselves.
+    if s.key.is_some() || s.settings.form.is_some() {
         if m is .Paste {
             s.wishes.push(.Paste)
             return
@@ -60,6 +60,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.look_at("")
                 s.look_git()
             }
+            if focused && !s.focused { s.look_for_settings() }
             s.focused = focused
         }
         .Toggle(side) => {
@@ -104,6 +105,9 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.key.is_some() { s.key = .None } else if s.sheet.is_some() { s.sheet = .None } else if s.menu.is_some() { s.menu = .None } else if s.pick.is_some() {
                 s.pick = .None
                 s.asks.push(.Nothing)
+            } else if s.settings.open {
+                s.leave_settings(mut c)
+                return
             } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
@@ -135,7 +139,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.key.is_some() { c.focus(key_id()) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.key.is_some() { c.focus(key_id()) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat.

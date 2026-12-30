@@ -32,6 +32,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.chat.hint is .Some(h) { if right > 0.0 { draw_hint(mut v, look, s, h) } }
         if s.sheet is .Some(x) { draw_sheet(mut v, look, s, x) }
         if s.crew.form is .Some(f) { draw_form(mut v, look, s, f) }
+        if s.settings.open { draw_settings(mut v, look, s) }
         if s.key is .Some(k) { draw_key(mut v, look, s, k) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
         if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, if m.of is .Server { SERVER_W } else { MENU_W }) }
@@ -85,7 +86,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
     if s.key.is_some() { return }
     // The form has its own.
-    if s.crew.form.is_some() && s.ask.is_none() { return }
+    if (s.crew.form.is_some() || s.settings.open) && s.ask.is_none() { return }
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
@@ -95,6 +96,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
         return
     }
     let both = ui.Mods { cmd: true, shift: true }
+    v.key(ch(','), ctrl, .Settings(.Open))
     v.key(ch('p'), ctrl, .Pick(.Open(.Files)))
     v.key(ch('p'), both, .Pick(.Open(.Commands)))
     v.key(ch('f'), both, .Pick(.Open(.Words)))

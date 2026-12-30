@@ -1,20 +1,770 @@
 /// The settings: which service answers and with which model, and what else the person chose once for all projects. They are kept
-/// in the app's own folder. Nothing in an opened project can change them.
+/// in the app's own folder, in one file, without any key. Nothing in an opened project can change them.
 namespace scarlet
+
+const VERSION: str = "1.5"
+const HOME_PAGE: str = "https://github.com/parthchilwerwar/Scarlet"
+
+/// The parts of the page.
+@derive(Copy, Eq, Show)
+pub enum Topic { Models, Agent, Editor, About }
+const TOPICS: [Topic; 4] = [.Models, .Agent, .Editor, .About]
+fn Topic.name(t: Topic) -> str { match t { .Models => "Models", .Agent => "Agent", .Editor => "Editor", .About => "About" } }
+
+/// A service that the person set up. Its number stays the same when others go.
+@derive(Eq, Show, std.Json)
+pub struct Owned { pub id: u64, pub to: agent.Service }
+
+/// Which panels are there when Scarlet starts.
+@derive(Copy, Eq, Show, std.Json)
+pub struct AtStart { pub files: bool = true, pub agent: bool = true, pub shells: bool = false }
+
+/// What is in the file. `at` is the service that answers, `effort` how hard models shall think where a service doesn't say.
+@derive(Eq, Show, std.Json)
+pub struct Saved { pub scarlet: u64 = 1, pub at: u64 = 0, pub services: Vec<Owned> = [], pub effort: str = "", pub start: AtStart = AtStart {} }
+
+/// What the environment says: it counts more than the file, for this start.
+@derive(Eq, Show)
+pub struct FromEnv { pub url: str = "", pub model: str = "", pub key: bool = false }
 
 pub struct Settings {
     /// The page, while it is open.
     pub open: bool = false
+    pub topic: Topic = .Models
+    pub mine: Vec<Owned> = []
+    pub at: u64 = 0
+    /// The service of this start only, from the environment. It answers until the person chooses another one.
+    pub guest: Option<agent.Service> = .None
+    pub env: FromEnv = FromEnv {}
+    pub effort: str = ""
+    pub start: AtStart = AtStart {}
+    /// One service as it is being set up.
+    pub form: Option<Setup> = .None
+    /// The first line of a list that is too long for the page.
+    pub first: u64 = 0
+    /// What the thread that asks knows as the service.
+    pub told: Option<agent.Service> = .None
+    /// What the service that answers says about its models.
+    pub known: Vec<agent.Known> = []
+    /// The last test that was sent, and the one that only looks whether a model answers on this computer.
+    pub tests: u64 = 0
+    pub look: u64 = 0
+    /// Nobody set up a service, and none answers on this computer.
+    pub lost: bool = false
+    /// Why the menu has no models to show.
+    pub why: str = ""
+    pub copied: str = ""
+    /// The file as it was read or written last.
+    pub file: str = ""
+}
+
+/// A part of a service that can be written in.
+@derive(Copy, Eq, Show)
+pub enum Blank { Name, Url, Model, Room, Most, Into, Cached, Written, Out }
+
+/// A service as it is being set up. The key stands here only until it is given to the thread that asks.
+pub struct Setup {
+    /// 0 for a new one.
+    pub id: u64 = 0
+    pub name: str = ""
+    pub url: str = ""
+    pub model: str = ""
+    pub wire: agent.Wire = .Chat
+    pub effort: str = ""
+    /// Numbers as they are written: what it can read, its longest reply, and the four prices.
+    pub nums: Vec<str> = ["", "", "", "", "", ""]
+    pub key: KeyBox = KeyBox {}
+    /// The keyboard is in the box for the key.
+    pub at_key: bool = false
+    /// Whether a key is kept for it.
+    pub there: bool = false
+    /// The rarer things are shown.
+    pub more: bool = false
+    /// What is known of its models, and which of them fit what is written; `sure` when the service itself named them.
+    pub known: Vec<agent.Known> = []
+    pub fits: Vec<u64> = []
+    pub sure: bool = false
+    /// The list of models is open, with the line that the arrow keys went to.
+    pub listing: bool = false
+    pub line: u64 = 0
+    /// The test on its way, or 0; `whole` with a question. And how the last one went.
+    pub trying: u64 = 0
+    pub whole: bool = false
+    pub trial: Option<agent.Trial> = .None
+    priv was: agent.Service = agent.Service { url: "" }
 }
 
 pub enum SettingsMsg {
     Open
     Close
+    Show(Topic)
+    /// The keyboard to something on the page.
+    To(ui.Id)
+    /// This one answers from now on.
+    Use(u64)
+    /// Sets up a new one: the maker with this place in `MAKERS`, or any other.
+    Add(u64)
+    Edit(u64)
+    /// All models of the service that answers.
+    Browse
+    Drop(u64)
+    /// Away from the form.
+    Back
+    Write(Blank, str)
+    Speak(agent.Wire)
+    Think(str)
+    More(bool)
+    AtKey(bool)
+    ForgetKey
+    /// The list of models: open or shut, the arrow keys in it, and one taken.
+    List
+    Move(i64)
+    Take
+    TakeAt(u64)
+    Test
+    Save
+    ThinkAll(str)
+    Start(AtStart)
+    Unallow(str)
+    Lore(bool)
+    Distrust(str)
+    /// Further down or up in a long list.
+    Further(i64)
+    Copy(str)
 }
 
-fn State.on_settings(mut s: State, move m: SettingsMsg, mut _c: ui.Cmds<Msg>) {
-    match move m {
-        .Open => s.settings.open = true
-        .Close => s.settings.open = false
+// The file
+
+priv fn settings_path(shelf: str) -> str { project.in_dir(shelf, "settings.json") }
+fn settings_text(shelf: str) -> str needs { std.sys.Fs } {
+    if shelf.is_empty() { return "" }
+    std.text.from_utf8_lossy((try std.sys.Fs.read(settings_path(shelf))).ok() ?? [])
+}
+/// None when it can't be understood.
+fn saved_in(json: str) -> Option<Saved> {
+    if json.trim().is_empty() { return .Some(Saved {}) }
+    (try std.json.decode<Saved>(json)).ok()
+}
+/// The service of this start, before the window is there.
+fn first_service(x: Saved, env: FromEnv) -> agent.Service {
+    if !env.url.is_empty() {
+        let known = agent.known_model(env.url, env.model) ?? agent.Known { name: env.model.clone() }
+        let wire: agent.Wire = if agent.maker_of(env.url) is .Some(m) { m.wire } else { .Chat }
+        return agent.Service { url: env.url.clone(), wire, keyed: env.key }.with_model(known)
     }
+    let to = agent.Service { url: agent.LOCAL }
+    for o in x.services { if o.id == x.at { to = o.to.clone() } }
+    if !env.model.is_empty() { to = to.with_model(agent.known_model(to.url, env.model) ?? agent.Known { name: env.model.clone() }) }
+    if env.key { to.keyed = true }
+    to
+}
+
+/// At the start: what was kept, and what the environment says to it.
+fn State.recall(mut s: State, json: str, env: FromEnv) {
+    let x = Saved {}
+    if saved_in(json) is .Some(y) {
+        x = y
+        s.settings.file = json.clone()
+    } else { s.set_aside(json) }
+    s.settings.env = env.clone()
+    s.adopt(x)
+    s.settings.at = x.at
+    if s.owned(x.at).is_none() { s.settings.at = 0 }
+    s.settings.told = .Some(first_service(x, env))
+    if !env.url.is_empty() || !env.model.is_empty() { s.settings.guest = .Some(first_service(x, env)) }
+    s.files.shown = x.start.files
+    s.agent.shown = x.start.agent
+    s.settle_service()
+    s.look_here()
+}
+/// Whether a model answers on this computer, as long as nobody chose another service.
+priv fn State.look_here(mut s: State) {
+    if !s.settings.mine.is_empty() || s.settings.guest.is_some() { return }
+    s.settings.tests += 1
+    s.settings.look = s.settings.tests
+    s.chat.asks.push(.Test { no: s.settings.tests, to: s.chat.service.clone(), key: .None, whole: false })
+}
+/// The terminals of the start need their folder first.
+fn State.open_panels(mut s: State, mut c: ui.Cmds<Msg>) { if s.settings.start.shells && s.asked_no == 1 && s.shells.all.is_empty() { on(mut s, .Shell(.New), mut c) } }
+
+priv fn State.adopt(mut s: State, x: Saved) {
+    s.settings.mine = x.services.clone()
+    s.settings.effort = x.effort.clone()
+    s.settings.start = x.start
+}
+/// A file that can't be understood stays beside the new one, for it may be worth mending.
+priv fn State.set_aside(mut s: State, json: str) {
+    let name = "settings-damaged-${std.num.max(s.now, 1)}.json"
+    s.jobs.push(.Hold { path: project.in_dir(s.shelf, name), what: "The damaged settings file", text: .Some(json.clone()) })
+    s.tell("Your settings could not be read", "The file is damaged. Scarlet starts with fresh settings, and keeps the old file as $name in ${s.shelf}.")
+    s.keep_settings()
+}
+fn State.keep_settings(mut s: State) {
+    if s.shelf.is_empty() { return }
+    let json = std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start })
+    if json == s.settings.file { return }
+    s.settings.file = json.clone()
+    s.jobs.push(.Hold { path: settings_path(s.shelf), what: "This setting", text: .Some(json) })
+}
+/// Another window may have changed them.
+fn State.look_for_settings(mut s: State) {
+    if s.shelf.is_empty() { return }
+    s.jobs.push(.Fetch { path: settings_path(s.shelf) })
+    if s.settings.lost { s.look_here() }
+}
+/// False when it is another file.
+fn State.heard_settings(mut s: State, path: str, json: str) -> bool {
+    if s.shelf.is_empty() || path != settings_path(s.shelf) { return false }
+    if json == s.settings.file || json.trim().is_empty() { return true }
+    let .Some(x) = saved_in(json) else {
+        s.set_aside(json)
+        return true
+    }
+    s.settings.file = json.clone()
+    s.adopt(x)
+    // Each window keeps the service it has, as long as that is there.
+    if s.owned(s.settings.at).is_none() { s.settings.at = if s.owned(x.at).is_some() { x.at } else { 0 } }
+    if !s.chat.busy { s.settle_service() }
+    true
+}
+
+// The service that answers
+
+pub fn State.owned(s: State, id: u64) -> Option<agent.Service> {
+    for x in s.settings.mine { if x.id == id { return .Some(x.to.clone()) } }
+    .None
+}
+/// What the person calls it.
+fn called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() } else if agent.maker_of(to.url) is .Some(m) { m.name.clone() } else { agent.host_of(to.url) } }
+
+/// The one that was chosen, as it was set up.
+priv fn State.base(s: State) -> agent.Service {
+    if s.settings.guest is .Some(x) { return x.clone() }
+    s.owned(s.settings.at) ?? agent.Service { url: agent.LOCAL, model: s.chat.service.model.clone() }
+}
+priv fn State.settle_service(mut s: State) {
+    let to = s.base()
+    if !agent.same_door(to.url, s.chat.service.url) {
+        s.chat.models = []
+        s.settings.known = []
+        s.chat.plain = ""
+    }
+    s.chat.service = s.with_effort(to)
+}
+/// How hard a model shall think is only said to one that is known to take it, or when it was said for this service.
+priv fn State.with_effort(s: State, to: agent.Service) -> agent.Service {
+    if !to.effort.is_empty() || !agent.takes_effort(to.url, to.model) { return to.clone() }
+    agent.Service { effort: s.settings.effort.clone(), ..to.clone() }
+}
+/// What is known of a model of the service that answers.
+priv fn State.facts(s: State, model: str) -> agent.Known {
+    for k in s.settings.known { if agent.same_model(k.name, model) { return k.or(s.chat.service.url) } }
+    agent.known_model(s.chat.service.url, model) ?? agent.Known { name: model.clone() }
+}
+/// The service as it answers here, with the model of whoever answers: what that one reads, writes and costs is its own.
+pub fn State.in_use(s: State) -> agent.Service {
+    let model = s.model()
+    if model == s.chat.service.model { return s.chat.service.clone() }
+    s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) })
+}
+/// Whether the service has this model, as far as anybody knows.
+fn State.has_model(s: State, model: str) -> bool {
+    if s.chat.models.is_empty() { return true }
+    for m in s.chat.models { if agent.same_model(m, model) { return true } }
+    false
+}
+/// Whether there is a key doesn't count: the thread that asks knows that itself.
+priv fn same_service(a: agent.Service, b: agent.Service) -> bool { a == (agent.Service { keyed: a.keyed, ..b.clone() }) }
+/// Before each question: the thread that asks learns which service answers, if that has changed.
+fn State.tune(mut s: State) {
+    let to = s.in_use()
+    if s.settings.told is .Some(x) { if same_service(x, to) { return } }
+    s.settings.told = .Some(to.clone())
+    s.chat.asks.push(.Turn(to))
+}
+/// From now on this one answers.
+priv fn State.use_service(mut s: State, id: u64) {
+    if s.owned(id).is_none() { return }
+    s.settings.guest = .None
+    s.settings.at = id
+    s.settings.lost = false
+    s.settle_service()
+    s.keep_settings()
+    s.tune()
+    s.chat.asks.push(.Models)
+}
+/// The model was chosen in the panel, or the service named the one it has.
+fn State.model_taken(mut s: State, name: str) {
+    let to = agent.Service { model: name.clone(), ..s.base() }.with_model(s.facts(name))
+    if s.settings.guest.is_some() { s.settings.guest = .Some(to) } else if s.owned(s.settings.at).is_some() { s.put_service(s.settings.at, to) } else {
+        // Without having set up anything, on this computer.
+        to.name = called(to)
+        s.settings.at = s.put_service(0, to)
+    }
+    s.settle_service()
+    s.keep_settings()
+}
+/// Puts it into the list, or in the place of the one with this number.
+priv fn State.put_service(mut s: State, id: u64, to: agent.Service) -> u64 {
+    for i in 0..s.settings.mine.len() { if s.settings.mine[i].id == id {
+        s.settings.mine[i].to = to.clone()
+        return id
+    } }
+    // Two windows shouldn't give the same number.
+    let new = std.num.max(s.now, 1)
+    for x in s.settings.mine { new = std.num.max(new, x.id + 1) }
+    s.settings.mine.push(Owned { id: new, to: to.clone() })
+    new
+}
+/// What the service says about its models fills in what nobody knew.
+fn State.heard_models(mut s: State, known: Vec<agent.Known>) {
+    s.settings.known = known.clone()
+    if !known.is_empty() { s.settings.lost = false }
+    let to = s.base()
+    let k = s.facts(to.model)
+    if to.model.is_empty() || to.room != 0 || k.room == 0 { return }
+    let new = agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to }
+    if s.settings.guest.is_some() { s.settings.guest = .Some(new) } else if s.owned(s.settings.at).is_some() { s.put_service(s.settings.at, new) } else { return }
+    s.settle_service()
+    s.keep_settings()
+}
+/// Whether there is a key for the service at this address.
+fn State.heard_lock(mut s: State, url: str, there: bool, kept: Option<agent.Kept>) {
+    if agent.same_door(url, s.chat.service.url) { s.chat.service.keyed = there }
+    for i in 0..s.settings.mine.len() { if agent.same_door(url, s.settings.mine[i].to.url) { s.settings.mine[i].to.keyed = there } }
+    if std.mem.take(mut s.settings.form) is .Some(f) {
+        if agent.same_door(url, f.url) { f.there = there }
+        s.settings.form = .Some(f)
+    }
+    s.keep_settings()
+    if kept is .Some(k) { s.key_note(k, url) }
+}
+
+// One service
+
+priv fn Setup.of(id: u64, to: agent.Service) -> Setup {
+    let f = Setup { id, name: to.name.clone(), url: to.url.clone(), model: to.model.clone(), wire: to.wire, effort: to.effort.clone(), there: to.keyed, known: agent.known_at(to.url), was: to.clone() }
+    f.fill(agent.Known { name: to.model.clone(), room: to.room, most: to.most, price: to.price })
+    f.sift(false)
+    f
+}
+/// Writes what is known of its model into the numbers.
+priv fn Setup.fill(mut f: Setup, k: agent.Known) {
+    f.nums = [tokens_said(k.room), tokens_said(k.most)]
+    for p in [k.price.into, k.price.cached, k.price.written, k.price.out] { f.nums.push(if p == 0 { "" } else { agent.dollars(p) }) }
+}
+fn Setup.said(f: Setup, b: Blank) -> str {
+    match b { .Name => f.name.clone(), .Url => f.url.clone(), .Model => f.model.clone(), .Room => f.nums[0].clone(), .Most => f.nums[1].clone(), .Into => f.nums[2].clone(), .Cached => f.nums[3].clone(), .Written => f.nums[4].clone(), .Out => f.nums[5].clone() }
+}
+/// The address as it is used. Who copied all of it gets the part that counts.
+priv fn tidy_url(url: str) -> str {
+    let u = url.trim().clone()
+    while u.ends_with("/") { u = u[0..u.len() - 1].clone() }
+    for end in ["/chat/completions", "/messages", "/responses", "/models"] { if u.ends_with(end) { u = u[0..u.len() - end.len()].clone() } }
+    u
+}
+pub fn Setup.service(f: Setup) -> agent.Service {
+    let n = f.nums
+    let price = agent.Price { into: agent.millionths(n[2]) ?? 0, cached: agent.millionths(n[3]) ?? 0, written: agent.millionths(n[4]) ?? 0, out: agent.millionths(n[5]) ?? 0 }
+    agent.Service { url: tidy_url(f.url), model: f.model.trim().clone(), keyed: f.there || !f.key.words.is_empty(), name: f.name.trim().clone(), wire: f.wire, room: tokens_in(n[0]) ?? 0, most: tokens_in(n[1]) ?? 0, price, effort: f.effort.clone() }
+}
+priv fn Setup.is_changed(f: Setup) -> bool { !f.key.words.is_empty() || !same_service(f.was, f.service()) }
+/// What keeps it from being used, and where; None when nothing does.
+pub fn Setup.lacks(f: Setup) -> Option<(str, Blank)> {
+    let u = tidy_url(f.url).lower()
+    if u.is_empty() { return .Some(("It needs an address.", .Url)) }
+    if !(u.starts_with("https://") || u.starts_with("http://")) || agent.host_of(u).is_empty() || u.contains(" ") { return .Some(("An address looks like https://api.example.com/v1.", .Url)) }
+    if u.starts_with("http://") && !agent.is_here(u) && f.service().keyed { return .Some(("With a key the address has to begin with https.", .Url)) }
+    if f.model.trim().contains(" ") { return .Some(("A model's name has no spaces.", .Model)) }
+    for (i, b) in [(0u64, Blank.Room), (1, Blank.Most)] { if !f.nums[i].trim().is_empty() && tokens_in(f.nums[i]).is_none() { return .Some(("Write a number of tokens, as in 200,000 or 200K.", b)) } }
+    for (i, b) in [(2u64, Blank.Into), (3, Blank.Cached), (4, Blank.Written), (5, Blank.Out)] { if !f.nums[i].trim().is_empty() && agent.millionths(f.nums[i]).is_none() { return .Some(("Write a price in dollars, as in 2.50.", b)) } }
+    .None
+}
+/// Which models go into the list: all, or those with all the words that are written.
+priv fn Setup.sift(mut f: Setup, written: bool) {
+    let words = if written { f.model.lower().split(" ") } else { [] }
+    f.fits = []
+    f.line = 0
+    for i in 0..f.known.len() {
+        let name = f.known[i].name.lower()
+        if words.all({ w => name.contains(w) }) {
+            if !written && f.known[i].name == f.model { f.line = f.fits.len() }
+            f.fits.push(i)
+        }
+    }
+}
+priv fn Setup.choose(mut f: Setup, nth: u64) {
+    if nth >= f.fits.len() { return }
+    let k = f.known[f.fits[nth]].or(f.url)
+    f.model = k.name.clone()
+    f.fill(k)
+    f.listing = false
+    f.trial = .None
+}
+
+/// Tokens as a person writes them: "200000", "200,000", "200K", "1M".
+fn tokens_in(words: str) -> Option<u64> {
+    let w = words.trim().lower().replace(",", "").replace(" ", "")
+    let times: u64 = 1
+    if w.ends_with("k") { times = 1_000 } else if w.ends_with("m") { times = 1_000_000 }
+    if times > 1 { w = w[0..w.len() - 1].clone() }
+    let n = std.num.parse_u64(w) ?? return .None
+    if n > 1_000_000_000 / times { .None } else { .Some(n * times) }
+}
+fn tokens_said(n: u64) -> str {
+    if n == 0 { return "" }
+    if n % 1_000_000 == 0 { return "${n / 1_000_000}M" }
+    if n % 1_000 == 0 { return "${n / 1_000}K" }
+    let out = "$n"
+    let i = out.len()
+    while i > 3 {
+        i -= 3
+        out = "${out[0..i]},${out[i..]}"
+    }
+    out
+}
+
+/// What a test found, in plain words: what, and what can be done. `fine` when all of it works.
+pub struct Verdict { pub what: str, pub why: str = "", pub fine: bool = false }
+pub fn verdict(t: agent.Trial, to: agent.Service) -> Verdict {
+    let who = called(to)
+    let here = agent.is_here(to.url)
+    let (what, why) = match t {
+        .Works { ms, tools, .. } => {
+            let took = "${std.num.max((ms + 50) / 100, 1) / 10}.${std.num.max((ms + 50) / 100, 1) % 10} s"
+            return if tools { Verdict { what: "Works. Answers in $took and can use tools.", fine: true } } else { Verdict { what: "Answers, but can't use tools.", why: "It can talk about code but not work on it. For work on a project choose another model." } }
+        }
+        .Names(all) => return Verdict { what: "$who answers, and has ${agent.count_of(all.len(), "model")}.", fine: true }
+        .Late => ("No answer came in time", if here { "The model may be too large for this computer. Try a smaller one." } else { "Try again in a while, or choose another model." })
+        .Stopped => ("The test was interrupted", "Something else was asked in between. Press Test again.")
+        .Bad(x) => match x {
+            .NoServer if here => ("Nothing answers on this computer", "Is $who running? Start it, then press Test again.")
+            .NoKey => ("$who wants a key", "Paste one above.")
+            .WrongKey => ("$who refused the key", "Is all of it there, and is it for $who? Paste it again, or make a new one.")
+            .BadKey => ("The key can't be right", "It holds characters that no key has. Paste it again.")
+            .BadUrl => ("The address can't be right", "It should look like https://api.example.com/v1.")
+            .NoModel(name) => if name.is_empty() { ("$who has no model yet", if here { "Get one there first, then press Test again." } else { "Write the name of one above." }) } else { ("$who has no model called $name", "Choose one from the list.") }
+            .Server(404, _) => ("Nothing is found at this address", "Is it whole, as in https://api.example.com/v1? The format under More may be another one, too.")
+            _ => x.words(to)
+        }
+    }
+    Verdict { what, why }
+}
+
+// The page
+
+priv fn page_root() -> ui.Id { ui.key("window").child("settings").child("panel").child("in") }
+fn topic_id(t: Topic) -> ui.Id { page_root().child("topics").child(t.name()) }
+fn service_id(id: u64) -> ui.Id { page_root().child("page").child("mine").child("o$id").child("s") }
+fn setup_key_id() -> ui.Id { page_root().child("page").child("form").child("key").child("box").child("keys") }
+fn Setup.id_of(f: Setup, b: Blank) -> ui.Id {
+    let form = page_root().child("page").child("form")
+    let at = match b {
+        .Model => form
+        .Url if !f.more => form
+        .Name | .Url => form.child("who")
+        .Room | .Most => form.child("size")
+        _ => form.child("price")
+    }
+    at.child(blank_key(b)).child("b").child("f")
+}
+fn blank_key(b: Blank) -> str { match b { .Name => "name", .Url => "url", .Model => "model", .Room => "room", .Most => "most", .Into => "into", .Cached => "cached", .Written => "written", .Out => "out" } }
+
+/// Where the keyboard goes on the page.
+fn State.to_settings(s: State, mut c: ui.Cmds<Msg>) {
+    if s.settings.form is .Some(f) {
+        c.focus(if f.more { f.id_of(.Name) } else if f.url.is_empty() { f.id_of(.Url) } else if wants_key(f) && !f.there { setup_key_id() } else { f.id_of(.Model) })
+    } else { c.focus(topic_id(s.settings.topic)) }
+}
+/// Whether the box for a key is shown. A service on this computer mostly wants none, and says so when it does.
+fn wants_key(f: Setup) -> bool { !agent.is_here(f.url) || f.there || f.at_key || !f.key.words.is_empty() || f.trial is .Some(.Bad(.NoKey | .WrongKey)) }
+
+fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
+    let busy = s.chat.busy
+    match move m {
+        .Open => {
+            if s.crew.form.is_some() || s.key.is_some() || s.ask.is_some() { return }
+            s.menu = .None
+            s.pick = .None
+            s.sheet = .None
+            s.chat.hint = .None
+            s.hush()
+            s.settings.open = true
+            s.settings.copied = ""
+            s.look_for_settings()
+            s.to_settings(mut c)
+        }
+        .Close => s.leave_settings(mut c)
+        .Show(t) => {
+            if s.settings.form.is_some() {
+                s.leave_setup(mut c)
+                if s.settings.form.is_some() { return }
+            }
+            s.settings.topic = t
+            s.settings.first = 0
+            c.focus(topic_id(t))
+        }
+        .To(id) => c.focus(id)
+        .Use(id) => {
+            s.menu = .None
+            if busy {
+                s.tell("The agent is still answering", "Choose another service when it is done.")
+                return
+            }
+            s.use_service(id)
+            if !s.settings.open { c.focus(ask_id()) }
+        }
+        .Add(nth) => {
+            let to = if nth < agent.MAKERS.len() {
+                let m = agent.MAKERS[nth].clone()
+                agent.Service { url: m.url.clone(), name: m.name.clone(), wire: m.wire }.with_model(agent.known_model(m.url, agent.first_model(m.url)) ?? agent.Known { name: "" })
+            } else { agent.Service { url: "" } }
+            s.set_up(0, to, mut c)
+        }
+        .Edit(id) => if s.owned(id) is .Some(to) {
+            s.settings.open = true
+            s.menu = .None
+            s.set_up(id, to, mut c)
+        }
+        .Browse => {
+            s.on_settings(.Edit(s.settings.at), mut c)
+            if s.settings.form.is_some() { s.on_settings(.List, mut c) }
+        }
+        .Drop(id) => if s.owned(id).is_some() {
+            if busy && id == s.settings.at {
+                s.tell("The agent is still answering", "Remove the service when it is done.")
+                return
+            }
+            s.ask(.Service(id), mut c)
+        }
+        .Back => s.leave_setup(mut c)
+        .ThinkAll(x) => {
+            s.settings.effort = x
+            if !busy { s.settle_service() }
+            s.keep_settings()
+        }
+        .Start(x) => {
+            s.settings.start = x
+            s.keep_settings()
+        }
+        .Unallow(x) => s.unallow(x)
+        .Lore(yes) => s.let_lore(yes)
+        .Distrust(root) => s.distrust(root)
+        .Further(by) => s.settings.first = std.num.max(s.settings.first.to_i64() + by, 0).to_u64()
+        .Copy(x) => {
+            s.wishes.push(.Copy(x.clone()))
+            s.settings.copied = x
+        }
+        .Save => s.save_setup(mut c)
+        .Test => s.test_setup(true)
+        other => if std.mem.take(mut s.settings.form) is .Some(f) {
+            let look = false
+            match move other {
+                .Write(b, x) => {
+                    // A test says nothing about what is written after it.
+                    f.trial = .None
+                    match b {
+                        .Name => f.name = x
+                        .Url => {
+                            f.url = x
+                            if agent.maker_of(f.url) is .Some(m) { f.wire = m.wire }
+                            f.there = false
+                            f.known = agent.known_at(f.url)
+                            f.sure = false
+                            f.sift(false)
+                        }
+                        .Model => {
+                            f.model = x
+                            f.sift(true)
+                            f.listing = !f.known.is_empty()
+                            let k = agent.Known { name: f.model.trim().clone() }
+                            for y in f.known { if y.name == k.name { k = y.clone() } }
+                            f.fill(k.or(f.url))
+                        }
+                        _ => f.nums[match b { .Room => 0, .Most => 1, .Into => 2, .Cached => 3, .Written => 4, _ => 5 }] = x
+                    }
+                }
+                .Speak(w) => {
+                    f.wire = w
+                    f.trial = .None
+                }
+                .Think(x) => {
+                    f.effort = x
+                    f.trial = .None
+                }
+                .More(x) => {
+                    f.more = x
+                    f.listing = false
+                    c.focus(if x { f.id_of(.Name) } else { f.id_of(.Model) })
+                }
+                .AtKey(x) => f.at_key = x
+                .ForgetKey => {
+                    f.key = KeyBox {}
+                    f.trial = .None
+                    s.chat.asks.push(.Lock { url: tidy_url(f.url), key: .Some(agent.Key.new("")) })
+                    c.focus(setup_key_id())
+                }
+                .List => {
+                    f.listing = !f.listing
+                    f.sift(false)
+                    look = f.listing && !f.sure && f.trying == 0
+                    c.focus(f.id_of(.Model))
+                }
+                .Move(by) => {
+                    if f.listing { if !f.fits.is_empty() { f.line = std.num.clamp(f.line.to_i64() + by, 0, f.fits.len().to_i64() - 1).to_u64() } } else {
+                        f.listing = true
+                        f.sift(false)
+                        look = !f.sure && f.trying == 0
+                    }
+                }
+                .Take => if f.listing { f.choose(f.line) }
+                .TakeAt(n) => {
+                    f.choose(n)
+                    c.focus(f.id_of(.Model))
+                }
+                _ => {}
+            }
+            s.settings.form = .Some(f)
+            if look { s.test_setup(false) }
+        }
+    }
+}
+
+/// Opens the form for one service.
+priv fn State.set_up(mut s: State, id: u64, to: agent.Service, mut c: ui.Cmds<Msg>) {
+    s.settings.topic = .Models
+    s.settings.copied = ""
+    let f = Setup.of(id, to)
+    // There may be a key from before.
+    if !to.url.is_empty() && !agent.is_here(to.url) { s.chat.asks.push(.Lock { url: to.url.clone(), key: .None }) }
+    s.settings.form = .Some(f)
+    s.to_settings(mut c)
+}
+/// What the keyboard does in the box for the key.
+fn State.key_in_setup(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
+    let .Some(f) = std.mem.take(mut s.settings.form) else { return }
+    let next = m is .Save
+    let k = std.mem.replace(mut f.key, KeyBox {})
+    k.take(m)
+    f.key = k
+    if !next { f.trial = .None }
+    if next { c.focus(f.id_of(.Model)) }
+    s.settings.form = .Some(f)
+}
+/// Asks the thread whether it works. Not `whole`: only which models there are.
+priv fn State.test_setup(mut s: State, whole: bool) {
+    let .Some(f) = std.mem.take(mut s.settings.form) else { return }
+    if f.lacks().is_none() && f.key.lacks().is_empty() && !(f.trying != 0 && f.whole) {
+        s.settings.tests += 1
+        f.trying = s.settings.tests
+        f.whole = whole
+        f.trial = .None
+        if whole { f.listing = false }
+        let key: Option<agent.Key> = if f.key.words.is_empty() { .None } else { .Some(agent.Key.new(f.key.words)) }
+        s.chat.asks.push(.Test { no: f.trying, to: s.with_effort(f.service()), key, whole })
+    }
+    s.settings.form = .Some(f)
+}
+fn State.heard_test(mut s: State, no: u64, t: agent.Trial) {
+    if no == s.settings.look { s.settings.lost = t is .Bad(_) }
+    let .Some(f) = std.mem.take(mut s.settings.form) else { return }
+    if no == f.trying {
+        if t is .Names(all) {
+            f.sure = true
+            f.known = []
+            for k in all { f.known.push(k.or(f.url)) }
+            if f.model.is_empty() && !f.known.is_empty() { f.fill(f.known[0]) }
+            if f.model.is_empty() && !f.known.is_empty() { f.model = f.known[0].name.clone() }
+            f.sift(false)
+        }
+        if t is .Works { model, .. } { if f.model.is_empty() { f.model = model.clone() } }
+        if !(t is .Names(_) && f.whole) {
+            f.trying = 0
+            // The list says by itself that it is there.
+            f.trial = if t is .Names(_) { .None } else { .Some(t.clone()) }
+        }
+    }
+    s.settings.form = .Some(f)
+}
+
+/// Why it can't be saved now; "" when it can.
+fn State.holds_up(s: State, f: Setup) -> str {
+    if f.lacks() is .Some((why, _)) { return why }
+    let why = f.key.lacks()
+    if !why.is_empty() { return why }
+    if s.chat.busy && (f.id == 0 || f.id == s.settings.at) { return "The agent is still answering. Save it when that is done." }
+    ""
+}
+fn State.save_setup(mut s: State, mut c: ui.Cmds<Msg>) {
+    let f = if s.settings.form is .Some(x) { x.clone() } else { return }
+    if !s.holds_up(f).is_empty() {
+        if f.lacks() is .Some((_, b)) {
+            s.on_settings(.More(!(b is .Url | .Model)), mut c)
+            if s.settings.form is .Some(g) { c.focus(g.id_of(b)) }
+        } else if !f.key.lacks().is_empty() { c.focus(setup_key_id()) }
+        return
+    }
+    let to = f.service()
+    if to.name.is_empty() { to.name = called(to) }
+    if !f.key.words.is_empty() { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new(f.key.words)) }) }
+    let id = s.put_service(f.id, to)
+    s.settings.form = .None
+    if f.id == 0 || id == s.settings.at { s.use_service(id) } else { s.keep_settings() }
+    c.focus(service_id(id))
+}
+/// Away from the form, but not without a question when something in it would be lost.
+priv fn State.leave_setup(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(f) = s.settings.form else { return }
+    if f.is_changed() && (f.id != 0 || !f.key.words.is_empty()) { s.ask(.Setup, mut c) } else { s.drop_setup(mut c) }
+}
+fn State.drop_setup(mut s: State, mut c: ui.Cmds<Msg>) {
+    let id = if s.settings.form is .Some(f) { f.id } else { 0u64 }
+    s.settings.form = .None
+    c.focus(if id == 0 { topic_id(.Models) } else { service_id(id) })
+}
+/// Escape: the list first, then the form, then the page.
+fn State.leave_settings(mut s: State, mut c: ui.Cmds<Msg>) {
+    if std.mem.take(mut s.settings.form) is .Some(f) {
+        let was = f.listing
+        f.listing = false
+        s.settings.form = .Some(f)
+        if !was { s.leave_setup(mut c) }
+        return
+    }
+    s.settings.open = false
+    s.hush()
+    s.go_home(mut c)
+}
+/// After the question. The key goes too, unless another service at the same address needs it.
+fn State.remove_service(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
+    let .Some(to) = s.owned(id) else { return }
+    s.settings.mine.retain { x => x.id != id }
+    if !s.settings.mine.any({ x => agent.same_door(x.to.url, to.url) }) { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new("")) }) }
+    s.settings.form = .None
+    if id == s.settings.at {
+        s.settings.at = if s.settings.mine.is_empty() { 0 } else { s.settings.mine[0].id }
+        s.chat.service.model = ""
+        s.settle_service()
+    }
+    s.keep_settings()
+    c.focus(topic_id(.Models))
+}
+
+// What other parts of Scarlet keep, and the page shows and takes back
+
+/// The commands that may run in this project without a question. The list that `s.runs` makes belongs here.
+fn State.allowed_commands(_s: State) -> Vec<str> { [] }
+/// Takes one of them back.
+priv fn State.unallow(mut _s: State, _command: str) {}
+
+/// Whether the agent may read what the open project says about itself; None while there is nothing to decide. The answer of `s.lore` belongs here.
+fn State.lore_allowed(_s: State) -> Option<bool> { .None }
+/// Changes it.
+priv fn State.let_lore(mut _s: State, _yes: bool) {}
+
+/// Language servers don't run in this folder any more, until the person allows it again.
+priv fn State.distrust(mut s: State, root: str) {
+    s.serve.trusted.retain { x => x != root }
+    s.keep_trusted()
+    if root == s.root { s.serve_for() }
 }
