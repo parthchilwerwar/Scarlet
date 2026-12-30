@@ -238,7 +238,7 @@ pub fn State.owned(s: State, id: u64) -> Option<agent.Service> {
 fn called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() } else if agent.maker_of(to.url) is .Some(m) { m.name.clone() } else { agent.host_of(to.url) } }
 
 /// The one that was chosen, as it was set up.
-priv fn State.base(s: State) -> agent.Service {
+fn State.base(s: State) -> agent.Service {
     if s.settings.guest is .Some(x) { return x.clone() }
     s.owned(s.settings.at) ?? agent.Service { url: agent.LOCAL, model: s.chat.service.model.clone() }
 }
@@ -323,8 +323,14 @@ fn State.heard_models(mut s: State, known: Vec<agent.Known>) {
     let to = s.base()
     let k = s.facts(to.model)
     if to.model.is_empty() || to.room != 0 || k.room == 0 { return }
-    let new = agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to }
-    if s.settings.guest.is_some() { s.settings.guest = .Some(new) } else if s.owned(s.settings.at).is_some() { s.put_service(s.settings.at, new) } else { return }
+    s.amend(agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to })
+}
+/// Something was learned about the service that answers: `to` is `s.base()` with that in it.
+fn State.amend(mut s: State, to: agent.Service) {
+    if s.settings.guest.is_some() { s.settings.guest = .Some(to.clone()) } else if s.owned(s.settings.at).is_some() { s.put_service(s.settings.at, to) } else {
+        s.chat.service = s.with_effort(to)
+        return
+    }
     s.settle_service()
     s.keep_settings()
 }
