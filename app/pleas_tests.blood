@@ -57,8 +57,15 @@ test "a double click on \"Run\" doesn't also run the next command, which nobody 
     }
 }
 
+/// Scenes with a card. The shell of Windows runs one line only, so there the agent can't ask for a command of several.
+fn scenes_with_card() -> Vec<str> {
+    let out: Vec<str> = ["command", "goes", "guest-trust", "guest-get", "guest-login", "guest-edit", "guest-asks", "lore", "plan"].to_vec()
+    if !(std.path.host_flavor() is .Windows) { out.push("script") }
+    out
+}
+
 test "on every card a yes counts only after half a second, and a no at once" {
-    for name in ["command", "goes", "script", "guest-trust", "guest-get", "guest-login", "guest-edit", "guest-asks", "lore", "plan"] {
+    for name in scenes_with_card() {
         let first = pretend(name)
         assert first.card.is_some()
         let of = card_of(first)
@@ -119,7 +126,7 @@ test "in the list of commands an answer that doesn't count yet does nothing, and
 test "no command can be run from the card before all of it was shown" {
     provide { std.sys.MemFs } {
         let k = review_desk()?
-        let _ = k.takes([a_run("${"echo building\n".repeat(30)}rm -rf ~/work")])
+        let _ = k.takes([a_run("${"echo building && ".repeat(60)}rm -rf ~/work")])
         waits(mut k.r.s)
         k.r.show()
         assert ways_of(k.r.s) == "Read all of it* | Don't run"
@@ -128,10 +135,10 @@ test "no command can be run from the card before all of it was shown" {
         assert k.ran() == "" && answers_listed(k.r.s) == ["Read all of it", "Don't run"]
         // A screen reader hears no more than what is in sight, and that there is more.
         let heard = k.r.spoken()
-        assert heard.any({ n => n.1.contains("echo building\nand 21 more lines") })
+        assert heard.any({ n => n.1.contains("echo building") && n.1.contains(" more lines") })
         assert !heard.any({ n => n.1.contains("rm -rf") })
         k.press_card(0)
-        assert k.sheet().ends_with("echo building\nrm -rf ~/work") && k.r.s.sheet.is_some()
+        assert std.text.join(k.sheet().split("\n"), "").ends_with("echo building && rm -rf ~/work") && k.r.s.sheet.is_some()
         does(mut k.r.s, .Close)
         assert ways_of(k.r.s) == "(Run*) | (Always run this here) | Don't run | Read all of it"
         waits(mut k.r.s)
@@ -140,7 +147,7 @@ test "no command can be run from the card before all of it was shown" {
         // The next one has to be read, too.
         k.ends(.Code(0), "")
         let _ = k.question()
-        let _ = k.takes([a_run("${"echo again\n".repeat(30)}rm -rf ~/work")])
+        let _ = k.takes([a_run("${"echo again && ".repeat(60)}rm -rf ~/work")])
         waits(mut k.r.s)
         assert ways_of(k.r.s) == "Read all of it* | Don't run"
         k.press_card(1)
@@ -190,7 +197,7 @@ test "a guest's command has to be read as well; its change can be looked at in t
 }
 
 test "long words and many answers leave the buttons in the window" {
-    for (w, h) in [(1280.0f32, 800.0f32), (900.0, 600.0), (900.0, 640.0), (900.0, 700.0), (1000.0, 740.0), (1000.0, 760.0), (1000.0, 900.0)] { for name in ["guest-asks", "guest-edit", "guest-trust", "command", "script", "goes", "lore", "plan", "guest-login", "guest-get"] {
+    for (w, h) in [(1280.0f32, 800.0f32), (900.0, 600.0), (900.0, 640.0), (900.0, 700.0), (1000.0, 740.0), (1000.0, 760.0), (1000.0, 900.0)] { for name in scenes_with_card() {
         let s = pretend(name)
         s.w = w
         s.h = h
