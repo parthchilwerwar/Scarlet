@@ -3,49 +3,76 @@
 <h1 align="center">Scarlet</h1>
 
 <p align="center">
-  <b>The small, fast code editor where AI works with you, and you have the last word.</b><br>
-  Fully native, about 8 MB, and written in <a href="https://github.com/anomalyco/blood">Blood</a>.
+  <b>The small, fast code editor with a team of AI agents inside, where you have the last word.</b><br>
+  Fully native, about 9 MB, and written in <a href="https://github.com/anomalyco/blood">Blood</a>.
 </p>
 
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#install">Install</a> ·
   <a href="#bring-your-own-ai">Your own AI</a> ·
+  <a href="#claude-code-inside-scarlet">Claude Code inside</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#how-it-is-built">How it is built</a> ·
   <a href="#size-and-speed">Size and speed</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
-<!-- video -->
-
 > [!NOTE]
-> **Scarlet is at an early stage.** This is version 0.1, and it grows together with Blood, the young, pre-alpha language it is written in.
+> **Scarlet is at an early stage.** This is version 1.5, and it grows together with Blood, the young, pre-alpha language it is written in.
 > Ideas and feedback are very welcome in the [issues](https://github.com/parthchilwerwar/Scarlet/issues).
 
 ## Why Scarlet
 
-**You stay in charge.** The agent reads your project and proposes its changes right in your code, line by line. You press **Accept** on what you like.
+**A code editor and an agent in one.** The agent reads your project, makes a plan, writes the changes, runs the tests and repairs what fails.
 
-**It is quick.** Scarlet starts in about a quarter of a second and opens a file of a million lines in an instant.
+**You stay in charge.** Every change shows up in your code, line by line, and every command is shown letter for letter. You press **Accept** or **Run**.
 
-**It is one small program.** Editor, AI agent, terminals, Git and support for language servers, in about 8 MB.
+**Any model you like.** Claude, GPT, Gemini, DeepSeek, Mistral, Grok, hundreds more through OpenRouter, or a free one on your own computer.
+
+**It is quick and small.** One native program of about 9 MB: editor, agents, terminals, Git and support for language servers.
 
 ## Features
 
-### An agent that asks first
+### An agent that finishes the job
 
-Ask it a question or give it a task. It reads the open project and shows its changes as red and green lines in your code.
-Accept or reject them one by one, by file, or all together.
+Give it a task. It reads the project, proposes edits, new files, renames and deletions, and asks to run your tests. When something fails, it
+reads the errors and tries again. Accept or reject its changes one by one, by file, or all together.
 
-![The agent's proposed changes in the code, each with Accept and Reject](docs/review.png)
+![The agent asks to run the tests, with the command in full](docs/run.png)
 
-### Your own agents
+"Always run this here" remembers exactly that command for exactly that project, and the settings page takes it back.
 
-Make agents that fit your work: one that reviews, one that explains, one that tidies up. Each gets a name, instructions and
-a model of its own, and every change it proposes comes to you for your Accept.
+### A team that builds itself
 
-![The form for an agent, with its name, model and instructions](docs/agent.png)
+For larger work the agent makes its own helpers, each with a name, instructions and a task: a bug finder, a tester, a reader of the manual.
+Up to four work at the same time. They look and report; one agent writes.
+
+![Three helpers at work side by side](docs/helpers.png)
+
+- **Plan first:** press **Shift+Tab**, read the plan, then choose "Do it" or "Change the plan".
+- **Check:** a second agent with fresh eyes looks for real bugs in the changes, in a file, or in everything since your last commit. A finding counts only if the line it quotes is really in your code. It can be a different model, even from another service.
+- **Your own agents:** say in one sentence what an agent should do, press "Write it for me", and keep it.
+
+### Claude Code inside Scarlet
+
+Have [Claude Code](https://claude.com/product/claude-code) on your computer? Choose it in the agent menu, and it works in Scarlet's panel. Its questions
+are cards, and its changes show up in your code before you say yes.
+
+![Claude Code asks for a change, shown in the open file](docs/claude-code.png)
+
+It answers through its own login, or through a service from your settings page that speaks Claude's format. Codex, Gemini CLI, GitHub Copilot, OpenCode,
+Cursor CLI and goose are in the same menu when they are installed, and any other program that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) can join.
+
+Projects that are ready for Claude Code are ready for Scarlet's own agent, too. After your yes it follows `CLAUDE.md`, `AGENTS.md` and `.claude/rules`,
+uses the project's skills and agents, and offers its commands after `/`.
+
+### One page for all settings
+
+Press **Ctrl+,**. Choose a service, paste your key, pick a model, press **Test**. The chat then shows what each question costs.
+
+![The settings page with three services](docs/settings.png)
 
 ### Git and terminals inside the window
 
@@ -94,21 +121,29 @@ blood build --release -o scarlet scarlet.main
 
 ## Bring your own AI
 
-Scarlet is made for any service with an OpenAI-compatible chat API. Out of the box it looks for [Ollama](https://ollama.com) on your own computer.
+Open the settings with **Ctrl+,** and choose a service:
 
-| Variable | Meaning | Default |
-|---|---|---|
-| `SCARLET_AI_URL` | Address of the service, such as `https://api.example.com/v1` | `http://localhost:11434/v1` |
-| `SCARLET_AI_MODEL` | Name of the model | The first one the service offers |
+| Service | What you need |
+|---|---|
+| Claude, OpenAI, Gemini, DeepSeek, Mistral, Groq, xAI | A key from that service |
+| OpenRouter | One key for hundreds of models |
+| Ollama, LM Studio | A model on your own computer, for free |
+| Other | Any address that speaks the format of OpenAI or Claude |
 
-For a service with a key, press **Ctrl+Shift+P** and choose **Set the key**.
+**Test** asks the service one small question and says in plain words what came of it. Set up several and change between them in the panel.
+
+### Claude Code and other guests
+
+Claude Code and Codex need [Node.js](https://nodejs.org) and one small part that lets them work in an editor. Scarlet shows the command that gets it and puts it into the terminal for you.
+A guest is your own program and follows its own rules, which the panel says at the start. Choose a service from your settings for it, and it gets the key of that service, as do the commands it runs.
 
 ### Private by design
 
 - **You see what is sent.** The line under the message box shows how much goes out, and where. Press it to read all of it.
 - **Secrets stay with you.** `.env`, key files and everything Git ignores stay on your computer, unless you attach them yourself with `@`.
-- **The agent has one place to look:** the project you opened. Terminals and Git stay in your hands.
-- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager. On Linux it lives in memory until you close Scarlet.
+- **The agent has one place to look:** the project you opened. It writes and runs only what you said yes to.
+- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, Linux in the keyring when `secret-tool` is there. Commands that Scarlet's agent runs never get Scarlet's key.
+- **A project speaks only when you let it.** Its instructions count after your yes, and Scarlet's own rules always come first.
 
 ## Keyboard shortcuts
 
@@ -118,7 +153,9 @@ For a service with a key, press **Ctrl+Shift+P** and choose **Set the key**.
 |---|---|
 | Ctrl+P | Go to a file |
 | Ctrl+Shift+F | Search the whole project |
-| Ctrl+L | Ask the agent; `@` adds a file |
+| Ctrl+L | Ask the agent; `@` adds a file, `/` a command |
+| Shift+Tab | Plan first, in the message box |
+| Ctrl+, | Settings |
 | Ctrl+K | Ask for a change to the selected lines |
 | F7, Shift+F7 | Next and previous proposed change |
 | Ctrl+Alt+Y, Ctrl+Alt+N | Accept or reject the change at the cursor |
