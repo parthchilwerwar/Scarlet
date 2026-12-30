@@ -635,3 +635,37 @@ test "all that is on the cards of the plan and of the check, and a helper's repo
         assert words.contains("Nobody can hear it.") && !words.contains("stings") && k.r.s.team.check.is_none()
     }
 }
+
+test "a check that was left with its folder doesn't go on for ever when one comes back" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.team(.Check(.File))
+        k.does(.Open("/p/src"))
+        // Its thread sees that nobody waits, and ends without a word.
+        assert k.team_works()[0].is_empty()
+        k.does(.Open("/p"))
+        k.team_does()
+        assert k.r.s.check_here().is_none() && k.r.s.wanted() == 0
+        k.asks("Hello")
+        assert k.r.s.chat.busy
+    }
+}
+
+test "Retry doesn't leave a check waiting for ever" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Make it loud")
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "TWO")])
+        k.hear(.Done { no: k.r.s.chat.no, end: .Failed(.NoServer) })
+        k.presses("Check")
+        assert k.r.s.check_here() is .Some(x) && x.no != 0
+        // The button under the reply that failed is still there. It says what goes on, and nothing changes.
+        let no = k.r.s.chat.no
+        k.presses("Retry")
+        assert !k.r.s.chat.busy && k.r.s.chat.no == no && k.r.s.note is .Some(x) && x.what == "One thing at a time"
+        k.team_does()
+        assert k.r.s.check_here() is .Some(x) && x.no == 0
+        k.presses("Retry")
+        assert k.r.s.chat.busy && k.r.s.chat.no > no
+    }
+}

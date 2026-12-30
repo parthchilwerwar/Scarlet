@@ -156,3 +156,24 @@ test "somebody else makes the file first: it is not written over" {
         assert on_disk("/p/x.rs") == "theirs\n" && k.r.s.tabs[k.tab_named("x.rs")].clash.is_some()
     }
 }
+
+test "names that Windows keeps for devices are no names for a new file" {
+    let wrong: str = ""
+    for name in ["nul", "con", "src/aux.rs", "COM1", "lpt1.txt", "prn.md", "nul.tar.gz", "con .txt", "Aux/new.rs", "com¹"] { if bad_name(name) != .Some(.Device) { wrong.push("$name ") } }
+    for name in ["null.rs", "console.rs", "com.rs", "COM10", "comma", "lpt", "src/context.rs", "LPTX.md"] { if bad_name(name).is_some() { wrong.push("$name ") } }
+    assert wrong == ""
+}
+
+test "a proposed file can't have a name that reads as another one" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        // The first shows as "invoicehs.txt"; the others have something in them that is not to be seen.
+        let out: str = ""
+        for name in ["invoice\u{202e}txt.sh", "a.rs\u{200b}", "ab\u{2066}c.rs"] { if !k.takes([new_file(name, "x\n")])[0].refused { out.push("(${name.len()} bytes) ") } }
+        assert out == ""
+        let done = k.takes([new_file("invoice\u{202e}txt.sh", "x\n"), new_file("aux.rs", "x\n"), ren_file("b.rs", "b\u{200b}.rs"), ren_file("b.rs", "nul")])
+        // The agent hears what to do instead, and the person sees nothing turned round.
+        assert done[0].result.contains("Write it with plain letters") && done[0].did == "Not made: invoice txt.sh. The name holds something that can't be shown."
+        assert done[1].result.contains("Choose another name than aux.rs") && done[2].refused && done[3].refused && k.r.s.changes().0 == 0
+    }
+}

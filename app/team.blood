@@ -282,11 +282,11 @@ pub fn State.plans(s: State) -> bool { if s.has_guest() { false } else if s.chat
 /// What goes along after the rules: how a plan is made, if one is, and what the project says about itself.
 fn State.lore_now(s: State) -> str { if !s.plans() { s.lore.words.clone() } else if s.lore.words.is_empty() { agent.PLANNER.clone() } else { "${agent.PLANNER}\n\n${s.lore.words}" } }
 /// The chat goes out. With a new message of the person's it is said anew whether it is about a plan: what is switched meanwhile counts
-/// for the next one.
+/// for the next one, and not for a message that Scarlet wrote by itself.
 fn State.team_begins(mut s: State) {
     s.team.began = []
     let n = s.chat.talk.said.len()
-    if n > 0 { if s.chat.talk.said[n - 1].mine { s.team.planned = if s.team.plan { s.chat.talk.id.clone() } else { "" } } }
+    if n > 0 { if s.chat.talk.said[n - 1].mine && by_itself(s.chat.talk.said[n - 1]).is_none() { s.team.planned = if s.team.plan { s.chat.talk.id.clone() } else { "" } } }
 }
 /// What only looks may be done while a plan is made, whatever the agent asks for.
 fn State.is_barred(s: State, want: agent.Want) -> bool { s.plans() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Problems { .. } | .Helper { .. } | .Skill { .. } | .Not(_, _)) }
@@ -332,6 +332,12 @@ fn State.team_commands(s: State) -> Vec<Command> {
     out
 }
 
+/// Another folder is opened: a check that goes on ends without a word, so nobody may wait for it.
+fn State.leave_check(mut s: State) {
+    if s.team.check is .Some(x) { if x.no == 0 { return } } else { return }
+    s.team.check = .None
+    s.team.no = 0
+}
 /// The number of the check that goes on, or of the agent that is written; 0 for none. A check ends when its folder is left.
 fn State.team_wants(s: State) -> u64 {
     if s.team.check is .Some(x) { if x.root != s.root { return 0 } }
@@ -426,7 +432,7 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
                 s.tell("This file can't be checked", if x.page is .Text | .Large(_) { "It is larger than 200 KB." } else { "It is not text." })
                 return
             }
-            if (x.hidden || agent.is_secret(rel)) && !t.given.contains(rel) {
+            if (x.at.hidden || agent.is_secret(rel)) && !t.given.contains(rel) {
                 s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
                 return
             }
@@ -445,7 +451,7 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
 fn State.proposed_pairs(s: State) -> Vec<agent.Pair> {
     let out: Vec<agent.Pair> = []
     let given = s.chat.talk.given()
-    for t in s.tabs { if t.is_proposed() { if project.rel_of(s.root, t.path) is .Some(rel) { if !(t.hidden || agent.is_secret(rel)) || given.contains(rel) { out.push(agent.Pair { rel, old: t.doc.text(), new: t.proposed(), gone: t.fate is .Goes, to: if t.fate is .Moves(to) { to.clone() } else { "" } }) } } } }
+    for t in s.tabs { if t.is_proposed() { if project.rel_of(s.root, t.path) is .Some(rel) { if !(t.at.hidden || agent.is_secret(rel)) || given.contains(rel) { out.push(agent.Pair { rel, old: t.doc.text(), new: t.proposed(), gone: t.fate is .Goes, to: if t.fate is .Moves(to) { to.clone() } else { "" } }) } } } }
     out
 }
 /// What the person said in this chat, the last of it when it was much. The replies don't go along: who checks shall see the code only.

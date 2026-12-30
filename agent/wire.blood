@@ -68,6 +68,8 @@ pub struct Turn {
 pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "") -> Vec<Turn> {
     let out: Vec<Turn> = [Turn { who: "system", words: rules(h, by, lore) }]
     let sent: Vec<Extra> = []
+    let names: std.Map<str, bool> = std.Map.new()
+    let n: u64 = 0
     for i in 0..t.said.len() {
         let x = t.said[i]
         let words: str = ""
@@ -82,8 +84,20 @@ pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "") -> 
         if words.trim().is_empty() && x.steps.is_empty() { continue }
         let last = out.len() - 1
         let steps = x.steps.clone()
-        // Some services give their steps no names, but every answer needs one.
-        for k in 0..steps.len() { if steps[k].id.is_empty() { steps[k].id = "step_${i}_$k" } }
+        for k in 0..steps.len() {
+            n += 1
+            // Some services give their steps no names, but every answer needs one.
+            if steps[k].id.is_empty() { steps[k].id = "step_${i}_$k" }
+            // Others count anew in each reply. A name that was there already, as the strictest service reads it, gets a number that
+            // stays the same from question to question.
+            let name = plain_name(steps[k].id, "step")
+            if names.contains_str(name) {
+                name = "${name[0..std.num.min(name.len(), 100)]}_$n"
+                while names.contains_str(name) { name.push("_") }
+                steps[k].id = name.clone()
+            }
+            names.insert(name, true)
+        }
         if out[last].who == who && out[last].steps.is_empty() && steps.is_empty() {
             out[last].words.push("\n\n$words")
             out[last].thoughts = Thoughts {}
@@ -389,8 +403,8 @@ priv fn Reader.is_spent(r: Reader) -> bool {
     false
 }
 
-/// Nothing more comes, for the reason `gone`. How did the reply end?
-pub fn Reader.end(mut r: Reader, gone: Gone, model: str, keyed: bool, mut out: str) -> End {
+/// Nothing more comes, for the reason `gone`. How did the reply end? `key` is the one that was sent along.
+pub fn Reader.end(mut r: Reader, gone: Gone, model: str, key: Key, mut out: str) -> End {
     if gone is .Stopped { return .Stopped }
     if gone is .NoCurl { return .Failed(.NoCurl) }
     if !r.rest.is_empty() { r.feed(['\n'], mut out) }
@@ -409,18 +423,18 @@ pub fn Reader.end(mut r: Reader, gone: Gone, model: str, keyed: bool, mut out: s
             _ => .NoServer
         })
         // What it says about a key can hold the key, so it isn't shown.
-        401 | 403 => return .Failed(if keyed { .WrongKey } else { .NoKey })
+        401 | 403 => return .Failed(if key.is_empty() { .NoKey } else { .WrongKey })
         // Or there is no such address.
-        404 => return .Failed(if r.told.is_empty() || low.contains("model") { .NoModel(model.clone()) } else { .Server(404, in_short(r.told)) })
+        404 => return .Failed(if r.told.is_empty() || low.contains("model") { .NoModel(model.clone()) } else { .Server(404, r.quoted(key)) })
         413 => return .Failed(.TooLong)
-        429 => return .Failed(if r.is_spent() { .Server(429, in_short(r.told)) } else { .Busy(r.wait) })
+        429 => return .Failed(if r.is_spent() { .Server(429, r.quoted(key)) } else { .Busy(r.wait) })
         _ => {}
     }
     if r.status >= 300 || r.finish == "error" {
         if low.contains("context") && (low.contains("length") || low.contains("window") || low.contains("exceed")) || low.contains("prompt is too long") || low.contains("input is too long") { return .Failed(.TooLong) }
         if low.contains("model") && low.contains("not found") { return .Failed(.NoModel(model.clone())) }
         if low.contains("rate limit") || r.status == 529 { return .Failed(.Busy(r.wait)) }
-        return .Failed(.Server(if r.status >= 300 { r.status } else { 0 }, in_short(r.told)))
+        return .Failed(.Server(if r.status >= 300 { r.status } else { 0 }, r.quoted(key)))
     }
     // A page of the hotel's network, for one.
     if r.odd && !r.streamed { return .Failed(.Server(0, "What came back is not a reply.")) }
@@ -430,7 +444,7 @@ pub fn Reader.end(mut r: Reader, gone: Gone, model: str, keyed: bool, mut out: s
         "" => .Failed(.Cut)
         "length" => .Failed(.Full)
         "window" => .Failed(.TooLong)
-        "content_filter" => .Failed(.Server(0, if r.told.is_empty() { "It held the reply back." } else { in_short(r.told) }))
+        "content_filter" => .Failed(.Server(0, if r.told.is_empty() { "It held the reply back." } else { r.quoted(key) }))
         _ => .Whole
     }
 }
@@ -443,6 +457,8 @@ priv fn plain_fault(whole: [u8]) -> str {
     }).ok()
     out
 }
+/// What the service said, for the person. Nothing, when it says the key back: that is looked for before anything is cut off.
+priv fn Reader.quoted(r: Reader, key: Key) -> str { if key.is_in(r.told) { "" } else { in_short(r.told) } }
 /// What a stranger says, on one line and not too long.
 priv fn in_short(s: str) -> str {
     let line = std.text.join(std.text.split_whitespace(s), " ")

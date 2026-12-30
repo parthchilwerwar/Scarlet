@@ -106,6 +106,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
     let rev = t.doc.rev()
     // It is not read-only, or nothing would have been proposed, and this is its last state.
     t.doc.apply(rev, edits, after, .Other) ?? {}
+    t.lent = true
     t.follow()
     t.heed()
 }
@@ -242,8 +243,8 @@ priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
 // What the agent proposes
 
 /// Takes the change that the step `nth` of the reply asks for, or says why not. The text of a file that isn't open comes in
-/// `fetched`; without it the answer may be that it is needed: false.
-fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: str, fetched: Option<project.Content>) -> bool {
+/// `fetched`, and where it is in `spot`; without it the answer may be that it is needed: false.
+fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: str, fetched: Option<project.Content>, spot: project.Whereabouts = project.Whereabouts {}) -> bool {
     if agent.is_secret(rel) && !s.chat.talk.given().contains(rel) {
         step.refuse(.Secret, rel)
         return true
@@ -288,7 +289,7 @@ fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: st
             return true
         }
     }
-    let i = at ?? s.tab_beside(path)
+    let i = at ?? s.tab_beside(path, spot)
     if !open { if fetched is .Some(x) { s.fill(i, x.clone()) } }
     let (more, less) = (0u64, 0u64)
     for b in text.blocks_between(now, then) {
@@ -311,12 +312,13 @@ fn State.saw(mut s: State, rel: str, mark: u64) {
     s.chat.seen.retain { x => x.0 != rel }
     s.chat.seen.push((rel.clone(), mark))
 }
-/// A new tab at the end, while the open one stays.
-fn State.tab_beside(mut s: State, path: str) -> u64 {
+/// A new tab at the end, while the open one stays. `spot` is what the disk told about the file.
+fn State.tab_beside(mut s: State, path: str, spot: project.Whereabouts) -> u64 {
     s.next_id += 1
     let t = Tab.new(project.name_of(path.replace("\\", "/")), "")
     t.id = s.next_id
     t.path = path.clone()
+    t.at = spot.clone()
     t.page = .Waiting
     s.tabs.push(move t)
     s.tabs.len() - 1
@@ -345,7 +347,7 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             s.menu = .None
             s.pick = .None
             let rel = project.rel_of(s.root, s.tabs[i].path) ?? s.tabs[i].name.clone()
-            if s.tabs[i].hidden || agent.is_secret(rel) {
+            if s.tabs[i].at.hidden || agent.is_secret(rel) {
                 s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
                 return
             }

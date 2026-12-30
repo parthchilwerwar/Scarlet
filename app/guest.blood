@@ -98,7 +98,7 @@ pub enum GuestNews {
     From { run: u64, no: u64, says: project.GuestSays }
     /// The program ended, and its last words.
     Over { run: u64, why: str }
-    Content { q: u64, barred: Option<agent.Refusal>, content: project.Content }
+    Content { q: u64, barred: Option<agent.Refusal>, content: project.Content, at: project.Whereabouts = project.Whereabouts {} }
     LoreHere { root: str, files: Vec<str> }
     Lore { root: str, told: agent.ProjectWords }
     Skill { nth: u64, no: u64, name: str, words: std.Result<str, agent.Refusal> }
@@ -382,7 +382,7 @@ priv fn State.heard_guest(mut s: State, move n: GuestNews, mut c: ui.Cmds<Msg>) 
             let name = s.guest_called()
             if s.chat.busy { s.end_reply(.Failed(.Guest { name, why })) } else if !why.is_empty() && why != project.last_words("") { s.tell("$name ended", why) }
         }
-        .Content { q, barred, content } => s.plea_file(q, barred, content)
+        .Content { q, barred, content, at } => s.plea_file(q, barred, content, at)
         .LoreHere { root, files } => if root == s.root && s.lore_said().is_none() { s.lore.here = files }
         .Lore { root, told } => if root == s.root { s.lore.next = .Some(told) }
         .Skill { nth, no, name, words } => s.heard_skill(nth, no, name, move words, mut c)
@@ -576,14 +576,16 @@ priv fn State.see_plea(mut s: State, q: u64, mut c: ui.Cmds<Msg>) {
     s.guest.asks.push(.Fetch { q, root: s.root.clone(), rel: p.rel.clone() })
 }
 /// The file of a question was read: its change is shown there.
-priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, content: project.Content) {
+priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, content: project.Content, spot: project.Whereabouts) {
     let .Some(k) = s.plea_at(q) else { return }
     s.guest.pleas[k].waiting = false
     let p = s.guest.pleas[k].clone()
     let writes = p.text.is_some()
-    let bar = if barred is .Some(r) { r.words(p.rel).0 } else { match content { .Text { .. } | .Gone => "", other => if agent.text_of(other) is .Err(r) { r.words(p.rel).0 } else { "" } } }
+    // A new file has to be what its name looks like, whoever makes it.
+    let bars = if barred.is_none() && writes && content is .Gone { bad_new_name(p.rel) } else { barred }
+    let bar = if bars is .Some(r) { r.words(p.rel).0 } else { match content { .Text { .. } | .Gone => "", other => if agent.text_of(other) is .Err(r) { r.words(p.rel).0 } else { "" } } }
     let path = project.join(s.root, p.rel)
-    let i = s.tab_at(path) ?? s.tab_beside(path)
+    let i = s.tab_at(path) ?? s.tab_beside(path, spot)
     let trouble = bar
     if trouble.is_empty() {
         if s.tabs[i].page is .Waiting | .Failed(_) { if content is .Text { .. } { s.fill(i, content.clone()) } else { s.tabs[i].page = .Text } }
@@ -622,8 +624,12 @@ priv fn State.answer_guest(mut s: State, q: u64, option: str) {
         s.tabs[i].guest = 0
         s.tabs[i].decide_all()
         s.guest.saves.push((q, s.tabs[i].id))
-        // A file that isn't there yet is made also when nothing is to be in it.
-        s.save(i, s.tabs[i].known.is_none() && !s.tabs[i].doc.is_changed())
+        // A file that isn't there yet is made also when nothing is to be in it, but only where there still is none.
+        if s.tabs[i].known.is_none() && !s.tabs[i].doc.is_changed() {
+            s.tabs[i].doc.mark_unsaved()
+            s.tabs[i].lent = true
+        }
+        s.save(i, false)
         return
     } }
     s.tell_guest(.Wrote { q, trouble: "The file was closed before it was written." })

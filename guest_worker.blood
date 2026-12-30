@@ -26,9 +26,11 @@ priv fn small_ask(a: GuestAsk, env: Vec<str>, home: str, tell: (GuestNews) -> ()
         .Look(root) => tell(.Here(project.guests_here(root, env, home)))
         .Fetch { q, root, rel } => {
             let path = project.join(root, rel)
+            // Before the look for links, so that one that comes in between isn't taken for the way there.
+            let at = project.whereabouts(root, rel)
             // A file that isn't there yet is no trouble: a guest may want to make it.
             let bar = if std.sys.Fs.exists(path) ?? true { agent.barred(root, rel, []) } else { outside_by_link(root, rel) }
-            tell(.Content { q, barred: bar, content: if bar.is_some() { .Gone } else { project.content_of(path) } })
+            tell(.Content { q, barred: bar, content: if bar.is_some() { .Gone } else { project.content_of(path) }, at })
         }
         .Lore { root, trusted } => tell(if trusted { .Lore { root: root.clone(), told: agent.lore_of(root) } } else { .LoreHere { root: root.clone(), files: agent.lore_here(root) } })
         .Skill { nth, no, root, skill, args } => tell(.Skill { nth, no, name: skill.name.clone(), words: agent.skill_text(root, skill, args) })
@@ -58,6 +60,7 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
         }
     }
     let gate: Option<project.GuestGate> = .None
+    let key = agent.Key.new("")
     if b.through is .Some(to) {
         let .Some(url) = agent.guest_gate(to) else {
             tell(.Over { run, why: "That service isn't set up in Scarlet any more. Choose again what it answers through." })
@@ -65,7 +68,8 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
         }
         around = project.through_env(around, to.model)
         // The window says which service it is. Its key is only found here.
-        gate = .Some(project.GuestGate { url, key: door.with { mut d => d.clone() }.key_for(to).for_guest() })
+        key = door.with { mut d => d.clone() }.key_for(to)
+        gate = .Some(project.GuestGate { url, key: key.for_guest() })
     }
     let c = project.GuestClient.new(project.GuestBegin { root: b.root.clone(), session: b.session.clone(), mode: b.mode.clone(), gate: std.mem.take(mut gate) })
     let next: Option<GuestAsk> = .None
@@ -90,7 +94,9 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
             project.Turn { say: c.take_out(), stay: next.is_none() && c.odd.is_empty() && !asks.is_closed() }
         }
     }
-    if next.is_none() { tell(.Over { run, why: if c.odd.is_empty() { words } else { c.odd.clone() } }) }
+    let why = if c.odd.is_empty() { words } else { c.odd.clone() }
+    if key.is_in(why) { why = "Its last words held the key, so they aren't shown." }
+    if next.is_none() { tell(.Over { run, why }) }
     next
 }
 

@@ -317,3 +317,31 @@ test "a command of several lines comes on a card, or back with a reason where th
         assert k.ran() == ""
     }
 }
+
+test "what a stopped command printed isn't shown for a step of another talk" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("cat one.log")])
+        k.press_card(0)
+        k.ends(.Code(0), "of the first talk\n")
+        k.looks()
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        let first = k.r.s.chat.talk.id.clone()
+        k.r.s.now += 60_000
+        k.tells(.Chat(.New))
+        k.r.s.chat.without = "a.rs"
+        k.asks("Something else")
+        let _ = k.takes([a_run("cat two.log")])
+        k.press_card(0)
+        // Stopped, and the first talk is opened again before the last words of the command are there.
+        k.tells(.Chat(.Stop))
+        k.settle()
+        k.tells(.Chat(.Open(first.clone())))
+        k.settle()
+        assert k.r.s.chat.talk.id == first
+        k.ends(.Stopped, "of the second talk\n")
+        k.tells(.Run(.Read { said: 1, nth: 0 }))
+        assert !k.sheet().contains("of the second talk")
+        assert k.sheet().contains("of the first talk")
+    }
+}

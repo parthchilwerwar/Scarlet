@@ -1,0 +1,190 @@
+/// A talk in which everything happens in any order. Replies, looks, commands, helpers and checks come back when they like, also after
+/// Stop, in another talk or in another folder. Two things hold: a command starts only after a yes to exactly it, and when all have
+/// answered nothing is left waiting.
+namespace scarlet
+
+/// What is under way outside the window.
+priv struct World {
+    says: Vec<u64> = []
+    looks: Vec<agent.Ask> = []
+    runs: Vec<u64> = []
+    helps: Vec<HelpAsk> = []
+    /// The commands that got a yes, by their numbers, and that may start.
+    yes: Vec<(u64, str)> = []
+    log: str = ""
+}
+priv fn World.takes_in(mut x: World, mut k: Desk) {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { match a {
+        .Say { no, talk, hands, .. } => {
+            x.says.push(no)
+            // Every step has its answer, in the same order, and right after it. The last word is never the agent's.
+            let all = agent.turns(talk, hands)
+            let i: u64 = 0
+            while i < all.len() {
+                let n = all[i].steps.len()
+                for m in 0..n { if i + 1 + m >= all.len() || all[i + 1 + m].to != all[i].steps[m].id { assert x.log == "a step without its answer" } }
+                if i + n + 1 < all.len() && !all[i + n + 1].to.is_empty() { assert x.log == "an answer without its step" }
+                i += n + 1
+            }
+            if all[all.len() - 1].who == "assistant" { assert x.log == "the agent has the last word" }
+        }
+        .See { .. } | .Fetch { .. } => x.looks.push(a.clone())
+        _ => {}
+    } }
+    for a in std.mem.replace(mut k.r.s.team.asks, []) { x.helps.push(a.clone()) }
+    for a in std.mem.replace(mut k.r.s.runs.asks, []) { if a is .Start { no, command, .. } {
+        if !x.yes.contains((no, command.clone())) { assert x.log == "started without a yes: $no $command" }
+        x.yes.retain { y => y.0 != no }
+        x.runs.push(no)
+    } }
+    k.r.s.serve.asks = []
+}
+/// The person's word on the card that is shown.
+priv fn World.answers(mut x: World, mut k: Desk, way: RunWay) needs { std.sys.Fs } {
+    let .Some(r) = k.r.s.runs.now else { return }
+    if !(r.stage is .Asked) { return }
+    if !(way is .No) { x.yes.push((r.no, k.asked().0)) }
+    k.tells(.Run(.Answer(r.no, way)))
+    k.settle()
+}
+priv fn World.look_back(mut x: World, mut k: Desk, i: u64) needs { std.sys.Fs } {
+    let a = x.looks.remove(i) ?? return
+    let news = std.sync.Mutex.new(Vec<agent.News>.new())
+    provide { agent.NoNet } { agent.answer(a, agent.Service { url: "" }, agent.Key.new(""), { => true }) { move n => news.with { mut all => all.push(n.clone()) } } }
+    for n in std.sync.Mutex.into_inner(move news) { k.hear(n.clone()) }
+}
+priv fn World.helps_back(mut x: World, mut k: Desk, i: u64) needs { std.sys.Fs } {
+    let a = x.helps.remove(i) ?? return
+    let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
+    let on_ = k.r.s.wanted() == no
+    let news = std.sync.Mutex.new(Vec<HelpNews>.new())
+    provide { agent.Played } { help_out(a, agent.Service { url: "http://localhost:1" }, agent.Key.new(""), { => on_ }) { move n => news.with { mut all => all.push(n.clone()) } } }
+    for n in std.sync.Mutex.into_inner(move news) { k.team(.Heard(n.clone())) }
+}
+priv fn World.says_back(mut x: World, mut k: Desk, i: u64, steps: Vec<(str, str)>, end: agent.End) needs { std.sys.Fs } {
+    let no = x.says.remove(i) ?? return
+    if steps.is_empty() {
+        k.hear(.Words { no, text: "Well." })
+        k.hear(.Done { no, end: end.clone() })
+        return
+    }
+    let all: Vec<agent.Step> = []
+    for (name, args) in steps { all.push(agent.Step { id: "", name: name.clone(), args: args.clone() }) }
+    k.hear(.Steps { no, steps: all })
+}
+
+test "a talk in any order starts nothing without a yes, and leaves nothing waiting" (seed: u64, mut t: std.Tape) {
+    if is_left_out(seed) { return }
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        let x = World {}
+        // The question that the desk began with was taken out already.
+        x.says.push(k.r.s.chat.no)
+        for n in 0u64..30 {
+            match t.pick(20) {
+                0 | 1 | 2 | 3 => if x.says.len() > 0 {
+                    let steps: Vec<(str, str)> = []
+                    for m in 0..t.pick(5) { steps.push(match t.pick(9) {
+                        0 => read("a.rs")
+                        1 => edit("a.rs", "two", "two $n")
+                        2 => a_run("run $n $m")
+                        3 => helper("H$m", "say fine")
+                        4 => new_file("n$n.rs", "x\n")
+                        5 => problems("b.rs")
+                        6 => del_file("b.rs")
+                        7 => ("search", "{\"words\":\"bee\"}")
+                        _ => read("b.rs")
+                    }) }
+                    x.log.push("reply(${steps.len()}); ")
+                    x.says_back(mut k, t.pick(x.says.len()), steps, if t.pick(4) == 0 { .Failed(.NoServer) } else { .Whole })
+                }
+                4 | 5 | 6 => if x.looks.len() > 0 { x.look_back(mut k, t.pick(x.looks.len())) }
+                7 => if x.helps.len() > 0 { x.helps_back(mut k, t.pick(x.helps.len())) }
+                8 => if x.runs.len() > 0 {
+                    let no = x.runs.remove(t.pick(x.runs.len())) ?? 0
+                    k.tells(.Run(.Heard(.Over { no, end: .Code(0), ms: 5, out: printed("ok\n") })))
+                    k.settle()
+                }
+                9 | 10 => {
+                    let way: RunWay = if t.pick(3) == 0 { .No } else if t.pick(2) == 0 { .Whole } else { .Yes }
+                    x.log.push("answer $way; ")
+                    x.answers(mut k, way)
+                }
+                11 => {
+                    x.log.push("stop; ")
+                    x.yes = []
+                    k.tells(.Chat(.Stop))
+                    k.settle()
+                }
+                12 => {
+                    x.log.push("retry; ")
+                    k.tells(.Chat(.Retry))
+                    k.settle()
+                }
+                13 => {
+                    x.log.push("ask; ")
+                    k.r.s.chat.words = text.Doc.new("More")
+                    k.tells(.Chat(.Send))
+                    k.settle()
+                }
+                14 => {
+                    x.log.push("new; ")
+                    x.yes = []
+                    k.r.s.now += 1000
+                    k.tells(.Chat(.New))
+                    k.settle()
+                }
+                15 => {
+                    let to = if t.pick(2) == 0 { "/p/src" } else { "/p" }
+                    if to != k.r.s.root {
+                        x.log.push("open $to; ")
+                        x.yes = []
+                        k.does(.Open(to))
+                    }
+                }
+                16 => {
+                    x.log.push("check; ")
+                    k.team(.Check(if t.pick(2) == 0 { .File } else { .Changes }))
+                }
+                17 => {
+                    x.log.push("plan; ")
+                    k.team(if t.pick(2) == 0 { .Plan } else { .DoIt })
+                }
+                18 => {
+                    let yes = t.pick(2) == 0
+                    x.log.push("all $yes; ")
+                    k.review(.All(yes))
+                }
+                _ => {
+                    x.log.push("late; ")
+                    k.tells(.Run(.Late(k.r.s.runs.turn)))
+                    k.settle()
+                }
+            }
+            x.takes_in(mut k)
+        }
+        // Everybody answers now, and the person says no to what is asked.
+        for _ in 0u64..60 {
+            while x.says.len() > 0 { x.says_back(mut k, 0, [], .Whole) }
+            while x.looks.len() > 0 { x.look_back(mut k, 0) }
+            while x.helps.len() > 0 { x.helps_back(mut k, 0) }
+            while x.runs.len() > 0 {
+                let no = x.runs.remove(0) ?? 0
+                k.tells(.Run(.Heard(.Over { no, end: .Code(0), ms: 5, out: printed("ok\n") })))
+                k.settle()
+            }
+            x.answers(mut k, .No)
+            for no in 1..k.r.s.runs.turn + 1 { k.tells(.Run(.Late(no))) }
+            k.settle()
+            x.takes_in(mut k)
+        }
+        let left: str = ""
+        if k.r.s.chat.busy { left.push("the reply, ") }
+        if k.r.s.wanted() != 0 { left.push("a helper or check, ") }
+        if k.r.s.check_here() is .Some(c) { if c.no != 0 { left.push("the card of a check, ") } }
+        if k.r.s.runs.now.is_some() { left.push("a command, ") }
+        if k.r.s.runs.check.is_some() || k.r.s.runs.look.is_some() { left.push("a server, ") }
+        for y in k.r.s.chat.talk.said { if y.end is .Open { left.push("an open reply, ") } }
+        if !left.is_empty() { assert "${x.log}" == "left waiting: $left" }
+    }
+}

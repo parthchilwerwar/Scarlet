@@ -35,7 +35,7 @@ pub fn Step.finish(mut s: Step, result: str, did: str, refused: bool = false) {
 pub fn Step.refuse(mut s: Step, r: Refusal, rel: str) {
     let (told, why) = r.words(rel)
     // Where it wanted to go should be seen.
-    let name = if r is .Outside && !rel.is_empty() { rel.clone() } else { short_name(rel) }
+    let name = seen_words(if r is .Outside && !rel.is_empty() { rel.clone() } else { short_name(rel) })
     // Only who may change files has the tool for new ones.
     let more = if s.name == "propose_edit" && r is .NotThere { " A new file is made with propose_file." } else { "" }
     s.finish("$told$more", "${match s.name {
@@ -107,8 +107,13 @@ pub enum Refusal {
     Same
     /// A command that holds something which can't be seen, or none at all.
     Unseen
+    /// A name that Windows keeps for a device, or one with something in it that can't be seen.
+    Device
+    Signs
     /// This system's shell takes one line only.
     Lines
+    /// Longer than anybody reads before saying yes.
+    Long
     /// The step can't be understood.
     Odd
     /// All steps of the request are used up.
@@ -136,6 +141,9 @@ pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
         .NoOld => ("Refused: old_text is empty. Give the exact lines that shall be replaced.", "It didn't say what to replace.")
         .Same => ("Refused: new_text is the same as old_text.", "Nothing would change.")
         .Unseen => ("Refused: the command holds characters that the person couldn't see, like tabs, escapes, special spaces or marks that turn the direction of writing. Write it with plain letters, spaces and line breaks.", "The command holds something that can't be shown.")
+        .Device => ("Refused: Windows keeps names like CON, PRN, AUX, NUL, COM1 and LPT1 for devices, also with an ending, and a project should work there too. Choose another name than $rel.", "Windows keeps that name for a device.")
+        .Signs => ("Refused: the name holds characters that the person couldn't see, or marks that turn the direction of writing. Write it with plain letters.", "The name holds something that can't be shown.")
+        .Long => ("Refused: the command is longer than ${COMMAND_MOST / 1000} KB, and the person has to read all of it before it runs. Propose a script with propose_file and run that, or take smaller steps.", "The command is too long to read before saying yes.")
         .Lines => ("Refused: on this system a command is one line. Join the parts with &&.", "Here a command has to be one line.")
         .Odd => ("The arguments can't be read. They have to be JSON with the fields of the tool.", "The step can't be understood.")
         .Enough => ("Not done: one request may take $STEPS_MOST steps, and they are used up. Say what you found so far.", "One request may take $STEPS_MOST steps.")
@@ -187,7 +195,7 @@ pub fn Step.want(s: Step) -> Want {
             "run_command" => {
                 let command = std.text.trim(c.opt_str("command")? ?? "")
                 let n = number(c, "seconds")?
-                out = if is_unseen(command) { .Not(.Unseen, "") } else { .Run { command, why: seen_words(c.opt_str("why")? ?? ""), limit: if n == 0 { LIMIT } else { std.num.min(n, LIMIT_MOST) } } }
+                out = if is_unseen(command) { .Not(.Unseen, "") } else if command.len() > COMMAND_MOST { .Not(.Long, "") } else { .Run { command, why: seen_words(c.opt_str("why")? ?? ""), limit: if n == 0 { LIMIT } else { std.num.min(n, LIMIT_MOST) } } }
             }
             "problems" => out = .Problems { rel }
             _ => {}
@@ -199,6 +207,8 @@ pub fn Step.want(s: Step) -> Want {
 /// So many seconds a command may take when the agent doesn't say, and at most.
 pub const LIMIT: u64 = 120
 pub const LIMIT_MOST: u64 = 600
+/// So many bytes it may have.
+pub const COMMAND_MOST: u64 = 20_000
 
 /// Whether something in the command wouldn't be seen, or would make it look like another one.
 pub fn is_unseen(command: str) -> bool {

@@ -29,7 +29,8 @@ const OUTS_MOST: u64 = 30
 /// The command that the agent waits for.
 pub struct RunNow {
     pub no: u64
-    /// The places of its message and of its step in the talk.
+    /// The talk it belongs to, and the places of its message and of its step in there.
+    pub talk: str
     pub said: u64
     pub nth: u64
     pub command: str
@@ -139,7 +140,7 @@ fn State.take_run(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want
     // A reply that was asked for again takes the place of the old one.
     s.runs.outs.retain { x => x.0 < said || (x.0 == said && x.1 < nth) }
     s.runs.no += 1
-    let r = RunNow { no: s.runs.no, said, nth, command: command.clone(), why, limit }
+    let r = RunNow { no: s.runs.no, talk: s.chat.talk.id.clone(), said, nth, command: command.clone(), why, limit }
     let free = s.allowed_commands().contains(command) && s.count_all_proposed() == 0 && s.not_saved().is_empty()
     s.runs.now = .Some(r)
     step.did = "${if free { "Running" } else { "Wants to run" }} ${agent.in_marks(command)}"
@@ -309,7 +310,8 @@ priv fn State.heard_run(mut s: State, move n: RunNews) {
             let all = out.text()
             if s.runs.reading == no { s.show_output(r.command, all, true) }
             s.runs.reading = 0
-            s.runs.outs.push((r.said, r.nth, all))
+            // The places are those of its own talk, and another one may be open by now.
+            if r.talk == s.chat.talk.id { s.runs.outs.push((r.said, r.nth, all)) }
             while s.runs.outs.len() > OUTS_MOST { let _ = s.runs.outs.remove(0) ?? break }
             // It may have changed any file.
             s.look_at("")

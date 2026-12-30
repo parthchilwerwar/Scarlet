@@ -201,7 +201,7 @@ priv fn read_all(wire: Wire, events: Vec<str>) -> (Reader, str, End) {
     let out: str = ""
     r.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"), mut out)
     for e in events { r.feed(std.bytes.of_str("event: x\ndata: $e\n\n"), mut out) }
-    let end = r.end(.Ended, "m", false, mut out)
+    let end = r.end(.Ended, "m", Key.new(""), mut out)
     (r, out, end)
 }
 
@@ -424,4 +424,58 @@ test "the rules name only tools that are there" {
         assert words == rules(h) && words.len() < 2500
     }
     assert rules(.Reads).contains("can't change files") && !rules(.Reads).contains("diff") && rules(.Open).contains("diff")
+}
+
+/// All the values of a field in a body, wherever they stand.
+priv fn every(body: str, field: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = body.split("\"$field\":\"")
+    for i in 1..parts.len() { out.push(parts[i].split("\"")[0].clone()) }
+    out
+}
+priv fn step_of(id: str) -> Step { Step { id: id.clone(), name: "list_files", args: "{}", done: true, result: "ok" } }
+
+test "no two steps of a talk go out under the same name" {
+    // Two services after each other. The first one numbers its calls anew in each reply, as some do.
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: "", steps: [step_of("call_0"), step_of("call_1")] })
+    t.said.push(Said { mine: false, text: "", steps: [step_of("call_0")] })
+    // One name for two steps is refused by some, and each answer has to name its own step.
+    for wire in WIRES {
+        let b = body_of(t, "m", .Open, .None, "", Service { url: "https://example.com/v1", wire })
+        let answers = every(b, match wire { .Messages => "tool_use_id", .Responses => "call_id", .Chat => "tool_call_id" })
+        // The newest way calls both by the same word.
+        let calls: Vec<str> = if wire is .Responses { [answers[0].clone(), answers[1].clone(), answers[4].clone()] } else { every(b, "id") }
+        let ends: Vec<str> = if wire is .Responses { [answers[2].clone(), answers[3].clone(), answers[5].clone()] } else { answers }
+        assert "$wire ${std.text.join(calls, " ")}" == "$wire call_0 call_1 call_0_3" && calls == ends
+    }
+}
+test "names that differ only in signs stay different for Anthropic" {
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: "", steps: [step_of("functions.list:0"), step_of("functions_list_0")] })
+    let ids = every(body_of(t, "m", .Open, .None, "", Service { url: "https://api.anthropic.com/v1", wire: .Messages }), "id")
+    assert ids.len() == 2 && ids[0] != ids[1]
+    // Also those that are cut because they are too long, and one that is like a name made here.
+    let far = "x".repeat(130)
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: "", steps: [step_of("a"), step_of("a_3"), step_of("a"), step_of("${far}1"), step_of("${far}2")] })
+    let ids = every(body_of(t, "m", .Open, .None, "", Service { url: "https://api.anthropic.com/v1", wire: .Messages }), "id")
+    for i in 0..ids.len() { for k in 0..i { assert ids[i] != ids[k] && ids[i].len() <= 128 } }
+    // What was sent once stays as it is when more follows.
+    t.said.push(Said { mine: false, text: "", steps: [step_of("a")] })
+    let more = every(body_of(t, "m", .Open, .None, "", Service { url: "https://api.anthropic.com/v1", wire: .Messages }), "id")
+    assert more.len() == 6 && more[0..5].to_vec() == ids
+}
+
+test "after Stop with several steps every one has an answer, in the order of the steps, in all three ways" {
+    let t = talk_of("Go")
+    t.said.push(Said { mine: false, text: "I look.", steps: [step_of("a"), Step { id: "b", name: "run_command", args: "{\"command\":\"ls\"}" }, Step { id: "c", name: "read_file", args: "{\"path\":\"x\"}" }], end: .Stopped })
+    t.said.push(Said { mine: true, text: "On" })
+    for wire in WIRES {
+        let b = body_of(t, "m", .Open, .None, "", Service { url: "https://example.com/v1", wire })
+        let field = if wire is .Messages { "tool_use_id" } else { "tool_call_id" }
+        let answered = if wire is .Responses { every(b.replace("function_call_output\",\"call_id", "x\",\"answered"), "answered") } else { every(b, field) }
+        assert "$wire ${std.text.join(answered, " ")}" == "$wire a b c"
+        assert b.split("Not done: the person stopped it.").len() == 3
+    }
 }

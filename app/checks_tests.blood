@@ -70,7 +70,7 @@ test "without a server that is told and no error; what may not be read isn't loo
         // Nothing was opened for it.
         assert k.r.s.tabs.len() == 1
         // An open file that Git leaves out isn't told about among all.
-        k.r.s.tabs[0].hidden = true
+        k.r.s.tabs[0].at.hidden = true
         let _ = k.question()
         assert !k.takes([problems("")])[0].result.contains("old trouble")
     }
@@ -193,4 +193,55 @@ test "whoever writes, stops or asks on isn't held up by a check" {
             assert "$how ${k.question().0}" == "$how 0"
         }
     }
+}
+
+/// The number of the check that the servers are on.
+priv fn Desk.checking(k: Desk) -> u64 { if k.r.s.runs.check is .Some(x) { x.no } else { 0 } }
+
+test "the repair round after a check isn't a plan because the switch was turned on meanwhile" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "2")])
+        let _ = k.given_texts()
+        // The person wants the next request planned, and turns the switch while the agent still works.
+        k.team(.Plan)
+        k.done()
+        let _ = k.given_texts()
+        k.finds("a.rs", ["old trouble", "new trouble"], CHECK_REV + k.checking())
+        k.tells(.Run(.Late(k.r.s.runs.turn)))
+        k.settle()
+        let hands: str = "nothing was asked"
+        for a in k.r.s.chat.asks { if a is .Say { hands: h, .. } { hands = if h is .Plan { "to plan" } else { "to repair" } } }
+        assert hands == "to repair"
+        assert !k.takes([edit("a.rs", "2", "two point one")])[0].refused
+        k.hear(.Words { no: k.r.s.chat.no, text: "Repaired." })
+        k.done()
+        assert !k.r.s.has_plan()
+    }
+}
+
+test "\"no new problems\" isn't said of files that no server looked at" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        put("/p/x.py", "x = 1\n")?
+        k.r.s.serve.all[1].stand = .Missing
+        let done = k.takes([read("a.rs"), edit("a.rs", "two", "2"), read("x.py"), edit("x.py", "x = 1", "x = = 1")])
+        assert !done[1].refused && !done[3].refused
+        k.done()
+        let _ = k.given_texts()
+        k.finds("a.rs", ["old trouble"], CHECK_REV + k.checking())
+        k.late()
+        let (words, _) = k.r.s.check_row(k.r.s.chat.talk.said.len() - 1) ?? ("nothing", true)
+        assert words == "Checked a.rs: no new problems. Not checked: x.py"
+        k.r.show()
+    }
+}
+
+test "a server that found nothing yet gets more time than one that found something" {
+    let some: Vec<project.Fault> = [project.Fault { from: 0, to: 1, grave: .Wrong, words: "x" }]
+    let f = CheckFile { tab: 1, rel: "a.rs", rev: 1, mark: 1 }
+    let k = Checking { no: 1, files: [CheckFile { told: .Some(some), ..f.clone() }, CheckFile { pulled: .Some([]), ..f.clone() }] }
+    assert k.quiet_ms() == QUIET_MS
+    k.files.push(CheckFile { told: .Some([]), ..f })
+    assert k.quiet_ms() == NONE_MS && NONE_MS < CHECK_MS
 }

@@ -145,7 +145,7 @@ test "a stream is read right wherever it is cut" (seed: u64, mut t: std.Tape) {
         r.feed(b[at..end], mut out)
         at = end
     }
-    assert r.end(.Ended, "m", false, mut out) == .Whole
+    assert r.end(.Ended, "m", Key.new(""), mut out) == .Whole
     assert out == "Grüße 👩‍💻 ह\n"
 }
 
@@ -173,7 +173,7 @@ test "an answer that can't be read isn't taken for a reply" {
         let r = Reader {}
         let out: str = ""
         r.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n$body"), mut out)
-        assert r.end(.Ended, "m", false, mut out) == end
+        assert r.end(.Ended, "m", Key.new(""), mut out) == end
     }
 }
 
@@ -254,3 +254,38 @@ test "a reply that grows ends as if it had come at once" (seed: u64, mut t: std.
 
 /// No network at all, for what must not need it.
 pub layer NoNet: Net { fn call(_c: Call, _on: () -> bool, _tell: ([u8]) -> ()) -> Gone { .NoCurl } }
+
+/// Says the key back, with as many letters before it as the address says.
+priv layer KeyBack: Net {
+    fn call(c: Call, _on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        let far = if c.url.contains("/far/") { "The header can't be used. ".repeat(6) } else { "" }
+        tell(std.bytes.of_str("HTTP/1.1 400 Bad\r\n\r\n{\"error\":{\"message\":\"${far}bad header: ${c.key.words}\"}}"))
+        .Ended
+    }
+}
+priv const LONG_KEY: str = "sk-ant-api03-0123456789abcdefghijklmnopqrstuvwxyz"
+
+test "a key that the service says back isn't shown when models are listed" {
+    provide { std.sys.Host, KeyBack } {
+        let shown = "nothing"
+        answer(.Models, Service { url: "https://example.com/v1" }, Key.new(LONG_KEY), { => true }) { move n => if n is .Models { trouble, .. } { if trouble is .Some(t) { shown = t.words(Service { url: "https://example.com/v1" }).1 } } }
+        assert shown == shown.replace(LONG_KEY, "…")
+    }
+}
+test "a key that the service says back isn't shown when no model was chosen yet" {
+    provide { std.sys.Host, KeyBack } {
+        let shown = "nothing"
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "", hands: .None }, Service { url: "https://example.com/v1" }, Key.new(LONG_KEY), { => true }) { move n => if n is .Done { end: .Failed(t), .. } { shown = t.words(Service { url: "https://example.com/v1" }).1 } }
+        assert shown == shown.replace(LONG_KEY, "…")
+    }
+}
+test "the first part of a key that the service says back isn't shown either" {
+    provide { std.sys.Host, KeyBack } {
+        let shown = "nothing"
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "m", hands: .None }, Service { url: "https://example.com/far/v1" }, Key.new(LONG_KEY), { => true }) { move n => if n is .Done { end: .Failed(t), .. } { shown = t.words(Service { url: "https://example.com/v1" }).1 } }
+        assert shown == shown.replace("sk-ant-api03", "…")
+        // Without a key in it the reason is shown.
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "m", hands: .None }, Service { url: "https://example.com/v1" }, Key.new("short"), { => true }) { move n => if n is .Done { end: .Failed(t), .. } { shown = t.words(Service { url: "https://example.com/v1" }).1 } }
+        assert !shown.contains("short") && Key.new(LONG_KEY).is_in("cut off: ${LONG_KEY[20..40]}") && !Key.new(LONG_KEY).is_in("bad header") && !Key.new("").is_in("bad header")
+    }
+}

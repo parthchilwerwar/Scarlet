@@ -14,13 +14,22 @@ pub const LARGE_SHOWN: u64 = 1_000_000
 @derive(Eq, Show)
 pub enum Content {
     Text { text: str, stamp: Stamp }
-    /// So large that only its beginning is here.
-    Large { text: str, len: u64 }
+    /// So large that only its beginning is here, and the stamp tells the length of all and what the beginning is.
+    Large { text: str, len: u64, stamp: Stamp }
     /// Not text in UTF-8.
-    Binary { len: u64 }
+    Binary { len: u64, stamp: Stamp }
     Gone
     Failed(str)
 }
+
+/// Where a file is, besides what it holds. `led`: where the way to it leads when every link is followed. `hidden`: Git leaves it out.
+@derive(Eq, Show)
+pub struct Whereabouts { pub led: str = "", pub hidden: bool = false }
+
+/// What the person saw of a file when they said yes to something that wasn't their own idea: an agent or a guest proposed it.
+/// Only that file is touched, for others may have put something else there since. `stamp`: what it held.
+@derive(Eq, Show)
+pub struct Shown { pub led: str, pub stamp: Option<Stamp> }
 
 pub enum Job {
     /// Opens the folder `path`, or the one that the file `path` lies in.
@@ -29,12 +38,14 @@ pub enum Job {
     List { no: u64, rel: str }
     Read { tab: u64, path: str }
     /// Writes `text`, if the file still is what it was: `known`. None: there was none. `anyway` writes over whatever there is.
-    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64 }
+    /// `led`: a part of the text was proposed for the file there, and goes to no other place.
+    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None }
     /// What an open file is now, after something happened to it from outside.
     Look { tab: u64, path: str, known: Option<Stamp> }
     Make { no: u64, rel: str, dir: bool }
-    Rename { no: u64, from: str, to: str }
-    Remove { no: u64, rel: str }
+    /// With `shown` it was proposed, and is about a file only. Without, the person does it by themselves in the tree.
+    Rename { no: u64, from: str, to: str, shown: Option<Shown> = .None }
+    Remove { no: u64, rel: str, shown: Option<Shown> = .None }
     /// The rules for what Git leaves out changed: they are read again.
     Forget { no: u64 }
     /// Keeps something of the app's own: the folder and the tabs for the next start, or a talk with the agent.
@@ -53,8 +64,7 @@ pub enum News {
     Opened { no: u64, root: str, file: str, entries: Vec<Entry> }
     NotOpened { no: u64, path: str, why: str }
     Listed { no: u64, rel: str, entries: Vec<Entry> }
-    /// `hidden`: Git leaves it out.
-    Read { tab: u64, content: Content, hidden: bool }
+    Read { tab: u64, content: Content, at: Whereabouts }
     Saved { tab: u64, point: u64, stamp: Stamp }
     /// The file is no longer what it was: nothing was written.
     Clash { tab: u64, content: Content }
@@ -62,7 +72,8 @@ pub enum News {
     /// It differs from what was known.
     Changed { tab: u64, content: Content }
     Made { no: u64, rel: str, dir: bool }
-    Renamed { no: u64, from: str, to: str }
+    /// `led`: where the way to the new place leads.
+    Renamed { no: u64, from: str, to: str, led: str }
     Removed { no: u64, rel: str }
     /// `rel` is what it was about, if that was a file or a folder of the open one.
     NotDone { what: str, why: str, rel: str = "" }
@@ -124,22 +135,21 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 std.sys.IoError { .. } => [News.Listed { no, rel, entries: [] }]
             }
         }
-        .Read { tab, path } => [News.Read { tab, hidden: d.is_hidden(path), content: content_of(path) }]
-        .Save { tab, path, text, known, anyway, point } => [save(tab, path, text, known, anyway, point)]
+        .Read { tab, path } => [News.Read { tab, at: Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }, content: content_of(path) }]
+        .Save { tab, path, text, known, anyway, point, led } => [save(tab, path, text, known, anyway, point, led)]
         .Look { tab, path, known } => {
             let c = content_of(path)
             let same = match c {
-                .Text { stamp, .. } => known == .Some(stamp)
+                .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp)
                 .Gone => known.is_none()
                 // A moment's trouble says nothing about the file.
                 .Failed(_) => true
-                _ => false
             }
             if same { [] } else { [News.Changed { tab, content: c }] }
         }
         .Make { no, rel, dir } => try { d.make(no, rel, dir)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not made", why: why(kind) }] }
-        .Rename { no, from, to } => try { d.rename(no, from, to)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(from)} was not renamed", why: why(kind), rel: from }] }
-        .Remove { no, rel } => try { d.remove(no, rel)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not deleted", why: why(kind), rel }] }
+        .Rename { no, from, to, shown } => try { d.rename(no, from, to, shown)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(from)} was not renamed", why: why(kind), rel: from }] }
+        .Remove { no, rel, shown } => try { d.remove(no, rel, shown)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not deleted", why: why(kind), rel }] }
         .Forget { no } => {
             if no == d.no { d.ignores = Ignores.new() }
             []
@@ -177,6 +187,30 @@ priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
     d.ignores.hides(rel, false)
 }
 
+/// Where a file of the folder `root` is, for somebody who doesn't know the folder.
+pub fn whereabouts(root: str, rel: str) -> Whereabouts needs { std.sys.Fs } {
+    let d = Disk { root: root.clone() }
+    let path = join(root, rel)
+    Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }
+}
+/// Where the way leads when every link is followed; "" when that can't be told. What isn't there yet has a place, too.
+priv fn led_to(path: str) -> str needs { std.sys.Fs } { std.Result.ok(try std.sys.Fs.resolve(path)) ?? "" }
+priv const ELSEWHERE: str = "The way to it leads to another place now"
+
+/// What is no longer as it was shown when the person said yes. None: it still is that file.
+priv fn differs(path: str, shown: Shown) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = std.sys.Fs.lstat(path)?.kind
+    if kind is .Dir { return .Some("There is a folder with that name now.") }
+    let led = led_to(path)
+    if led.is_empty() || led != shown.led { return .Some("$ELSEWHERE${if led.is_empty() { "" } else { ": $led" }}.") }
+    let same = match content_of(path) {
+        .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => shown.stamp == .Some(stamp)
+        .Gone => false
+        .Failed(w) => return .Some(w.clone())
+    }
+    if same { .None } else { .Some("It was changed since you saw it.") }
+}
+
 /// How a place in the folder stands to somebody who may only see what belongs to the project.
 @derive(Copy, Eq, Show)
 pub enum Standing {
@@ -188,7 +222,9 @@ pub enum Standing {
 /// Every part of the way has to be listed under exactly this name by the folder it is in. That leaves out other names for the
 /// same file, of which Windows knows several: short ones, those that end with a dot, and parts of a file behind a colon.
 /// What isn't there is `Missing` only where Git wouldn't leave it out.
-pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } {
+pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } { stands_at(root, rel, true) }
+/// `strict`: what Git leaves out is `Hidden`. Without, only its own folder is.
+priv fn stands_at(root: str, rel: str, strict: bool) -> Standing needs { std.sys.Fs } {
     let g = Ignores.new()
     let at: str = ""
     let kind: std.sys.FileKind = .Dir
@@ -208,17 +244,17 @@ pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } {
         }
         at = under(at, part)
         if gone {
-            if part.lower() == ".git" || g.hides(at, i + 1 < parts.len()) { return .Hidden }
+            if part.lower() == ".git" || (strict && g.hides(at, i + 1 < parts.len())) { return .Hidden }
             continue
         }
         if kind is .Symlink { return .Link }
-        if part.lower() == ".git" || g.hides(at, kind is .Dir) { return .Hidden }
+        if part.lower() == ".git" || (strict && g.hides(at, kind is .Dir)) { return .Hidden }
     }
     if gone { return .Missing }
     // Windows has other kinds of links than the one the list tells about.
     let real = std.Result.ok(try std.sys.Fs.resolve(join(root, rel))) ?? return .Missing
     if rel_of(root, real) != .Some(rel.clone()) { return .Link }
-    match kind { .File => .File, .Dir => .Folder, _ => .Missing }
+    match kind { .File => .File, .Dir => .Folder, _ => .Shut }
 }
 
 priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
@@ -297,12 +333,14 @@ pub fn content_of(path: str) -> Content needs { std.sys.Fs } {
         // The cut may go through a character.
         let n = head.len()
         while n > 0 && n + 4 > head.len() && (try std.bytes.validate_utf8(head[0..n])).err().is_some() { n -= 1 }
-        let text = std.Result.ok(try std.bytes.to_str(head[0..n])) ?? return .Binary { len: st.len }
-        return if text.contains("\0") { .Binary { len: st.len } } else { .Large { text, len: st.len } }
+        let stamp = Stamp { len: st.len, hash: stamp_of(head).hash }
+        let text = std.Result.ok(try std.bytes.to_str(head[0..n])) ?? return .Binary { len: st.len, stamp }
+        return if text.contains("\0") { .Binary { len: st.len, stamp } } else { .Large { text, len: st.len, stamp } }
     }
     let all = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
-    let text = std.Result.ok(try std.bytes.to_str(all)) ?? return .Binary { len: all.len() }
-    if text.contains("\0") { .Binary { len: all.len() } } else { .Text { stamp: stamp_of(all), text } }
+    let stamp = stamp_of(all)
+    let text = std.Result.ok(try std.bytes.to_str(all)) ?? return .Binary { len: all.len(), stamp }
+    if text.contains("\0") { .Binary { len: all.len(), stamp } } else { .Text { stamp, text } }
 }
 priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
@@ -312,17 +350,18 @@ priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.
 }
 
 /// Saves by writing a new file beside the old one and swapping it in. When the file is not what it was, nothing is written.
-priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64) -> News needs { std.sys.Fs } {
+priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>) -> News needs { std.sys.Fs } {
+    let now = led_to(path)
+    if led is .Some(x) { if now.is_empty() || now != x { return .NotSaved { tab, why: "$ELSEWHERE${if now.is_empty() { "" } else { ": $now" }}. Nothing was written there." } } }
     // The swap would put a file in the place of a link, so it goes to where the link points.
-    let to = std.Result.ok(try std.sys.Fs.resolve(path)) ?? path.clone()
+    let to = if now.is_empty() { path.clone() } else { now }
     if !anyway {
         let now = content_of(to)
         let fits = match now {
-            .Text { stamp, .. } => known == .Some(stamp)
+            .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp)
             // Deleted by somebody: saving brings it back, which loses nothing.
             .Gone => true
             .Failed(w) => return .NotSaved { tab, why: w.clone() }
-            _ => false
         }
         if !fits { return .Clash { tab, content: now } }
     }
@@ -336,7 +375,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
 priv fn Disk.make(mut d: Disk, no: u64, rel: str, dir: bool) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
     if no != d.no { return [] }
     let path = join(d.root, rel)
-    if std.sys.Fs.exists(path)? { return [News.NotDone { what: "${name_of(rel)} was not made", why: "There already is something with that name." }] }
+    if std.sys.Fs.exists(path)? { return [News.NotDone { what: "${name_of(rel)} was not made", why: TAKEN }] }
     if dir { std.sys.Fs.make_dir_all(path)? } else {
         if dir_of(path) is .Some(p) { std.sys.Fs.make_dir_all(p)? }
         // Only where nothing is: somebody may have been faster.
@@ -346,32 +385,54 @@ priv fn Disk.make(mut d: Disk, no: u64, rel: str, dir: bool) -> Vec<News> needs 
     [News.Made { no, rel: rel.clone(), dir }, News.Listed { no, rel: folder_of(rel), entries: d.list(folder_of(rel))? }]
 }
 
-priv fn Disk.rename(mut d: Disk, no: u64, from: str, to: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn Disk.rename(mut d: Disk, no: u64, from: str, to: str, shown: Option<Shown>) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
     if no != d.no { return [] }
     let (a, b) = (join(d.root, from), join(d.root, to))
-    // Another file is never written over. The same one is when only capitals change, on systems that don't tell them apart.
-    if (std.sys.Fs.exists(b)?) && from.lower() != to.lower() { return [News.NotDone { what: "${name_of(from)} was not renamed", why: "There already is something with that name.", rel: from.clone() }] }
+    let not = "${name_of(from)} was not renamed"
+    if shown is .Some(x) {
+        // What is in it doesn't matter, for a new name loses nothing.
+        let kind = std.sys.Fs.lstat(a)?.kind
+        let led = led_to(a)
+        if kind is .Dir { return [News.NotDone { what: not, why: "There is a folder with that name now.", rel: from.clone() }] }
+        if led.is_empty() || led != x.led { return [News.NotDone { what: not, why: "$ELSEWHERE${if led.is_empty() { "" } else { ": $led" }}.", rel: from.clone() }] }
+        let bar = match stands_at(d.root, to, false) {
+            .Missing => ""
+            .Link => "The way to $to leads through a link now, to another place."
+            .File | .Folder => TAKEN
+            .Hidden | .Shut => "Something else is in the way to $to."
+        }
+        if !bar.is_empty() { return [News.NotDone { what: not, why: bar, rel: from.clone() }] }
+    }
+    // Another file is never written over. The same one is there when only capitals change, on systems that don't tell them apart:
+    // then the folder lists it by its old name.
+    let same = from.lower() == to.lower() && !(std.sys.Fs.list(dir_of(b) ?? d.root) ?? []).any({ e => e.name == name_of(to) })
+    if (std.sys.Fs.exists(b)?) && !same { return [News.NotDone { what: not, why: TAKEN, rel: from.clone() }] }
     if dir_of(b) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
     std.sys.Fs.rename(a, b)?
-    let out: Vec<News> = [News.Renamed { no, from: from.clone(), to: to.clone() }, News.Listed { no, rel: folder_of(to), entries: d.list(folder_of(to))? }]
+    let out: Vec<News> = [News.Renamed { no, from: from.clone(), to: to.clone(), led: led_to(b) }, News.Listed { no, rel: folder_of(to), entries: d.list(folder_of(to))? }]
     if folder_of(from) != folder_of(to) { out.push(News.Listed { no, rel: folder_of(from), entries: d.list(folder_of(from))? }) }
     out
 }
 
-priv fn Disk.remove(mut d: Disk, no: u64, rel: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn Disk.remove(mut d: Disk, no: u64, rel: str, shown: Option<Shown>) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
     if no != d.no || rel.is_empty() { return [] }
     let path = join(d.root, rel)
+    if shown is .Some(x) {
+        if differs(path, x)? is .Some(why) { return [News.NotDone { what: "${name_of(rel)} was not deleted", why, rel: rel.clone() }] }
+        // Never a folder, even if one takes its place this very moment.
+        std.sys.Fs.remove(path)?
     // A link goes, not what it points to.
-    if std.sys.Fs.lstat(path)?.kind is .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+    } else if std.sys.Fs.lstat(path)?.kind is .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
     [News.Removed { no, rel: rel.clone() }, News.Listed { no, rel: folder_of(rel), entries: d.list(folder_of(rel))? }]
 }
 
+priv const TAKEN: str = "There already is something with that name."
 /// What went wrong, for people.
 pub fn why(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "It is not there any more."
         .Denied => "You are not allowed to do that here, or another program is using it."
-        .Exists => "There already is something with that name."
+        .Exists => TAKEN
         .NotPermitted => "This place can only be read."
         .NotDir | .IsDir => "A folder and a file were mixed up: something changed on the disk."
         .NotEmpty => "The folder is not empty."

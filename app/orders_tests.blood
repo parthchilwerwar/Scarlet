@@ -1,0 +1,123 @@
+/// What the agent proposes, what the person answers, types and saves, and what other programs do to the same files, in any order. Two
+/// things hold after every step: nothing on the disk changes without a yes or a "Save", and no word of the person's own is lost.
+namespace scarlet
+
+/// An ordinary run has the seeds 0 to 7, and a few of them are enough there. `blood test app -k "random orders" --seeds 8:500` has all.
+priv fn is_left_out(seed: u64) -> bool { seed > 2 && seed < 8 }
+
+priv const NAMES: [str; 5] = ["a.rs", "b.rs", "n.rs", "src/m.rs", "src/o.rs"]
+
+/// Everything under `/p`, names and texts.
+priv fn whole_disk(dir: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name == "." || e.name == ".." { continue }
+        let at = project.in_dir(dir, e.name)
+        if e.kind is .Dir { out.push(whole_disk(at)) } else { out.push("$at=${on_disk(at)}\u{1}") }
+    }
+    out
+}
+
+test "random orders of proposals, answers, typing, saving and changes by others lose no word and write nothing unasked" (seed: u64, mut t: std.Tape) {
+    if is_left_out(seed) { return }
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.does(.Row("a.rs"))
+        // Words that the person typed, and that are still to be somewhere.
+        let mine: Vec<str> = []
+        // Texts of others that the window hasn't heard of yet: nobody can have said yes to losing them.
+        let theirs: Vec<(str, str)> = []
+        let log: str = ""
+        for n in 0u64..24 {
+            let before = whole_disk("/p")
+            let rel = NAMES[t.pick(5)].clone()
+            let may_write = false
+            // What may go now, for the person or somebody else wants it to.
+            let gone: Vec<str> = []
+            match t.pick(12) {
+                0 => {
+                    log.push("edit $rel; ")
+                    let now = if k.r.s.tab_at("/p/$rel") is .Some(i) { k.r.s.tabs[i].proposed() } else { on_disk("/p/$rel") }
+                    let _ = k.takes([read(rel), edit(rel, now.split("\n")[0], "agent $n")])
+                }
+                1 => {
+                    log.push("make $rel; ")
+                    let _ = k.takes([new_file(rel, "new $n\n")])
+                }
+                2 => {
+                    log.push("delete $rel; ")
+                    let _ = k.takes([del_file(rel)])
+                }
+                3 => {
+                    let to = NAMES[t.pick(5)].clone()
+                    log.push("move $rel to $to; ")
+                    let _ = k.takes([ren_file(rel, to)])
+                }
+                4 | 5 => if k.r.s.tabs.len() > 0 {
+                    let i = t.pick(k.r.s.tabs.len())
+                    k.review(.Open(k.r.s.tabs[i].id))
+                    if k.tab().page is .Text && !k.tab().doc.locked {
+                        k.r.hit(.End, ui.Mods { cmd: true })
+                        k.type_in(" own${n}own")
+                        if k.tab().doc.text().contains("own${n}own") { mine.push("own${n}own") }
+                        log.push("type own$n in ${k.tab().name}; ")
+                    }
+                }
+                6 | 7 => {
+                    may_write = true
+                    let yes = t.pick(2) == 0
+                    if t.pick(3) == 0 {
+                        log.push("all $yes; ")
+                        if yes { for x in k.r.s.tabs { if x.is_proposed() { gone.push("${x.doc.text()} ${on_disk(x.path)}") } } }
+                        k.review(.All(yes))
+                    } else if k.r.s.tabs.len() > 0 {
+                        let i = t.pick(k.r.s.tabs.len())
+                        let x = k.r.s.tabs[i]
+                        log.push("${x.name} $yes; ")
+                        if yes && x.is_proposed() { gone.push("${x.doc.text()} ${on_disk(x.path)}") }
+                        k.review(.File { id: k.r.s.tabs[i].id, yes })
+                    }
+                    if !yes { may_write = false }
+                }
+                8 | 9 => {
+                    may_write = true
+                    log.push("save; ")
+                    k.does(.SaveAll)
+                }
+                10 => if k.r.s.tabs.len() > 0 {
+                    // Undo and redo: the words are where they were, whatever was proposed or accepted in between.
+                    log.push("undo and redo in ${k.tab().name}; ")
+                    k.r.ctrl('z')
+                    k.r.ctrl_shift('z')
+                    k.settle()
+                }
+                _ => {
+                    // Another program. What was only on the disk is its business.
+                    may_write = true
+                    log.push("other $rel; ")
+                    let i = k.r.s.tab_at("/p/$rel")
+                    if i is .Some(x) { if !k.r.s.tabs[x].is_unsaved() { gone.push(on_disk("/p/$rel")) } } else { gone.push(on_disk("/p/$rel")) }
+                    theirs.retain { x => x.0 != rel }
+                    if t.pick(2) == 0 {
+                        put("/p/$rel", "other $n\n")?
+                        theirs.push((rel.clone(), "other $n\n"))
+                    } else if on_disk("/p/$rel") != "(none)" { std.sys.Fs.remove("/p/$rel")? }
+                    // Sometimes the watcher is late.
+                    if t.pick(2) == 0 {
+                        theirs.retain { x => x.0 != rel }
+                        k.does(.Got(.Touched { no: k.r.s.no, rels: [rel.clone()] }))
+                    }
+                }
+            }
+            for g in gone { mine.retain { x => !g.contains(x) } }
+            let after = whole_disk("/p")
+            if !may_write { assert "$log $after" == "$log $before" }
+            let all = after.clone()
+            for x in k.r.s.tabs { all.push(x.doc.text()) }
+            // It was read since, or has gone to another place with a rename.
+            theirs.retain { x => !(if k.r.s.tab_at("/p/${x.0}") is .Some(i) { k.r.s.tabs[i].doc.text().contains(x.1.trim()) } else { false }) }
+            for x in theirs { if !after.contains(x.1) { assert log == "lost: ${x.0} ${x.1}" } }
+            for x in mine { assert "$log $x lost: ${!all.contains(x)}" == "$log $x lost: false" }
+        }
+    }
+}

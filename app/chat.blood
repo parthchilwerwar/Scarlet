@@ -131,7 +131,7 @@ pub fn State.here_file(s: State) -> Here {
     let .Some(rel) = project.rel_of(s.root, t.path) else { return .Nothing }
     if !(t.page is .Text) || rel == s.chat.without { return .Nothing }
     for x in s.chat.chips { if x.extra.name == rel { return .Nothing } }
-    if t.hidden || agent.is_secret(rel) { return .Kept(rel) }
+    if t.at.hidden || agent.is_secret(rel) { return .Kept(rel) }
     let sel = t.doc.sel
     if sel.to() - sel.from() > EXTRA_MOST || (sel.is_empty() && t.doc.buf.len() > EXTRA_MOST) { return .TooLarge(rel) }
     if sel.is_empty() { return .Whole(rel) }
@@ -259,7 +259,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Stop => s.stop()
         .Retry => {
             let n = s.chat.talk.said.len()
-            if s.chat.busy || n == 0 || s.chat.talk.said[n - 1].mine { return }
+            // A check, or a change to some lines that is still being written, would wait for ever once the numbers go on.
+            if n == 0 || s.chat.talk.said[n - 1].mine || !s.may_say() { return }
             // It was paid for all the same.
             if n > 1 { s.chat.talk.said[n - 2].cost += s.chat.talk.said[n - 1].cost }
             s.chat.talk.said.truncate(n - 1)
@@ -634,10 +635,10 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
             if seen.saw is .Some((rel, mark)) { s.saw(rel, mark) }
             s.take_steps()
         }
-        .Fetched { no, nth, rel, barred, content } => if s.chat.busy && no == s.chat.no && nth < s.chat.talk.said[last - 1].steps.len() {
+        .Fetched { no, nth, rel, barred, content, at } => if s.chat.busy && no == s.chat.no && nth < s.chat.talk.said[last - 1].steps.len() {
             let step = s.chat.talk.said[last - 1].steps[nth].clone()
             let want = step.want()
-            if want is .Make { .. } | .Remove { .. } | .Move { .. } { s.fetched_file(mut step, nth, want, rel, barred, content) } else if want is .Problems { .. } { s.look_there(mut step, nth, rel, barred, content) } else if barred is .Some(r) { step.refuse(r, rel) } else if want is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content)) }
+            if want is .Make { .. } | .Remove { .. } | .Move { .. } { s.fetched_file(mut step, nth, want, rel, barred, content, at) } else if want is .Problems { .. } { s.look_there(mut step, nth, rel, barred, content, at) } else if barred is .Some(r) { step.refuse(r, rel) } else if want is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content), at) }
             step.out = !step.done
             s.chat.talk.said[last - 1].steps[nth] = step
             s.take_steps()
@@ -757,6 +758,7 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
 /// Another folder was opened: its own talks belong to it.
 fn State.chat_for(mut s: State) {
     s.stop()
+    s.leave_check()
     s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
     s.chat.chips = []
     s.chat.hint = .None

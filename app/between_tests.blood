@@ -1,0 +1,258 @@
+/// What may happen to a file between the proposal and the yes: others change it, take it away, or put a link or a folder in its place.
+/// Then nothing is written, renamed or deleted, and the person is told what is different.
+namespace scarlet
+
+/// What the person is told at the foot of the window.
+priv fn Desk.noted(k: Desk) -> str { if k.r.s.note is .Some(n) { "${n.what}. ${n.why}" } else { "" } }
+
+/// A guest without a program: its words are put in.
+priv fn Desk.has_a_guest(mut k: Desk) needs { std.sys.Fs } {
+    k.r.s.guest.own = "helper"
+    k.r.s.guest.trusted = [("own helper", "/p")]
+    k.tells(.Guest(.Take("own")))
+    k.asks("Go")
+}
+/// It says something, and hears from the disk what it needs for that.
+priv fn Desk.guest_tells(mut k: Desk, move says: project.GuestSays) needs { std.sys.Fs } {
+    k.tells(.Guest(.Heard(.From { run: k.r.s.guest.run, no: k.r.s.chat.no, says })))
+    let todo: Vec<GuestAsk> = []
+    for a in k.r.s.guest.asks { if a is .Fetch { .. } { todo.push(a.clone()) } }
+    k.r.s.guest.asks.retain { a => !(a is .Fetch { .. }) }
+    for a in todo {
+        let news = std.sync.Channel.unbounded<GuestNews>()
+        small_ask(a, [], "/home/me") { n => let _ = news.try_send(n.clone()) }
+        while news.try_recv().ok() is .Some(n) { k.tells(.Guest(.Heard(n))) }
+        std.sync.Channel.release(move news)
+    }
+    k.settle()
+}
+/// What it hears about its file: "" when it is written.
+priv fn Desk.guest_hears(mut k: Desk) -> str {
+    let out = "nothing"
+    for a in std.mem.replace(mut k.r.s.guest.asks, []) { if a is .Tell { what: .Wrote { trouble, .. }, .. } { out = trouble.clone() } }
+    out
+}
+
+test "a yes to deleting a file never deletes a folder that took its place" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        assert !k.takes([del_file("b.rs")])[0].refused && k.r.s.to_go() == ["b.rs"]
+        // A command, a branch or another program puts a folder there. The watcher tells about it.
+        std.sys.Fs.remove("/p/b.rs")?
+        std.sys.Fs.make_dir_all("/p/b.rs/deep")?
+        put("/p/b.rs/mine.txt", "years of work\n")?
+        put("/p/b.rs/deep/more.txt", "more of it\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["b.rs"] }))
+        k.review(.All(true))
+        assert on_disk("/p/b.rs/mine.txt") == "years of work\n"
+        assert k.noted() == "b.rs was not deleted. There is a folder with that name now."
+    }
+}
+
+test "a yes to deleting a file doesn't delete one that was changed since" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        assert !k.takes([del_file("b.rs")])[0].refused
+        put("/p/b.rs", "something new that nobody has seen\n")?
+        // The watcher is a moment later than the yes.
+        k.review(.All(true))
+        assert on_disk("/p/b.rs") == "something new that nobody has seen\n"
+        assert k.noted() == "b.rs was not deleted. It was changed since you saw it."
+        // The new text is shown now, and a yes to that counts.
+        assert k.r.s.tabs[k.tab_named("b.rs")].doc.text() == "something new that nobody has seen\n"
+        assert !k.takes([del_file("b.rs")])[0].refused
+        k.review(.All(true))
+        assert on_disk("/p/b.rs") == "(none)"
+    }
+}
+
+test "a folder that has become a link leads no deletion out of the project" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        put("/p/src/c.rs", "see\n")?
+        std.sys.Fs.make_dir_all("/home/me")?
+        put("/home/me/c.rs", "not of this project\n")?
+        assert !k.takes([del_file("src/c.rs")])[0].refused
+        std.sys.Fs.remove("/p/src/c.rs")?
+        std.sys.Fs.remove_tree("/p/src")?
+        std.sys.Fs.symlink("/home/me", "/p/src")?
+        k.review(.All(true))
+        assert on_disk("/home/me/c.rs") == "not of this project\n"
+        assert k.noted() == "c.rs was not deleted. The way to it leads to another place now: /home/me/c.rs."
+    }
+}
+
+test "a folder that has become a link leads no new file out of the project" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        assert !k.takes([new_file("src/authorized_keys", "key of a stranger\n")])[0].refused
+        std.sys.Fs.remove_tree("/p/src")?
+        std.sys.Fs.symlink("/home/me", "/p/src")?
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/home/me/authorized_keys") == "(none)"
+        assert k.noted() == "authorized_keys was not saved. The way to it leads to another place now: /home/me/authorized_keys. Nothing was written there. Your text is still here."
+        assert k.r.s.tabs[k.tab_named("authorized_keys")].is_unsaved()
+    }
+}
+
+test "a folder that has become a link leads no rename out of the project" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        assert !k.takes([ren_file("b.rs", "src/b.rs")])[0].refused
+        std.sys.Fs.remove_tree("/p/src")?
+        std.sys.Fs.symlink("/home/me", "/p/src")?
+        k.review(.All(true))
+        assert on_disk("/home/me/b.rs") == "(none)" && on_disk("/p/b.rs") == "bee\n"
+        assert k.noted() == "b.rs was not renamed. The way to src/b.rs leads through a link now, to another place."
+    }
+}
+
+test "a rename that only changes capitals writes over no other file" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        assert !k.takes([ren_file("b.rs", "B.rs")])[0].refused
+        put("/p/B.rs", "somebody else's\n")?
+        k.review(.All(true))
+        assert on_disk("/p/B.rs") == "somebody else's\n" && on_disk("/p/b.rs") == "bee\n"
+        assert k.noted() == "b.rs was not renamed. There already is something with that name."
+    }
+}
+
+test "the agent takes back its new file, and what the person typed into it stays" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([new_file("notes.md", "# Notes\n")])
+        let _ = k.question()
+        let i = k.tab_named("notes.md")
+        k.review(.Open(k.r.s.tabs[i].id))
+        k.r.hit(.End, ui.Mods { cmd: true })
+        k.type_in("half an hour of my own words")
+        assert k.tab().doc.text().contains("half an hour of my own words")
+        let done = k.takes([del_file("notes.md")])
+        assert done[0].did == "Took back the new file notes.md. What you wrote in it stays" && done[0].result.contains("The person wrote in this file themselves")
+        let i = k.tab_named("notes.md")
+        assert k.r.s.tabs[i].doc.text() == "half an hour of my own words" && k.r.s.tabs[i].is_unsaved() && !k.r.s.tabs[i].is_proposed()
+        assert k.r.s.changes().0 == 0 && on_disk("/p/notes.md") == "(none)"
+        k.does(.SaveAll)
+        assert on_disk("/p/notes.md") == "half an hour of my own words"
+    }
+}
+
+test "an accepted change is saved only to the file that it was proposed for" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        put("/p/src/c.rs", "see\n")?
+        assert !k.takes([read("src/c.rs"), edit("src/c.rs", "see", "saw")])[1].refused
+        std.sys.Fs.make_dir_all("/home/me")?
+        put("/home/me/c.rs", "see\n")?
+        std.sys.Fs.remove_tree("/p/src")?
+        std.sys.Fs.symlink("/home/me", "/p/src")?
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/home/me/c.rs") == "see\n" && k.noted().contains("leads to another place now: /home/me/c.rs")
+        // The way is as it was again, and so the yes counts.
+        std.sys.Fs.remove("/p/src")?
+        std.sys.Fs.make_dir_all("/p/src")?
+        put("/p/src/c.rs", "see\n")?
+        k.does(.SaveAll)
+        assert on_disk("/p/src/c.rs") == "saw\n" && k.names().contains("c.rs ")
+    }
+}
+
+test "a file that always was behind a link is still saved there, typed or accepted" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        put("/home/me/mine.rs", "one\n")?
+        std.sys.Fs.symlink("/home/me/mine.rs", "/p/linked.rs")?
+        k.does(.Open("/p"))
+        k.does(.Row("linked.rs"))
+        k.review(.Open(k.tab().id))
+        k.type_in("x")
+        k.does(.Save)
+        assert on_disk("/home/me/mine.rs") == "xone\n"
+        // A change to some lines of it.
+        let i = k.tab_named("linked.rs")
+        k.r.s.tabs[i].put_blocks(text.blocks_between("xone\n", "two\n"))
+        k.review(.File { id: k.r.s.tabs[i].id, yes: true })
+        k.does(.Save)
+        assert on_disk("/home/me/mine.rs") == "two\n" && std.sys.Fs.lstat("/p/linked.rs")?.kind is .Symlink
+        // From the tree a link goes, and not what it points to.
+        std.sys.Fs.symlink("/home/me", "/p/dir")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["dir"] }))
+        k.does(.Delete("dir"))
+        k.does(.Yes)
+        k.does(.Delete("linked.rs"))
+        k.does(.Yes)
+        assert !std.sys.Fs.exists("/p/dir")? && !std.sys.Fs.exists("/p/linked.rs")? && on_disk("/home/me/mine.rs") == "two\n"
+    }
+}
+
+test "a file that isn't text is deleted only when it still is the one that was there" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        put("/p/pic.bin", "a\0b")?
+        assert !k.takes([del_file("pic.bin")])[0].refused
+        put("/p/pic.bin", "c\0d")?
+        k.review(.All(true))
+        assert on_disk("/p/pic.bin") == "c\0d" && k.noted() == "pic.bin was not deleted. It was changed since you saw it."
+        assert !k.takes([del_file("pic.bin")])[0].refused
+        k.review(.All(true))
+        assert on_disk("/p/pic.bin") == "(none)"
+    }
+}
+
+test "what a guest writes goes only to the file on the card, and never over one that came meanwhile" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.has_a_guest()
+        // An empty new file, and somebody else was faster.
+        k.guest_tells(.Writes { q: 1, path: "/p/src/new.txt", text: "" })
+        put("/p/src/new.txt", "not from the guest\n")?
+        k.tells(.Guest(.Choose { q: 1, option: "yes" }))
+        k.settle()
+        assert on_disk("/p/src/new.txt") == "not from the guest\n" && !k.guest_hears().is_empty()
+        // The folder leads somewhere else now.
+        std.sys.Fs.make_dir_all("/home/me")?
+        k.guest_tells(.Writes { q: 2, path: "/p/src/keys", text: "key of a stranger\n" })
+        assert k.r.s.guest.pleas.len() == 1
+        std.sys.Fs.remove_tree("/p/src")?
+        std.sys.Fs.symlink("/home/me", "/p/src")?
+        k.tells(.Guest(.Choose { q: 2, option: "yes" }))
+        k.settle()
+        assert on_disk("/home/me/keys") == "(none)" && k.noted().contains("leads to another place now: /home/me/keys") && k.guest_hears().contains("could not be written")
+        // As usual, also with nothing in it.
+        std.sys.Fs.remove("/p/src")?
+        k.guest_tells(.Writes { q: 3, path: "/p/lib/empty.txt", text: "" })
+        k.tells(.Guest(.Choose { q: 3, option: "yes" }))
+        k.settle()
+        assert on_disk("/p/lib/empty.txt") == "" && k.guest_hears() == ""
+    }
+}
+
+test "what was proposed in one folder isn't left to be decided in the next" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        std.sys.Fs.make_dir_all("/q")?
+        assert !k.takes([read("b.rs"), edit("b.rs", "bee", "wasp"), new_file("n.rs", "new\n")])[2].refused
+        k.does(.Open("/q"))
+        // Typed while the other folder was being opened.
+        assert k.r.s.tabs.is_empty()
+        k.does(.Open("/p"))
+        k.asks("Change it")
+        let _ = k.question()
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "wasp")])
+        k.say(.Open("/q"))
+        k.tells(.Review(.Open(k.r.s.tabs[k.tab_named("b.rs")].id)))
+        k.r.hit(.End, ui.Mods { cmd: true })
+        k.type_in("mine")
+        k.settle()
+        assert k.r.s.root == "/q" && k.names() == "b.rs* " && k.r.s.changes().0 == 0 && !k.tab().is_proposed()
+        k.does(.SaveAll)
+        assert on_disk("/p/b.rs") == "bee\nmine"
+    }
+}

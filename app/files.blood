@@ -112,8 +112,8 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             let name = n.text.trim()
             let to = project.under(n.dir, name)
             if name.is_empty() || to == n.was { return }
-            if !good_name(name) {
-                s.tell("$name can't be a name", "It has a character that some systems don't allow.")
+            if bad_name(name) is .Some(r) {
+                s.tell("$name can't be a name", if r is .Device { r.words("").1 } else { "It has a character that some systems don't allow." })
                 return
             }
             s.jobs.push(if n.was.is_empty() { project.Job.Make { no: s.no, rel: to, dir: n.folder } } else { project.Job.Rename { no: s.no, from: n.was.clone(), to } })
@@ -174,17 +174,28 @@ fn State.ask(mut s: State, move a: Ask, mut c: ui.Cmds<Msg>) {
     c.focus(ui.Id.none())
 }
 
-priv fn stamp_in(x: project.Content) -> Option<project.Stamp> { if x is .Text { stamp, .. } { .Some(stamp) } else { .None } }
+priv fn stamp_in(x: project.Content) -> Option<project.Stamp> { if x is .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } { .Some(stamp) } else { .None } }
 
-/// Allowed on Windows too, where most of it is not, and never a way out of the folder.
-fn good_name(name: str) -> bool {
+/// Why no file or folder can be called `name`, or its parts between `/`. It has to be allowed on Windows too, where most of it is
+/// not, and is never a way out of the folder.
+fn bad_name(name: str) -> Option<agent.Refusal> {
     for part in name.split("/") {
-        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return false }
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return .Some(.Name) }
         let b: [u8] = part
-        for i in 0..part.len() { if b[i] < 32 { return false } }
-        for bad in ["\\", ":", "*", "?", "\"", "<", ">", "|"] { if part.contains(bad) { return false } }
+        for i in 0..part.len() { if b[i] < 32 { return .Some(.Name) } }
+        for bad in ["\\", ":", "*", "?", "\"", "<", ">", "|"] { if part.contains(bad) { return .Some(.Name) } }
+        if is_device(part) { return .Some(.Device) }
     }
-    true
+    .None
+}
+/// The same for a name that somebody else has chosen: it has to be what it looks like.
+fn bad_new_name(name: str) -> Option<agent.Refusal> { if agent.is_unseen(name) { .Some(.Signs) } else { bad_name(name) } }
+/// Windows takes these for the screen, a printer or nothing at all, in every folder and with any ending.
+priv fn is_device(name: str) -> bool {
+    let stem = name.split(".")[0].trim().upper()
+    if match stem { "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true, _ => false } { return true }
+    let port = stem.starts_with("COM") || stem.starts_with("LPT")
+    port && match stem[3..] { "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³" => true, _ => false }
 }
 
 /// Shows the tab in place `i`.
@@ -259,7 +270,7 @@ fn State.save(mut s: State, i: u64, anyway: bool) {
     }
     let point = s.tabs[i].doc.point()
     s.tabs[i].saving = true
-    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point })
+    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point, led: if s.tabs[i].lent { .Some(s.tabs[i].at.led.clone()) } else { .None } })
 }
 
 /// The file is where it shall be. A saving that waited for that goes on.
@@ -365,6 +376,7 @@ priv fn State.reload(mut s: State, i: u64) {
     if x is .Text { text, stamp } {
         s.tabs[i].doc.become(text)
         s.tabs[i].doc.mark_saved()
+        s.tabs[i].lent = false
         s.tabs[i].known = .Some(stamp)
         s.tabs[i].base = .Some(stamp)
     } else {
@@ -395,6 +407,13 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.open_panels(mut c)
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
+            // What was proposed goes with its folder, for nobody could answer it from here.
+            for i in 0..s.tabs.len() {
+                s.tabs[i].fate = .Stays
+                s.tabs[i].guest = 0
+                s.tabs[i].moving = false
+                s.tabs[i].put_blocks([])
+            }
             s.at = 0
             let (back, at) = (std.mem.replace(mut s.back, []), s.back_at)
             for (path, place) in back { s.open_file(path, mut c, place) }
@@ -409,8 +428,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tree.put(rel, entries)
             s.unfold()
         }
-        .Read { tab, content, hidden } => if s.tab_of(tab) is .Some(i) {
-            s.tabs[i].hidden = hidden
+        .Read { tab, content, at } => if s.tab_of(tab) is .Some(i) {
+            s.tabs[i].at = at
             // The agent may have been faster, and what it proposed belongs to the text that is here.
             if s.tabs[i].page is .Text { return }
             s.fill(i, move content)
@@ -424,6 +443,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
             s.tabs[i].doc.mark_saved_at(point)
+            if !s.tabs[i].doc.is_changed() { s.tabs[i].lent = false }
             if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
             s.look_git()
             s.saved_for_server(tab)
@@ -454,12 +474,15 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.row = rel.clone()
             if !dir { s.open_file(project.join(s.root, rel), mut c) }
         }
-        .Renamed { no, from, to } => if no == s.no {
+        .Renamed { no, from, to, led } => if no == s.no {
             for i in 0..s.tabs.len() {
                 let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { continue }
                 if !project.is_within(rel, from) { continue }
                 let now = "$to${rel[from.len()..]}"
+                let plain = s.tabs[i].at.led == s.tabs[i].path
                 s.call_tab(i, now)
+                // A folder may have had a link in it, and that still leads where it did.
+                if rel == from { s.tabs[i].at.led = led.clone() } else if plain { s.tabs[i].at.led = s.tabs[i].path.clone() }
                 // The agent knows it by its new name.
                 if s.mark_seen(rel) is .Some(m) { s.saw(now, m) }
                 s.landed(i)
@@ -481,7 +504,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .NotDone { what, why, rel } => {
             s.tell(what, why)
             if !rel.is_empty() { s.run_waits("$what. $why") }
-            for i in 0..s.tabs.len() { if s.tabs[i].moving && project.rel_of(s.root, s.tabs[i].path) == .Some(rel.clone()) { s.landed(i) } }
+            for i in 0..s.tabs.len() { if s.tabs[i].moving && project.rel_of(s.root, s.tabs[i].path) == .Some(rel.clone()) {
+                s.landed(i)
+                // What is there now is shown, for it isn't what was decided about.
+                s.look_at(rel)
+            } }
         }
         .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
@@ -505,12 +532,16 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
-        .Large { text, len } => {
+        .Large { text, len, stamp } => {
             s.tabs[i].take(text)
             s.tabs[i].doc.locked = true
             s.tabs[i].page = .Large(len)
+            s.tabs[i].known = .Some(stamp)
         }
-        .Binary { len } => s.tabs[i].page = .Binary(len)
+        .Binary { len, stamp } => {
+            s.tabs[i].page = .Binary(len)
+            s.tabs[i].known = .Some(stamp)
+        }
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
         .Failed(why) => s.tabs[i].page = .Failed(why)
     }

@@ -8,6 +8,16 @@ pub fn Key.new(words: str) -> Key { Key { words: words.trim().clone() } }
 pub fn Key.is_empty(k: Key) -> bool { k.words.is_empty() }
 /// For the one program that the person lets answer through this service.
 pub fn Key.for_guest(k: Key) -> str { k.words.clone() }
+/// So many letters of it in a row give it away.
+const KEY_PART: u64 = 16
+/// Whether the key, or a good part of it, stands in what somebody else said. Then nothing of that is shown.
+pub fn Key.is_in(k: Key, told: str) -> bool {
+    let n = k.words.len()
+    if n <= KEY_PART { return n > 0 && told.contains(k.words) }
+    if !plain(k.words) { return told.contains(k.words) }
+    for i in 0..n - KEY_PART + 1 { if told.contains(k.words[i..i + KEY_PART]) { return true } }
+    false
+}
 /// Printable letters only: a line break in it could tell curl something else.
 priv fn Key.is_fit(k: Key) -> bool { plain(k.words) }
 fn plain(s: str) -> bool {
@@ -134,7 +144,7 @@ pub enum News {
     /// The reply goes on when these are done.
     Steps { no: u64, steps: Vec<Step> }
     Seen { no: u64, nth: u64, seen: Seen }
-    Fetched { no: u64, nth: u64, rel: str, barred: Option<Refusal>, content: scarlet.project.Content }
+    Fetched { no: u64, nth: u64, rel: str, barred: Option<Refusal>, content: scarlet.project.Content, at: scarlet.project.Whereabouts = scarlet.project.Whereabouts {} }
     /// What the service wants back with the next question, to go with the reply. It comes before its end.
     Kept { no: u64, thoughts: Thoughts }
     /// It doesn't take that back: what is kept of this talk is worth nothing any more.
@@ -162,9 +172,11 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
     match move a {
         .See { look: l, step } => if look(l, step, on) is .Some(seen) { tell(.Seen { no: l.no, nth: l.nth, seen }) }
         .Fetch { no, nth, root, rel, given } => {
+            // Before the look for links, so that one that comes in between isn't taken for the way there.
+            let at = scarlet.project.whereabouts(root, rel)
             let b = barred(root, rel, given)
             let content: scarlet.project.Content = if b.is_none() { scarlet.project.content_of(scarlet.project.join(root, rel)) } else { .Gone }
-            tell(.Fetched { no, nth, rel, barred: b, content })
+            tell(.Fetched { no, nth, rel, barred: b, content, at })
         }
         // The thread that has the key does these.
         .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => {}
@@ -207,7 +219,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                     }
                 }
                 let text: str = ""
-                let end = r.end(gone, model, !key.is_empty(), mut text)
+                let end = r.end(gone, model, key, mut text)
                 // Asked again in another way; each of these can happen once.
                 if end is .Failed(_) && r.wants_responses() {
                     way.wire = .Responses
@@ -247,7 +259,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                     let thoughts = r.thoughts_of(of_whom(way, model), q.mark)
                     if !thoughts.all.is_empty() { tell(.Kept { no, thoughts }) }
                 }
-                if end is .Whole && !r.steps.is_empty() { tell(.Steps { no, steps: std.mem.replace(mut r.steps, []) }) } else { tell(.Done { no, end: hushed(end, key) }) }
+                if end is .Whole && !r.steps.is_empty() { tell(.Steps { no, steps: std.mem.replace(mut r.steps, []) }) } else { tell(.Done { no, end }) }
                 return
             }
         }
@@ -266,11 +278,6 @@ priv fn waited(ns: u64, on: () -> bool) -> bool {
         left -= nap
     }
     on()
-}
-/// A service that says the key back in what it complains about isn't quoted.
-priv fn hushed(move end: End, key: Key) -> End {
-    if end is .Failed(.Server(n, told)) { if !key.is_empty() && told.contains(key.words) { return .Failed(.Server(n, "")) } }
-    end
 }
 priv fn at_root(url: str) -> str {
     let u = url.trim().clone()
@@ -298,7 +305,7 @@ priv fn look_for_models(to: Service, key: Key, on: () -> bool) -> std.Result<Vec
         let gone = Net.call(Call { url: "${at_root(to.url)}/models${if to.wire is .Messages { "?limit=1000$more" } else { "" }}", key: Key { words: key.words.clone() }, body: "", wire: to.wire }, on) { bytes => r.feed(bytes, mut none) }
         if !r.rest.is_empty() { r.feed(['\n'], mut none) }
         if !(r.status == 200 && gone is .Ended) {
-            return match r.end(gone, "", !key.is_empty(), mut none) {
+            return match r.end(gone, "", key, mut none) {
                 .Failed(t) => .Err(t)
                 _ => .Err(.Server(r.status, ""))
             }

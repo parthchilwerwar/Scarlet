@@ -15,6 +15,8 @@ pub struct Checking {
     pub given: bool = false
     pub news: bool = false
     pub files: Vec<CheckFile>
+    /// Files with proposals that no server looks at: there is none for them, or it isn't ready.
+    pub missed: Vec<str> = []
 }
 pub struct CheckFile {
     pub tab: u64
@@ -35,6 +37,8 @@ const ROUNDS_MOST: u64 = 2
 const LOOK_MS: i64 = 4000
 const CHECK_MS: i64 = 3000
 const QUIET_MS: i64 = 350
+/// Some servers tell one kind of problem after the other, and "none" may only be the first of these.
+const NONE_MS: i64 = 1500
 /// So many problems are told at once.
 const FAULTS_TOLD: u64 = 60
 /// What the agent is sent back with goes as a text by this name. No file in the project can have it.
@@ -52,7 +56,7 @@ fn State.take_look(mut s: State, mut step: agent.Step, nth: u64, want: agent.Wan
     let given = s.chat.talk.given()
     for t in s.tabs {
         let .Some(at) = project.rel_of(s.root, t.path) else { continue }
-        if (t.hidden || agent.is_secret(at)) && !given.contains(at) { continue }
+        if (t.at.hidden || agent.is_secret(at)) && !given.contains(at) { continue }
         let .Some(k) = t.server() else { continue }
         if !is_up(s.serve.all[k].stand) { continue }
         files += 1
@@ -101,7 +105,7 @@ priv fn fault_line(rel: str, b: text.Buffer, x: project.Fault) -> str {
 }
 
 /// The file was looked up on the disk. It is opened beside the others, if it isn't open yet.
-fn State.look_there(mut s: State, mut step: agent.Step, nth: u64, rel: str, barred: Option<agent.Refusal>, content: project.Content) {
+fn State.look_there(mut s: State, mut step: agent.Step, nth: u64, rel: str, barred: Option<agent.Refusal>, content: project.Content, spot: project.Whereabouts) {
     let new = s.tab_new(rel).is_some()
     if barred is .Some(r) { if !(r is .NotThere && new) {
         step.refuse(r, rel)
@@ -127,7 +131,7 @@ fn State.look_there(mut s: State, mut step: agent.Step, nth: u64, rel: str, barr
         step.refuse(r, rel)
         return
     } } }
-    let i = s.tab_at(path) ?? s.tab_beside(path)
+    let i = s.tab_at(path) ?? s.tab_beside(path, spot)
     if s.tabs[i].page is .Waiting { s.fill(i, content.clone()) }
     s.runs.turn += 1
     s.runs.look = .Some(Looking { no: s.runs.turn, said: s.chat.talk.said.len() - 1, nth, rel: rel.clone() })
@@ -168,16 +172,17 @@ fn State.begin_check(mut s: State) -> bool {
     // While a file waits for its new name, every other one that knows the new name already looks wrong.
     if !any || s.tabs.any({ t => t.fate is .Moves(_) }) { return false }
     let files: Vec<CheckFile> = []
+    let missed: Vec<str> = []
     for t in s.tabs {
         if t.blocks.is_empty() || t.fate is .Goes { continue }
-        let .Some(k) = t.server() else { continue }
-        if !(s.serve.all[k].stand is .Ready(_)) { continue }
-        files.push(CheckFile { tab: t.id, rel: project.rel_of(s.root, t.path) ?? t.name.clone(), rev: t.doc.rev(), mark: agent.mark_of(t.proposed()) })
+        if (if t.server() is .Some(k) { s.serve.all[k].stand is .Ready(_) } else { false }) {
+            files.push(CheckFile { tab: t.id, rel: project.rel_of(s.root, t.path) ?? t.name.clone(), rev: t.doc.rev(), mark: agent.mark_of(t.proposed()) })
+        } else { missed.push(t.name.clone()) }
     }
     if files.is_empty() { return false }
     s.chat.thinks = false
     s.runs.turn += 1
-    s.runs.check = .Some(Checking { no: s.runs.turn, files })
+    s.runs.check = .Some(Checking { no: s.runs.turn, files, missed })
     true
 }
 /// A server told something about a text that is only proposed.
@@ -218,7 +223,7 @@ fn State.tend_checks(mut s: State, mut c: ui.Cmds<Msg>) {
         k.news = false
         s.runs.turn += 1
         k.quiet = s.runs.turn
-        c.after(std.time.millis(QUIET_MS), .Run(.Late(k.quiet)))
+        c.after(std.time.millis(k.quiet_ms()), .Run(.Late(k.quiet)))
     }
     let ready = if k.given { k.files.all { f => f.pulled.is_some() } } else { k.files.all { f => if s.tab_of(f.tab) is .Some(i) { s.is_judged(i) } else { false } } }
     let given = k.given
@@ -237,7 +242,9 @@ fn State.too_late(mut s: State, no: u64, mut c: ui.Cmds<Msg>) {
 priv fn State.give_proposed(mut s: State, mut c: ui.Cmds<Msg>) {
     let .Some(k) = std.mem.take(mut s.runs.check) else { return }
     // Without knowing what was wrong before nobody can say what is new.
-    k.files.retain { f => if s.tab_of(f.tab) is .Some(i) { s.is_judged(i) } else { false } }
+    let known: Vec<CheckFile> = []
+    for f in k.files { if (if s.tab_of(f.tab) is .Some(i) { s.is_judged(i) } else { false }) { known.push(f.clone()) } else { k.missed.push(project.name_of(f.rel)) } }
+    k.files = known
     if k.files.is_empty() {
         s.end_reply(.Whole)
         return
@@ -262,17 +269,20 @@ fn State.drop_check(mut s: State) -> bool {
 }
 priv fn State.end_check(mut s: State) {
     let .Some(k) = std.mem.take(mut s.runs.check) else { return }
-    let files = k.files.clone()
+    let (files, missed) = (k.files.clone(), k.missed.clone())
     s.runs.check = .Some(k)
     let _ = s.drop_check()
-    let (lines, looked) = (Vec<str>.new(), false)
+    let (lines, looked) = (Vec<str>.new(), Vec<str>.new())
     for f in files {
-        if f.told.is_none() && f.pulled.is_none() { continue }
+        if f.told.is_none() && f.pulled.is_none() {
+            missed.push(project.name_of(f.rel))
+            continue
+        }
         let .Some(i) = s.tab_of(f.tab) else { continue }
         let then = s.tabs[i].proposed()
         // The person decided about some of it meanwhile.
         if agent.mark_of(then) != f.mark { continue }
-        looked = true
+        looked.push(project.name_of(f.rel))
         let (b, before) = (text.Buffer.new(text.for_servers(then)), f.before.clone())
         let all: Vec<(bool, project.Fault)> = []
         for x in f.told ?? [] { all.push((false, x.clone())) }
@@ -296,9 +306,11 @@ priv fn State.end_check(mut s: State) {
         s.question()
         return
     }
-    if looked { s.runs.checked.push((last, "Checked the changes: ${if lines.is_empty() { "no new problems" } else { agent.count_of(lines.len(), "new problem") }}", lines.is_empty())) }
+    if !looked.is_empty() { s.runs.checked.push((last, "Checked ${if missed.is_empty() { "the changes" } else { and_so_on(looked) }}: ${if lines.is_empty() { "no new problems" } else { agent.count_of(lines.len(), "new problem") }}${if missed.is_empty() { "" } else { ". Not checked: ${and_so_on(missed)}" }}", lines.is_empty())) }
     s.end_reply(.Whole)
 }
+/// How long the servers have to be quiet before what they told counts as all.
+fn Checking.quiet_ms(k: Checking) -> i64 { if k.files.any({ f => f.pulled.is_none() && f.told == .Some([]) }) { NONE_MS } else { QUIET_MS } }
 
 /// A message that the person didn't write: what to show instead of it.
 pub fn by_itself(x: agent.Said) -> Option<str> {

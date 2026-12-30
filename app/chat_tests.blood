@@ -265,3 +265,25 @@ test "what is shown as sent is what is sent" {
         assert shown.contains("Why?") && shown.contains("two\nthree") && shown.len() + 80 > agent.sent_words(t, .Open).len()
     }
 }
+
+test "a file that Git leaves out goes along in the chat it was added to, and not by itself in the next" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.r.s.chat.chips.push(Chip { extra: agent.Extra { name: "private.txt", text: "nobody's business\n" } })
+        k.asks("Make it friendlier")
+        let _ = k.question()
+        let done = k.takes([edit("private.txt", "nobody", "everybody")])
+        assert !done[0].refused
+        k.review(.All(false))
+        // It goes on with what the step did, and that question isn't the one to look at.
+        let _ = k.question()
+        k.done()
+        k.tells(.Chat(.New))
+        k.review(.Open(k.r.s.tabs[k.tab_named("private.txt")].id))
+        assert k.r.s.here_file() is .Kept(_)
+        k.asks("What is the weather?")
+        let (_, t) = k.question()
+        assert t.said.len() == 1 && t.said[0].text == "What is the weather?" && t.said[0].extras.is_empty()
+    }
+}

@@ -50,10 +50,10 @@ fn State.take_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Wan
         }
     }
     let new = want is .Make { .. } | .Move { .. }
-    if new && !good_name(rel) {
-        step.refuse(.Name, rel)
+    if new { if bad_new_name(rel) is .Some(r) {
+        step.refuse(r, rel)
         return
-    }
+    } }
     // One of its own that isn't on the disk yet is changed here.
     if s.tab_new(if want is .Move { rel: from, .. } { from.clone() } else { rel }) is .Some(i) {
         if want is .Make { text: words, .. } {
@@ -61,6 +61,15 @@ fn State.take_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Wan
             return
         }
         if want is .Remove { .. } {
+            if s.tabs[i].doc.buf.len() > 0 {
+                // The person wrote in it. That is theirs, and only the proposal goes.
+                s.tabs[i].put_blocks([])
+                s.tabs[i].fate = .Stays
+                s.tabs[i].doc.mark_unsaved()
+                s.tabs[i].measure()
+                step.finish("Your text is no longer proposed. The person wrote in this file themselves, so the file stays with their text, not saved yet. Read it before you change it.", "Took back the new file $rel. What you wrote in it stays")
+                return
+            }
             s.tabs[i].fate = .Stays
             s.lose_tab(i)
             step.finish("The new file is no longer proposed.", "Took back the new file $rel")
@@ -86,7 +95,7 @@ priv fn State.is_meant(s: State, rel: str) -> bool {
 
 /// The disk was looked at: `barred` is what keeps the file at `rel` from being seen, and `content` what it holds.
 /// Without an end the step still waits for the second look.
-fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want, rel: str, barred: Option<agent.Refusal>, content: project.Content) {
+fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want, rel: str, barred: Option<agent.Refusal>, content: project.Content, spot: project.Whereabouts) {
     let free = barred == .Some(.NotThere)
     match want {
         .Make { rel: at, text: words } => {
@@ -94,7 +103,7 @@ fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.
                 step.refuse(barred ?? .There, at)
                 return
             }
-            let i = s.tab_beside(project.join(s.root, at))
+            let i = s.tab_beside(project.join(s.root, at), spot)
             s.tabs[i].page = .Text
             s.tabs[i].fate = .New
             s.put_new(mut step, i, at, words)
@@ -106,6 +115,7 @@ fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.
             }
             if s.tab_new(from) is .Some(i) {
                 s.call_tab(i, to)
+                s.tabs[i].at = spot.clone()
                 let mark = s.mark_seen(from)
                 if mark is .Some(m) { s.saw(to, m) }
                 step.finish("The new file is proposed as $to now.", "Proposed the new file as $to")
@@ -119,7 +129,7 @@ fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.
                 return
             }
             let path = project.join(s.root, rel)
-            let i = s.tab_at(path) ?? s.tab_beside(path)
+            let i = s.tab_at(path) ?? s.tab_beside(path, spot)
             if s.tabs[i].page is .Waiting { s.fill(i, content.clone()) }
             if s.tabs[i].moving {
                 step.refuse(.Changed, rel)
@@ -165,19 +175,22 @@ fn State.settle_fate(mut s: State, i: u64, yes: bool) {
         .Stays => {}
         .New => {
             // It has to be saved to be there, also when there is nothing in it.
+            if yes { s.tabs[i].lent = true }
             if yes || s.tabs[i].doc.buf.len() > 0 { s.tabs[i].doc.mark_unsaved() } else { s.lose_tab(i) }
         }
         .Goes => if yes {
             s.tabs[i].moving = true
-            s.jobs.push(.Remove { no: s.no, rel })
+            s.jobs.push(.Remove { no: s.no, rel, shown: .Some(s.tabs[i].shown()) })
         }
         .Moves(to) => if yes {
             s.tabs[i].moving = true
-            s.jobs.push(.Rename { no: s.no, from: rel, to })
+            s.jobs.push(.Rename { no: s.no, from: rel, to, shown: .Some(s.tabs[i].shown()) })
         }
     }
     if i < s.tabs.len() { s.tabs[i].measure() }
 }
+/// The file as the person sees it.
+priv fn Tab.shown(t: Tab) -> project.Shown { project.Shown { led: t.at.led.clone(), stamp: t.known } }
 /// The tab goes, and the open one stays open.
 priv fn State.lose_tab(mut s: State, i: u64) {
     let _ = s.tabs.remove(i) ?? return
