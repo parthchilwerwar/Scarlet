@@ -26,12 +26,12 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 ### Version 1.5
 | Part | State | Proof |
 |---|---|---|
-| A. Stronger engine | @@ENGINE@@ | three formats (Chat Completions, Messages, Responses) through the real curl against `tools/fake-ai.py`; cost and room; waiting for a busy service; making room in long chats |
-| B. Files, commands, problems | @@HANDS@@ | 16 commands in one table for `sh` and `cmd`; output in pieces, a loud program, Stop, time limit, grandchildren; real window driven on both systems: new file and command with one press, "Always run this here", Stop |
-| C. Team | @@TEAM@@ | four helpers side by side 2.3 s, one after the other 10.0 s (made-up service); plan, "Do it", check, findings that quote a line that isn't there are left out |
-| D. Settings page | @@SETTINGS@@ | a key goes only to its own address, and into no file, command line or project (`tools/key-check.sh`) |
-| E. Guests, and projects made for Claude Code | @@GUEST@@ | the real Claude Code 2.1.358 with claude-agent-acp 0.120.1 in the real window on Linux, closed off from the rest of the computer, against a made-up service: a message, a change shown in the file and accepted, a command refused, Escape, closing |
-| F. Two reviews | 40 findings, 11 of them serious; @@REVIEW@@ | each finding has a test |
+| A. Stronger engine | done on Linux and on GitHub's Windows, **no real service asked yet** | three formats (Chat Completions, Messages, Responses) through the real curl against `tools/fake-ai.py`; cost and room; waiting for a busy service; making room in long chats |
+| B. Files, commands, problems | done on Linux and on GitHub's Windows | 16 commands in one table for `sh` and `cmd`; output in pieces, a loud program, Stop, time limit, grandchildren; real window driven on both systems: new file and command with one press, "Always run this here", Stop |
+| C. Team | done on Linux and on GitHub's Windows with a made-up service | four helpers side by side 2.3 s, one after the other 10.0 s (made-up service); plan, "Do it", check, findings that quote a line that isn't there are left out |
+| D. Settings page | done on Linux and on GitHub's Windows; there the key went into the Credential Manager and out again | a key goes only to its own address, and into no file, command line or project (`tools/key-check.sh`) |
+| E. Guests, and projects made for Claude Code | done on Linux and on GitHub's Windows with a made-up guest; the real Claude Code on Linux only | the real Claude Code 2.1.358 with claude-agent-acp 0.120.1 in the real window on Linux, closed off from the rest of the computer, against a made-up service: a message, a change shown in the file and accepted, a command refused, Escape, closing |
+| F. Two reviews | 40 findings, 11 of them serious; all repaired but one, which stays as it is and is told below (Commands: a key in a variable) | each finding has a test |
 
 ## Windows
 - Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
@@ -67,13 +67,13 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Key, names, menus | 7.17 MB | 0.49 MB |
 | Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
-| **1.5** | **@@SIZE@@** | 0.49 MB |
+| **1.5** | **8.61 MB; on Windows 8.90 MB** | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
-**1.5 added @@ADDED@@ MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
+**1.5 added 1.36 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -180,7 +180,25 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Plan first is held twice: by the tools (`tools(.Plan)`) and by `is_barred` in `take_steps`. A new kind of `Want` is refused until it is named there.
 - `proven` drops every finding whose quoted line isn't in the file. The checker isn't told what the writer said.
 
+### The card
+- Every question of an agent is one card (`app/pleas.blood`). A yes counts half a second after the card came or changed, and only when all of it was shown. A no counts at once.
+  A new kind of card needs `of`, and its handler has to ask `s.is_too_early(of)` before it does anything: the button alone is not enough.
+- The same answers stand in the list of commands, ours by name, another program's with "Answer: " before its words.
+- `State.card` is brought up to date at the end of `on`. A test that changes the state by hand calls `tend_card`; `Desk.tells` and `press_card` act as if the card had been
+  there for long, `k.r.press` doesn't.
+- Right before a proposed file is written, renamed or deleted, the disk's thread looks whether it is still the one that was shown. A tiny gap remains.
+
+### Programs and files of the app's own
+- `project/tools.blood` finds curl, Git, `secret-tool` and the shells by their full place, never in the open folder and never through a relative entry of PATH. As long as nobody
+  said which folder is open it gives none: a new user of `Tools` has to wait for a message of the window. Who opens `/usr` or a home folder with the only curl in it gets "curl is missing".
+- `settings.json`, `guests`, `commands` and `trusted` are written by every window. `project/shared.blood` takes a lock, reads the file again and puts in only what this window changed.
+  A file of a newer version is never written, and the page says so.
+- A key belongs to its address (`Ask.Lock { url, key }`). `SCARLET_AI_KEY` counts only together with `SCARLET_AI_URL`.
+
 ### Guests
+- A yes is for one folder and one program with its full place; another program asks again. `claude`, which the adapter starts by itself, isn't part of that. The settings page takes a yes back.
+- A command over 200 KB can't be allowed, for its end isn't shown. A change that is too large to be shown is named on the card and can still be allowed.
+- Tests with a guest have to set `guest.programs` as well as `guest.trusted`.
 - `project/acp.blood` speaks the Agent Client Protocol (version 1), `project/guests.blood` knows the agents, `guest_worker.blood` owns the running one, `app/guest.blood`
   has the state. How each is started agrees with the protocol's public registry of 30 December 2026.
 - The key of a service goes over standard input (`authenticate`, method `gateway`), not by `ANTHROPIC_BASE_URL`: with that a project's `.claude/settings.json` could
@@ -234,8 +252,8 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - `project/git.blood` reads with Blood's `git` package on a thread of its own (`git_on`). Everything is compared with the last commit.
 - Only staging, unstaging and committing change something. They run the installed `git` with a list of words, never through a shell; paths
   are taken literally (`--literal-pathspecs`), nothing is asked (`GIT_TERMINAL_PROMPT=0`), and the key isn't among its variables, so hooks don't see it.
-- Looks: after opening, saving, changes on the disk, coming back to the window, and own deeds. Besides, a cheap one every two seconds sees
-  what others did to Git (HEAD, index, merge). `.git` itself isn't watched.
+- Looks: after opening, saving, changes on the disk, coming back to the window, and own deeds. Besides, while the window is in front, a cheap one every
+  two seconds sees what others did to Git (HEAD, index, merge). `.git` itself isn't watched. Its clock is with the worker, so a look that finds nothing paints nothing.
 - Marks move with the lines while typing (`Tab.move_marks`), until the worker has compared again. One question for each tab at a time.
 - The diff view is the editor: what is gone stands between the lines as rows that can't be edited, like proposals. Proposals go before it.
 - Said instead of done: staging a file that isn't saved, and staging one that still has `<<<<<<<` and `>>>>>>>` in it.
@@ -274,7 +292,10 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
 - `xprop` was missing here at first, and setting the scale did nothing without a word: look at the sizes in the picture.
 - `blood lint` ends with an error for warnings too, and the workflow with it.
-- A box with a gradient can have two colours only, so the light is three boxes. What is painted has one.
+- **Every point of a box costs much without a graphics card**: one box as large as the window about 125 ms of processor time in 2560 x 1600, all the text 25. So nothing
+  large lies over something large. The ground (`draw/light.blood`) is made of pictures side by side, drawn once, and the panels have no colour of their own.
+- Every message paints the window, also one that changes nothing. What has a clock belongs on a worker that speaks up only when there is news.
+- The caret stays lit after 20 beats without a key (`State.beats_on`).
 - The text has a clipped box of its own beside the line numbers. A cover painted over text would have to repeat the light.
 - Keys of the window (`v.key`) aren't heard while the keyboard is in something drawn over it: the form has its own.
 - Two things over each other (a question over the form) both hear Escape, unless the lower one's `behind` is drawn with `on = false`.
@@ -312,6 +333,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - `tools/setup.sh`, `fonts/` and `licenses/` were not among the uploaded files. They were made again here.
 - Ubuntu's `clang` is 18 and `ui` needs 19: `setup.sh` puts a `clang` that is 19 first on the PATH.
 - A font that fails to load only prints a line; the picture is still made, with the wrong letters. Read the output.
+
+- The shell of Windows runs one line only, so commands of several are refused there. A test that needs a long command takes a long line.
+- On Windows a folder has the name that the disk gives it (`C:\Users\RUNNER~1` becomes the long one). A test compares with `State.root`, not with what it opened.
 
 ## Not tested
 - On Windows: saving over a file that another program holds.

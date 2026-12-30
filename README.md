@@ -142,7 +142,7 @@ A guest is your own program and follows its own rules, which the panel says at t
 - **You see what is sent.** The line under the message box shows how much goes out, and where. Press it to read all of it.
 - **Secrets stay with you.** `.env`, key files and everything Git ignores stay on your computer, unless you attach them yourself with `@`.
 - **The agent has one place to look:** the project you opened. It writes and runs only what you said yes to.
-- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, Linux in the keyring when `secret-tool` is there. Commands that Scarlet's agent runs never get Scarlet's key.
+- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, Linux in the keyring when `secret-tool` is there. Scarlet never hands it to the commands that its agent runs.
 - **A project speaks only when you let it.** Its instructions count after your yes, and Scarlet's own rules always come first.
 
 ## Keyboard shortcuts
@@ -199,7 +199,7 @@ A language server can run code from the folder it works in, so the first start i
 
 ## How it is built
 
-Scarlet is one native program, about 17,500 lines of Blood with its tests. It draws its own window with the graphics card, through Direct3D 12 on
+Scarlet is one native program, about 34,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
 Windows and Vulkan on Linux.
 
 | Part | Built with |
@@ -208,7 +208,7 @@ Windows and Vulkan on Linux.
 | Window, text and drawing | Blood's `ui` toolkit |
 | Colours for code, differences, search by name | Blood's `syntax`, `diff` and `fuzzy` |
 | Git, terminals, watching files | Blood's `git`, `pty`, `ui.terminal` and `watch` |
-| Replies in Markdown, language servers | Blood's `md` and `jsonrpc` |
+| Replies in Markdown, language servers, guests | Blood's `md` and `jsonrpc` |
 | Folder window and key store on Windows | Two small C files that call Windows itself |
 
 The code is in layers, and each may only use the ones above it:
@@ -216,8 +216,8 @@ The code is in layers, and each may only use the ones above it:
 | Folder | What is in it |
 |---|---|
 | [`text/`](text) | The text itself: edits, undo, cursors, finding |
-| [`project/`](project) | Folders, files, saving, search, Git, language servers |
-| [`agent/`](agent) | The chat, what is sent, proposed changes, agents of your own |
+| [`project/`](project) | Folders, files, saving, search, Git, language servers, guests |
+| [`agent/`](agent) | The services and their formats, what is sent, proposed changes, helpers, agents of your own |
 | [`app/`](app) | What the program knows, and what each key and click does |
 | [`draw/`](draw) | One file for each part of the screen |
 
