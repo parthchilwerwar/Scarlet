@@ -1,0 +1,41 @@
+/// An agent that the open project brings stays the project's, whatever the person chooses for it.
+namespace scarlet
+
+/// What the project says is read, as the thread does it.
+priv fn Desk.hears_project(mut k: Desk) needs { std.sys.Fs } {
+    k.settle()
+    for a in std.mem.replace(mut k.r.s.guest.asks, []) { if a is .Lore { root, .. } { k.tells(.Guest(.Heard(.Lore { root: root.clone(), told: agent.lore_of(root) }))) } }
+    k.settle()
+}
+
+test "another model for the project's agent is chosen in the panel, and the agent stays what it is" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        k.tells(.Guest(.Lore(true)))
+        k.hears_project()
+        k.r.s.chat.models = ["opus", "n"]
+        let id = k.r.s.lore.agents[0].id
+        k.tells(.Crew(.Take(id)))
+        assert k.r.s.model() == "opus" && k.r.s.only_looks()
+        k.tells(.Chat(.Model("n")))
+        k.settle()
+        assert k.r.s.model() == "n" && k.r.s.only_looks() && k.r.s.lore.agents[0].model == "opus"
+        // Nothing of it is kept as the person's own.
+        assert (std.sys.Fs.list("/home/app/agents") ?? []).is_empty() && k.r.s.crew.all.is_empty()
+        k.asks("Look")
+        let sent = false
+        for a in k.r.s.chat.asks { if a is .Say { hands, by: .Some(p), model, .. } { sent = hands is .Reads && p.name == "reader" && model == "n" } }
+        assert sent
+        // And back to what the project wrote with the model's own name.
+        k.tells(.Chat(.Stop))
+        k.tells(.Chat(.Model("opus")))
+        assert k.r.s.model() == "opus"
+        // The person's own agent does keep another model.
+        k.makes("Own", "Be quick.")
+        let own = k.r.s.crew.all[0].id
+        k.r.s.crew.all[0].model = "n"
+        k.tells(.Crew(.Take(own)))
+        k.tells(.Chat(.Model("opus")))
+        assert k.r.s.crew.all[0].model == "opus" && !k.r.s.crew.all[0].project
+    }
+}

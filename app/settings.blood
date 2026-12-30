@@ -346,6 +346,7 @@ fn State.amend(mut s: State, to: agent.Service) {
 /// Whether there is a key for the service at this address.
 fn State.heard_lock(mut s: State, url: str, there: bool, kept: Option<agent.Kept>) {
     if agent.same_door(url, s.chat.service.url) { s.chat.service.keyed = there }
+    if s.settings.guest is .Some(x) { if agent.same_door(url, x.url) { s.settings.guest = .Some(agent.Service { keyed: there, ..x.clone() }) } }
     for i in 0..s.settings.mine.len() { if agent.same_door(url, s.settings.mine[i].to.url) { s.settings.mine[i].to.keyed = there } }
     if std.mem.take(mut s.settings.form) is .Some(f) {
         if agent.same_door(url, f.url) { f.there = there }
@@ -619,7 +620,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
                 .ForgetKey => {
                     f.key = KeyBox {}
                     f.trial = .None
-                    s.chat.asks.push(.Lock { url: tidy_url(f.url), key: .Some(agent.Key.new("")) })
+                    s.forget_key(tidy_url(f.url))
                     c.focus(setup_key_id())
                 }
                 .List => {
@@ -730,8 +731,10 @@ fn State.save_setup(mut s: State, mut c: ui.Cmds<Msg>) {
     }
     let to = f.service()
     if to.name.is_empty() { to.name = called(to) }
-    if !f.key.words.is_empty() { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new(f.key.words)) }) }
+    let was = if s.owned(f.id) is .Some(x) { x.url } else { "" }
     let id = s.put_service(f.id, to)
+    if !was.is_empty() { s.leave_door(was) }
+    if !f.key.words.is_empty() { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new(f.key.words)) }) }
     s.settings.form = .None
     if f.id == 0 || id == s.settings.at { s.use_service(id) } else { s.keep_settings() }
     c.focus(service_id(id))
@@ -759,16 +762,26 @@ fn State.leave_settings(mut s: State, mut c: ui.Cmds<Msg>) {
     s.hush()
     s.go_home(mut c)
 }
-/// After the question. The key goes too, unless another service at the same address needs it.
+/// Another service than this one at the same address, which has the same key: one that was set up, or the one of this start.
+fn State.shares_door(s: State, url: str, but: u64) -> Option<agent.Service> {
+    for x in s.settings.mine { if x.id != but && agent.same_door(x.to.url, url) { return .Some(x.to.clone()) } }
+    if s.settings.guest is .Some(x) { if agent.same_door(x.url, url) { return .Some(x.clone()) } }
+    .None
+}
+/// Nobody is asked at this address any more, unless another service is there: then its key goes too.
+priv fn State.leave_door(mut s: State, url: str) {
+    if s.shares_door(url, 0).is_none() { s.forget_key(url) } else if !s.guest_ways().any({ x => x.url == s.guest.through }) { s.guest_loses() }
+}
+/// After the question.
 fn State.remove_service(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
     let .Some(to) = s.owned(id) else { return }
     s.settings.mine.retain { x => x.id != id }
-    if !s.settings.mine.any({ x => agent.same_door(x.to.url, to.url) }) { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new("")) }) }
     s.settings.form = .None
     if id == s.settings.at {
         if s.settings.mine.is_empty() { s.nobody() } else { s.settings.at = s.settings.mine[0].id }
         s.settle_service()
     }
+    s.leave_door(to.url)
     s.keep_settings()
     c.focus(topic_id(.Models))
 }

@@ -1,0 +1,21 @@
+/// Which places in the project may be named, by our own agent and by a guest, on both systems.
+namespace scarlet.agent
+
+test "a guest's path is measured like the agent's own" {
+    for (path, rel) in [("/p/a.rs", "a.rs"), ("/p/./src//main.rs", "src/main.rs"), ("/p/nope/../a.rs", "a.rs"), ("/p/nope/../.git/hooks/post-checkout", ".git/hooks/post-checkout"), ("/p/aux.c", "aux.c")] { assert guest_place("/p", path, .Posix) == .Ok(rel.clone()) }
+    for path in ["/p/nope/../../out.txt", "/p/../p2/a", "/etc/passwd", "a.rs", "/pp/a.rs", "", "/p/a\nb"] { assert guest_place("/p", path, .Posix) == .Err(.Outside) }
+    assert guest_place("/p", "/p", .Posix).is_err() && guest_place("/p", "/p/src/..", .Posix) == .Err(.Folder)
+    // A letter of the name on this system, which on another one is a way.
+    assert guest_place("/p", "/p/src\\a.rs", .Posix) == .Err(.Name) && guest_place("/p", "/p/a.rs:x", .Posix) == .Err(.Name)
+}
+
+test "on Windows no name leads to something else than it says" {
+    for (path, rel) in [("C:\\p\\src\\main.rs", "src/main.rs"), ("c:\\P\\a.rs", "a.rs"), ("C:/p/a.rs", "a.rs"), ("C:\\p\\console.rs", "console.rs"), ("C:\\p\\com10.txt", "com10.txt"), ("C:\\p\\nope\\..\\a.rs", "a.rs")] { assert guest_place("C:\\p", path, .Windows) == .Ok(rel.clone()) }
+    for name in ["new.txt:hidden", "new.txt::$$DATA", "CON", "con.txt", "src/NUL", "nul .txt", "COM1", "lpt9.log", "com\u{b9}", "CONOUT$$", ".env.", ".env ", ".git./config", "aux/a.rs"] {
+        assert guest_place("C:\\p", "C:\\p\\${name.replace("/", "\\")}", .Windows) == .Err(.Name)
+        assert place_of(name.clone(), .Windows) == .Err(.Name) || name.ends_with(" ")
+    }
+    for path in ["C:\\p\\nope\\..\\..\\out.txt", "D:\\p\\a.rs", "C:\\q\\a.rs", "\\\\host\\share\\a.rs"] { assert guest_place("C:\\p", path, .Windows) == .Err(.Outside) }
+    // Elsewhere they are names like others.
+    for name in ["con", "aux.c", "nul/a.rs", "a."] { assert place_of(name.clone(), .Posix) == .Ok(name.clone()) }
+}

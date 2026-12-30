@@ -150,19 +150,44 @@ pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
     }
 }
 
-/// A place in the project as this program writes it, or None when it lies outside. "" is the project's folder.
-pub fn place_in(path: str) -> Option<str> {
-    let p = path.trim().replace("\\", "/")
+/// A place in the project as this program writes it; "" is the project's folder. What it says goes for our own agent and for a guest.
+/// Only the letters count here: what is there, and whether that may be seen, says `barred`.
+fn placed(p: str, host: std.path.PathFlavor) -> std.Result<str, Refusal> {
+    if p.starts_with("/") || p.contains("\0") || p.contains("\n") { return .Err(.Outside) }
     // A colon is a drive, or on Windows a hidden part of a file.
-    if p.starts_with("/") || p.contains(":") || p.contains("\0") || p.contains("\n") { return .None }
+    if p.contains(":") { return .Err(if (try p.find(":")).ok() is .Some(1) { .Outside } else { .Name }) }
     let out: Vec<str> = []
     for part in p.split("/") {
         if part.is_empty() || part == "." { continue }
         if part == ".." {
-            if out.try_pop().is_none() { return .None }
-        } else { out.push(part.clone()) }
+            if out.try_pop().is_none() { return .Err(.Outside) }
+        } else {
+            if host is .Windows && misleads(part) { return .Err(.Name) }
+            out.push(part.clone())
+        }
     }
-    .Some(std.text.join(out, "/"))
+    .Ok(std.text.join(out, "/"))
+}
+/// The place that our agent writes, which begins in the project's folder.
+pub fn place_of(path: str, host: std.path.PathFlavor = std.path.host_flavor()) -> std.Result<str, Refusal> { placed(path.trim().replace("\\", "/"), host) }
+pub fn place_in(path: str) -> Option<str> { place_of(path).ok() }
+/// The place of a file that a guest writes, which begins at the root of the disk.
+pub fn guest_place(root: str, path: str, host: std.path.PathFlavor = std.path.host_flavor()) -> std.Result<str, Refusal> {
+    let .Some(rel) = scarlet.project.rel_of(root, path, host) else { return .Err(.Outside) }
+    // On Windows none is left. Elsewhere it is a letter like any other, and not ours to turn round.
+    if rel.contains("\\") { return .Err(.Name) }
+    let r = placed(rel, host)
+    if r is .Ok(x) { if x.is_empty() { return .Err(.Folder) } }
+    r
+}
+/// Windows takes some names for something else than they say: devices, whatever stands behind a dot, and it leaves out dots and spaces
+/// at the end. The short name of a file that has a longer one is found out where the folder is read.
+priv fn misleads(part: str) -> bool {
+    if part.ends_with(".") || part.ends_with(" ") { return true }
+    let n = part.split(".")[0].trim_end().upper()
+    for x in ["CON", "PRN", "AUX", "NUL", "CONIN$$", "CONOUT$$"] { if n == x { return true } }
+    if n.starts_with("COM") || n.starts_with("LPT") { for x in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"] { if n[3..] == x { return true } } }
+    false
 }
 
 pub fn Step.want(s: Step) -> Want {
@@ -171,7 +196,10 @@ pub fn Step.want(s: Step) -> Want {
         let c = std.json.Cursor.new(std.bytes.of_str(if s.args.trim().is_empty() { "{}" } else { s.args }))
         if !(c.kind()? is .Object) { return out }
         let path = c.opt_str("path")? ?? ""
-        let .Some(rel) = place_in(path) else { return .Not(.Outside, path) }
+        let rel = match place_of(path) {
+            .Ok(x) => x
+            .Err(r) => return .Not(r, path)
+        }
         let whole = rel.is_empty()
         match s.name {
             // What is missing is told where they are started.
@@ -189,7 +217,10 @@ pub fn Step.want(s: Step) -> Want {
             "propose_delete" => if !whole { out = .Remove { rel } }
             "propose_move" => {
                 let to = c.opt_str("to")? ?? ""
-                let .Some(there) = place_in(to) else { return .Not(.Outside, to) }
+                let there = match place_of(to) {
+                    .Ok(x) => x
+                    .Err(r) => return .Not(r, to)
+                }
                 if !whole && !there.is_empty() { out = .Move { rel, to: there } }
             }
             "run_command" => {
@@ -219,6 +250,24 @@ pub fn is_unseen(command: str) -> bool {
 priv fn hides(c: u32) -> bool {
     for (a, z) in HIDDEN { if c >= a && c <= z { return true } }
     false
+}
+priv fn written_out(c: u32) -> str {
+    let digits: str = ""
+    let n = c.to_u64()
+    loop {
+        digits = "${std.text.from_utf8_lossy([std.enc.hex_digit_lower(n % 16)])}$digits"
+        n /= 16
+        if n == 0 { return "\\u{$digits}" }
+    }
+}
+/// Somebody else's words with everything written out that couldn't be seen, as `\u{202e}`. `but` may stay as it is.
+pub fn seen(words: str, but: str = "\n") -> str {
+    let plain = true
+    for b in std.bytes.of_str(words) { if b < 32 || b >= 127 { plain = false } }
+    if plain { return words.clone() }
+    let out: str = ""
+    for c in words.chars() { if c >= 32 && c < 127 || !hides(c) || std.bytes.of_str(but).any({ b => b.to_u32() == c }) { out.push_char(c) } else { out.push(written_out(c)) } }
+    out
 }
 const HIDDEN: [(u32, u32); 28] = [
     (0, 0x1f), (0x7f, 0xa0), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f),

@@ -1,0 +1,251 @@
+/// Which key goes where: from the box and the page through the real thread that asks into the store, and out to a service.
+namespace scarlet
+
+/// What went to the network: address and key of each call. Only a test may write a key down.
+priv layer Tapped(out: std.sync.Shared<std.sync.Mutex<Vec<str>>>): agent.Net {
+    fn call(c: agent.Call, _on: () -> bool, tell: ([u8]) -> ()) -> agent.Gone {
+        std.sync.Shared.with_mutex(out) { mut all => all.push("${agent.host_of(c.url)} <- ${agent.Key.for_guest(c.key)}") }
+        tell("HTTP/1.1 200 OK\r\n\r\n{\"data\":[]}")
+        .Ended
+    }
+}
+/// A store that gives what it has and lets nothing in or out, as a locked one does.
+priv layer Stubborn: agent.Safe {
+    fn get(_name: str) -> Vec<u8> fails { agent.SafeError } { std.bytes.of_str("sk-still-here") }
+    fn put(_name: str, _secret: [u8]) fails { agent.SafeError } { fail .Refused }
+    fn forget(_name: str) fails { agent.SafeError } { fail .Refused }
+}
+priv struct Errand { store: Vec<(str, str)>, calls: Vec<str>, news: Vec<str> }
+/// The thread that asks does all this, one after the other: what is in the store then, and what went out.
+priv fn errand(move first: agent.Door, move todo: Vec<agent.Ask>) -> Errand needs { Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let asks: std.sync.Channel<agent.Ask> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let news: std.sync.Channel<agent.News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let (wanted, window) = (std.sync.Mutex.new(0u64), std.sync.Mutex.new(0u64))
+    defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    let door = std.sync.Mutex.new(move first)
+    defer { let _ = std.sync.Mutex.into_inner(move door) }
+    let calls = std.sync.Shared.new_mutex(Vec<str>.new())
+    defer std.sync.Shared.release_mutex(move calls)
+    let store: std.sync.Mutex<Vec<(str, str)>> = std.sync.Mutex.new([])
+    defer { let _ = std.sync.Mutex.into_inner(move store) }
+    let out = Errand { store: [], calls: [], news: [] }
+    for a in todo { let _ = asks.try_send(a.clone()) }
+    scope {
+        let t = fork { provide { Tapped(calls), Drawer } {
+            talk_on(asks, news, door, wanted, window)
+            store.with { mut x => x = Peek.held() }
+        } }
+        // It has done all when nothing comes any more.
+        while news.recv_timeout(700_000_000) is .Ok(n) { out.news.push(match n { .Locked { url, there, .. } => "${agent.host_of(url)} $there", .Models { url, .. } => "models of ${agent.host_of(url)}", _ => "other" }) }
+        std.sync.Channel.close(asks)
+        let _ = t.join()
+    }
+    out.store = store.with { mut x => x.clone() }
+    out.calls = std.sync.Shared.with_mutex(calls) { mut x => x.clone() }
+    out
+}
+priv fn door_of_claude() -> agent.Door { agent.Door { to: made_up(0), key: agent.Key.new("sk-of-claude") } }
+priv fn Desk.pastes_key(mut k: Desk, words: str) {
+    k.r.clip = words.clone()
+    k.r.ctrl('v')
+}
+/// What the window has for the thread that asks: about keys, services and models.
+priv fn Desk.errands(mut k: Desk) -> str {
+    let out: Vec<str> = []
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { out.push(match a { .Lock { url, key } => "${if key is .Some(x) { if x.is_empty() { "forget" } else { "keep" } } else { "look" }} ${agent.host_of(url)}", .Turn(to) => "turn ${agent.host_of(to.url)}", .Models => "models", _ => "other" }) }
+    std.text.join(out, ", ")
+}
+
+test "a key is kept for the service that the box names, also when another one was removed just before" {
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let todo: Vec<agent.Ask> = []
+        provide { std.sys.MemFs } {
+            let k = set_desk()?
+            k.sets(.Drop(1))
+            k.does(.Yes)
+            k.r.hit(.Escape)
+            assert agent.host_of(k.r.s.chat.service.url) == "api.openai.com"
+            k.tells(.Key(.Open))
+            k.pastes_key("sk-for-openai")
+            k.r.hit(.Enter)
+            // Claude again, without a key: nothing is found for it, and Test sends none.
+            k.keys(',')
+            k.sets(.Add(0))
+            k.sets(.Test)
+            todo = std.mem.replace(mut k.r.s.chat.asks, [])
+        }
+        let e = errand(door_of_claude(), move todo)
+        assert e.store == [("Scarlet:api.openai.com", "sk-for-openai")]
+        assert !e.calls.is_empty() && !e.calls.any({ c => c.contains("anthropic") && c.contains("sk-") })
+    }
+}
+
+test "the box for a key stays with the service that it named when it was opened" {
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let todo: Vec<agent.Ask> = []
+        provide { std.sys.MemFs } {
+            let k = set_desk()?
+            k.tells(.Key(.Open))
+            k.pastes_key("sk-new-of-claude")
+            // Meanwhile another window removes Claude, and this one goes on with OpenAI.
+            std.sys.Fs.write("/home/app/settings.json", std.bytes.of_str(std.json.encode_pretty(Saved { at: 2, services: [Owned { id: 2, to: made_up(1) }] })))?
+            k.r.s.look_for_settings()
+            k.settle()
+            assert agent.host_of(k.r.s.chat.service.url) == "api.openai.com"
+            k.r.hit(.Enter)
+            // And once more, now for the one that is left.
+            k.tells(.Key(.Open))
+            k.pastes_key("sk-for-openai")
+            k.r.hit(.Enter)
+            todo = std.mem.replace(mut k.r.s.chat.asks, [])
+        }
+        let e = errand(door_of_claude(), move todo)
+        assert e.store == [("Scarlet:api.anthropic.com", "sk-new-of-claude"), ("Scarlet:api.openai.com", "sk-for-openai")]
+    }
+}
+
+test "every list of models is asked of the service that the window shows, and a late one of another service is not taken" {
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        for m in [Msg.Crew(.Models), .Team(.Checkers), .Chat(.Models)] {
+            let todo: Vec<agent.Ask> = []
+            provide { std.sys.MemFs } {
+                let k = set_desk()?
+                k.sets(.Drop(1))
+                k.does(.Yes)
+                k.r.hit(.Escape)
+                k.errands()
+                k.tells(m.clone())
+                todo = std.mem.replace(mut k.r.s.chat.asks, [])
+            }
+            let e = errand(door_of_claude(), move todo)
+            assert e.news == ["api.openai.com false", "models of api.openai.com"] && e.calls == ["api.openai.com <- "]
+        }
+        provide { std.sys.MemFs } {
+            let k = set_desk()?
+            k.hear(.Models { names: ["gpt-late"], trouble: .None, url: made_up(1).url })
+            assert k.r.s.chat.models.is_empty()
+            k.hear(.Models { names: ["claude-opus-5-6"], trouble: .None, url: made_up(0).url })
+            assert k.r.s.chat.models == ["claude-opus-5-6"]
+        }
+    }
+}
+
+test "a key is only called forgotten when it is" {
+    let url = "https://api.anthropic.com/v1"
+    provide { Stubborn } {
+        assert agent.keep_key(agent.Key.new(""), url) == .Stays && !agent.stored_key(url).is_empty()
+        // Scarlet does without it all the same, until the next start.
+        let r = agent.Door { to: agent.Service { url: "" }, key: agent.Key.new("") }.ring
+        r.close(url)
+        assert r.find(url).is_empty() && r.key_for(agent.Service { url: url.clone(), keyed: true }).is_empty() && !r.find("https://api.openai.com/v1").is_empty()
+        r.hold(url, agent.Key.new("sk-new"))
+        assert !r.find(url).is_empty()
+    }
+    provide { Drawer } { assert agent.keep_key(agent.Key.new(""), url) == .Forgotten }
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.hear(.Locked { url, there: true, kept: .Some(.Stays) })
+        let assert .Some(n) = k.r.s.note
+        assert !n.fine && n.what == "The key could not be forgotten" && n.why.contains("Scarlet:api.anthropic.com") && k.r.s.chat.service.keyed
+    }
+}
+
+test "the key of an address that a service leaves is forgotten, unless another one is there" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.sets(.Edit(1))
+        k.sets(.Write(.Url, "https://proxy.example.com/v1"))
+        k.sets(.AtKey(true))
+        k.tells(.Key(.Put("sk-proxy")))
+        k.sets(.Save)
+        assert k.errands() == "look api.anthropic.com, forget api.anthropic.com, keep proxy.example.com, turn proxy.example.com, models"
+        // Two at one address: the key stays until the last one leaves.
+        k.sets(.Add(0))
+        k.sets(.Save)
+        k.sets(.Add(0))
+        k.sets(.Write(.Name, "Claude again"))
+        k.sets(.Save)
+        let (a, b) = (k.r.s.settings.mine[3].id, k.r.s.settings.mine[4].id)
+        k.errands()
+        k.sets(.Edit(a))
+        k.sets(.Write(.Url, "https://elsewhere.example.com/v1"))
+        k.sets(.Save)
+        assert !k.errands().contains("forget")
+        k.sets(.Drop(b))
+        k.does(.Yes)
+        assert k.errands().contains("forget api.anthropic.com")
+        // Only another path at the same computer: it is the same key.
+        k.sets(.Edit(2))
+        k.sets(.Write(.Url, "https://api.openai.com/v2"))
+        k.sets(.Save)
+        assert !k.errands().contains("forget")
+    }
+}
+
+test "the key that the environment gave stays when a service at the same address is removed" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.recall(std.json.encode_pretty(Saved { at: 1, services: [Owned { id: 1, to: made_up(0) }] }), FromEnv { url: made_up(0).url, model: "claude-opus-5-6", key: true })
+        k.settle()
+        k.keys(',')
+        k.sets(.Drop(1))
+        assert k.r.spoken().any({ x => x.1.contains("Its key stays") })
+        k.does(.Yes)
+        assert k.r.s.settings.mine.is_empty() && k.r.s.settings.guest.is_some() && !k.errands().contains("forget")
+        // Without it the question says something else, and does it.
+        let k = set_desk()?
+        k.keys(',')
+        k.sets(.Drop(1))
+        assert k.r.spoken().any({ x => x.1.contains("Its key is forgotten too") })
+        k.does(.Yes)
+        assert k.errands().contains("forget api.anthropic.com")
+    }
+}
+
+test "Claude Code ends when the service that it answers through is removed, moves, or loses its key" {
+    provide { std.sys.MemFs } {
+        for how in 0..4u64 {
+            let k = set_desk()?
+            k.r.s.chat.talk.guest = "claude"
+            k.r.s.guest.through = made_up(0).url
+            k.r.s.guest.trusted = [("claude", "/p")]
+            k.r.s.guest.run = 1
+            match how {
+                0 => {
+                    k.sets(.Drop(1))
+                    k.does(.Yes)
+                }
+                1 => {
+                    k.sets(.Edit(1))
+                    k.sets(.Write(.Url, "https://proxy.example.com/v1"))
+                    k.sets(.Save)
+                }
+                2 => k.tells(.Key(.Forget))
+                // Another service has nothing to do with it.
+                _ => {
+                    k.sets(.Drop(2))
+                    k.does(.Yes)
+                }
+            }
+            let ends = k.r.s.guest.asks.any { a => a is .End }
+            assert ends == (how != 3) && (k.r.s.guest.run == 0) == (how != 3)
+        }
+        // One that is answering is said to have ended, and the person can write again.
+        let k = set_desk()?
+        k.r.s.chat.talk.guest = "claude"
+        k.r.s.guest.through = made_up(0).url
+        k.r.s.guest.trusted = [("claude", "/p")]
+        k.asks("Hi")
+        assert k.r.s.chat.busy && k.r.s.guest.run != 0
+        k.tells(.Key(.Forget))
+        assert !k.r.s.chat.busy && k.r.s.guest.run == 0 && k.r.s.chat.talk.said[1].end is .Failed(.Guest { .. })
+        // With its own login a program has no key of ours.
+        k.r.s.guest.through = ""
+        k.asks("Hi")
+        k.tells(.Key(.Forget))
+        assert k.r.s.chat.busy && k.r.s.guest.run != 0
+    }
+}

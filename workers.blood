@@ -102,37 +102,29 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         at.key = at.ring.key_for(at.to)
         door.with { mut d => d.key = at.key.clone() }
         if !at.key.is_empty() {
-            let _ = news.try_send(.Keyed { there: true, kept: .None })
+            let _ = news.try_send(.Locked { url: at.to.url.clone(), there: true, kept: .None })
             wake(window)
         }
     }
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
-        if a is .Keep(k) {
-            let kept = agent.keep_key(k, at.to.url)
-            at.ring.hold(at.to.url, k)
-            at.key = k.clone()
-            door.with { mut d => d = at.clone() }
-            let _ = news.try_send(.Keyed { there: !at.key.is_empty(), kept: .Some(kept) })
-            wake(window)
-            continue
-        }
         if a is .Turn(to) {
             at = agent.Door { to: to.clone(), key: if agent.same_door(to.url, at.to.url) { at.key.clone() } else { at.ring.key_for(to) }, ring: at.ring.clone() }
             door.with { mut d => d = at.clone() }
-            let _ = news.try_send(.Keyed { there: !at.key.is_empty(), kept: .None })
+            let _ = news.try_send(.Locked { url: to.url.clone(), there: !at.key.is_empty(), kept: .None })
             wake(window)
             continue
         }
         if a is .Lock { url, key } {
             let kept: Option<agent.Kept> = .None
             if key is .Some(k) {
-                kept = .Some(agent.keep_key(k, url))
-                at.ring.hold(url, k)
+                let how = agent.keep_key(k, url)
+                kept = .Some(how)
+                if how is .Stays { at.ring.close(url) } else { at.ring.hold(url, k) }
                 if agent.same_door(url, at.to.url) { at.key = k.clone() }
                 door.with { mut d => d = at.clone() }
             }
-            let _ = news.try_send(.Locked { url: url.clone(), there: !at.ring.find(url).is_empty(), kept })
+            let _ = news.try_send(.Locked { url: url.clone(), there: kept is .Some(.Stays) || !at.ring.find(url).is_empty(), kept })
             wake(window)
             continue
         }
@@ -144,7 +136,7 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
             }
             continue
         }
-        let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => 0 }
+        let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Turn(_) | .Lock { .. } | .Test { .. } => 0 }
         agent.answer(a, at.to, at.key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
             if n is .Learned { to, .. } { door.with { mut d => if d.to.url == to.url { d.to = to.clone() } } }
             let _ = news.try_send(move n)

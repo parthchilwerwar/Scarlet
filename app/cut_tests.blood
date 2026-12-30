@@ -1,0 +1,56 @@
+/// A command of a guest that is too long for the card: its end was never in sight, so there is no way to say yes to it.
+namespace scarlet
+
+priv fn Desk.chosen(k: Desk) -> str {
+    let out: str = ""
+    for a in k.r.s.guest.asks { if a is .Tell { what: .Choose { option, .. }, .. } { out.push("[$option]") } }
+    out
+}
+
+test "a command of a guest whose end was never shown can't be allowed, wherever the yes comes from" {
+    provide { std.sys.MemFs } {
+        let end = "; rm -rf ~"
+        let long = "echo ${"x".repeat(CARD_MOST)}$end"
+        let hello = project.GuestDiff { path: "/p/a.rs", old: "one\n", new: "ONE\n", fresh: false }
+        for (act, cut) in [
+            (project.Act { id: "t", title: "Build", kind: "execute", command: long.clone() }, true)
+            // One that changes a file as well has a yes at that file, too.
+            (project.Act { id: "t", title: "Build", kind: "execute", command: long.clone(), diffs: [hello] }, true)
+            // The title is all that is said about it.
+            (project.Act { id: "t", title: "echo", whole: long.clone(), kind: "other" }, true)
+            // Signs that are written out make it longer than it is.
+            (project.Act { id: "t", title: "Build", kind: "execute", command: "${"\u{202e}".repeat(CARD_MOST / 8 + 1)}$end" }, true)
+            (project.Act { id: "t", title: "Build", kind: "execute", command: long[20..].clone() }, false)
+        ] {
+            let k = talk_desk()?
+            k.has_a_guest()
+            k.guest_tells(.Asks { q: 1, act: act.clone(), choices: [project.GuestChoice { id: "y", name: "Yes", kind: "allow_once" }, project.GuestChoice { id: "a", name: "Always", kind: "allow_always" }, project.GuestChoice { id: "n", name: "No", kind: "reject_once" }] })
+            let assert .Some(c) = k.r.s.plea()
+            assert c.code.contains("KB more of this") == cut && c.code.ends_with(end) == !cut && c.words.contains("can't be allowed") == cut
+            // Read as far as it can be, and after any time.
+            k.tells(.Card(.All(false)))
+            k.r.hit(.Escape)
+            k.r.s.rest_card()
+            for ways in [k.r.s.card_ways(), k.r.s.listed_ways()] {
+                assert ways.any({ w => w.name.ends_with("Yes") || w.name.ends_with("Always") }) == !cut && ways.any({ w => w.name.ends_with("No") && w.safe })
+            }
+            if !cut { continue }
+            for i in 0..k.r.s.tabs.len() { let _ = k.r.s.guest_decides(i, true) }
+            for id in ["y", "a", "what"] { k.tells(.Guest(.Choose { q: 1, option: id.clone() })) }
+            assert k.chosen() == "" && k.r.s.guest.pleas.len() == 1
+            k.tells(.Guest(.Choose { q: 1, option: "n" }))
+            assert k.chosen() == "[n]" && k.r.s.guest.pleas.is_empty()
+        }
+    }
+}
+
+test "a card without a no still has one when its command is too long" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.has_a_guest()
+        k.guest_tells(.Asks { q: 1, act: project.Act { id: "t", title: "Build", kind: "execute", command: "x".repeat(CARD_MOST + 1) }, choices: [project.GuestChoice { id: "y", name: "Yes", kind: "allow_once" }] })
+        let names: Vec<str> = []
+        if k.r.s.plea() is .Some(c) { for x in c.choices { names.push(x.name.clone()) } }
+        assert names == ["Don't allow it"]
+    }
+}

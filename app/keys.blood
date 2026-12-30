@@ -1,8 +1,9 @@
 /// The box that takes the key for the service. It shows dots only. The key goes to the thread that asks, and is forgotten here.
 namespace scarlet
 
-/// What was put in so far.
-pub struct KeyBox { pub words: str = "" }
+/// What was put in so far. `url`: the service that the box names, when it isn't a part of a form. The key is for that one, whatever
+/// happens to the choice while the box is open.
+pub struct KeyBox { pub words: str = "", pub url: str = "" }
 
 pub enum KeyMsg {
     Open
@@ -48,7 +49,7 @@ fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
             s.pick = .None
             s.menu = .None
             s.hush()
-            s.key = .Some(KeyBox {})
+            s.key = .Some(KeyBox { url: s.chat.service.url.clone() })
             c.focus(key_id())
         }
         .Put(_) | .Back | .Clear => if std.mem.take(mut s.key) is .Some(k) {
@@ -61,20 +62,25 @@ fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
                 s.key = .Some(k)
                 return
             }
-            s.chat.asks.push(.Keep(agent.Key.new(k.words)))
+            s.chat.asks.push(.Lock { url: k.url.clone(), key: .Some(agent.Key.new(k.words)) })
             s.go_home(mut c)
         }
         .Forget => {
-            s.key = .None
-            s.chat.asks.push(.Keep(agent.Key.new("")))
+            let url = if std.mem.take(mut s.key) is .Some(k) { k.url.clone() } else { s.chat.service.url.clone() }
+            s.forget_key(url)
             s.go_home(mut c)
         }
     }
 }
 
-/// The thread that asks says what became of it.
-fn State.heard_key(mut s: State, there: bool, kept: Option<agent.Kept>) {
-    s.heard_lock(s.chat.service.url.clone(), there, kept)
+/// Out of the store, and out of the hands of a program that got it for its answers.
+fn State.forget_key(mut s: State, url: str) {
+    s.chat.asks.push(.Lock { url: url.clone(), key: .Some(agent.Key.new("")) })
+    if agent.same_door(s.guest.through, url) { s.guest_loses() }
+}
+/// Whether there is a key for this address, as far as the window knows.
+fn State.has_key(s: State, url: str) -> bool {
+    (s.chat.service.keyed && agent.same_door(s.chat.service.url, url)) || s.settings.mine.any({ x => x.to.keyed && agent.same_door(x.to.url, url) })
 }
 /// Where this system keeps secrets.
 fn store_name() -> str { if std.os.windows() { "the Credential Manager of Windows" } else { "this computer's keyring" } }
@@ -85,6 +91,7 @@ fn State.key_note(mut s: State, k: agent.Kept, url: str) {
         .ForNow => ("The key is used until you close Scarlet", if std.os.target() is .Linux { "To keep it, install the program secret-tool, which comes with libsecret." } else { "This system has no key store that Scarlet can use. SCARLET_AI_KEY works at every start." })
         .Refused => ("The key could not be kept", "It was not taken by ${store_name()}. It is used until you close Scarlet.")
         .Forgotten => ("The key is forgotten", "Scarlet asks $to without one now.")
+        .Stays => ("The key could not be forgotten", "It is still in ${store_name()}, as ${agent.vault_name(url)}. Scarlet doesn't use it until you start it again. Remove it there yourself, or try once more.")
     }
     s.note = .Some(Note { what, why, fine: k is .Stored | .Forgotten })
 }

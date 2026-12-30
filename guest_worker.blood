@@ -29,24 +29,14 @@ priv fn small_ask(a: GuestAsk, env: Vec<str>, home: str, tell: (GuestNews) -> ()
             // Before the look for links, so that one that comes in between isn't taken for the way there.
             let at = project.whereabouts(root, rel)
             // A file that isn't there yet is no trouble: a guest may want to make it.
-            let bar = if std.sys.Fs.exists(path) ?? true { agent.barred(root, rel, []) } else { outside_by_link(root, rel) }
+            let bar = agent.barred(root, rel, [])
+            if bar is .Some(.NotThere) && !(std.sys.Fs.exists(path) ?? true) { bar = .None }
             tell(.Content { q, barred: bar, content: if bar.is_some() { .Gone } else { project.content_of(path) }, at })
         }
         .Lore { root, trusted } => tell(if trusted { .Lore { root: root.clone(), told: agent.lore_of(root) } } else { .LoreHere { root: root.clone(), files: agent.lore_here(root) } })
         .Skill { nth, no, root, skill, args } => tell(.Skill { nth, no, name: skill.name.clone(), words: agent.skill_text(root, skill, args) })
         _ => {}
     }
-}
-/// A new file must not land somewhere else through a link in its way.
-priv fn outside_by_link(root: str, rel: str) -> Option<agent.Refusal> needs { std.sys.Fs } {
-    let dir = project.folder_of(rel)
-    while !dir.is_empty() {
-        if std.sys.Fs.exists(project.join(root, dir)) ?? true {
-            return match project.standing(root, dir) { .Folder => .None, .Link => .Some(.Link), .Hidden => .Some(.Hidden), _ => .Some(.NotThere) }
-        }
-        dir = project.folder_of(dir)
-    }
-    .None
 }
 
 /// Runs a guest until its talk is over. Gives back what it was asked that isn't for this one.

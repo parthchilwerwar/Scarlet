@@ -99,19 +99,36 @@ pub fn skill_text(root: str, s: Skill, args: str) -> std.Result<str, Refusal> ne
     let (_, body) = front_of(whole)
     let out = body.trim().clone()
     let given = args.trim().clone()
-    let had = out.contains("$$ARGUMENTS")
-    out = out.replace("$$ARGUMENTS", given)
-    let ws = std.text.split_whitespace(given)
-    for i in 0u64..9 {
-        let mark = "$$${i + 1}"
-        if out.contains(mark) {
-            had = true
-            out = out.replace(mark, if i < ws.len() { ws[i] } else { "" })
-        }
-    }
+    let (filled, had) = filled_in(out, given)
+    out = filled
     if !had && !given.is_empty() { out.push("\n\nWith this: $given") }
     if s.rel.ends_with("/SKILL.md") { out.push("\n\nOther files that it names are in ${scarlet.project.folder_of(s.rel)}.") }
     .Ok(out)
+}
+
+/// A command's text with what the person typed after it in its places, and whether it has any. What they typed is never looked through
+/// for places, and a number like $$10 is none.
+priv fn filled_in(words: str, given: str) -> (str, bool) {
+    let ws = std.text.split_whitespace(given)
+    let (out, at, had): (str, u64, bool) = ("", 0, false)
+    while (try words.find_from("$$", at)).ok() is .Some(next) {
+        out.push(words[at..next])
+        at = next + 1
+        let n: u64 = 0
+        while at + n < words.len() && words.byte(at + n) >= '0' && words.byte(at + n) <= '9' { n += 1 }
+        if words[at..].starts_with("ARGUMENTS") {
+            out.push(given)
+            at += 9
+            had = true
+        } else if n == 1 && words.byte(at) != '0' {
+            let nth = (words.byte(at) - '0').to_u64()
+            if nth <= ws.len() { out.push(ws[nth - 1]) }
+            at += 1
+            had = true
+        } else { out.push("$$") }
+    }
+    out.push(words[at..])
+    (out, had)
 }
 
 // The files that go along
@@ -150,7 +167,7 @@ fn Reading.read(mut r: Reading, root: str, rel: str, deep: u64) needs { std.sys.
         r.left = 0
     } else { r.left -= words.len() }
     let only = key(keys, "paths")
-    let tag = "project-${mark % 1_000_000}"
+    let tag = "project-${tag_number(words)}"
     r.out.push("<$tag from=\"${rel.replace("\"", "'")}\"${if only.is_empty() { "" } else { " only-for=\"${one_line(only, 200).replace("\"", "'")}\"" }}>\n$words\n</$tag>\n\n")
     if deep < DEEP_MOST { for other in included(words) {
         let folder = scarlet.project.folder_of(rel)
@@ -262,9 +279,9 @@ priv fn stem(rel: str) -> str {
     let n = scarlet.project.name_of(rel)
     if n.lower().ends_with(".md") { n[0..n.len() - 3].clone() } else { n }
 }
-/// A name that can be typed after a slash; "" when it is none.
+/// A name that can be typed after a slash and read as it is; "" when it is none.
 priv fn sound_name(n: str) -> str {
-    if n.is_empty() || n.len() > 64 { return "" }
+    if n.is_empty() || n.len() > 64 || seen(n) != n { return "" }
     for b in std.bytes.of_str(n) { if b <= ' ' || b == '/' || b == '"' || b == '<' || b == '>' { return "" } }
     n.clone()
 }

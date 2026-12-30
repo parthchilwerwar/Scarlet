@@ -47,7 +47,10 @@ layer Drawer: agent.Safe, Peek {
 /// The keys that went out to the thread that asks, and their number. Their words can't be read here, and must not.
 priv fn Desk.keys_out(mut k: Desk) -> Vec<agent.Key> {
     let out: Vec<agent.Key> = []
-    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Keep(x) { out.push(x.clone()) } }
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Lock { url, key: .Some(x) } {
+        assert url == k.r.s.chat.service.url
+        out.push(x.clone())
+    } }
     out
 }
 
@@ -69,7 +72,7 @@ test "a key is pasted into the box, goes to the thread that asks, and is forgott
         // The thread's part.
         assert agent.keep_key(out[0], "https://api.example.com/v1") == .Stored
         assert Peek.held() == [("Scarlet:api.example.com", "sk-1234567")]
-        k.hear(.Keyed { there: true, kept: .Some(.Stored) })
+        k.hear(.Locked { url: "https://api.example.com/v1", there: true, kept: .Some(.Stored) })
         assert k.r.s.chat.service.keyed && k.r.s.note.is_some()
         // At the next start it is there, for this address only.
         assert !agent.stored_key("https://api.example.com/v1").is_empty()
@@ -99,12 +102,12 @@ test "what can't be a key is not taken, Escape forgets it, and Forget takes it o
         assert k.r.s.key.is_none()
         let url = k.r.s.chat.service.url.clone()
         assert agent.keep_key(agent.Key.new("abc"), url) == .Stored && Peek.held().len() == 1
-        k.hear(.Keyed { there: true, kept: .None })
+        k.hear(.Locked { url: url.clone(), there: true, kept: .None })
         k.tells(.Key(.Forget))
         let out = k.keys_out()
         assert out.len() == 1 && out[0].is_empty() && agent.keep_key(out[0], url) == .Forgotten
         assert Peek.held().is_empty()
-        k.hear(.Keyed { there: false, kept: .Some(.Forgotten) })
+        k.hear(.Locked { url: url.clone(), there: false, kept: .Some(.Forgotten) })
         assert !k.r.s.chat.service.keyed
     }
 }
@@ -168,7 +171,11 @@ test "the keyring of Linux keeps a key, and no command line ever holds it" {
                 assert std.text.from_utf8_lossy(agent.Safe.get("Scarlet:api.example.com")?) == "sk-second" && agent.stored_key("https://example.com").is_empty()
                 std.sys.Fs.write("$d/locked", [])?
                 assert agent.keep_key(agent.Key.new("sk-third"), url) == .Refused
+                // It isn't called forgotten while it is there.
+                assert agent.keep_key(agent.Key.new(""), url) == .Stays && !agent.stored_key(url).is_empty()
+                std.sys.Fs.remove("$d/locked")?
                 assert agent.keep_key(agent.Key.new(""), url) == .Forgotten && agent.stored_key(url).is_empty()
+                assert agent.keep_key(agent.Key.new(""), url) == .Forgotten
             }
             let called = std.sys.Fs.read_text("$d/called")?
             assert called.contains("store --label=Scarlet:api.example.com application scarlet name Scarlet:api.example.com") && called.contains("lookup application") && called.contains("clear application")

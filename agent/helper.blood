@@ -166,7 +166,14 @@ pub fn Report.told(r: Report, name: str, why: str) -> str {
 /// The same without the tags, for the person.
 pub fn untagged(told: str) -> str {
     let out: Vec<str> = []
-    for l in told.split("\n") { if !(l.starts_with("<file-") || l.starts_with("</file-")) { out.push(l.clone()) } }
+    // Only ours: a line that merely looks like one is a part of the text.
+    let end: str = ""
+    for l in told.split("\n") {
+        if end.is_empty() && l.starts_with("<file-") {
+            end = "</${l[1..std.text.find(l, " ") ?? l.len()]}>"
+            if l.ends_with(end) { end = "" }
+        } else if !end.is_empty() && l == end { end = "" } else { out.push(l.clone()) }
+    }
     std.text.trim(std.text.join(out, "\n"))
 }
 /// The first words of a report, without the marks of Markdown.

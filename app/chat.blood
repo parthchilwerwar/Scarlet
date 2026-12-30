@@ -261,10 +261,19 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             let n = s.chat.talk.said.len()
             // A check, or a change to some lines that is still being written, would wait for ever once the numbers go on.
             if n == 0 || s.chat.talk.said[n - 1].mine || !s.may_say() { return }
+            // What our own agent looked up before this part of its reply still counts. A guest knows its steps, and hears only the
+            // person's words again.
+            let cost: u64 = 0
+            loop {
+                cost += s.chat.talk.said[n - 1].cost
+                n -= 1
+                if n == 0 { return }
+                if s.chat.talk.said[n - 1].mine || (!s.has_guest() && !s.chat.talk.said[n - 1].steps.is_empty()) { break }
+            }
             // It was paid for all the same.
-            if n > 1 { s.chat.talk.said[n - 2].cost += s.chat.talk.said[n - 1].cost }
-            s.chat.talk.said.truncate(n - 1)
-            s.chat.parts.truncate(n - 1)
+            s.chat.talk.said[n - 1].cost += cost
+            s.chat.talk.said.truncate(n)
+            s.chat.parts.truncate(n)
             s.chat.top = .None
             s.question()
         }
@@ -568,10 +577,11 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
     let last = s.chat.talk.said.len()
     if s.heard_quick(n) { return }
     match move n {
-        .Keyed { there, kept } => s.heard_key(there, kept)
         .Locked { url, there, kept } => s.heard_lock(url, there, kept)
         .Tested { no, trial } => s.heard_test(no, trial)
-        .Models { names, trouble, known } => {
+        .Models { names, trouble, known, url } => {
+            // Another service was chosen while this one was asked.
+            if !url.is_empty() && url != s.chat.service.url { return }
             s.chat.models = names
             s.heard_models(known)
             if trouble is .Some(t) {

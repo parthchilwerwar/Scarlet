@@ -12,6 +12,8 @@ pub enum Kept {
     /// The store didn't take it: it is used until the window closes.
     Refused
     Forgotten
+    /// It should be forgotten, and the store didn't let go of it.
+    Stays
 }
 
 /// Why the store did not do it.
@@ -26,7 +28,7 @@ pub service Safe {
 }
 
 /// The computer it is for, with its door when that is an unusual one. A key for one address is never tried at another.
-fn vault_name(url: str) -> str { "Scarlet:${url.lower().split("/")[if url.contains("://") { 2 } else { 0 }]}" }
+pub fn vault_name(url: str) -> str { "Scarlet:${url.lower().split("/")[if url.contains("://") { 2 } else { 0 }]}" }
 
 pub fn stored_key(url: str) -> Key needs { Safe } {
     let held = (try Safe.get(vault_name(url))).ok() ?? []
@@ -37,8 +39,15 @@ pub fn stored_key(url: str) -> Key needs { Safe } {
 /// An empty one is forgotten.
 pub fn keep_key(k: Key, url: str) -> Kept needs { Safe } {
     if k.is_empty() {
-        let _ = (try Safe.forget(vault_name(url))).ok()
-        return .Forgotten
+        // A store that can't be opened doesn't say whether it has one, so its no is believed only when it says that there is none.
+        let gone = try {
+            Safe.forget(vault_name(url))?
+            true
+        } catch {
+            SafeError.NotThere | SafeError.NoStore => true
+            SafeError.Refused | SafeError.Failed => false
+        }
+        return if gone && stored_key(url).is_empty() { .Forgotten } else { .Stays }
     }
     try {
         Safe.put(vault_name(url), std.bytes.of_str(k.words))?
@@ -55,6 +64,11 @@ pub struct Ring { priv held: Vec<(str, Key)> = [] }
 pub fn Ring.hold(mut r: Ring, url: str, k: Key) {
     r.held.retain { x => x.0 != vault_name(url) }
     if !k.is_empty() { r.held.push((vault_name(url), k.clone())) }
+}
+/// From now on none is used for this address, whatever the store still has.
+pub fn Ring.close(mut r: Ring, url: str) {
+    r.held.retain { x => x.0 != vault_name(url) }
+    r.held.push((vault_name(url), Key.new("")))
 }
 /// The key for a service. Ollama wants none, and to look for one can bring up a question of the system's.
 pub fn Ring.key_for(r: Ring, to: Service) -> Key needs { Safe } {

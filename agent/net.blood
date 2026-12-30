@@ -124,11 +124,9 @@ pub enum Ask {
     Fetch { no: u64, nth: u64, root: str, rel: str, given: Vec<str> }
     /// Which models there are.
     Models
-    /// From now on this key goes along. An empty one: none.
-    Keep(Key)
     /// From now on this service answers, with the key that is kept for it.
     Turn(Service)
-    /// A key for the service at this address, whether it answers or not. None: only whether there is one.
+    /// A key for the service at this address, whether it answers or not; an empty one is forgotten. None: only whether there is one.
     Lock { url: str, key: Option<Key> }
     /// Whether this service would answer, with this key or else the one that is kept for it. Not `whole`: only its models.
     Test { no: u64, to: Service, key: Option<Key>, whole: bool }
@@ -155,10 +153,9 @@ pub enum News {
     Waits { no: u64, seconds: u64, busy: bool }
     /// The model can't use tools: it is asked again without them.
     Plain { no: u64, model: str }
-    /// `known` is what the service says about them besides.
-    Models { names: Vec<str>, trouble: Option<Trouble>, known: Vec<Known> = [] }
-    /// Whether there is a key now, and what became of the one that was given.
-    Keyed { there: bool, kept: Option<Kept> }
+    /// `known` is what the service says about them besides, and `url` whose they are.
+    Models { names: Vec<str>, trouble: Option<Trouble>, known: Vec<Known> = [], url: str = "" }
+    /// Whether there is a key for this address now, and what became of the one that was given.
     Locked { url: str, there: bool, kept: Option<Kept> }
     Tested { no: u64, trial: Trial }
 }
@@ -179,10 +176,10 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             tell(.Fetched { no, nth, rel, barred: b, content, at })
         }
         // The thread that has the key does these.
-        .Keep(_) | .Turn(_) | .Lock { .. } | .Test { .. } => {}
+        .Turn(_) | .Lock { .. } | .Test { .. } => {}
         .Models => match look_for_models(to, key, on) {
-            .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known })
-            .Err(t) => tell(.Models { names: [], trouble: .Some(t) })
+            .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known, url: to.url.clone() })
+            .Err(t) => tell(.Models { names: [], trouble: .Some(t), url: to.url.clone() })
         }
         .Say { no, talk, model, hands, by, lore } => {
             if model.is_empty() {

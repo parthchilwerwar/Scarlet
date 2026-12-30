@@ -11,9 +11,10 @@ const GUEST_DIFF_MOST: u64 = 1_000_000
 const GUEST_START_NS: u64 = 60_000_000_000
 const GUEST_STOP_NS: u64 = 5_000_000_000
 
-/// A change to a file. `old` may be a part of it; `fresh` when there was none.
+/// A change to a file. `old` may be a part of it; `fresh` when there was none. `large`: the length of one that is too large to be shown,
+/// and isn't here.
 @derive(Eq, Show)
-pub struct GuestDiff { pub path: str, pub old: str, pub new: str, pub fresh: bool }
+pub struct GuestDiff { pub path: str, pub old: str, pub new: str, pub fresh: bool, pub large: u64 = 0 }
 
 @derive(Copy, Eq, Show)
 pub enum ActState { Waits, Runs, Done, Failed }
@@ -22,11 +23,13 @@ pub enum ActState { Waits, Runs, Done, Failed }
 @derive(Eq, Show)
 pub struct Act {
     pub id: str
+    /// On one line, and as it was sent: some guests have all that they ask for in it.
     pub title: str = ""
+    pub whole: str = ""
     /// The protocol's word: read, edit, delete, move, search, execute, think, fetch.
     pub kind: str = ""
     pub state: ActState = .Waits
-    /// Letter for letter.
+    /// Letter for letter. One that came in parts has marks around those that need them, as a shell would want.
     pub command: str = ""
     /// What came out.
     pub words: str = ""
@@ -306,8 +309,8 @@ priv fn GuestClient.heard_line(mut c: GuestClient, l: Vec<u8>) {
 /// False when it is something that we don't do.
 priv fn GuestClient.asks(mut c: GuestClient, id: jsonrpc.Id, method: str, p: std.json.Cursor) -> bool fails { std.json.Bad } {
     if !(method == "session/request_permission" || method == "fs/read_text_file" || method == "fs/write_text_file") { return false }
-    // Whatever is asked while nobody listens is refused.
-    let idle = c.no == 0 || c.stops != 0
+    // Whatever is asked while nobody listens is refused, and what another chat of the same program asks, which nobody sees here.
+    let idle = c.no == 0 || c.stops != 0 || words_in(p, "sessionId")? != c.session
     match method {
         "session/request_permission" => {
             let choices: Vec<GuestChoice> = []
@@ -317,7 +320,7 @@ priv fn GuestClient.asks(mut c: GuestClient, id: jsonrpc.Id, method: str, p: std
                 c.answer(id, "{\"outcome\":{\"outcome\":\"cancelled\"}}")
                 return true
             }
-            let act = c.act(p.field("toolCall")?)?
+            let act = c.act(p.field("toolCall")?, true)?
             c.last_q += 1
             c.asked.push((c.last_q, id.clone(), .Choice))
             c.say(.Asks { q: c.last_q, act, choices })
@@ -366,16 +369,35 @@ priv fn one_line(words: str, most: u64) -> str {
 }
 priv fn cut_to(words: str, most: u64) -> str { if words.len() <= most { words.clone() } else { "${words[0..words.floor_char_boundary(most)]}\n…" } }
 
-/// Brings what is known about a step up to date with what it says, which may be a part only.
-priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor) -> Act fails { std.json.Bad } {
+/// A part of a command, so that its borders are seen.
+priv fn part_shown(x: str) -> str {
+    for b in std.bytes.of_str(x) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '/' || b == ':' || b == '=' || b == ',' || b == '+' || b == '@' || b == '%') { return "'${x.replace("'", "'\\''")}'" } }
+    if x.is_empty() { "''" } else { x.clone() }
+}
+
+/// Brings what is known about a step up to date with what it says, which may be a part only. `asked`: the person decides about it. Then
+/// a command counts only when it is said now, and a change from before only when the step is still called the same.
+priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor, asked: bool = false) -> Act fails { std.json.Bad } {
     let id = p.field("toolCallId")?.as_str()?
     let at = for i in 0..c.acts.len() { if c.acts[i].id == id { break i } } else {
         c.acts.push(Act { id })
         c.acts.len() - 1
     }
     let a = c.acts[at].clone()
-    let title = one_line(words_in(p, "title")?, 300)
-    if !title.is_empty() { a.title = title }
+    let whole = words_in(p, "title")?
+    let title = one_line(whole, 300)
+    if asked {
+        a.command = ""
+        if !title.is_empty() && (title != a.title || whole != a.whole) {
+            a.diffs = []
+            a.paths = []
+            a.words = ""
+        }
+    }
+    if !title.is_empty() {
+        a.title = title
+        a.whole = whole
+    }
     let kind = words_in(p, "kind")?
     if !kind.is_empty() { a.kind = kind }
     match words_in(p, "status")? {
@@ -389,7 +411,7 @@ priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor) -> Act fails { s
         if w.kind()? is .Str { a.command = w.as_str()? } else if w.kind()? is .Array {
             let all: Vec<str> = []
             let left = w
-            while left.next_elem()? is .Some(e) { if e.kind()? is .Str { all.push(e.as_str()?) } }
+            while left.next_elem()? is .Some(e) { if e.kind()? is .Str { all.push(part_shown(e.as_str()?)) } }
             a.command = std.text.join(all, " ")
         }
     } } }
@@ -401,12 +423,17 @@ priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor) -> Act fails { s
     if there_in(p, "content")? is .Some(x) {
         let words: str = ""
         let diffs: Vec<GuestDiff> = []
+        let size: u64 = 0
         let left = x
         while left.next_elem()? is .Some(e) {
             match words_in(e, "type")? {
                 "diff" => {
                     let (old, new) = (words_in(e, "oldText")?, words_in(e, "newText")?)
-                    if old.len() + new.len() <= GUEST_DIFF_MOST { diffs.push(GuestDiff { path: e.field("path")?.as_str()?, fresh: there_in(e, "oldText")?.is_none(), old, new }) }
+                    let (path, fresh, more) = (e.field("path")?.as_str()?, there_in(e, "oldText")?.is_none(), old.len() + new.len())
+                    if size + more <= GUEST_DIFF_MOST {
+                        size += more
+                        diffs.push(GuestDiff { path, fresh, old, new })
+                    } else { diffs.push(GuestDiff { path, fresh, old: "", new: "", large: more }) }
                 }
                 "content" => if there_in(e, "content")? is .Some(w) { if words_in(w, "type")? == "text" { words.push(words_in(w, "text")?) } }
                 _ => {}

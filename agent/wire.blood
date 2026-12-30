@@ -106,11 +106,22 @@ pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "") -> 
     }
     out
 }
-/// The tag carries a mark made of the text itself, so that the text can't hold the end of it.
+/// A number for the tag around somebody else's words, which these words don't hold: so they can't end it, however long somebody
+/// tried. The same words always get the same one.
+fn tag_number(words: str) -> u64 {
+    let n: u64 = 0
+    loop {
+        let x = std.hash.wyhash(std.bytes.of_str(words), n)
+        // A long text may hold many short numbers.
+        if n < 4 { x = x % 1_000_000 }
+        if !words.contains("$x") { return x }
+        n += 1
+    }
+}
 priv fn tagged(e: Extra, again: bool) -> str {
     // A command of the project, which the person typed: it is what they want.
     if e.is_command() { return "The person typed ${e.name}, a command of this project. It stands for these words, which are their request:\n\n${e.text}\n\nThey typed:\n\n" }
-    let mark = std.hash.wyhash(std.bytes.of_str(e.text), 0) % 1_000_000
+    let mark = tag_number(e.text)
     let lines = if e.from == 0 { "" } else { " lines=\"${e.from}-${e.to}\"" }
     let name = e.name.replace("\"", "'").replace("\n", " ")
     if again { "<file-$mark name=\"$name\"$lines>The same as above.</file-$mark>\n\n" } else { "<file-$mark name=\"$name\"$lines>\n${e.text}${if e.text.ends_with("\n") { "" } else { "\n" }}</file-$mark>\n\n" }
