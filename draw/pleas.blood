@@ -3,8 +3,11 @@ namespace scarlet
 
 const CARD_CODE_ROW: f32 = 18.0
 const CARD_WORDS_ROW: f32 = 18.0
-/// So many rows of code; beyond them it says how many more there are, and all can be read.
+/// So many rows of code, fewer in a low window; beyond them it says how many more there are, and all can be read.
 const CARD_ROWS: u64 = 10
+priv fn card_rows(s: State) -> u64 { std.f32.clamp((s.h - 600.0) / CARD_CODE_ROW + 4.0, 2.0, CARD_ROWS.to_f32()).to_u64() }
+/// A question in a low window needs the room of what stands above and below it.
+fn is_tight(s: State) -> bool { s.h < 760.0 && s.plea().is_some() }
 priv fn card_code_font() -> ui.Font { ui.Font.sized(12.5, MONO) }
 priv fn card_words_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
 
@@ -24,9 +27,9 @@ priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u6
     if !cs.is_empty() { out.push((from, cs.len())) }
     out
 }
-priv fn choices_of(mut v: ui.View<Msg>, c: Plea, room: f32) -> Vec<PleaWay> {
+priv fn choices_of(mut v: ui.View<Msg>, c: Plea, room: f32, most: u64) -> Vec<PleaWay> {
     let out = c.choices.clone()
-    if rows_of(mut v, c.code, room - 20.0, card_code_font()).len() > CARD_ROWS { out.push(PleaWay { name: "Read all of it", msg: .Chat(.Read { title: c.title.clone(), text: c.code.clone() }) }) }
+    if rows_of(mut v, c.code, room - 20.0, card_code_font()).len() > most { out.push(PleaWay { name: "Read all of it", msg: .Chat(.Read { title: c.title.clone(), text: c.code.clone() }) }) }
     out
 }
 
@@ -35,8 +38,8 @@ fn plea_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 {
     let room = w - 24.0 - 24.0
     let code = if c.code.is_empty() { 0u64 } else { rows_of(mut v, c.code, room - 20.0, card_code_font()).len() }
     let words = if c.words.is_empty() { 0u64 } else { rows_of(mut v, c.words, room, card_words_font()).len() }
-    let cs = choices_of(mut v, c, room)
-    12.0 + 12.0 + 22.0 + (if code > 0 { std.num.min(code, CARD_ROWS).to_f32() * CARD_CODE_ROW + 14.0 + (if code > CARD_ROWS { 20.0 } else { 0.0 }) + 8.0 } else { 0.0 }) + (if words > 0 { words.to_f32() * CARD_WORDS_ROW + 6.0 } else { 0.0 }) + choice_rows(mut v, cs, room).len().to_f32() * 36.0 + 8.0
+    let cs = choices_of(mut v, c, room, card_rows(s))
+    12.0 + 12.0 + 22.0 + (if code > 0 { std.num.min(code, card_rows(s)).to_f32() * CARD_CODE_ROW + 14.0 + (if code > card_rows(s) { 20.0 } else { 0.0 }) + 8.0 } else { 0.0 }) + (if words > 0 { words.to_f32() * CARD_WORDS_ROW + 6.0 } else { 0.0 }) + choice_rows(mut v, cs, room).len().to_f32() * 36.0 + 8.0
 }
 
 fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
@@ -50,7 +53,7 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             }
             if !c.code.is_empty() {
                 let rows = rows_of(mut v, c.code, room - 20.0, card_code_font())
-                let n = std.num.min(rows.len(), CARD_ROWS)
+                let n = std.num.min(rows.len(), card_rows(s))
                 gap(mut v, "g", 4.0)
                 v.stack("code", ui.Box { h: px(n.to_f32() * CARD_CODE_ROW + 14.0 + (if rows.len() > n { 20.0 } else { 0.0 })), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
                     for i in 0..n { let _ = v.paint_text(c.code[rows[i].0..rows[i].1], ui.PaintText { at: ui.Rect { x: 10.0, y: 7.0 + i.to_f32() * CARD_CODE_ROW, w: room, h: CARD_CODE_ROW }, color: ink(TEXT), font: card_code_font() }) }
@@ -66,7 +69,7 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                     holds(mut v, c.words)
                 }
             }
-            let cs = choices_of(mut v, c, room)
+            let cs = choices_of(mut v, c, room, card_rows(s))
             for (a, z) in choice_rows(mut v, cs, room) {
                 v.row_ix(a, ui.Box { h: px(36.0), gap: 6.0, align: .Center }) { v => for i in a..z { pill(mut v, look, "c$i", cs[i].name, cs[i].msg.clone(), .None, if cs[i].main { .Main } else { .Plain }) } }
             }

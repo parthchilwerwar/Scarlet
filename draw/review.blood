@@ -115,26 +115,31 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let st = type_of(13.0, MEDIUM, TEXT)
     let at = t.block_here() ?? 0
     let changes = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
-    let (words, no, yes) = match t.fate {
+    let (words, no_all, yes_all) = match t.fate {
         // A guest asked about all of it at once.
         .Stays => if t.guest != 0 { (changes, "Reject", "Accept") } else { (changes, "Reject file", "Accept file") }
         .New => ("New file", "Reject file", "Accept file")
         .Goes => ("To be deleted", "Keep the file", "Delete the file")
         .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", if n > 0 { "Reject file" } else { "Don't rename" }, if n > 0 { "Accept file" } else { "Rename" })
     }
-    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no, st) + wide(mut v, yes, st) + (if t.fate is .Goes { 190.0 } else { 166.0 }), s.mid_w() - 24.0)
+    let full = wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no_all, st) + wide(mut v, yes_all, st) + (if t.fate is .Goes { 190.0 } else { 166.0 })
+    let w = std.f32.min(full, s.mid_w() - 24.0)
+    // Where that has no room, the buttons say it in one word and the keys go from change to change.
+    let short = full > w
+    let (no, yes) = if !short { (no_all, yes_all) } else { match t.fate { .Goes => ("Keep", "Delete"), .Moves(_) if n == 0 => ("Don't", "Rename"), _ => ("Reject", "Accept") } }
     // What the disk says stands below it.
     let up: f32 = if t.clash.is_some() || t.gone { 108.0 } else { 58.0 }
     float(mut v, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - up, w, 46.0) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
             if t.fate is .Goes { sign(mut v, look, "i", .Trash, 16.0, 15.0, GONE) }
-            if t.fate is .Moves(_) { line(mut v, "t", words, .Fill, st) } else { word(mut v, "t", words, st) }
+            let cut = short || t.fate is .Moves(_)
+            if cut { line(mut v, "t", if !short { words } else { match t.fate { .Goes => "Delete it?", .Stays => "${at + 1} of $n", _ => words } }, .Fill, st) } else { word(mut v, "t", words, st) }
             draw_counts(mut v, more, less, 13.0)
-            if !(t.fate is .Moves(_)) { v.space() }
-            v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
+            if !cut { v.space() }
+            if !short { v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
                 icon(mut v, look, "up", .ChevronUp, "Previous change", .Review(.Go(.Back)), 26.0, 13.0)
                 icon(mut v, look, "down", .ChevronDown, "Next change", .Review(.Go(.Ahead)), 26.0, 13.0)
-            }
+            } }
             pill(mut v, look, "no", no, .Review(.File { id: t.id, yes: false }))
             pill(mut v, look, "yes", yes, .Review(.File { id: t.id, yes: true }), .None, .Main)
         }
@@ -151,11 +156,14 @@ priv fn moved_words(s: State, t: Tab, to: str) -> str {
 
 const CHANGED_ROW: f32 = 26.0
 const CHANGED_MOST: u64 = 6
+/// How many files the list names. None while a question needs the room: how many there are stands above.
+priv fn changed_most(s: State) -> u64 { if is_tight(s) { 0 } else { CHANGED_MOST } }
 /// How high the list of changed files is; 0 when there are none.
 fn changed_h(s: State) -> f32 {
     let (files, _, _) = s.changes()
     if files == 0 { return 0.0 }
-    let rows = if files > CHANGED_MOST { CHANGED_MOST + 1 } else { files }
+    let most = changed_most(s)
+    let rows = if most == 0 { 0u64 } else if files > most { most + 1 } else { files }
     12.0 + 38.0 + rows.to_f32() * CHANGED_ROW + (if s.to_go().is_empty() { 0.0 } else { CHANGED_ROW }) + 6.0
 }
 /// What "Accept all" would delete, so that nobody does it unawares.
@@ -185,7 +193,7 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             let shown: u64 = 0
             for i in 0..s.tabs.len() {
                 let t = s.tabs[i]
-                if !t.is_proposed() || shown == CHANGED_MOST { continue }
+                if !t.is_proposed() || shown == changed_most(s) { continue }
                 shown += 1
                 let (a, b) = t.counts()
                 let named = if t.fate is .Moves(to) { moved_words(s, t, to) } else { t.name.clone() }
@@ -198,7 +206,7 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.describe_label(named)
                 chosen(mut v, i == s.at, "${match t.fate { .New => "new file, ", .Goes => "to be deleted, ", _ => "" }}${say_counts(a, b)}")
             }
-            if files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+            if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }
