@@ -259,15 +259,19 @@ priv fn as_named(path: str) -> str needs { std.sys.Fs } {
     let dir = dir_of(path) ?? path.clone()
     if dir.len() >= path.len() { return if path.starts_with("\\\\") { path.clone() } else { path.upper() } }
     let name = title_of(path)
-    let real = name.clone()
     let at = as_named(dir)
-    for e in std.sys.Fs.list(at) ?? [] {
-        // In a folder that tells them apart both can be there.
-        if e.name == name { return in_dir(at, name) }
-        if e.name.lower() == name.lower() { real = e.name.clone() }
+    let all = std.sys.Fs.list(at) ?? []
+    // In a folder that tells them apart both can be there.
+    if all.any({ e => e.name == name }) { return in_dir(at, name) }
+    for e in all { if e.name.lower() == name.lower() { return in_dir(at, e.name) } }
+    // A short name from the days of DOS, such as `RUNNER~1`, is in no list. What it stands for is the same file.
+    if name.contains("~") {
+        if id_of(in_dir(at, name)) is .Some(mine) { for e in all { if id_of(in_dir(at, e.name)) is .Some(x) { if x == mine { return in_dir(at, e.name) } } } }
     }
-    in_dir(at, real)
+    in_dir(at, name)
 }
+
+priv fn id_of(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } { let x = std.sys.Fs.stat(path) ?? return .None; x.file_id() }
 
 fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
     let all = std.sys.Fs.list(join(d.root, rel))?
