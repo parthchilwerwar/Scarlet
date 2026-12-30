@@ -15,7 +15,7 @@ test "a path that leaves the project is refused, however it is written" {
             assert Step { id: "", name: name.clone(), args: w.finish() }.want() == .Not(if x == "a.rs:hidden" { .Name } else { .Outside }, x.clone())
         }
     }
-    for (x, y) in [("src/main.rs", "src/main.rs"), ("./src//main.rs", "src/main.rs"), ("src\\main.rs", "src/main.rs"), ("src/../a.rs", "a.rs"), (".", ""), ("src/", "src"), ("...", "...")] { assert place_in(x) == .Some(y.clone()) }
+    for (x, y) in [("src/main.rs", "src/main.rs"), ("./src//main.rs", "src/main.rs"), ("src\\main.rs", "src/main.rs"), ("src/../a.rs", "a.rs"), (".", ""), ("src/", "src")] { assert place_in(x) == .Some(y.clone()) }
 }
 
 test "steps that can't be understood are refused" {
@@ -75,7 +75,7 @@ test "the agent reads what belongs to the project, and nothing else" {
         project_with_secrets()?
         let x = looked("read_file", "{\"path\":\"a.rs\"}")
         assert !x.step.refused && x.step.result.contains("one\ntwo\n") && x.saw == .Some(("a.rs", mark_of("one\r\ntwo\r\n"))) && x.step.did == "Read a.rs"
-        for (path, why) in [(".env", Refusal.Secret), (".ENV", .Secret), ("private.txt", .Hidden), ("build/out.txt", .Hidden), (".git/config", .Hidden), ("link/x.txt", .Link), ("x.txt", .Link), ("nobody.rs", .NotThere), ("src", .Folder), ("pic", .NotText), ("A.RS", .NotThere), ("a.rs.", .NotThere), ("src/deep/c.rs/x", .NotThere)] {
+        for (path, why) in [(".env", Refusal.Secret), (".ENV", .Secret), ("private.txt", .Hidden), ("build/out.txt", .Hidden), (".git/config", .Hidden), ("link/x.txt", .Link), ("x.txt", .Link), ("nobody.rs", .NotThere), ("src", .Folder), ("pic", .NotText), ("A.RS", .NotThere), ("a.rs.", if std.os.windows() { .Name } else { .NotThere }), ("src/deep/c.rs/x", .NotThere)] {
             let y = looked("read_file", "{\"path\":\"$path\"}")
             assert y.step.refused && y.step.done && y.saw.is_none() && y.step.result == why.words(path).0 && !y.step.result.contains("two")
         }

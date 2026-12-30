@@ -184,19 +184,12 @@ fn bad_name(name: str) -> Option<agent.Refusal> {
         let b: [u8] = part
         for i in 0..part.len() { if b[i] < 32 { return .Some(.Name) } }
         for bad in ["\\", ":", "*", "?", "\"", "<", ">", "|"] { if part.contains(bad) { return .Some(.Name) } }
-        if is_device(part) { return .Some(.Device) }
+        if agent.is_device(part) { return .Some(.Device) }
     }
     .None
 }
 /// The same for a name that somebody else has chosen: it has to be what it looks like.
 fn bad_new_name(name: str) -> Option<agent.Refusal> { if agent.is_unseen(name) { .Some(.Signs) } else { bad_name(name) } }
-/// Windows takes these for the screen, a printer or nothing at all, in every folder and with any ending.
-priv fn is_device(name: str) -> bool {
-    let stem = name.split(".")[0].trim().upper()
-    if match stem { "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true, _ => false } { return true }
-    let port = stem.starts_with("COM") || stem.starts_with("LPT")
-    port && match stem[3..] { "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³" => true, _ => false }
-}
 
 /// Shows the tab in place `i`.
 pub fn State.show(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {

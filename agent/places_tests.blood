@@ -12,8 +12,8 @@ test "a guest's path is measured like the agent's own" {
 test "on Windows no name leads to something else than it says" {
     for (path, rel) in [("C:\\p\\src\\main.rs", "src/main.rs"), ("c:\\P\\a.rs", "a.rs"), ("C:/p/a.rs", "a.rs"), ("C:\\p\\console.rs", "console.rs"), ("C:\\p\\com10.txt", "com10.txt"), ("C:\\p\\nope\\..\\a.rs", "a.rs")] { assert guest_place("C:\\p", path, .Windows) == .Ok(rel.clone()) }
     for name in ["new.txt:hidden", "new.txt::$$DATA", "CON", "con.txt", "src/NUL", "nul .txt", "COM1", "lpt9.log", "com\u{b9}", "CONOUT$$", ".env.", ".env ", ".git./config", "aux/a.rs"] {
-        assert guest_place("C:\\p", "C:\\p\\${name.replace("/", "\\")}", .Windows) == .Err(.Name)
-        assert place_of(name.clone(), .Windows) == .Err(.Name) || name.ends_with(" ")
+        assert guest_place("C:\\p", "C:\\p\\${name.replace("/", "\\")}", .Windows) is .Err(.Name | .Device)
+        assert place_of(name.clone(), .Windows) is .Err(.Name | .Device) || name.ends_with(" ")
     }
     for path in ["C:\\p\\nope\\..\\..\\out.txt", "D:\\p\\a.rs", "C:\\q\\a.rs", "\\\\host\\share\\a.rs"] { assert guest_place("C:\\p", path, .Windows) == .Err(.Outside) }
     // Elsewhere they are names like others.

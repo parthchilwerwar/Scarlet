@@ -162,7 +162,9 @@ fn placed(p: str, host: std.path.PathFlavor) -> std.Result<str, Refusal> {
         if part == ".." {
             if out.try_pop().is_none() { return .Err(.Outside) }
         } else {
-            if host is .Windows && misleads(part) { return .Err(.Name) }
+            // Windows leaves out dots and spaces at the end. The short name of a file that has a longer one is found out where the folder is read.
+            if host is .Windows && (part.ends_with(".") || part.ends_with(" ")) { return .Err(.Name) }
+            if host is .Windows && is_device(part) { return .Err(.Device) }
             out.push(part.clone())
         }
     }
@@ -180,14 +182,12 @@ pub fn guest_place(root: str, path: str, host: std.path.PathFlavor = std.path.ho
     if r is .Ok(x) { if x.is_empty() { return .Err(.Folder) } }
     r
 }
-/// Windows takes some names for something else than they say: devices, whatever stands behind a dot, and it leaves out dots and spaces
-/// at the end. The short name of a file that has a longer one is found out where the folder is read.
-priv fn misleads(part: str) -> bool {
-    if part.ends_with(".") || part.ends_with(" ") { return true }
-    let n = part.split(".")[0].trim_end().upper()
-    for x in ["CON", "PRN", "AUX", "NUL", "CONIN$$", "CONOUT$$"] { if n == x { return true } }
-    if n.starts_with("COM") || n.starts_with("LPT") { for x in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"] { if n[3..] == x { return true } } }
-    false
+/// Windows takes these for the screen, a printer or nothing at all, in every folder and with any ending.
+pub fn is_device(name: str) -> bool {
+    let stem = name.split(".")[0].trim().upper()
+    if match stem { "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true, _ => false } { return true }
+    let port = stem.starts_with("COM") || stem.starts_with("LPT")
+    port && match stem[3..] { "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³" => true, _ => false }
 }
 
 pub fn Step.want(s: Step) -> Want {
