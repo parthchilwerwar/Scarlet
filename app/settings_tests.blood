@@ -168,6 +168,15 @@ test "a model is found among hundreds by typing, and taken with the arrow keys" 
         k.sets(.List)
         k.r.hit(.Escape)
         assert k.r.s.settings.form.is_some() && !k.form().listing && k.r.s.ask.is_none()
+        // What the list says of a model that was written before it came is taken too, but never over what a person wrote.
+        for (own, room) in [("", "200K"), ("64K", "64K")] {
+            k.sets(.Write(.Model, "my-own"))
+            k.sets(.Write(.Room, own.clone()))
+            k.sets(.Test)
+            k.hear(.Tested { no: k.form().trying, trial: .Names([agent.Known { name: "my-own", room: 200_000 }]) })
+            assert k.form().nums[0] == room
+            k.hear(.Tested { no: k.form().trying, trial: .Works { model: "my-own", ms: 5, tools: true } })
+        }
         // One that isn't in the list can be written all the same.
         k.sets(.Write(.Model, "brand-new"))
         k.sets(.Save)
@@ -219,6 +228,28 @@ test "a test takes what stands in the form, and what is written after it makes i
         k.sets(.Test)
         k.sets(.Save)
         assert k.went() == "" && k.r.s.settings.form.is_some() && k.mine(2).url == "https://api.openai.com/v1"
+    }
+}
+
+test "a service that has to be asked in another way is kept that way" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.sets(.Use(2))
+        k.asks("Hello")
+        k.hear(.Learned { no: k.r.s.chat.no, to: agent.Service { url: "https://api.openai.com/v1", wire: .Chat, counts: false } })
+        assert k.r.s.chat.service.wire == .Chat && !k.r.s.chat.service.counts && k.r.s.chat.service.model == made_up(1).model
+        let kept = understood(k.kept())
+        assert kept.services[1].to.wire == .Chat && !kept.services[1].to.counts && kept.services[0].to == made_up(0)
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        // The same when a test finds it out, before anything is kept.
+        k.sets(.Open)
+        k.sets(.Add(5))
+        k.sets(.Test)
+        k.hear(.Tested { no: k.form().trying, trial: .Learned(agent.Service { url: "", wire: .Responses }) })
+        assert k.form().trying != 0 && k.form().wire == .Responses && k.form().trial.is_none()
+        k.hear(.Tested { no: k.form().trying, trial: .Works { model: "m", ms: 5, tools: true } })
+        k.sets(.Save)
+        assert k.r.s.chat.service.wire == .Responses && k.r.s.chat.service.name == "Mistral"
     }
 }
 

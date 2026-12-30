@@ -70,6 +70,7 @@ pub struct Setup {
     pub url: str = ""
     pub model: str = ""
     pub wire: agent.Wire = .Chat
+    priv counts: bool = true
     pub effort: str = ""
     /// Numbers as they are written: what it can read, its longest reply, and the four prices.
     pub nums: Vec<str> = ["", "", "", "", "", ""]
@@ -223,7 +224,7 @@ fn State.heard_settings(mut s: State, path: str, json: str) -> bool {
     s.settings.file = json.clone()
     s.adopt(x)
     // Each window keeps the service it has, as long as that is there.
-    if s.owned(s.settings.at).is_none() { s.settings.at = if s.owned(x.at).is_some() { x.at } else { 0 } }
+    if s.settings.at != 0 && s.owned(s.settings.at).is_none() { if s.owned(x.at).is_some() { s.settings.at = x.at } else if s.settings.guest.is_none() { s.nobody() } }
     if !s.chat.busy { s.settle_service() }
     true
 }
@@ -240,7 +241,14 @@ fn called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() }
 /// The one that was chosen, as it was set up.
 fn State.base(s: State) -> agent.Service {
     if s.settings.guest is .Some(x) { return x.clone() }
-    s.owned(s.settings.at) ?? agent.Service { url: agent.LOCAL, model: s.chat.service.model.clone() }
+    s.owned(s.settings.at) ?? s.chat.service.clone()
+}
+/// Nobody is left who was chosen: whatever answers on this computer does.
+priv fn State.nobody(mut s: State) {
+    s.settings.at = 0
+    s.chat.service = agent.Service { url: agent.LOCAL }
+    s.chat.models = []
+    s.settings.known = []
 }
 priv fn State.settle_service(mut s: State) {
     let to = s.base()
@@ -349,7 +357,7 @@ fn State.heard_lock(mut s: State, url: str, there: bool, kept: Option<agent.Kept
 // One service
 
 priv fn Setup.of(id: u64, to: agent.Service) -> Setup {
-    let f = Setup { id, name: to.name.clone(), url: to.url.clone(), model: to.model.clone(), wire: to.wire, effort: to.effort.clone(), there: to.keyed, known: agent.known_at(to.url), was: to.clone() }
+    let f = Setup { id, name: to.name.clone(), url: to.url.clone(), model: to.model.clone(), wire: to.wire, counts: to.counts, effort: to.effort.clone(), there: to.keyed, known: agent.known_at(to.url), was: to.clone() }
     f.fill(agent.Known { name: to.model.clone(), room: to.room, most: to.most, price: to.price })
     f.sift(false)
     f
@@ -372,7 +380,7 @@ priv fn tidy_url(url: str) -> str {
 pub fn Setup.service(f: Setup) -> agent.Service {
     let n = f.nums
     let price = agent.Price { into: agent.millionths(n[2]) ?? 0, cached: agent.millionths(n[3]) ?? 0, written: agent.millionths(n[4]) ?? 0, out: agent.millionths(n[5]) ?? 0 }
-    agent.Service { url: tidy_url(f.url), model: f.model.trim().clone(), keyed: f.there || !f.key.words.is_empty(), name: f.name.trim().clone(), wire: f.wire, room: tokens_in(n[0]) ?? 0, most: tokens_in(n[1]) ?? 0, price, effort: f.effort.clone() }
+    agent.Service { url: tidy_url(f.url), model: f.model.trim().clone(), keyed: f.there || !f.key.words.is_empty(), name: f.name.trim().clone(), wire: f.wire, room: tokens_in(n[0]) ?? 0, most: tokens_in(n[1]) ?? 0, price, effort: f.effort.clone(), counts: f.counts }
 }
 priv fn Setup.is_changed(f: Setup) -> bool { !f.key.words.is_empty() || !same_service(f.was, f.service()) }
 /// What keeps it from being used, and where; None when nothing does.
@@ -442,6 +450,7 @@ pub fn verdict(t: agent.Trial, to: agent.Service) -> Verdict {
         }
         .Names(all) => return Verdict { what: "$who answers, and has ${agent.count_of(all.len(), "model")}.", fine: true }
         .Late => ("No answer came in time", if here { "The model may be too large for this computer. Try a smaller one." } else { "Try again in a while, or choose another model." })
+        .Learned(_) => ("$who wants to be asked in another way", "Scarlet does so now.")
         .Stopped => ("The test was interrupted", "Something else was asked in between. Press Test again.")
         .Bad(x) => match x {
             .NoServer if here => ("Nothing answers on this computer", "Is $who running? Start it, then press Test again.")
@@ -575,6 +584,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
                             f.url = x
                             if agent.maker_of(f.url) is .Some(m) { f.wire = m.wire }
                             f.there = false
+                            f.counts = true
                             f.known = agent.known_at(f.url)
                             f.sure = false
                             f.sift(false)
@@ -592,6 +602,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
                 }
                 .Speak(w) => {
                     f.wire = w
+                    f.counts = true
                     f.trial = .None
                 }
                 .Think(x) => {
@@ -679,12 +690,18 @@ fn State.heard_test(mut s: State, no: u64, t: agent.Trial) {
             f.sure = true
             f.known = []
             for k in all { f.known.push(k.or(f.url)) }
+            // What nobody wrote and nobody knew, the service knows.
+            if f.nums.all({ n => n.is_empty() }) { for k in f.known { if agent.same_model(k.name, f.model.trim()) { f.fill(k) } } }
             if f.model.is_empty() && !f.known.is_empty() { f.fill(f.known[0]) }
             if f.model.is_empty() && !f.known.is_empty() { f.model = f.known[0].name.clone() }
             f.sift(false)
         }
+        if t is .Learned(to) {
+            f.wire = to.wire
+            f.counts = to.counts
+        }
         if t is .Works { model, .. } { if f.model.is_empty() { f.model = model.clone() } }
-        if !(t is .Names(_) && f.whole) {
+        if !(t is .Learned(_) || t is .Names(_) && f.whole) {
             f.trying = 0
             // The list says by itself that it is there.
             f.trial = if t is .Names(_) { .None } else { .Some(t.clone()) }
@@ -748,8 +765,7 @@ fn State.remove_service(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
     if !s.settings.mine.any({ x => agent.same_door(x.to.url, to.url) }) { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new("")) }) }
     s.settings.form = .None
     if id == s.settings.at {
-        s.settings.at = if s.settings.mine.is_empty() { 0 } else { s.settings.mine[0].id }
-        s.chat.service.model = ""
+        if s.settings.mine.is_empty() { s.nobody() } else { s.settings.at = s.settings.mine[0].id }
         s.settle_service()
     }
     s.keep_settings()

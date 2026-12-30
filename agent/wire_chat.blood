@@ -1,0 +1,150 @@
+/// OpenAI's older way to ask, `/chat/completions`, as nearly every service and every local model speaks it.
+namespace scarlet.agent
+
+/// These refuse a question with tools when an earlier reply comes back without what the model thought, even if that was nothing.
+priv fn needs_thoughts(host: str) -> bool {
+    for end in ["deepseek.com", "moonshot.ai", "moonshot.cn", "kimi.com"] { if host == end || host.ends_with(".$end") { return true } }
+    false
+}
+const NO_SIGN: str = "{\"extra_content\":{\"google\":{\"thought_signature\":\"skip_thought_signature_validator\"}}}"
+
+fn chat_asking(id: str, all: Vec<Turn>, model: str, h: Hands, to: Service) -> Asking {
+    let (host, whom) = (host_of(to.url), of_whom(to, model))
+    let gemini = host.ends_with(".googleapis.com")
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model)
+    w.field_bool("stream", true)
+    if to.counts { w.field_raw("stream_options", "{\"include_usage\":true}") ?? {} }
+    if !to.effort.is_empty() { w.field_str("reasoning_effort", to.effort) }
+    // Claude and Qwen remember only what is marked for it; this one marks the end by itself.
+    if host == "openrouter.ai" && (model.starts_with("anthropic/") || model.starts_with("qwen/")) { w.field_raw("cache_control", "{\"type\":\"ephemeral\"}") ?? {} }
+    cache_key(mut w, id, to)
+    let ts = tools(h)
+    if !ts.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for t in ts {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.about)
+            // Our own words, which are JSON.
+            w.field_raw("parameters", t.takes) ?? {}
+            w.end_object()
+            w.end_object()
+        }
+        w.end_array()
+    }
+    let fills = needs_thoughts(host)
+    for x in all { if x.thoughts.of == whom { for o in x.thoughts.all { if o.raw.starts_with("{\"reasoning_content\"") { fills = true } } } }
+    let some = false
+    w.key("messages")
+    w.begin_array()
+    for x in all {
+        w.begin_object()
+        w.field_str("role", x.who)
+        w.field_str("content", x.words)
+        if !x.to.is_empty() { w.field_str("tool_call_id", x.to) }
+        if x.who == "assistant" {
+            // What stands beside the words is kept without a step, and what stands beside a step behind it.
+            let own = x.thoughts.of == whom
+            if own { for o in x.thoughts.all { if o.steps == 0 { some = put_fields(mut w, o.raw) || some } } }
+            if fills && !(own && x.thoughts.all.any({ o => o.raw.starts_with("{\"reasoning_content\"") })) { w.field_str("reasoning_content", "") }
+            if !x.steps.is_empty() {
+                w.key("tool_calls")
+                w.begin_array()
+                for k in 0..x.steps.len() {
+                    w.begin_object()
+                    w.field_str("id", x.steps[k].id)
+                    w.field_str("type", "function")
+                    w.key("function")
+                    w.begin_object()
+                    w.field_str("name", x.steps[k].name)
+                    w.field_str("arguments", sound_args(x.steps[k].args))
+                    w.end_object()
+                    let signed = false
+                    if own { for o in x.thoughts.all { if o.steps == k + 1 { signed = put_fields(mut w, o.raw) || signed } } }
+                    // Gemini wants the first step of a reply signed, and this is what Google gives out for one that isn't.
+                    if gemini && k == 0 && !signed { let _ = put_fields(mut w, NO_SIGN) }
+                    w.end_object()
+                }
+                w.end_array()
+            }
+        }
+        w.end_object()
+    }
+    w.end_array()
+    if h is .Closed { w.field_str("tool_choice", "none") }
+    w.end_object()
+    Asking { path: "/chat/completions", body: w.finish(), thoughts: some }
+}
+/// The fields of `raw`, an object, go into the one that is being written.
+priv fn put_fields(mut w: std.json.Writer, raw: str) -> bool {
+    let fields: Vec<(str, str)> = []
+    let _ = (try {
+        let c = std.json.Cursor.new(std.bytes.of_str(raw))
+        while c.next_field()? is .Some(f) { fields.push((f.key_str()?, (f.value.raw()?.to_str() ?? "null").clone())) }
+    }).ok()
+    for (k, v) in fields { w.field_raw(k, v) ?? {} }
+    !fields.is_empty()
+}
+
+fn Reader.chat_piece(mut r: Reader, c: std.json.Cursor, mut out: str) fails { std.json.Bad } {
+    if c.opt_field("usage")? is .Some(u) { if u.kind()? is .Object { r.chat_used(u)? } }
+    let .Some(all) = c.opt_field("choices")? else { return }
+    if !(all.kind()? is .Array) { return }
+    let left = all
+    let .Some(one) = left.next_elem()? else { return }
+    let said = one.opt_field("delta")?
+    if said.is_none() { said = one.opt_field("message")? }
+    if said is .Some(d) { if d.kind()? is .Object {
+        // Usually called one of these two; only the first is ever wanted back.
+        for key in ["reasoning_content", "reasoning"] { if d.opt_field(key)? is .Some(x) { if x.kind()? is .Str {
+            let t = x.as_str()?
+            if !t.is_empty() { r.thinks = true }
+            if key == "reasoning_content" { r.reason(t) }
+        } } }
+        if d.opt_field("content")? is .Some(x) { match x.kind()? {
+            .Str => r.say(x.as_str()?, mut out)
+            // Mistral's thinking models send parts, the thoughts among them.
+            .Array => {
+                let parts = x
+                while parts.next_elem()? is .Some(p) { if p.kind()? is .Object { if p.opt_str("text")? is .Some(t) { r.say(t, mut out) } else { r.thinks = true } } }
+            }
+            _ => {}
+        } }
+        if d.opt_field("tool_calls")? is .Some(all) { if all.kind()? is .Array { r.stepped(all)? } }
+    } }
+    if one.opt_str("finish_reason")? is .Some(f) { if !f.is_empty() && r.finish != "error" { r.finish = f } }
+}
+/// The thoughts come a few letters at a time.
+priv fn Reader.reason(mut r: Reader, words: str) {
+    r.part.words.push(words)
+    r.part.kind = "reasoning"
+    if r.part.words.len() > ARGS_MOST { r.part = Bit {} }
+}
+/// All is there: what is to be given back is put together.
+fn Reader.chat_ends(mut r: Reader) {
+    if r.part.kind != "reasoning" { return }
+    let b = std.mem.replace(mut r.part, Bit {})
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("reasoning_content", b.words)
+    w.end_object()
+    let all: Vec<Thought> = [Thought { raw: w.finish() }]
+    for o in r.thoughts { all.push(o.clone()) }
+    r.thoughts = all
+}
+priv fn Reader.chat_used(mut r: Reader, u: std.json.Cursor) fails { std.json.Bad } {
+    let x = Used { into: count_in(u, "prompt_tokens")?, out: count_in(u, "completion_tokens")? }
+    if u.opt_field("prompt_tokens_details")? is .Some(d) { if d.kind()? is .Object {
+        x.cached = count_in(d, "cached_tokens")?
+        x.written = count_in(d, "cache_write_tokens")?
+    } }
+    // DeepSeek's own word for it.
+    if x.cached == 0 { x.cached = count_in(u, "prompt_cache_hit_tokens")? }
+    if x.into + x.out > 0 { r.used = x }
+}

@@ -47,7 +47,7 @@ test "prices are read as a person writes them, and written as short as they can 
 }
 
 /// Starts the fake service and tries it, or tries what is at `at`.
-priv fn tried(model: str, key: str, whole: bool, at: str = "") -> Vec<Trial> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn tried(model: str, key: str, whole: bool, at: str = "", wire: Wire = .Chat) -> Vec<Trial> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let cmd = std.sys.command("python3")
     cmd.args = ["tools/fake-ai.py"]
     let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -55,7 +55,7 @@ priv fn tried(model: str, key: str, whole: bool, at: str = "") -> Vec<Trial> nee
     while std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try server.read_stdout_some(mut line)).ok() ?? 0u64) == 0 { break } }
     let url = if at.is_empty() { (line.view_of().to_str() ?? "").trim().clone() } else { at.clone() }
     let out: Vec<Trial> = []
-    provide { Curl(env_without_key()) } { try_out(Service { url: url.clone(), model: model.clone() }, Key.new(key), whole, { => true }) { move t => out.push(t) } }
+    provide { Curl(env_without_key()) } { try_out(Service { url: url.clone(), model: model.clone(), wire }, Key.new(key), whole, { => true }) { move t => out.push(t) } }
     server.abort()
     out
 }
@@ -77,5 +77,19 @@ test "a service is tried: its models, its key, whether it answers and whether it
         assert last(tried("m", "", true, "http://localhost:1/v1")?) == .Bad(.NoServer)
         // A key isn't sent where others can read it, not even for a test.
         assert last(tried("m", "sk-1", true, "http://192.0.2.1/v1")?) == .Bad(.OpenKey)
+    }
+}
+
+test "the test speaks every format, and finds out when a service wants another one" {
+    provide { std.sys.Host } {
+        for wire in [Wire.Chat, .Messages, .Responses] {
+            let all = tried("loop", "right-key", true, "", wire)?
+            assert all.len() == 2 && all[0] is .Names(_) && (if all[1] is .Works { tools, .. } { tools } else { false })
+            assert if last(tried("good", "right-key", true, "", wire)?) is .Works { tools, .. } { !tools } else { false }
+            assert last(tried("good", "wrong", true, "", wire)?) == .Bad(.WrongKey)
+        }
+        let all = tried("newer", "", true)?
+        assert all.len() == 3 && (if all[1] is .Learned(to) { to.wire == .Responses } else { false }) && all[2] is .Works { .. }
+        assert if tried("shy", "", true)?[1] is .Learned(to) { !to.counts } else { false }
     }
 }
