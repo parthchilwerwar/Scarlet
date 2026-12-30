@@ -293,7 +293,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - `xprop` was missing here at first, and setting the scale did nothing without a word: look at the sizes in the picture.
 - `blood lint` ends with an error for warnings too, and the workflow with it.
 - **Every point of a box costs much without a graphics card**: one box as large as the window about 125 ms of processor time in 2560 x 1600, all the text 25. So nothing
-  large lies over something large. The ground (`draw/light.blood`) is made of pictures side by side, drawn once, and the panels have no colour of their own.
+  large lies over something large. The ground (`draw/light.blood`) is a picture for the light and triangles for the rest, side by side, and the panels have no colour of their own.
 - Every message paints the window, also one that changes nothing. What has a clock belongs on a worker that speaks up only when there is news.
 - The caret stays lit after 20 beats without a key (`State.beats_on`).
 - The text has a clipped box of its own beside the line numbers. A cover painted over text would have to repeat the light.

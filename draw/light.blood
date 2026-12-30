@@ -15,7 +15,7 @@ priv fn much_at(y: f32) -> f32 {
 
 // Every point of a box takes the graphics card a long way to its colour, and where there is no card the processor. For the few boxes
 // and letters that is nothing. But the ground covers the window, and as boxes over each other it took nine tenths of the time for a
-// picture. So the ground is made of pictures that lie side by side: every point is painted once, and in the shortest way.
+// picture. So every point of the ground is painted once and in the shortest way: the light as a picture, the rest as triangles.
 
 /// So many pixels wide is the strip of light that is drawn once and laid side by side.
 const STRIP: u64 = 128
@@ -41,29 +41,35 @@ fn light_strip(k: u32) -> Vec<u8> {
     out
 }
 
-/// An area of one colour.
-priv fn flat(mut v: ui.View<Msg>, look: Look, key: str, rgb: u32, w: f32, h: f32) {
-    if w <= 0.0 || h <= 0.0 { return }
-    let id = look.signs.get(.Flat(rgb))
-    if id.is_none() { v.rect(key, ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { bg: .Some(ink(rgb)) }) }) } else { v.image(key, ui.Size { w, h }, id) }
-}
+/// Three edges without soft borders, so that two triangles beside each other leave no gap and nothing twice.
+const SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 /// Under everything else: both panels, and between them the light. Nothing that covers as much may be painted over it.
 fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
     let (w, h) = (v.width(), v.height())
     let mid = w - left - right
-    v.row("ground", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+    let k = std.f32.round(look.k * 100.0).to_u32()
+    let light = look.signs.get(.Light(k))
+    let from = if light.is_none() { 0.0 } else { LIGHT_H }
+    v.stack("ground", ui.Box { w: .Fill, h: .Fill }) { v =>
         v.decorative()
-        flat(mut v, look, "l", SIDE, left, h)
-        v.col("in", ui.Box { w: px(mid), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
-            let k = std.f32.round(look.k * 100.0).to_u32()
-            let id = look.signs.get(.Light(k))
-            if id.is_none() { flat(mut v, look, "none", BACK, mid, LIGHT_H) } else {
-                let one = ui.Size { w: STRIP.to_f32() / look.k, h: strip_h(k).to_f32() / look.k }
-                v.row("light", ui.Box { h: px(LIGHT_H) }) { v => for i in 0..std.f32.ceil(mid / one.w).to_u64() { v.row_ix(i, ui.Box { w: px(one.w), h: .Fill }) { v => v.image("i", one, id) } } }
+        // What lies outside of the window costs nothing, so a single triangle covers a panel, which lies at its edge.
+        v.canvas_static("flat", ui.Size { w, h }) { c =>
+            if left > 0.0 { c.tri_solid(at(left, -h), at(left, h * 2.0), at(left * -3.0, h * 0.5), ink(SIDE), SHARP) }
+            if right > 0.0 { c.tri_solid(at(w - right, -h), at(w + right * 3.0, h * 0.5), at(w - right, h * 2.0), ink(SIDE), SHARP) }
+            if h > from && mid > 0.0 {
+                c.tri_solid(at(left, from), at(w - right, from), at(w - right, h), ink(BACK), SHARP)
+                c.tri_solid(at(left, from), at(w - right, h), at(left, h), ink(BACK), SHARP)
             }
-            flat(mut v, look, "below", BACK, mid, h - LIGHT_H)
         }
-        flat(mut v, look, "r", SIDE, right, h)
+        if light.is_none() || mid <= 0.0 { return }
+        v.row("in", ui.Box { w: .Fill, h: px(LIGHT_H) }) { v =>
+            v.col("beside", ui.Box { w: px(left), h: .Fill }) { _v => }
+            v.row("light", ui.Box { w: px(mid), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                let one = ui.Size { w: STRIP.to_f32() / look.k, h: strip_h(k).to_f32() / look.k }
+                for i in 0..std.f32.ceil(mid / one.w).to_u64() { v.row_ix(i, ui.Box { w: px(one.w), h: .Fill }) { v => v.image("i", one, light) } }
+            }
+        }
     }
 }
