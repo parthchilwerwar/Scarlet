@@ -243,6 +243,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let spent = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move spent) }
     let own: Vec<u64> = []
+    // The project whose Git is looked at, while the window is in front.
+    let watching = 0u64
     loop {
         let clock = std.time.Timer.start()
         if how.speed && turns >= 8 {
@@ -261,10 +263,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
-                if s.focused && ((s.typing && s.has_tab()) || s.chat.writing) { sh.every("blink", std.time.millis(530), .Blink) }
+                if s.beats_on() { sh.every("blink", std.time.millis(530), .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
-                // Git's own folder isn't watched. A look at a few of its files is cheap.
-                if real && s.focused && s.no != 0 { sh.every("git", std.time.millis(2000), .Git(.Look)) }
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.serve.rest != 0 { sh.at("rest", s.serve.rest, .Serve(.Rested)) }
                 if s.card is .Some(k) { if k.due != 0 { sh.at("card", k.due, .Card(.Ready(k.n))) } }
@@ -300,6 +300,11 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             r.invalidate(ui.app.MAIN)
         }
         if real {
+            let eyes = if s.focused { s.no } else { 0 }
+            if eyes != watching {
+                watching = eyes
+                let _ = git_asks.try_send(.Watch { no: eyes, root: s.root.clone() })
+            }
             s.clock = ui.WindowHost.now_ns()
             s.now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             shared.with { mut w => w = r.window_handle(ui.app.MAIN) }

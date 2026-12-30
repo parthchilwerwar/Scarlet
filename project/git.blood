@@ -30,6 +30,8 @@ pub struct Mark { pub from: u64, pub to: u64, pub gone: str }
 pub enum GitAsk {
     /// How does it stand? Without `sure` only when something happened to Git itself: a cheap look, for a clock.
     Look { no: u64, root: str, sure: bool }
+    /// Git's own folder isn't among the watched ones. From now on this one gets a cheap look every two seconds; none with `no` 0.
+    Watch { no: u64, root: str }
     /// What changed in this text of the file `rel`?
     Marks { no: u64, root: str, tab: u64, rev: u64, rel: str, text: str }
     Do { no: u64, root: str, deed: Deed }
@@ -68,6 +70,7 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
             e.seen = now
             [GitNews.Stands { no, now: state_of(root) }]
         }
+        .Watch { .. } => []
         .Marks { no, root, tab, rev, rel, text } => {
             let old = e.at_commit(root, rel)
             [GitNews.Marks { no, tab, rev, known: old.is_some(), marks: marks_between(old ?? "", text) }]

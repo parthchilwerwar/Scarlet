@@ -4,22 +4,68 @@ namespace scarlet
 /// How much of the light's colour there is: so many points below the top of the window, so much. It is strongest behind the tabs.
 const FALL: [(f32, f32); 4] = [(0.0, 0.62), (TABS_H, 0.40), (250.0, 0.19), (620.0, 0.0)]
 
-/// The colour of the ground there.
-fn ground(y: f32) -> ui.Color {
+/// How much of it there is so many points below the top.
+priv fn much_at(y: f32) -> f32 {
     for i in 1..FALL.len() {
         let ((a, much), (z, less)) = (FALL[i - 1], FALL[i])
-        if y < z { return ui.Color.mix_srgb(ink(BACK), ink(WASH), much + (less - much) * std.f32.clamp((y - a) / (z - a), 0.0, 1.0)) }
+        if y < z { return much + (less - much) * std.f32.clamp((y - a) / (z - a), 0.0, 1.0) }
     }
-    ink(BACK)
+    0.0
+}
+/// The colour of the ground there.
+fn ground(y: f32) -> ui.Color { ui.Color.mix_srgb(ink(BACK), ink(WASH), much_at(y)) }
+
+// Every point of a box takes the graphics card a long way to its colour, and where there is no card the processor. For the few boxes
+// and letters that is nothing. But the ground covers the window, and as boxes over each other it took nine tenths of the time for a
+// picture. So the ground is made of pictures that lie side by side: every point is painted once, and in the shortest way.
+
+/// So many pixels wide is the strip of light that is drawn once and laid side by side.
+const STRIP: u64 = 128
+const LIGHT_H: f32 = FALL[FALL.len() - 1].0
+fn strip_h(k: u32) -> u64 { std.f32.ceil(LIGHT_H * k.to_f32() / 100.0).to_u64() }
+/// The light in the 256 steps that a screen has. It is so dark that the steps would show as bands, so each point is a little lighter or
+/// darker than it should be, by less than a step.
+fn light_strip(k: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..strip_h(k) {
+        let much = much_at((y.to_f32() + 0.5) * 100.0 / k.to_f32())
+        for x in 0..STRIP {
+            let a = 0.06711056 * x.to_f32() + 0.00583715 * y.to_f32()
+            let b = 52.9829189 * (a - std.f32.floor(a))
+            let off = b - std.f32.floor(b)
+            for by in [16u32, 8, 0] {
+                let (from, to) = (((BACK >> by) & 255).to_f32(), ((WASH >> by) & 255).to_f32())
+                out.push(std.f32.floor(from + (to - from) * much + off).to_u8())
+            }
+            out.push(255)
+        }
+    }
+    out
 }
 
-/// Between the panels, under everything else.
-fn draw_light(mut v: ui.View<Msg>, s: State, left: f32) {
-    v.row("light", ui.Box { h: .Fill }) { v =>
+/// An area of one colour.
+priv fn flat(mut v: ui.View<Msg>, look: Look, key: str, rgb: u32, w: f32, h: f32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let id = look.signs.get(.Flat(rgb))
+    if id.is_none() { v.rect(key, ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { bg: .Some(ink(rgb)) }) }) } else { v.image(key, ui.Size { w, h }, id) }
+}
+
+/// Under everything else: both panels, and between them the light. Nothing that covers as much may be painted over it.
+fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
+    let (w, h) = (v.width(), v.height())
+    let mid = w - left - right
+    v.row("ground", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.decorative()
-        v.spacer("l", px(left), .Fill)
-        v.col("in", ui.Box { w: px(s.mid_w()), h: .Fill }) { v =>
-            for i in 1..FALL.len() { v.row_ix(i, ui.Box { h: px(FALL[i].0 - FALL[i - 1].0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground(FALL[i - 1].0), to: ground(FALL[i].0), vertical: true }) }) }) { _v => } }
+        flat(mut v, look, "l", SIDE, left, h)
+        v.col("in", ui.Box { w: px(mid), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            let k = std.f32.round(look.k * 100.0).to_u32()
+            let id = look.signs.get(.Light(k))
+            if id.is_none() { flat(mut v, look, "none", BACK, mid, LIGHT_H) } else {
+                let one = ui.Size { w: STRIP.to_f32() / look.k, h: strip_h(k).to_f32() / look.k }
+                v.row("light", ui.Box { h: px(LIGHT_H) }) { v => for i in 0..std.f32.ceil(mid / one.w).to_u64() { v.row_ix(i, ui.Box { w: px(one.w), h: .Fill }) { v => v.image("i", one, id) } } }
+            }
+            flat(mut v, look, "below", BACK, mid, h - LIGHT_H)
         }
+        flat(mut v, look, "r", SIDE, right, h)
     }
 }

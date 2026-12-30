@@ -68,6 +68,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.look_git()
             }
             if focused && !s.focused { s.look_for_settings() }
+            if focused && !s.focused { s.wake() }
             s.focused = focused
         }
         .Toggle(side) => {
@@ -126,7 +127,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             if on { s.home = .Code }
             s.wake()
         }
-        .Blink => if s.fresh { s.fresh = false } else { s.lit = !s.lit }
+        .Blink => {
+            s.beats += 1
+            if s.beats >= BEATS || s.fresh { s.lit = true } else { s.lit = !s.lit }
+            s.fresh = false
+        }
         .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
         .Tab(i) => {
             s.menu = .None
@@ -153,7 +158,11 @@ fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
 fn State.wake(mut s: State) {
     s.lit = true
     s.fresh = true
+    s.beats = 0
 }
+/// After so many beats without a key the caret stays lit. Every beat paints the window, and an editor that nobody touches should cost nothing.
+const BEATS: u32 = 20
+fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) || s.chat.writing) && s.beats < BEATS }
 
 /// Keeps what is known about the open text right: how far it scrolls, its colours, and what was found in it.
 priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {

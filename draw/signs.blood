@@ -49,11 +49,18 @@ priv fn Sign.lines(x: Sign) -> str {
     }
 }
 
-/// A sign as it is needed: its colour, and how many pixels it takes.
+/// What is drawn once and then shown as a picture.
 @derive(Copy, Eq, Hash)
-struct Want { sign: Sign, rgb: u32, side: u32 }
+enum Want {
+    /// A sign as it is needed: its colour, and how many pixels it takes.
+    Sign { sign: Sign, rgb: u32, side: u32 }
+    /// A single point of this colour, for areas of any size.
+    Flat(u32)
+    /// A strip of the light behind the editor, where a hundred points are so many pixels.
+    Light(u32)
+}
 
-/// The signs that have been drawn, and those a frame asked for in vain.
+/// The pictures that have been drawn, and those a frame asked for in vain.
 linear struct Signs {
     priv all: Map<Want, ui.ImageId>
     priv wanted: std.sync.Mutex<Vec<Want>>
@@ -72,20 +79,27 @@ fn Signs.get(x: Signs, w: Want) -> ui.ImageId {
 /// Draws what the last frame missed; true when there was something, so that the frame is drawn again.
 fn Signs.fill(mut x: Signs, mut w: ui.Window) -> bool needs { ui.WindowHost } {
     let missed = x.wanted.with { mut all => std.mem.replace(mut all, []) }
-    for m in missed { x.all.insert(m, w.upload_image(draw_sign(m), m.side.to_u64(), m.side.to_u64())) }
+    for m in missed { 
+        let (wide_, high, rgba) = match m {
+            .Sign { sign, rgb, side } => (side.to_u64(), side.to_u64(), draw_sign(sign, rgb, side))
+            .Flat(rgb) => (1u64, 1u64, [((rgb >> 16) & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255u8].to_vec())
+            .Light(k) => (STRIP, strip_h(k), light_strip(k))
+        }
+        x.all.insert(m, w.upload_image(rgba, wide_, high))
+    }
     !missed.is_empty()
 }
 
-fn draw_sign(w: Want) -> Vec<u8> {
-    let doc = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='#fff' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'>${w.sign.lines()}</svg>"
-    let n = w.side.to_u64()
+fn draw_sign(sign: Sign, rgb: u32, side: u32) -> Vec<u8> {
+    let doc = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='#fff' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'>${sign.lines()}</svg>"
+    let n = side.to_u64()
     let out = (try svg.render(std.bytes.of_str(doc), n, n)).ok().map({ move x => x.pixels.clone() }) ?? Vec.filled(n * n * 4, 0u8)
     // The window blends as light does, where a half covered pixel looks brighter than half: thin lines would look fat.
     for i in 0..n * n {
         let a = out[i * 4 + 3].to_f32() / 255.0
-        out[i * 4] = ((w.rgb >> 16) & 255).to_u8()
-        out[i * 4 + 1] = ((w.rgb >> 8) & 255).to_u8()
-        out[i * 4 + 2] = (w.rgb & 255).to_u8()
+        out[i * 4] = ((rgb >> 16) & 255).to_u8()
+        out[i * 4 + 1] = ((rgb >> 8) & 255).to_u8()
+        out[i * 4 + 2] = (rgb & 255).to_u8()
         out[i * 4 + 3] = std.f32.round(std.f32.pow(a, 1.45) * 255.0).to_u8()
     }
     out

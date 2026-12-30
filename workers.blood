@@ -180,7 +180,7 @@ fn shells_on(asks: std.sync.Channel<ShellAsk>, news: std.sync.Channel<ShellNews>
         // With nothing to look after it sleeps until it is asked.
         let ask: Option<ShellAsk> = if slots.is_empty() { (try asks.recv()).ok() } else {
             match asks.recv_timeout(if calm < 100 { BRISK_NS } else { CALM_NS }) {
-                .Ok(a) => .Some(a)
+                .Ok(a) => .Some(a.clone())
                 .Err(_) => .None
             }
         }
@@ -274,10 +274,22 @@ priv fn hear_shell(mut x: Slot, news: std.sync.Channel<ShellNews>) -> bool needs
 fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project.GitNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Process } {
     let eye = project.Eye.new()
     let owed: Option<project.GitAsk> = .None
+    let watched: Option<(u64, str)> = .None
     loop {
-        let next: Option<project.GitAsk> = if asks.len() == 0 && owed.is_some() { std.mem.take(mut owed) } else { (try asks.recv()).ok() }
+        // The clock is here and not in the window: a look that finds nothing new must not paint anything.
+        let next: Option<project.GitAsk> = if asks.len() == 0 && owed.is_some() { std.mem.take(mut owed) } else if watched is .Some((no, root)) {
+            match asks.recv_timeout(2_000_000_000) {
+                .Ok(a) => .Some(a.clone())
+                .Err(.Timeout) => .Some(.Look { no, root: root.clone(), sure: false })
+                .Err(_) => .None
+            }
+        } else { (try asks.recv()).ok() }
         let .Some(a) = next else { return }
         if asks.is_closed() && !(a is .Do { .. }) { continue }
+        if a is .Watch { no, root } {
+            watched = if no == 0 { .None } else { .Some((no, root.clone())) }
+            continue
+        }
         if a is .Look { sure, .. } { if asks.len() > 0 {
             if sure || owed.is_none() { owed = .Some(a) }
             continue
