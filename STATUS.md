@@ -23,7 +23,15 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Extra 4. Comparison with VS Code | done on Linux | `docs/compare-vscode.md`, seven rounds with `tools/compare.py` |
 | 12. Release | begun; the rest needs a PC with Windows | Key: a box that hides it, one key for each address, the Credential Manager (`native/keys_windows.c`; a test writes, changes, reads and forgets one on Windows). Names and states for screen readers: a test goes over 24 screens. Menus with the arrow keys; every command by name. 100, 150 and 200 percent looked at in the real window. First start without folder and key looked at. Icon: an S of flowing blood on black, as the person asked, in nine sizes (`tools/icon.js`; seen in the taskbar of Windows). README. 185 tests |
 
-With prompt 9 this is version 1, but for Windows.
+### Version 1.5
+| Part | State | Proof |
+|---|---|---|
+| A. Stronger engine | @@ENGINE@@ | three formats (Chat Completions, Messages, Responses) through the real curl against `tools/fake-ai.py`; cost and room; waiting for a busy service; making room in long chats |
+| B. Files, commands, problems | @@HANDS@@ | 16 commands in one table for `sh` and `cmd`; output in pieces, a loud program, Stop, time limit, grandchildren; real window driven on both systems: new file and command with one press, "Always run this here", Stop |
+| C. Team | @@TEAM@@ | four helpers side by side 2.3 s, one after the other 10.0 s (made-up service); plan, "Do it", check, findings that quote a line that isn't there are left out |
+| D. Settings page | @@SETTINGS@@ | a key goes only to its own address, and into no file, command line or project (`tools/key-check.sh`) |
+| E. Guests, and projects made for Claude Code | @@GUEST@@ | the real Claude Code 2.1.358 with claude-agent-acp 0.120.1 in the real window on Linux, closed off from the rest of the computer, against a made-up service: a message, a change shown in the file and accepted, a command refused, Escape, closing |
+| F. Two reviews | 40 findings, 11 of them serious; @@REVIEW@@ | each finding has a test |
 
 ## Windows
 - Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
@@ -38,8 +46,10 @@ With prompt 9 this is version 1, but for Windows.
 - `tools/try-windows.ps1` puts its pictures into the log too (`jpg:NAME:...`, base64), for whoever can read the log but can't fetch files.
 
 ## Next
-The zip on the person's own PC. Then the rest of 12: two screens, measurements on a Windows PC, VS Code on the same one, the post.
-The full prompts are in `docs/build-prompts.md`.
+1. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No real service has been asked by 1.5 yet.
+2. Claude Code with the person's own login, on Windows.
+3. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
+4. Prices and models in `agent/providers.blood` are of 30 December 2026. They are renewed by hand.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -56,11 +66,14 @@ The full prompts are in `docs/build-prompts.md`.
 | Extra 1 to 3 | 7.14 MB | 0.49 MB |
 | Key, names, menus | 7.17 MB | 0.49 MB |
 | Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
+| 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
+| **1.5** | **@@SIZE@@** | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
-Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`). 2.9 MB are left below the 10 MB.
+Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
+**1.5 added @@ADDED@@ MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -109,10 +122,10 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Search stops at 2,000 places, skips files over 4 MB and doesn't follow links.
 
 ## The agent
-- Set up from outside: `SCARLET_AI_URL` (without it a local Ollama, `http://localhost:11434/v1`), `SCARLET_AI_MODEL` (without it the first
-  one that the service names), `SCARLET_AI_KEY`. The window's state knows only *that* there is a key; the key is with the worker that asks.
+- Set up on the settings page, or from outside for one start: `SCARLET_AI_URL`, `SCARLET_AI_MODEL`, `SCARLET_AI_KEY`. The window's state knows only *that*
+  there is a key; the key is with the workers that ask.
 - "Set the key" (`app/keys.blood`) holds what is typed until Enter, shows dots, and gives it to that worker. `agent/vault.blood` puts it into the
-  system's store, one for each address. Without a store (Linux) it counts until the window closes. The key from the environment counts more.
+  system's store, one for each address. Without a store it counts until the window closes. The key from the environment counts more.
 - `agent.Net` is the one way out: tests put something else there. The app's layer is `Curl`: address, key and message go in through its
   standard input, and the variables with the key are taken out of what curl is given. A key isn't sent over plain http to another computer.
 - `Reader` (`agent/wire.blood`) turns the bytes of a stream into words, wherever they are cut, and says how the reply ended (`End`,
@@ -129,6 +142,58 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   100,000 lines of text: middle 2.1 ms, 99 of 100 within 2.4 ms (`./scarlet --speed reply`).
 - Not there yet: choosing text inside a reply (there are Copy buttons), pressing links.
 
+### The three formats
+- `agent/wire.blood` has what is the same for all: the rules, the turns, the reader's frame, what an error means. `wire_chat`, `wire_messages` and `wire_responses`
+  each write a body and read a piece. `asking(...)` is the one way to a body. `agent/room.blood` is about size, and pure.
+- The beginning of what is sent must stay the same from step to step, for the service's cache: the messages come last in the body, and nothing that changes may go
+  into `rules`. A test holds this for all three.
+- `rules` names only tools that are in `tools(hands)`. A tool with another name loses its sentence in silence: change it in `ways`.
+- Thoughts to give back are raw JSON in `Said.thoughts`, with the format, the service and the model they came from. Claude's carry a mark of all that was sent before
+  them, for Anthropic refuses them when that changed; then they are left out.
+- 429, 529, 5xx and nobody there are asked again by itself, three times at most; not after words were shown, not when the money is used up, not for more than 60 seconds.
+- When four fifths of the model's room are full, old results of tools are taken out, oldest first, down to a half.
+- curl refuses a line over 100 KB in its settings before version 8.2, and over 10 MB since then. It is then started again and gets the body as the rest of its input.
+- One connection for several steps isn't possible: curl reads all its settings to the end before it asks anything.
+
+### Settings
+- `settings.json` in the app's own folder says whether a service has a key, never the key. Nothing in an opened project is read as settings.
+- **`State.in_use()` is the service that answers**, with its model, room, prices and effort. Never write to `s.chat.service`: it is made anew from the settings.
+- **`s.tune()` belongs before every question**: it tells the agent's thread which service is chosen.
+- Helpers, the checker and the writer of agents carry their service with them (`Task.to`), and find its key themselves (`Door.key_for`).
+- What a service or a model doesn't say is 0, and the page shows "Not known". A price nobody knows counts as nothing.
+
+### Commands
+- `app/runs.blood` asks and keeps the list of "always" (file `commands` beside `last`), `run_worker.blood` has the process, `app/output.blood` washes and cuts what
+  was printed.
+- A command gets the person's environment without `SCARLET_AI_KEY*`. **Other keys that are set there, such as `GITHUB_TOKEN`, reach it, as in any terminal.** It is no
+  sandbox: after a yes it can do what the person can. On Linux it could read Scarlet's own environment too, so a key is better kept on the settings page than in a variable.
+- It has nothing to read from, prints for a dumb terminal, and may not ask for a Git password. 2 minutes, or up to 10 if the agent asked for that.
+- What outlives the group of its command is found by the mark `SCARLET_RUN` in its environment, on Linux only. On Windows a job object holds all of it.
+- `cmd` looks only at its start which letters its console takes. So one `cmd` does `chcp 65001` and a second one the work, with the command in a variable.
+- The check before "done" gives the running language servers the proposed text for a moment, and then the real one again. Only new errors go back, twice at most.
+  For Rust it sees what rust-analyzer finds by itself; what comes from `cargo check` needs saved files.
+
+### Helpers, plan, check
+- `agent/helper.blood` is the loop of a helper, `agent/checker.blood` what the checker is told and how its findings are read, `app/team.blood` the state,
+  `help_worker.blood` four threads. Four at once, eight for a request, 30 looks each. They have tools that look, and no others.
+- What all helpers are sent begins the same; their own instructions come in the first message, for the cache.
+- Plan first is held twice: by the tools (`tools(.Plan)`) and by `is_barred` in `take_steps`. A new kind of `Want` is refused until it is named there.
+- `proven` drops every finding whose quoted line isn't in the file. The checker isn't told what the writer said.
+
+### Guests
+- `project/acp.blood` speaks the Agent Client Protocol (version 1), `project/guests.blood` knows the agents, `guest_worker.blood` owns the running one, `app/guest.blood`
+  has the state. How each is started agrees with the protocol's public registry of 30 December 2026.
+- The key of a service goes over standard input (`authenticate`, method `gateway`), not by `ANTHROPIC_BASE_URL`: with that a project's `.claude/settings.json` could
+  send it to another address. **Claude Code hands it on to the commands that it runs.** The panel says so.
+- When a service answers, the person's own `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` and `CLAUDE_CODE_OAUTH*` are taken out of what the guest is given.
+- A guest's changes never go into the list of proposed changes, "Accept all" doesn't touch them, and each is answered as a whole.
+- **For a try with a real one, give it an empty home and a cleaned environment, and hide the rest of the disk from it.** An empty `HOME` alone isn't enough.
+
+### What a project says about itself
+- `agent/lore.blood` reads `AGENTS.md`, `CLAUDE.md`, `.claude/rules`, skills, commands and agents, after the person's yes for this folder (`guests` beside `last`).
+- 24 KB of words, 8 KB for the list of skills, 60 KB for a skill, includes 4 deep. Links out of the project, secret and ignored files aren't read.
+- What a project's agent asks for beyond its name, words, model and "only looks" is ignored.
+
 ## Agents of the person
 - `agent/crew.blood` has what one is (`Persona`: name, instructions, model), `app/crew.blood` the list and the form, `draw/crew.blood` draws them.
 - One file for each in `agents/` beside `last`, never in the project: a folder from somebody else can't bring an agent along.
@@ -138,9 +203,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - At most 20,000 characters of instructions.
 
 ## Changes the agent proposes
-- Four tools (`TOOLS` in `agent/steps.blood`): `list_files`, `read_file`, `search`, `propose_edit`. The first three are done on the agent's
-  worker (`agent/looks.blood`), which can only read. `propose_edit` is done by the window's state (`State.propose`), which only puts a
-  proposal beside the text. No tool writes a file or starts a program.
+- The tools are in `agent/steps.blood`. Those that look are done on the agent's worker (`agent/looks.blood`), which can only read. Those that propose are
+  done by the window's state (`State.propose`), which only puts a proposal beside the text. `run_command` puts a card there. No tool writes a file or
+  starts a program by itself.
 - `Refusal` has every reason, with words for the model and for the person. A path must be made of names that are listed in the project
   exactly so: no `..`, no links, nothing that Git ignores, no `.git`, no secrets unless the person added the file with `@`.
 - "Changed since it was read": `Chat.seen` keeps what the model was shown of each file. An edit needs that to be the text as it is now, with
@@ -153,7 +218,6 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   that is remembered until another model is chosen.
 - Ctrl+K sends the chosen lines with the rest of the file to read, and takes the first block of code in the reply. It goes through the same review.
 - Proposals that aren't decided are gone when the tab or the window is closed. The tab asks nothing, as no text of the person is lost.
-- Not there yet: proposing new files, deleting or renaming them. The model is told to say so in words.
 - `diff` needs a grant for calls *from* C (`allow_callbacks`) in `package.blood`, though it has no C in it and nobody calls it that way.
 
 ## Terminals
@@ -164,7 +228,7 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Output is read until 8 ms of a frame are used, and the worker waits when six pieces lie unread. So Ctrl+C stops loud programs at once.
 - `State.home` is where the keyboard goes back to when a menu closes: the text, the agent's box or a terminal.
 - `ui.terminal` needs grants for `http` and `tls` in `package.blood`, for links and pictures. Nothing here calls that, and none of it is in the program.
-- The agent has no way to a terminal or to Git: neither is among its tools.
+- The agent has no way to a terminal of the person: its commands run apart from them.
 
 ## Git
 - `project/git.blood` reads with Blood's `git` package on a thread of its own (`git_on`). Everything is compared with the last commit.
@@ -255,7 +319,13 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
   the scaling of a second screen, `--speed`.
 - A real screen reader. Only what it would be given was read.
 - A change of the scale while the program runs: the toolkit reads it once on Linux.
-- Ollama and any real service: only the fake one was asked, on Windows too, there through its own `curl.exe`. HTTPS from Scarlet on Windows.
+- **Any real AI service**: 1.5 was only ever asked against `tools/fake-ai.py`, on Windows too, there through its own `curl.exe`. Its answers are written from the services'
+  documents; OpenAI's couldn't be reached from here. Where the reading is wrong, both are wrong.
+- Whether a real model starts helpers at the right moments, how good its plans are, how many real bugs the checker finds.
+- Claude Code with a real login. Codex, Gemini CLI, Copilot, OpenCode, Cursor CLI and goose were never started.
+- A real keyring on Linux: a script played `secret-tool`.
+- The Mac: nothing at all. Keys aren't kept there.
+- curl before 8.2 with a long chat.
 - Terminals and Git on Windows: ending what a shell started, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.
 - Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
