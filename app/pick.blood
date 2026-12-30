@@ -95,10 +95,14 @@ pub fn commands(s: State) -> Vec<Command> {
     if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
     if changed > 0 { out.push(Command { name: "Check the changes", msg: .Team(.Check(.Changes)) }) }
     if changed > 0 {
-        for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
+        for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), (if s.to_go().is_empty() { "Accept all changes" } else { "Accept all changes and delete ${agent.count_of(s.to_go().len(), "file")}" }, ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
             let id = s.tabs[s.at].id
             for (name, msg) in [("Accept this change", ReviewMsg.Here(true)), ("Reject this change", ReviewMsg.Here(false)), ("Accept all in this file", ReviewMsg.File { id, yes: true }), ("Reject all in this file", ReviewMsg.File { id, yes: false })] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
+        } else if s.tabs[s.at].is_proposed() {
+            let t = s.tabs[s.at]
+            let (yes, no) = match t.fate { .Goes => ("Delete the file", "Keep the file"), .Moves(_) => ("Rename as proposed", "Don't rename"), _ => ("Accept the new file", "Reject the new file") }
+            for (name, y) in [(yes, true), (no, false)] { out.push(Command { name: name.clone(), msg: .Review(.File { id: t.id, yes: y }) }) }
         } }
     }
     if s.server_here() is .Some(k) {

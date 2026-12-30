@@ -16,7 +16,7 @@ const HELPER: str = "You are a helper: another agent works for the person and ma
 pub const PLANNER: str = "The person wants a plan before anything is changed. Look into the project until you know what has to be done. You can only look now; when the person says yes to the plan, you get the tools to carry it out. End with the plan, in Markdown: a sentence or two on what will be done, then the steps in their order as a numbered list, each with the files it is about and what changes in them, then how the result will be checked, and last what you are not sure about. Keep it as short as the work allows, and don't write the changes out. If something is open that only the person can decide, ask that instead of guessing."
 
 /// Turns a sentence into an agent for the person to keep.
-pub const WRITER: str = "Write the instructions for an agent that helps a person with their code. The person says in their own words what it should do. The agent can read the project and propose changes that the person accepts or rejects; it can't do anything beyond that, so don't promise more. Write to the agent as \"you\": what it is for, what it looks at first, how it works, what it leaves alone, and how its answer should look. Be concrete, use plain words and at most 200 of them, and take nothing in that the person didn't mean. Answer in the language of the person, with a name for the agent of one to three words on the first line, then an empty line, then the instructions, and nothing else."
+pub const WRITER: str = "Write the instructions for an agent that helps a person with their code. The person says in their own words what it should do. The agent can read the project, propose changes and ask to run commands, each only with the person's yes; it can't do anything beyond that, so don't promise more. Write to the agent as \"you\": what it is for, what it looks at first, how it works, what it leaves alone, and how its answer should look. Be concrete, use plain words and at most 200 of them, and take nothing in that the person didn't mean. Answer in the language of the person, with a name for the agent of one to three words on the first line, then an empty line, then the instructions, and nothing else."
 
 /// Everything that a helper starts with. It knows nothing else of the talk.
 pub struct Task {
@@ -183,12 +183,14 @@ pub fn Said.helped(x: Said) -> Used {
     for s in x.steps { n.add(s.used) }
     n
 }
-/// How many helpers the last question has started, up to the step `nth` of the last reply.
+/// The extra of a message that Scarlet itself sent back to the agent. No file in the project can have this name.
+pub const BY_ITSELF: str = "/new problems"
+/// How many helpers the last question of the person has started, up to the step `nth` of the last reply.
 pub fn Talk.helpers(t: Talk, nth: u64) -> u64 {
     let n: u64 = 0
     for i in 0..t.said.len() {
         let x = t.said[i]
-        if x.mine { n = 0 }
+        if x.mine && !x.extras.any({ e => e.name == BY_ITSELF }) { n = 0 }
         for k in 0..x.steps.len() { if x.steps[k].name == "start_helper" && !x.steps[k].refused && (i + 1 < t.said.len() || k < nth) { n += 1 } }
     }
     n

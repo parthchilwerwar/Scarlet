@@ -113,7 +113,7 @@ pub fn check(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) -
 // What is checked
 
 /// A file before and after.
-pub struct Pair { pub rel: str, pub old: str, pub new: str, pub gone: bool = false }
+pub struct Pair { pub rel: str, pub old: str, pub new: str, pub gone: bool = false, pub to: str = "" }
 
 /// So many lines that stayed are shown around a change, and so many bytes of changes go along.
 const AROUND_CHANGE: u64 = 4
@@ -123,6 +123,7 @@ const CHANGES_ALL: u64 = 200_000
 pub fn change_words(p: Pair) -> str {
     let out = "--- ${p.rel}\n"
     if p.gone { return "$out(this file was deleted)\n" }
+    if !p.to.is_empty() { out.push("(this file moves to ${p.to})\n") }
     let (was, now) = (p.old.replace("\r\n", "\n"), p.new.replace("\r\n", "\n"))
     let bs = scarlet.text.blocks_between(was, now)
     let (at, line) = (0u64, 1u64)

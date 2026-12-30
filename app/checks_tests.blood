@@ -1,0 +1,196 @@
+/// What the language servers say about the agent's work. The server for Rust is played by hand.
+namespace scarlet
+
+/// `/p` as for reviews, with a server for Rust that is ready and has said that `a.rs` is fine but for one old error.
+priv fn judged_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = review_desk()?
+    k.r.s.serve.trusted = ["/p"]
+    k.r.s.serve.all[2].turn = 1
+    k.r.s.serve.all[2].stand = .Ready(project.Can {})
+    k.tells(.Nothing)
+    let _ = k.given_texts()
+    k.finds("a.rs", ["old trouble"])
+    k
+}
+/// What the server was given since the last time.
+fn Desk.given_texts(mut k: Desk) -> Vec<(u64, u64, str)> {
+    let out: Vec<(u64, u64, str)> = []
+    for (_, _, a) in std.mem.replace(mut k.r.s.serve.asks, []) { if a is .Text { tab, rev, text: x, .. } { out.push((tab, rev, x.clone())) } }
+    out
+}
+/// The server says that these are the errors in the text it has: the one with the number `rev`, or the real one.
+fn Desk.finds(mut k: Desk, name: str, errors: Vec<str>, rev: u64 = 0, pulled: bool = false) needs { std.sys.Fs } {
+    let i = k.tab_named(name)
+    let faults: Vec<project.Fault> = []
+    for x in errors { faults.push(project.Fault { from: 4, to: 5, grave: .Wrong, words: x.clone(), by: "rust" }) }
+    faults.push(project.Fault { from: 0, to: 1, grave: .Careful, words: "could be nicer" })
+    let news = project.LangNews.Faults { tab: k.r.s.tabs[i].id, rev: if rev == 0 { k.r.s.tabs[i].doc.rev() } else { rev }, pulled, faults }
+    k.tells(.Serve(.Heard { nth: 2, no: k.r.s.no, news }))
+    k.settle()
+}
+/// The clock that was set last has run out.
+fn Desk.late(mut k: Desk) needs { std.sys.Fs } {
+    k.tells(.Run(.Late(k.r.s.runs.turn)))
+    k.settle()
+}
+fn Desk.done(mut k: Desk) needs { std.sys.Fs } { k.hear(.Done { no: k.r.s.chat.no, end: .Whole }) }
+fn problems(path: str) -> (str, str) { ("problems", if path.is_empty() { "{}" } else { "{\"path\":\"$path\"}" }) }
+
+test "the agent asks for the problems of a file, which is opened beside and waited for" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        let x = k.takes([problems("a.rs")])[0].clone()
+        assert x.did == "Looked for problems in a.rs: 1 error, 1 warning" && x.result.contains("a.rs:2: error: old trouble\n") && x.result.contains("a.rs:1: warning: could be nicer")
+        let _ = k.question()
+        let x = k.takes([problems("b.rs"), read("b.rs")])[0].clone()
+        assert !x.done && x.did == "Looking for problems in b.rs" && k.tab().name == "a.rs" && k.given_texts()[0].2 == "bee\n"
+        k.finds("b.rs", [])
+        assert k.step(0).did == "Looked for problems in b.rs: 1 warning"
+        k.looks()
+        assert k.question().0 > 0
+        // One that doesn't answer isn't waited for longer than its time.
+        let _ = k.takes([problems("ten.rs")])
+        k.late()
+        assert k.step(0).done && !k.step(0).refused && k.step(0).result.contains("isn't ready yet")
+        let _ = k.question()
+        let x = k.takes([problems("")])[0].clone()
+        assert x.result.contains("a.rs:2: error: old trouble") && x.result.contains("b.rs:1: warning") && x.did == "Looked for problems in the open files: 1 error, 2 warnings"
+    }
+}
+
+test "without a server that is told and no error; what may not be read isn't looked at either" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        put("/p/x.go", "package x\n")?
+        put("/p/x.py", "x\n")?
+        k.r.s.serve.all[1].stand = .Missing
+        let done = k.takes([problems("x.go"), problems("x.py"), problems(".env"), problems("../x.rs"), problems("no.rs"), problems("src")])
+        assert !done[0].refused && done[0].result.contains("no language server for files like x.go") && !done[1].refused && done[1].result.contains("no language server for Python on this computer")
+        for i in 2u64..6 { assert "$i ${done[i].refused}" == "$i true" }
+        // Nothing was opened for it.
+        assert k.r.s.tabs.len() == 1
+        // An open file that Git leaves out isn't told about among all.
+        k.r.s.tabs[0].hidden = true
+        let _ = k.question()
+        assert !k.takes([problems("")])[0].result.contains("old trouble")
+    }
+}
+
+test "new problems in the changes go back to the agent before it is done, twice at most" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n"), new_file("n.rs", "fn n() {}\n")])
+        let _ = k.question()
+        let _ = k.given_texts()
+        k.done()
+        let at = k.r.s.chat.talk.said.len() - 1
+        // The new file is empty for the server, and it hasn't said a word about that.
+        assert k.r.s.chat.busy && k.r.s.check_row(at).map({ move x => x.0 }) == .Some("Checking the changes") && k.given_texts().is_empty()
+        k.finds("n.rs", [])
+        let given = k.given_texts()
+        assert given.len() == 2 && given[0].2 == "one\n2\nthree\n" && given[1].2 == "fn n() {}\n" && given[0].1 == given[1].1
+        let rev = given[0].1
+        k.finds("a.rs", ["old trouble", "old trouble", "2 is no word"], rev)
+        // What is marked in the text is about the text that is there.
+        assert k.tab().count_faults() == (1, 1) && k.text() == "one\ntwo\nthree\n"
+        k.late()
+        assert k.r.s.chat.busy && k.r.s.runs.check.is_some()
+        k.finds("n.rs", [], rev)
+        k.late()
+        let (no, talk) = k.question()
+        let last = talk.said[talk.said.len() - 1].clone()
+        assert no > 0 && last.mine && last.text.contains("These problems are new") && last.extras[0].text == "a.rs:2: error: old trouble\na.rs:2: error: 2 is no word"
+        assert by_itself(last) == .Some("Checked the changes: 2 new problems") && talk.said[at].end is .Whole
+        // The server has the real texts again.
+        let back = k.given_texts()
+        assert back.len() == 2 && back[0].2 == "one\ntwo\nthree\n" && back[0].1 == k.tab().doc.rev()
+        k.r.show()
+        // The next reply changes something, and it is still wrong. After that the person hears of it.
+        for round in 0u64..2 {
+            let _ = k.takes([edit("a.rs", if round == 0 { "2\n" } else { "22\n" }, if round == 0 { "22\n" } else { "222\n" })])
+            let _ = k.question()
+            k.finds("a.rs", ["old trouble"])
+            k.finds("n.rs", [])
+            let _ = k.given_texts()
+            k.done()
+            let rev = k.given_texts()[0].1
+            k.finds("a.rs", ["old trouble", "no word"], rev)
+            k.finds("n.rs", [], rev)
+            k.late()
+            assert "$round ${k.r.s.chat.busy} ${k.question().0 > 0}" == "$round ${round == 0} ${round == 0}"
+        }
+        let n = k.r.s.chat.talk.said.len()
+        assert k.r.s.check_row(n - 1) == .Some(("Checked the changes: 1 new problem", false)) && k.r.s.chat.talk.said[n - 1].end is .Whole
+        k.r.show()
+    }
+}
+
+test "changes without new problems are done, with a word about it; a question isn't checked" {
+    provide { std.sys.MemFs } {
+        let k = judged_desk()?
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n")])
+        let _ = k.question()
+        k.done()
+        let rev = k.given_texts()[0].1
+        // An answer to a question is there at once.
+        k.finds("a.rs", ["old trouble"], rev, true)
+        assert !k.r.s.chat.busy && k.r.s.check_row(k.r.s.chat.talk.said.len() - 1) == .Some(("Checked the changes: no new problems", true)) && k.question().0 == 0
+        k.finds("a.rs", ["old trouble"])
+        // The proposal still waits, but this reply has nothing to do with it.
+        k.asks("Why?")
+        let _ = k.question()
+        k.done()
+        assert !k.r.s.chat.busy
+    }
+}
+
+test "whoever writes, stops or asks on isn't held up by a check" {
+    provide { std.sys.MemFs } {
+        for how in ["types", "stops", "asks", "silent", "closes", "rejects", "folder"] {
+            let k = judged_desk()?
+            k.does(.Row("a.rs"))
+            let _ = k.takes([read("a.rs"), edit("a.rs", "three\n", "3\n")])
+            let _ = k.question()
+            k.done()
+            let rev = k.given_texts()[0].1
+            assert k.r.s.chat.busy
+            match how {
+                "types" => {
+                    k.r.turn(.Focus { id: code_id() })
+                    k.type_in("x")
+                    // It gets the text with the letter, and no other in between.
+                    let given = k.given_texts()
+                    assert given.len() == 1 && given[0].2 == k.text() && k.text().contains("x")
+                }
+                "stops" => {
+                    k.tells(.Chat(.Stop))
+                    assert k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 1].end is .Whole && k.given_texts()[0].2 == k.text()
+                }
+                "asks" => {
+                    k.asks("And now?")
+                    assert k.question().1.said.len() > 0 && k.r.s.chat.busy && k.given_texts()[0].2 == k.text()
+                    k.tells(.Chat(.Stop))
+                }
+                "silent" => {
+                    k.late()
+                    assert k.r.s.check_row(k.r.s.chat.talk.said.len() - 1).is_none() && k.given_texts()[0].2 == k.text()
+                }
+                "closes" => k.does(.CloseHere)
+                "rejects" => {
+                    k.review(.All(false))
+                    k.finds("a.rs", ["bad"], rev, true)
+                    assert k.r.s.check_row(k.r.s.chat.talk.said.len() - 1).is_none()
+                }
+                _ => {
+                    std.sys.Fs.make_dir_all("/q")?
+                    k.does(.Open("/q"))
+                }
+            }
+            assert "$how ${k.r.s.chat.busy} ${k.r.s.runs.check.is_some()}" == "$how false false"
+            // What comes late about it is dropped.
+            k.tells(.Run(.Late(k.r.s.runs.turn)))
+            if k.tab_named("a.rs") < 9 { k.finds("a.rs", ["bad"], rev) }
+            assert "$how ${k.question().0}" == "$how 0"
+        }
+    }
+}

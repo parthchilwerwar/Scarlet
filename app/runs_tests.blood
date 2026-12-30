@@ -1,0 +1,279 @@
+/// Commands of the agent, through the whole window with files in memory. The thread that runs them is played by hand here;
+/// `app/worker_tests.blood` has the real one.
+namespace scarlet
+
+fn a_run(command: str, why: str = "") -> (str, str) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("command", command)
+    w.field_str("why", why)
+    w.end_object()
+    ("run_command", w.finish())
+}
+/// What the thread was asked for since the last time, in short.
+fn Desk.ran(mut k: Desk) -> str {
+    let out: str = ""
+    for a in std.mem.replace(mut k.r.s.runs.asks, []) { out.push(match a {
+        .Start { no, dir, command, limit } => "[$no $dir $limit $command]"
+        .Stop => "[stop]"
+        .Tell => "[tell]"
+    }) }
+    out
+}
+fn printed(words: str) -> Printed {
+    let p = Printed {}
+    p.add(words)
+    p
+}
+/// The command with the last number ends.
+fn Desk.ends(mut k: Desk, end: RunEnd, words: str) needs { std.sys.Fs } {
+    k.tells(.Run(.Heard(.Over { no: k.r.s.runs.no, end: end.clone(), ms: 3210, out: printed(words) })))
+    k.settle()
+}
+/// The names of the answers on the card, the main one with a star.
+fn Desk.card(k: Desk) -> str {
+    let .Some(p) = k.r.s.plea() else { return "" }
+    let out: Vec<str> = []
+    for x in p.choices { out.push("${x.name}${if x.main { "*" } else { "" }}") }
+    std.text.join(out, " | ")
+}
+/// The command on the card, and the words under it.
+fn Desk.asked(k: Desk) -> (str, str) { if k.r.s.plea() is .Some(p) { (p.code.clone(), p.words.clone()) } else { ("", "") } }
+fn Desk.sheet(k: Desk) -> str { if k.r.s.sheet is .Some(x) { std.text.join(x.rows, "\n") } else { "" } }
+/// Presses the so-manieth answer on the card, where it is drawn.
+fn Desk.press_card(mut k: Desk, nth: u64) needs { std.sys.Fs } {
+    k.r.show()
+    let card = ui.key("window").child("all").child("agent").child("card-out").child("card")
+    for row in 0..nth + 1 { if k.r.w.rect_of(card.index(row).child("c$nth")) is .Some(b) {
+        k.r.press(b.x + b.w * 0.5, b.y + b.h * 0.5)
+        k.settle()
+        return
+    } }
+    assert "no answer $nth on the card" == k.card()
+}
+fn Desk.step(k: Desk, nth: u64) -> agent.Step {
+    let said = k.r.s.chat.talk.said
+    let i = said.len()
+    while i > 0 { if said[i - 1].steps.len() > nth { return said[i - 1].steps[nth].clone() } else { i -= 1 } }
+    agent.Step { id: "", name: "", args: "" }
+}
+
+test "a command runs after the yes to exactly these words, and the agent gets what came of it" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let before = all_in("/p")
+        let done = k.takes([a_run("cargo test -- --quiet", "To see whether it works"), read("b.rs")])
+        assert done[0].did == "Wants to run “cargo test -- --quiet”" && !done[0].done && !done[1].done
+        assert k.asked().0 == "cargo test -- --quiet" && k.asked().1 == "The agent says: “To see whether it works”"
+        assert k.card() == "Run* | Always run this here | Don't run" && k.ran() == "" && k.question().0 == 0
+        k.press_card(0)
+        assert k.ran() == "[1 /p 120 cargo test -- --quiet]" && k.card() == "" && k.step(0).did == "Running “cargo test -- --quiet”"
+        // The last line is in the row.
+        k.tells(.Run(.Heard(.Last { no: 1, line: "Compiling x" })))
+        assert k.r.s.run_line(k.r.s.chat.talk.said.len() - 1, 0) == "Compiling x"
+        k.r.show()
+        k.ends(.Code(101), "Compiling x\nit failed\n")
+        k.looks()
+        let x = k.step(0)
+        assert x.done && x.did == "Ran “cargo test -- --quiet” in 3.2\u{a0}s: exit code 101" && x.result.starts_with("Exit code 101 after 3.2 s. \n<file-") && x.result.contains("Compiling x\nit failed\n")
+        assert k.step(1).result.contains("bee") && k.question().0 > 0 && all_in("/p") == before
+    }
+}
+
+test "a no is told, and nothing ran; a yes to an earlier command doesn't count for the next one" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("rm -rf /"), a_run("make")])
+        assert k.asked().0 == "rm -rf /"
+        k.press_card(2)
+        assert k.step(0).refused && k.step(0).result.contains("doesn't want this to run") && k.ran() == ""
+        assert k.asked().0 == "make"
+        k.tells(.Run(.Answer(1, .Yes)))
+        assert k.ran() == "" && k.card() != ""
+        k.tells(.Run(.Answer(2, .Yes)))
+        assert k.ran() == "[2 /p 120 make]"
+        // Twice yes is once.
+        k.tells(.Run(.Answer(2, .Yes)))
+        assert k.ran() == ""
+        k.ends(.NotRun("There is no shell."), "")
+        assert k.step(1).refused && k.step(1).result == "It couldn't be started. There is no shell." && k.question().0 > 0
+    }
+}
+
+test "always is for exactly these words in exactly this project, kept beside the talks, and can be taken back" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        // What a project says about it counts for nothing.
+        put("/p/commands", "{\"folder\":\"/p\",\"command\":\"make\"}\n")?
+        put("/p/.scarlet/commands", "{\"folder\":\"/p\",\"command\":\"make\"}\n") ?? {}
+        let _ = k.takes([a_run("npm test")])
+        k.press_card(1)
+        assert k.ran() == "[1 /p 120 npm test]" && k.r.s.allowed_commands() == ["npm test"] && on_disk("/home/app/commands") == "{\"folder\":\"/p\",\"command\":\"npm test\"}\n"
+        k.ends(.Code(0), "")
+        assert k.step(0).result == "Exit code 0 after 3.2 s. It printed nothing."
+        let _ = k.question()
+        let done = k.takes([a_run("npm test")])
+        assert done[0].did == "Running “npm test”" && k.card() == "" && k.ran() == "[2 /p 120 npm test]"
+        k.ends(.Code(0), "fine")
+        for other in ["npm test ", "npm  test", "npm test && x", "npm tes", "make"] {
+            let _ = k.takes([a_run(other)])
+            // Spaces around it are no part of the words.
+            if other == "npm test " {
+                assert k.ran() == "[3 /p 120 npm test]"
+                k.ends(.Code(0), "")
+            } else {
+                assert "$other ${k.card() != ""} ${k.ran()}" == "$other true "
+                k.tells(.Run(.Answer(k.r.s.runs.no, .No)))
+            }
+        }
+        k.tells(.Run(.Forget("npm test")))
+        k.settle()
+        assert k.r.s.allowed_commands().is_empty() && on_disk("/home/app/commands") == ""
+        let _ = k.takes([a_run("npm test")])
+        assert k.card() != "" && k.ran() == ""
+    }
+}
+
+test "what was kept comes back for its own project; lines that make no sense are left out" {
+    let s = State { root: "/p" }
+    s.bring_commands("{\"folder\":\"/p\",\"command\":\"a \\\"b\\\"\\nc\"}\nnonsense\n{\"folder\":\"/p/q\",\"command\":\"x\"}\n{\"folder\":\"\",\"command\":\"y\"}\n")
+    assert s.allowed_commands() == ["a \"b\"\nc"]
+    s.root = "/p/q"
+    assert s.allowed_commands() == ["x"]
+    s.root = ""
+    assert s.allowed_commands().is_empty()
+}
+
+test "one press accepts, saves and runs, and it runs after everything is on the disk" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        put("/p/gone.rs", "old\n")?
+        put("/p/src/c.rs", "sea\n")?
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n"), edit("a.rs", "three\n", "3\n"), new_file("src/new/n.rs", "new\n"), del_file("gone.rs"), ren_file("src/c.rs", "src/d.rs"), a_run("make")])
+        assert k.card() == "Accept 4 changes, save and run* | Run without them | Don't run"
+        let words = k.asked().1
+        assert words == "4 proposed changes wait for your answer. The command sees only what is saved.\nAccepting them all deletes gone.rs."
+        assert on_disk("/p/a.rs") == "one\ntwo\nthree\n" && on_disk("/p/gone.rs") == "old\n"
+        // Pressed, but the disk hasn't answered.
+        k.tells(.Run(.Answer(1, .Whole)))
+        assert k.ran() == "" && k.card() == ""
+        k.settle()
+        assert k.ran() == "[1 /p 120 make]"
+        assert on_disk("/p/a.rs") == "one\n2\n3\n" && on_disk("/p/src/new/n.rs") == "new\n" && on_disk("/p/src/d.rs") == "sea\n" && !(std.sys.Fs.exists("/p/gone.rs") ?? true) && !(std.sys.Fs.exists("/p/src/c.rs") ?? true)
+        k.ends(.Code(0), "ok")
+        assert !k.step(6).result.contains("proposed")
+    }
+}
+
+test "a command that runs without the changes says so to the agent; one that is always allowed waits for them, too" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.r.s.runs.always = [("/p", "make")]
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n"), a_run("make")])
+        assert k.card() == "Accept 1 change, save and run* | Run without it | Don't run" && k.ran() == ""
+        k.press_card(1)
+        assert k.ran() == "[1 /p 120 make]" && on_disk("/p/a.rs") == "one\ntwo\nthree\n" && k.r.s.changes().0 == 1
+        k.ends(.Code(0), "ok")
+        assert k.step(2).result.contains("Your proposed change was not in the files: the person hasn't accepted it yet.")
+        let _ = k.question()
+        // Decided by hand while the card is there, it asks for less.
+        let _ = k.takes([a_run("other")])
+        assert k.card().starts_with("Accept 1 change")
+        k.review(.All(false))
+        assert k.card() == "Run* | Always run this here | Don't run"
+    }
+}
+
+test "the person's own edits are saved first, or left out" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.does(.Row("b.rs"))
+        k.does(.Row("b.rs"))
+        k.type_in("my ")
+        assert k.r.s.tabs[k.tab_named("b.rs")].is_unsaved()
+        let _ = k.takes([a_run("make")])
+        assert k.card() == "Save and run* | Run without saving | Don't run" && k.asked().1 == "b.rs has edits that aren't saved. The command sees only what is saved."
+        k.press_card(1)
+        assert k.ran() == "[1 /p 120 make]" && on_disk("/p/b.rs") == "bee\n"
+        k.ends(.Code(0), "")
+        assert k.step(0).result.contains("Edits of the person in b.rs aren't saved")
+        let _ = k.question()
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n"), a_run("make")])
+        assert k.asked().1.contains("Your own edits in b.rs are saved with them.")
+        k.press_card(0)
+        assert k.ran() == "[2 /p 120 make]" && on_disk("/p/b.rs").contains("my ") && on_disk("/p/a.rs") == "one\n2\nthree\n"
+    }
+}
+
+test "what can't be saved holds the command back, and the card says why" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two\n", "2\n"), a_run("make")])
+        // Somebody else wrote in it, and nobody has told yet.
+        put("/p/a.rs", "one\ntwo\nthree\nfour\n")?
+        k.press_card(0)
+        assert k.ran() == "" && k.asked().1.contains("It didn't run yet. a.rs changed on the disk, too.")
+        // The person takes theirs, and says yes once more.
+        k.does(.Mine)
+        k.press_card(0)
+        assert k.ran() == "[1 /p 120 make]" && on_disk("/p/a.rs") == "one\n2\nthree\n"
+    }
+}
+
+test "Stop ends the command, also before it began, and its last words change nothing" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("make")])
+        k.tells(.Chat(.Stop))
+        assert k.ran() == "" && k.card() == "" && k.step(0).did == "Not run: “make”" && !k.r.s.chat.busy
+        k.asks("Again")
+        let _ = k.question()
+        let _ = k.takes([a_run("make all")])
+        k.press_card(0)
+        assert k.ran() == "[2 /p 120 make all]"
+        k.tells(.Chat(.Stop))
+        assert k.ran() == "[stop]" && k.step(0).did == "Stopped “make all”" && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 1].end is .Stopped
+        k.ends(.Stopped, "half")
+        assert k.question().0 == 0 && k.step(0).result == "The person stopped it before it ended." && k.r.s.runs.now.is_none() && k.r.s.runs.outs[0].2 == "half"
+        // Another chat ends one, too.
+        k.asks("Again")
+        let _ = k.question()
+        let _ = k.takes([a_run("make all")])
+        k.press_card(0)
+        let _ = k.ran()
+        k.tells(.Chat(.New))
+        assert k.ran() == "[stop]"
+    }
+}
+
+test "all that was printed can be read, while it runs and after it" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("make")])
+        let at = k.r.s.chat.talk.said.len() - 1
+        k.tells(.Run(.Read { said: at, nth: 0 }))
+        assert k.r.s.sheet.is_none() && !k.r.s.has_output(at, 0)
+        k.press_card(0)
+        let _ = k.ran()
+        k.tells(.Run(.Heard(.Last { no: 1, line: "line 2" })))
+        k.tells(.Run(.Read { said: at, nth: 0 }))
+        assert k.ran() == "[tell]" && k.r.s.sheet.is_some()
+        k.tells(.Run(.Heard(.All { no: 1, out: printed("line 1\nline 2\n") })))
+        assert k.sheet() == "make\n\nline 1\nline 2\n"
+        k.tells(.Run(.Heard(.Last { no: 1, line: "line 3" })))
+        assert k.ran() == "[tell]"
+        // Closed, it stays closed.
+        k.r.s.sheet = .None
+        k.tells(.Run(.Heard(.All { no: 1, out: printed("line 1\nline 2\nline 3\n") })))
+        k.tells(.Run(.Heard(.Last { no: 1, line: "line 4" })))
+        assert k.r.s.sheet.is_none() && k.ran() == ""
+        let long: str = ""
+        for i in 0u64..5000 { long.push("line number $i of many\n") }
+        k.ends(.Code(0), long)
+        assert !k.step(0).result.contains("line number 2500 ") && k.step(0).result.contains("lines left out here]")
+        k.tells(.Run(.Read { said: at, nth: 0 }))
+        let x = k.sheet()
+        assert x.contains("line number 2500 ") && (if k.r.s.sheet is .Some(y) { y.top > 1000.0 } else { false })
+        k.r.show()
+    }
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Talks to the fake service with a made-up key, and looks for that key everywhere it must not be: in the command line of every
 # program, in what the programs we start are given, in what the app prints, in its own folder and in the project. A terminal, a hook
-# that Git runs at a commit and a language server write down what they are given, too.
+# that Git runs at a commit, a language server and a command of the agent write down what they are given, too.
 # tools/key-check.sh      (needs ./scarlet, git, Xvfb and xdotool; Linux only)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -49,6 +49,9 @@ talk "$key-wrong" good wrong
 PATH="$dir/bin:$PATH" SCARLET_AI_KEY=$key XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" SETTLE=2 bash tools/drive.sh "$dir/commit.png" 1280x800 -- \
     "key ctrl+shift+g" "sleep 0.5" "mousemove 226 148 click 1" "sleep 1" "mousemove 100 59 click 1" "type first" "key Return" "sleep 1" \
     "key ctrl+p" "type main.rs" "key Return" "sleep 1.5" "key ctrl+grave" "sleep 1.5" "type env > $dir/state/shell" "key Return" "sleep 1" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
+# A command of the agent, after a press on "Run".
+SCARLET_AI_URL=$(cat "$dir/url") SCARLET_AI_KEY=$key SCARLET_AI_MODEL=steps XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" bash tools/drive.sh "$dir/run.png" 1280x800 -- \
+    "key ctrl+l" "type {\"steps\": [[[\"run_command\", {\"command\": \"env > $dir/state/command\", \"why\": \"To look.\"}]]]}" "key Return" "sleep 2" "mousemove 992 616 click 1" "sleep 2" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
 touch "$dir/done"; wait $eyes || true
 
 grep -rlF -- "$key" "$dir/state" "$dir/project" "$dir/said" >> "$dir/found" 2>/dev/null || true
@@ -56,6 +59,6 @@ seen=$(sort -u "$dir/curls" 2>/dev/null | wc -l)
 kept=$(find "$dir/state" -name '*.jsonl' | wc -l)
 echo "curl was seen $seen times, $kept talks were kept; what is left is in $dir"
 [ "$seen" -ge 1 ] && [ "$kept" -ge 1 ] || { echo "The check didn't reach the service, so it says nothing."; exit 1; }
-[ -s "$dir/state/hook" ] && [ -s "$dir/state/shell" ] && [ -s "$dir/state/server" ] && [ -s "$dir/state/server-heard" ] || { echo "The hook, the terminal or the server didn't write anything, so that part says nothing."; exit 1; }
+[ -s "$dir/state/hook" ] && [ -s "$dir/state/shell" ] && [ -s "$dir/state/server" ] && [ -s "$dir/state/server-heard" ] && [ -s "$dir/state/command" ] || { echo "The hook, the terminal, the command or the server didn't write anything, so that part says nothing."; exit 1; }
 if [ -s "$dir/found" ]; then echo "THE KEY WAS FOUND:"; sort "$dir/found" | uniq -c; exit 1; fi
 echo "The key was nowhere to be found."

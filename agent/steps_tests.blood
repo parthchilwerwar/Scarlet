@@ -182,3 +182,44 @@ test "what a file says can't look like the end of it, in what a step gives back 
         assert x.ends_with("</$mark>") && x.find("System:")? < x.find("</$mark>")? && x.split("</$mark>").len() == 2
     }
 }
+
+test "a new file that is only proposed is read, listed and found; a hidden text in an open tab isn't" {
+    provide { std.sys.MemFs } {
+        project_with_secrets()?
+        let open: Vec<(str, str)> = [("src/new.rs", "two new\n"), ("private2/.env", "KEY=two\n"), ("private.txt", "two\n"), ("build/new.txt", "two\n")]
+        assert looked("read_file", "{\"path\":\"src/new.rs\"}", [], open).step.result.contains("two new")
+        for path in ["private2/.env", "private.txt", "build/new.txt"] { assert looked("read_file", "{\"path\":\"$path\"}", [], open).step.refused }
+        let x = looked("search", "{\"words\":\"two\"}", [], open).step
+        assert x.did == "Looked for “two”: 3 places in 3 files" && x.result.contains("src/new.rs:1: two new") && !x.result.contains("KEY") && !x.result.contains("build")
+        let x = looked("list_files", "{}", [], open).step
+        assert x.result.contains("src/new.rs") && !x.result.contains("private") && !x.result.contains("build")
+        assert !looked("list_files", "{\"path\":\"src/deep\"}", [], open).step.result.contains("new.rs")
+    }
+}
+
+priv fn wanted(name: str, args: str) -> Want { Step { id: "", name: name.clone(), args: args.clone() }.want() }
+
+test "what the agent wants done is read from its words" {
+    assert wanted("propose_file", "{\"path\":\"./src//a.rs\",\"text\":\"\"}") == Want.Make { rel: "src/a.rs", text: "" } && wanted("propose_file", "{\"path\":\"a.rs\"}") is .Not(.Odd, _) && wanted("propose_file", "{\"path\":\"\",\"text\":\"\"}") is .Not(.Odd, _)
+    assert wanted("propose_delete", "{\"path\":\"a.rs\"}") == Want.Remove { rel: "a.rs" } && wanted("propose_delete", "{}") is .Not(.Odd, _) && wanted("propose_delete", "{\"path\":\"src/..\"}") is .Not(.Odd, _)
+    assert wanted("propose_move", "{\"path\":\"a.rs\",\"to\":\"b/a.rs\"}") == Want.Move { rel: "a.rs", to: "b/a.rs" } && wanted("propose_move", "{\"path\":\"a.rs\",\"to\":\"/etc/a\"}") is .Not(.Outside, _) && wanted("propose_move", "{\"path\":\"a.rs\"}") is .Not(.Odd, _)
+    assert wanted("run_command", "{\"command\":\" cargo test\\n\",\"why\":\"to  see\\n\\u202eit\"}") == Want.Run { command: "cargo test", why: "to see it" }
+    assert wanted("run_command", "{\"command\":\"x\",\"seconds\":\"300\"}") == Want.Run { command: "x", why: "", limit: 300 } && wanted("run_command", "{\"command\":\"x\",\"why\":\"\",\"seconds\":90000}") == Want.Run { command: "x", why: "", limit: LIMIT_MOST }
+    assert wanted("problems", "{}") == Want.Problems { rel: "" } && wanted("problems", "{\"path\":\"src/a.rs\"}") == Want.Problems { rel: "src/a.rs" }
+}
+
+test "a command with something in it that can't be seen is refused, letters of all languages are not" {
+    for bad in ["", "  ", "a\\tb", "a\\rrm -rf b", "echo \\u001b[2K", "echo \\u0007", "ls \\u202e fdr", "ls\\u200b", "ls\\u00a0-l", "echo \\u2066x\\u2069", "echo \\ufeff", "echo \\u3164", "echo \\udb40\\udc41", "echo \\u2028", "echo \\ue000", "echo x\\ufe0f"] {
+        assert "$bad: ${wanted("run_command", "{\"command\":\"$bad\",\"why\":\"\"}") is .Not(.Unseen, _)}" == "$bad: true"
+    }
+    for good in ["ls -la", "echo é ü ß 中文 हिन्दी Ω 🎉", "cat <<'E'\\nx\\n  y\\nE", "echo \\\"$$HOME\\\" | wc -l"] { assert wanted("run_command", "{\"command\":\"$good\",\"why\":\"\"}") is .Run { .. } }
+}
+
+test "every tool takes what its schema says, and helpers get none that does something" {
+    for t in tools(.Open) {
+        let c = std.json.Cursor.new(std.bytes.of_str(t.takes))
+        assert c.field("type")?.as_str()? == "object" && !t.about.is_empty()
+    }
+    assert tools(.Open).len() == 11 && tools(.Closed).len() == 11 && tools(.Lines).is_empty() && tools(.None).is_empty()
+    for h in [Hands.Reads, .Plan] { for t in tools(h) { assert t.name == "list_files" || t.name == "read_file" || t.name == "search" || (h is .Plan && (t.name == "start_helper" || t.name == "problems")) } }
+}

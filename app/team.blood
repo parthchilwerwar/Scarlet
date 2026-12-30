@@ -379,13 +379,13 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
 fn State.proposed_pairs(s: State) -> Vec<agent.Pair> {
     let out: Vec<agent.Pair> = []
     let given = s.chat.talk.given()
-    for t in s.tabs { if !t.blocks.is_empty() { if project.rel_of(s.root, t.path) is .Some(rel) { if !(t.hidden || agent.is_secret(rel)) || given.contains(rel) { out.push(agent.Pair { rel, old: t.doc.text(), new: t.proposed() }) } } } }
+    for t in s.tabs { if t.is_proposed() { if project.rel_of(s.root, t.path) is .Some(rel) { if !(t.hidden || agent.is_secret(rel)) || given.contains(rel) { out.push(agent.Pair { rel, old: t.doc.text(), new: t.proposed(), gone: t.fate is .Goes, to: if t.fate is .Moves(to) { to.clone() } else { "" } }) } } } }
     out
 }
 /// What the person said in this chat, the last of it when it was much. The replies don't go along: who checks shall see the code only.
 priv fn State.asked_for(s: State) -> str {
     let out: str = ""
-    for x in s.chat.talk.said { if x.mine { out.push("${x.text.trim()}\n\n") } }
+    for x in s.chat.talk.said { if x.mine && by_itself(x).is_none() { out.push("${x.text.trim()}\n\n") } }
     let from = if out.len() > 4000 { out.len() - 4000 } else { 0 }
     while !out.is_char_boundary(from) { from += 1 }
     std.text.trim(out[from..])

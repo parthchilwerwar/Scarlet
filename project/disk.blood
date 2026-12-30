@@ -64,7 +64,8 @@ pub enum News {
     Made { no: u64, rel: str, dir: bool }
     Renamed { no: u64, from: str, to: str }
     Removed { no: u64, rel: str }
-    NotDone { what: str, why: str }
+    /// `rel` is what it was about, if that was a file or a folder of the open one.
+    NotDone { what: str, why: str, rel: str = "" }
     Taken { no: u64, rel: str, content: Content }
     Heads { dir: str, heads: Vec<(str, str)> }
     Fetched { path: str, text: str }
@@ -137,8 +138,8 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             if same { [] } else { [News.Changed { tab, content: c }] }
         }
         .Make { no, rel, dir } => try { d.make(no, rel, dir)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not made", why: why(kind) }] }
-        .Rename { no, from, to } => try { d.rename(no, from, to)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(from)} was not renamed", why: why(kind) }] }
-        .Remove { no, rel } => try { d.remove(no, rel)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not deleted", why: why(kind) }] }
+        .Rename { no, from, to } => try { d.rename(no, from, to)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(from)} was not renamed", why: why(kind), rel: from }] }
+        .Remove { no, rel } => try { d.remove(no, rel)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} was not deleted", why: why(kind), rel }] }
         .Forget { no } => {
             if no == d.no { d.ignores = Ignores.new() }
             []
@@ -178,23 +179,42 @@ priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
 
 /// How a place in the folder stands to somebody who may only see what belongs to the project.
 @derive(Copy, Eq, Show)
-pub enum Standing { File, Folder, Missing, Link, Hidden }
+pub enum Standing {
+    File, Folder, Missing, Link, Hidden
+    /// Nothing can be there: the way leads through a file, or something is there under another name.
+    Shut
+}
 
 /// Every part of the way has to be listed under exactly this name by the folder it is in. That leaves out other names for the
 /// same file, of which Windows knows several: short ones, those that end with a dot, and parts of a file behind a colon.
+/// What isn't there is `Missing` only where Git wouldn't leave it out.
 pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } {
     let g = Ignores.new()
     let at: str = ""
     let kind: std.sys.FileKind = .Dir
-    for part in rel.split("/") {
-        if !(kind is .Dir) { return .Missing }
-        let all = std.Result.ok(try std.sys.Fs.list(join(root, at))) ?? return .Missing
-        g.learn(root, at)
-        kind = for e in all { if e.name == part { break e.kind } } else { return .Missing }
+    let gone = false
+    let parts = rel.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if !(kind is .Dir) { return .Shut }
+        if !gone {
+            let all = std.Result.ok(try std.sys.Fs.list(join(root, at))) ?? return .Shut
+            g.learn(root, at)
+            let found: Option<std.sys.FileKind> = for e in all { if e.name == part { break .Some(e.kind) } } else { .None }
+            if found is .Some(k) { kind = k } else {
+                gone = true
+                if (try std.sys.Fs.lstat(join(root, under(at, part)))).ok().is_some() { return .Shut }
+            }
+        }
         at = under(at, part)
+        if gone {
+            if part.lower() == ".git" || g.hides(at, i + 1 < parts.len()) { return .Hidden }
+            continue
+        }
         if kind is .Symlink { return .Link }
         if part.lower() == ".git" || g.hides(at, kind is .Dir) { return .Hidden }
     }
+    if gone { return .Missing }
     // Windows has other kinds of links than the one the list tells about.
     let real = std.Result.ok(try std.sys.Fs.resolve(join(root, rel))) ?? return .Missing
     if rel_of(root, real) != .Some(rel.clone()) { return .Link }
@@ -309,7 +329,8 @@ priv fn Disk.rename(mut d: Disk, no: u64, from: str, to: str) -> Vec<News> needs
     if no != d.no { return [] }
     let (a, b) = (join(d.root, from), join(d.root, to))
     // Another file is never written over. The same one is when only capitals change, on systems that don't tell them apart.
-    if (std.sys.Fs.exists(b)?) && from.lower() != to.lower() { return [News.NotDone { what: "${name_of(from)} was not renamed", why: "There already is something with that name." }] }
+    if (std.sys.Fs.exists(b)?) && from.lower() != to.lower() { return [News.NotDone { what: "${name_of(from)} was not renamed", why: "There already is something with that name.", rel: from.clone() }] }
+    if dir_of(b) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
     std.sys.Fs.rename(a, b)?
     let out: Vec<News> = [News.Renamed { no, from: from.clone(), to: to.clone() }, News.Listed { no, rel: folder_of(to), entries: d.list(folder_of(to))? }]
     if folder_of(from) != folder_of(to) { out.push(News.Listed { no, rel: folder_of(from), entries: d.list(folder_of(from))? }) }

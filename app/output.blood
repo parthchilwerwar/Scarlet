@@ -1,0 +1,157 @@
+/// What a program prints, made into a text to read: without colours and other orders for a terminal, and never larger than a person
+/// or a model can use.
+namespace scarlet
+
+/// Reads bytes as they come, in pieces that may end anywhere, also inside a letter or an order.
+pub struct Wash {
+    priv at: Order = .None
+    /// The beginning of a letter whose end isn't here yet.
+    priv rest: Vec<u8> = []
+    /// A "\r" came last. With "\n" it ends the line, without it the line is written anew.
+    priv back: bool = false
+}
+/// Inside of which order for the terminal it is: right after Escape, in one of numbers and signs, in one with a text, or before its last letter.
+@derive(Copy, Eq)
+priv enum Order { None, Begun, Signs, Words, WordsEnd, One }
+
+/// The next piece as text. A "\r" in it means that the line begins again.
+pub fn Wash.feed(mut w: Wash, bytes: [u8]) -> str {
+    let out = std.mem.replace(mut w.rest, [])
+    for b in bytes {
+        match w.at {
+            .None => if b == 27 { w.at = .Begun } else if b == '\r' { w.back = true } else if b == '\n' {
+                w.back = false
+                out.push(b)
+            } else if b == 8 {
+                // Written over: what counts is what comes after.
+                if !out.is_empty() && out[out.len() - 1] != '\n' && out[out.len() - 1] < 128 { let _ = out.try_pop() }
+            } else if (b >= 32 && b != 127) || b == '\t' {
+                if w.back { out.push('\r') }
+                w.back = false
+                out.push(b)
+            }
+            .Begun => w.at = if b == '[' { .Signs } else if b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X' { .Words } else if b >= 32 && b <= 47 { .One } else { .None }
+            .One => w.at = .None
+            .Signs => if b >= 64 && b <= 126 { w.at = .None }
+            .Words => if b == 7 { w.at = .None } else if b == 27 { w.at = .WordsEnd }
+            .WordsEnd => w.at = .None
+        }
+    }
+    let n = whole_letters(out)
+    w.rest = out[n..].to_vec()
+    std.text.from_utf8_lossy(out[..n])
+}
+/// The end of it: half a letter is none.
+pub fn Wash.end(mut w: Wash) -> str {
+    let b = std.mem.replace(mut w.rest, [])
+    std.text.from_utf8_lossy(b)
+}
+/// How many of the bytes come before a letter that isn't complete.
+priv fn whole_letters(b: [u8]) -> u64 {
+    for back in 1u64..std.num.min(b.len(), 3) + 1 {
+        let c = b[b.len() - back]
+        if c < 128 { break }
+        if c >= 192 {
+            let long: u64 = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 }
+            return if long > back { b.len() - back } else { b.len() }
+        }
+    }
+    b.len()
+}
+
+/// So much of the beginning and of the end is kept, and so much of both is told to the agent.
+const HEAD_KEPT: u64 = 60_000
+const TAIL_KEPT: u64 = 200_000
+const HEAD_TOLD: u64 = 8_000
+const TAIL_TOLD: u64 = 16_000
+
+/// All that was printed so far, or its beginning and its end.
+pub struct Printed {
+    priv head: Vec<u8> = []
+    priv tail: Vec<u8> = []
+    /// What was between them: bytes and lines.
+    priv gone: u64 = 0
+    priv lines: u64 = 0
+}
+
+pub fn Printed.add(mut p: Printed, words: str) {
+    let b: [u8] = words
+    let at: u64 = 0
+    while at < b.len() {
+        let next = std.bytes.find_byte(b, at, b.len(), '\r')
+        p.put(b[at..next])
+        if next < b.len() { p.anew() }
+        at = next + 1
+    }
+}
+priv fn Printed.put(mut p: Printed, b: [u8]) {
+    let from: u64 = 0
+    if p.tail.is_empty() && p.gone == 0 && p.head.len() < HEAD_KEPT {
+        from = std.num.min(b.len(), HEAD_KEPT - p.head.len())
+        while from < b.len() && b[from] >= 128 && b[from] < 192 { from -= 1 }
+        p.head.push_bytes(b[..from])
+    }
+    p.tail.push_bytes(b[from..])
+    if p.tail.len() <= TAIL_KEPT * 2 { return }
+    let cut = line_after(p.tail, p.tail.len() - TAIL_KEPT)
+    p.gone += cut
+    p.lines += std.bytes.count_byte(p.tail[..cut], '\n')
+    p.tail = p.tail[cut..].to_vec()
+}
+/// The last line is written again.
+priv fn Printed.anew(mut p: Printed) {
+    let n = line_before(p.tail)
+    if n > 0 || p.gone > 0 {
+        p.tail.truncate(n)
+        return
+    }
+    p.tail.clear()
+    p.head.truncate(line_before(p.head))
+}
+/// Where the last line begins.
+priv fn line_before(b: [u8]) -> u64 {
+    let n = b.len()
+    while n > 0 && b[n - 1] != '\n' { n -= 1 }
+    n
+}
+/// The first line that begins at `at` or after it. One that is too long is cut between two letters.
+priv fn line_after(b: [u8], at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let n = at
+    while n < b.len() && n < at + 4000 { if b[n - 1] == '\n' { return n } else { n += 1 } }
+    n = at
+    while n < b.len() && b[n] >= 128 && b[n] < 192 { n += 1 }
+    n
+}
+
+pub fn Printed.is_empty(p: Printed) -> bool { p.head.is_empty() && p.tail.is_empty() }
+/// For a person: all there is, with a line where something is missing.
+pub fn Printed.text(p: Printed) -> str { p.shown(HEAD_KEPT, TAIL_KEPT * 2) }
+/// For the agent: what matters is at the end of most outputs, and at the beginning of some.
+pub fn Printed.told(p: Printed) -> str { p.shown(HEAD_TOLD, TAIL_TOLD) }
+priv fn Printed.shown(p: Printed, first: u64, last: u64) -> str {
+    let all = p.head.clone()
+    if p.gone == 0 {
+        all.push_bytes(p.tail)
+        if all.len() <= first + last { return std.text.from_utf8_lossy(all) }
+    }
+    let end = if p.gone == 0 { all.clone() } else { p.tail.clone() }
+    let from = line_after(end, end.len() - std.num.min(end.len(), last))
+    let to = std.num.min(all.len(), first)
+    // Up to the end of a line, if there is one.
+    let n = line_before(all[..to])
+    if n > 0 && to < all.len() { to = n } else { while to > 0 && to < all.len() && all[to] >= 128 && all[to] < 192 { to -= 1 } }
+    let gone = p.gone + (if p.gone == 0 { from - std.num.min(to, from) } else { all.len() - to + from })
+    let lines = p.lines + (if p.gone == 0 { std.bytes.count_byte(all[std.num.min(to, from)..from], '\n') } else { std.bytes.count_byte(all[to..], '\n') + std.bytes.count_byte(end[..from], '\n') })
+    let start = std.text.from_utf8_lossy(all[..to])
+    "$start${if start.is_empty() || start.ends_with("\n") { "" } else { "\n" }}[${if lines > 0 { agent.count_of(lines, "line") } else { agent.count_of(gone, "byte") }} left out here]\n${std.text.from_utf8_lossy(end[from..])}"
+}
+/// The last line with something in it, not all of it when it is long.
+pub fn Printed.last(p: Printed) -> str {
+    let b = if p.tail.is_empty() { p.head } else { p.tail }
+    let to = b.len()
+    while to > 0 && b[to - 1] <= 32 { to -= 1 }
+    let from = line_before(b[..to])
+    let l = std.text.from_utf8_lossy(b[from..std.num.min(to, from + 400)])
+    l.replace("\t", "  ").trim().clone()
+}

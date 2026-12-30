@@ -1,0 +1,45 @@
+/// The made-up project while the agent works in it with its own hands, for tests and pictures.
+namespace scarlet
+
+const COUNTED: str = "use disk_size::list;\n\n#[test]\nfn an_empty_folder_has_no_files() {\n    let dir = tempdir();\n    assert_eq!(list(dir.path()).unwrap().len(), 0);\n}\n"
+const CARGO: str = "   Compiling disk-size v0.1.0 (/made-up)\n    Finished `test` profile in 1.42s\n     Running tests/sizes.rs\n\nrunning 2 tests\ntest an_empty_folder_has_no_files ... ok\ntest the_last_file_counts ... FAILED\n\nassertion `left == right` failed\n  left: 2\n right: 3\n\ntest result: FAILED. 1 passed; 1 failed\n"
+
+/// `made` a new file, `goes` one to be deleted, `command` and `script` cards without and `all` one with changes, `running` a command
+/// and `ran` what came of it.
+fn State.show_hands(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.tabs[0].path = "/made-up/src/main.rs"
+    s.tabs[1].path = "/made-up/Cargo.toml"
+    s.chat.service.model = "qwen3"
+    s.chat.words = text.Doc.new("Test what happens with an empty folder.")
+    on(mut s, .Chat(.Send), mut c)
+    on(mut s, .Chat(.Heard(.Words { no: 1, text: "I'll write a test for it and see whether it passes." })), mut c)
+    let run = a_step("run_command", if name == "script" {
+        "{\"command\": \"cat > notes.txt <<'END'\\none\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\nnine\\nten\\nEND\\nwc -l notes.txt\", \"why\": \"To write down what is left to do.\"}"
+    } else { "{\"command\": \"cargo test --test sizes -- --nocapture --test-threads=1\", \"why\": \"To see whether the new test passes.\"}" })
+    if name == "command" || name == "script" {
+        on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [run] })), mut c)
+        return
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", "tests/empty.rs")
+    w.field_str("text", COUNTED)
+    w.end_object()
+    on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [a_step("propose_file", w.finish()), a_step("propose_delete", "{\"path\": \"Cargo.toml\"}"), a_step("propose_move", "{\"path\": \"src/main.rs\", \"to\": \"src/bin/sizes.rs\"}"), run, a_step("problems", "{}")] })), mut c)
+    for (nth, rel, there) in [(0u64, "tests/empty.rs", false), (1, "Cargo.toml", true), (2, "src/bin/sizes.rs", false), (2, "src/main.rs", true)] {
+        on(mut s, .Chat(.Heard(.Fetched { no: 1, nth, rel: rel.clone(), barred: if there { .None } else { .Some(.NotThere) }, content: if there { .Text { text: s.tabs[1].doc.text(), stamp: project.Stamp { len: 0, hash: 0 } } } else { .Gone } })), mut c)
+    }
+    if name == "made" { on(mut s, .Review(.Open(s.tabs[2].id)), mut c) }
+    if name == "goes" { on(mut s, .Review(.Open(s.tabs[1].id)), mut c) }
+    if name == "all" || name == "made" || name == "goes" { return }
+    on(mut s, .Run(.Answer(1, .Yes)), mut c)
+    on(mut s, .Run(.Heard(.Last { no: 1, line: "test an_empty_folder_has_no_files ... ok, and more than fits into the row" })), mut c)
+    if name == "running" { return }
+    let out = Printed {}
+    out.add(CARGO)
+    on(mut s, .Run(.Heard(.Over { no: 1, end: .Code(101), ms: 3240, out })), mut c)
+    on(mut s, .Chat(.Heard(.Words { no: 2, text: "One test fails: the loop leaves out the last file." })), mut c)
+    s.runs.checked.push((2, "Checked the changes: 1 new problem", false))
+    if name == "printed" { on(mut s, .Run(.Read { said: 1, nth: 3 }), mut c) } else { on(mut s, .Chat(.Heard(.Done { no: 2, end: .Whole })), mut c) }
+}

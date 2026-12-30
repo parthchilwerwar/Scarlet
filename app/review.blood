@@ -42,7 +42,7 @@ pub fn Tab.proposed(t: Tab) -> str { if t.blocks.is_empty() { t.doc.text() } els
 
 /// How many lines the proposed changes add and take away.
 pub fn Tab.counts(t: Tab) -> (u64, u64) {
-    let (more, less) = (0u64, 0u64)
+    let (more, less) = (0u64, if t.fate is .Goes { text.lines_in(t.doc.text()) } else { 0 })
     for b in t.blocks {
         more += b.come()
         less += b.gone(t.doc.buf)
@@ -59,6 +59,10 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
 }
 fn Tab.measure(mut t: Tab) {
     t.hunks = []
+    if t.fate is .Goes {
+        t.hunks.push(Hunk { first: 0, line: text.lines_in(t.doc.text()), rows: 0 })
+        return
+    }
     if t.compared && t.blocks.is_empty() { for m in t.marks { t.hunks.push(Hunk { first: m.from, line: m.from, rows: text.lines_in(m.gone), to: m.to }) } }
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
 }
@@ -116,10 +120,10 @@ pub fn Tab.block_here(t: Tab) -> Option<u64> {
 
 // What the person decides
 
-/// Files with proposed changes, and all lines that are added and taken away.
+/// Files with something proposed, and all lines that are added and taken away.
 pub fn State.changes(s: State) -> (u64, u64, u64) {
     let (files, more, less) = (0u64, 0u64, 0u64)
-    for t in s.tabs { if !t.blocks.is_empty() {
+    for t in s.tabs { if t.is_proposed() {
         let (a, b) = t.counts()
         files += 1
         more += a
@@ -129,26 +133,39 @@ pub fn State.changes(s: State) -> (u64, u64, u64) {
 }
 
 fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
+    let n = s.tabs.len()
+    s.review_does(m, mut c)
+    // One may have gone with a no.
+    if s.tabs.len() != n && s.has_tab() { s.show(s.at, mut c) }
+}
+priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
     match m {
         .One { id, nth, from, yes } => if s.tab_of(id) is .Some(i) {
             // Something else may have happened since it was drawn.
             if nth >= s.tabs[i].blocks.len() { return }
             if s.tabs[i].blocks[nth].from != from { return }
             s.tabs[i].decide(yes) { k => k == nth }
+            s.is_there(i, yes)
             c.focus(code_id())
         }
         .Here(yes) => if s.has_tab() { if s.tabs[s.at].block_here() is .Some(nth) {
+            let id = s.tabs[s.at].id
             s.tabs[s.at].decide(yes) { k => k == nth }
+            s.is_there(s.at, yes)
             // On to the next one, if there is one.
-            if s.tabs[s.at].block_here() is .Some(k) { s.go_to(s.at, k) }
+            if s.tab_of(id) is .Some(i) { if s.tabs[i].block_here() is .Some(k) { s.go_to(i, k) } }
+            c.focus(code_id())
+        } else {
+            // The key that takes one change after the other deletes no file.
+            if yes && s.tabs[s.at].fate is .Goes { s.tell("${s.tabs[s.at].name} is still there", "To delete it, press “Delete the file” under its text.") } else { s.settle_fate(s.at, yes) }
             c.focus(code_id())
         } }
         .File { id, yes } => if s.tab_of(id) is .Some(i) {
-            s.tabs[i].decide(yes) { _k => true }
+            s.decide_file(i, yes)
             c.focus(code_id())
         }
         .All(yes) => {
-            for i in 0..s.tabs.len() { if !s.tabs[i].blocks.is_empty() { s.tabs[i].decide(yes) { _k => true } } }
+            s.decide_all(yes)
             c.focus(code_id())
         }
         // Without proposals the keys go through what changed since the last commit.
@@ -162,6 +179,20 @@ fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         }
     }
+}
+/// A new file is one as soon as something in it was taken, or nothing is left to take.
+priv fn State.is_there(mut s: State, i: u64, yes: bool) { if s.tabs[i].fate is .New && (yes || s.tabs[i].blocks.is_empty()) { s.settle_fate(i, yes) } }
+priv fn State.decide_file(mut s: State, i: u64, yes: bool) {
+    // What was changed in a file that goes, goes with it.
+    s.tabs[i].decide(yes && !(s.tabs[i].fate is .Goes)) { _k => true }
+    s.settle_fate(i, yes)
+}
+fn State.decide_all(mut s: State, yes: bool) {
+    // The button goes, and its tip with it.
+    s.hush()
+    let ids: Vec<u64> = []
+    for t in s.tabs { if t.is_proposed() { ids.push(t.id) } }
+    for id in ids { if s.tab_of(id) is .Some(i) { s.decide_file(i, yes) } }
 }
 /// Puts the caret on a change and brings it in sight.
 priv fn State.go_to(mut s: State, i: u64, nth: u64) {
@@ -194,10 +225,10 @@ priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
     }
     for k in 1..n + 1 {
         let i = if way is .Ahead { (s.at + k) % n } else { (s.at + n * 2 - k) % n }
-        if s.tabs[i].blocks.is_empty() { continue }
-        let nth = if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }
+        if !s.tabs[i].is_proposed() { continue }
         if i != s.at { s.show(i, mut c) }
-        s.go_to(i, nth)
+        // A file that would go, or go elsewhere, may have no changes in its text.
+        if !s.tabs[i].blocks.is_empty() { s.go_to(i, if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }) }
         c.focus(code_id())
         return
     }
@@ -259,12 +290,14 @@ fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: st
         more += b.come()
         less += text.lines_in(now[b.from..b.to])
     }
+    let went = s.tabs[i].fate is .Goes
+    if went { s.tabs[i].fate = .Stays }
     s.tabs[i].put_blocks(text.blocks_between(s.tabs[i].doc.text(), then))
     s.saw(rel, agent.mark_of(then))
-    step.finish("Proposed. The person sees it as a diff and hasn't decided yet.", "Proposed a change to $rel ${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}")
+    step.finish("Proposed. ${if went { "It is no longer proposed to delete the file. " } else { "" }}The person sees it as a diff and hasn't decided yet.", "Proposed a change to $rel ${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}")
     true
 }
-priv fn State.mark_seen(s: State, rel: str) -> Option<u64> {
+fn State.mark_seen(s: State, rel: str) -> Option<u64> {
     for (name, mark) in s.chat.seen { if name == rel { return .Some(mark) } }
     .None
 }
@@ -274,7 +307,7 @@ fn State.saw(mut s: State, rel: str, mark: u64) {
     s.chat.seen.push((rel.clone(), mark))
 }
 /// A new tab at the end, while the open one stays.
-priv fn State.tab_beside(mut s: State, path: str) -> u64 {
+fn State.tab_beside(mut s: State, path: str) -> u64 {
     s.next_id += 1
     let t = Tab.new(project.name_of(path.replace("\\", "/")), "")
     t.id = s.next_id

@@ -1,0 +1,139 @@
+/// The thread that runs commands, with real programs of the system. On Windows the same is to be tried by hand.
+namespace scarlet
+
+priv fn start_next(asks: std.sync.Channel<RunAsk>, commands: Vec<(str, u64)>, mut sent: u64) {
+    if sent == commands.len() { return }
+    sent += 1
+    let _ = asks.try_send(.Start { no: sent, dir: "/usr", command: commands[sent - 1].0.clone(), limit: commands[sent - 1].1 })
+}
+struct Ran { end: RunEnd, ms: u64, text: str, told: str, lines: Vec<str> }
+
+/// Runs them one after the other in `/usr` and answers what came of each. After the first output with `stop_at` in it, the person
+/// stops it, or closes the window.
+priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin"], close: bool = false) -> Vec<Ran> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let out: Vec<Ran> = []
+    let asks: std.sync.Channel<RunAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let news: std.sync.Channel<RunNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let window = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    scope {
+        let hand = fork { run_on(asks, news, env, window) }
+        let sent: u64 = 0
+        start_next(asks, commands, mut sent)
+        let lines: Vec<str> = []
+        for _ in 0u64..1200 {
+            match news.recv_timeout(25_000_000) {
+                .Ok(.Last { line: x, .. }) => {
+                    lines.push(x.clone())
+                    if !stop_at.is_empty() && x.contains(stop_at) { if close { std.sync.Channel.close(asks) } else {
+                        let _ = asks.try_send(.Stop)
+                        // It waits until the first one is gone.
+                        start_next(asks, commands, mut sent)
+                    } }
+                }
+                .Ok(.Over { no, end, ms, out: p }) => {
+                    out.push(Ran { end, ms, text: p.text(), told: p.told(), lines: std.mem.replace(mut lines, []) })
+                    if no == sent { start_next(asks, commands, mut sent) }
+                }
+                _ => {}
+            }
+            if out.len() == commands.len() { break }
+        }
+        if !asks.is_closed() { std.sync.Channel.close(asks) }
+        let _ = hand.join()
+    }
+    out
+}
+/// Whether no process with this number runs any more; waits a while for its end.
+priv fn is_dead(pid: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if pid.len() < 2 { return false }
+    let since = std.time.Timer.start()
+    while since.elapsed_ms() < 10_000 {
+        let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? return true
+        // One that has ended and only waits to be counted is dead, too.
+        if stat.contains(") Z ") { return true }
+    }
+    false
+}
+
+test "a command runs in the folder: its exit code, its errors among its output, and no key" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([
+            ("pwd; echo wrong >&2; echo \"[$$SCARLET_AI_KEY][$$HOME][$$TERM]\"; exit 3", 20)
+            ("read x; echo \"got [$$x]\"", 20)
+            ("printf 'a\\nb'; printf '\\033[31mred\\033[0m\\n'", 20)
+            ("true", 20)
+        ], "", ["PATH=/usr/bin:/bin", "HOME=/x", "TERM=xterm"])
+        assert all.len() == 4
+        assert all[0].end == .Code(3) && all[0].text == "/usr\nwrong\n[][/x][dumb]\n"
+        // Nobody answers a question: the input is at its end.
+        assert all[1].end == .Code(0) && all[1].text == "got []\n"
+        assert all[2].text == "a\nbred\n" && all[3].end == .Code(0) && all[3].text == ""
+    }
+}
+
+test "what a command gets to see is the program's own surroundings without the key" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/usr/bin:/bin"), ("SCARLET_AI_KEY", "sk-very-secret")]) ?? std.sys.EnvMap.empty()) } {
+        let env = agent.env_without_key()
+        let c = shell_line("env", "/usr", env, "1")
+        let seen = c.env ?? []
+        assert seen.any({ x => x == "PATH=/usr/bin:/bin" }) && seen.any({ x => x == "SCARLET_RUN=1" })
+        assert !seen.any({ x => x.contains("sk-very-secret") }) && c.cwd == "/usr"
+    }
+}
+
+test "output comes while it goes on, in pieces that cut a letter in two" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("printf 'one\\nh\\303'; sleep 0.4; printf '\\251 two\\n'; sleep 0.3; printf '\\377 three\\n'", 20)])
+        assert all[0].text == "one\nhé two\n\u{fffd} three\n" && all[0].ms >= 700
+        assert all[0].lines.len() >= 2 && all[0].lines[0] == "h" && all[0].lines.contains("hé two")
+    }
+}
+
+test "a loud program is read to its end, and little of it is kept" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("yes 'a line of nothing' | head -c 40000000; echo; echo the end", 30)])
+        assert all[0].end == .Code(0) && all[0].text.len() < 500_000 && all[0].told.len() < 25_000
+        assert all[0].told.starts_with("a line of nothing\n") && all[0].told.contains("lines left out here]") && all[0].told.ends_with("the end\n")
+    }
+}
+
+test "at the end of its time a command is stopped, and what it started goes with it" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        // One that stays in the group, one that doesn't listen, and one that leaves for a session of its own.
+        let all = ran([("sleep 971 & a=$$!; sh -c 'trap \"\" TERM INT HUP; echo x $$$$; sleep 972; sleep 972' & b=$$!; setsid sh -c 'echo pid $$$$ own; exec sleep 973' & sleep 0.4; echo \"pids $$$$ $$a $$b end\"; wait", 1)])
+        assert all[0].end == .Late && all[0].ms >= 1000 && all[0].ms < 6000
+        let ws = all[0].text.split("pids ")[1].split(" ")
+        for i in 0u64..3 { assert is_dead(ws[i]) }
+        assert is_dead(all[0].text.split("pid ")[1].split(" ")[0])
+    }
+}
+
+test "Stop ends it at once and the next one runs; with the window everything ends" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("sleep 981 & echo \"pids $$$$ $$! go\"; wait", 60), ("echo next", 60)], " go")
+        assert all.len() == 2 && all[0].end == .Stopped && all[0].ms < 5000 && all[1].text == "next\n"
+        let ws = all[0].text.split(" ")
+        assert is_dead(ws[1]) && is_dead(ws[2])
+        let last = ran([("sleep 982 & echo \"pids $$$$ $$! go\"; wait", 60)], " go", ["PATH=/usr/bin:/bin"], true)
+        let ws = last[0].text.split(" ")
+        assert is_dead(ws[1]) && is_dead(ws[2])
+    }
+}
+
+test "what a command leaves behind doesn't hold it up, and ends too" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("sleep 991 & echo \"pids $$! left\"; exit 4", 60), ("sh -c 'while :; do echo noise; sleep 0.05; done' & echo \"pids $$! left\"", 60)])
+        assert all[0].end == .Code(4) && all[0].ms < 3000 && is_dead(all[0].text.split(" ")[1])
+        assert all[1].end == .Code(0) && all[1].ms < 6000
+        assert is_dead(all[1].text.split("pids ")[1].split(" ")[0])
+    }
+}

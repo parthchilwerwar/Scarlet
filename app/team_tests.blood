@@ -144,6 +144,13 @@ test "the ninth helper of a request is refused, and so is one without a task" {
         let done = k.takes([("start_helper", "{\"name\":\"Lazy\"}"), helper("H6", "say x"), helper("H7", "say x"), helper("H8", "say x")])
         assert k.r.s.team.asks.len() == 2 && done[0].refused && done[0].result.contains("“task”") && done[3].refused && done[3].result.contains("one request may have 8 helpers") && done[3].did.contains("Not started")
         k.team_does()
+        // What the servers found is sent back by Scarlet: that is no new request of the person, and who checks doesn't hear of it.
+        let t = k.r.s.chat.talk.clone()
+        t.said.push(agent.Said { mine: true, text: "Put it right", extras: [agent.Extra { name: NEW_FAULTS, text: "a.rs:1: error: x" }] })
+        t.said.push(agent.Said { mine: false, text: "" })
+        assert t.helpers(0) == 8
+        t.said[t.said.len() - 2].extras[0].name = "a.rs"
+        assert t.helpers(0) == 0
         k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
         // The next request has eight again.
         k.asks("More")
@@ -197,9 +204,11 @@ test "a plan comes first: nothing can be proposed until the person says Do it" {
         assert hands is .Plan && lore == agent.PLANNER
         // The switch counts for the next message, not for the one that is on.
         k.team(.Plan)
-        let done = k.takes([edit("a.rs", "two", "TWO"), ("run_command", "{\"command\":\"ls\"}"), ("propose_agent", "{\"name\":\"x\",\"instructions\":\"x\"}"), read("a.rs"), helper("Reader", "say x")])
-        for i in 0..3u64 { assert done[i].refused }
-        assert done[0].result.contains("Put it into the plan") && k.r.s.changes().0 == 0 && k.r.s.crew.form.is_none() && done[3].result.contains("two") && !done[4].done
+        let done = k.takes([edit("a.rs", "two", "TWO"), ("run_command", "{\"command\":\"ls\"}"), ("propose_agent", "{\"name\":\"x\",\"instructions\":\"x\"}"),
+            ("propose_file", "{\"path\":\"new.rs\",\"text\":\"x\"}"), ("propose_delete", "{\"path\":\"a.rs\"}"), ("propose_move", "{\"path\":\"a.rs\",\"to\":\"b.rs\"}"), ("problems", "{}"), read("a.rs"), helper("Reader", "say x")])
+        for i in 0..6u64 { assert done[i].refused && done[i].result.contains("Put it into the plan") }
+        assert k.r.s.changes().0 == 0 && !k.r.s.tabs.any({ t => t.is_proposed() }) && k.r.s.runs.now.is_none() && k.r.s.crew.form.is_none()
+        assert done[6].done && !done[6].refused && done[7].result.contains("two") && !done[8].done
         k.team_does()
         assert k.next_ask().0 is .Plan && !k.r.s.has_plan()
         k.team(.Plan)
@@ -492,4 +501,15 @@ test "four work at once and the others wait in line, all of them until the windo
         assert done == ["Done 0", "Done 1", "Done 2", "Done 3", "Done 4", "Done 5"]
         assert std.sync.Shared.with_mutex(busy) { mut n => n } == (0, 4)
     }
+}
+
+test "who checks hears of files that are new, that go and that move" {
+    let s = pretend("made")
+    let all = s.proposed_pairs()
+    assert !all.is_empty()
+    for t in s.tabs { if t.is_proposed() { assert all.any { p => t.path.ends_with(p.rel) } } }
+    s.tabs[0].fate = .Goes
+    assert s.proposed_pairs()[0].gone && agent.change_words(s.proposed_pairs()[0]).contains("(this file was deleted)")
+    s.tabs[0].fate = .Moves("src/other.rs")
+    assert agent.change_words(s.proposed_pairs()[0]).contains("(this file moves to src/other.rs)")
 }
