@@ -107,7 +107,7 @@ public static class Eye {
         }
         return o;
     }
-    /// Types the letters one after the other, and says for each how long it took until the line had changed. -1: not within 5 seconds.
+    /// Types the letters one after the other, and says for each how long it took until the line had changed. -1: not within 15 seconds.
     public static void Type(int[] at, string letters, Random dice, Typed o) {
         using (var part = new Part(at)) foreach (char letter in letters) {
             // A look ends with a picture of the screen. The key comes at any time after that, not always at the same.
@@ -123,7 +123,7 @@ public static class Eye {
                 }
                 // A caret is two or three columns wide, a letter more.
                 if (columns >= 5) { o.Ms.Add(now); break; }
-                if (now > 5000) { o.Ms.Add(-1); break; }
+                if (now > 15000) { o.Ms.Add(-1); break; }
             }
             Thread.Sleep(dice.Next(120, 250));
         }

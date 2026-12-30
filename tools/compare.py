@@ -135,7 +135,7 @@ def typing(screen, line):
                 now, p = time.monotonic(), screen.part(line)
                 # A caret is two or three columns wide, a letter more.
                 if (abs(p - before).max(2).max(0) > 40).sum() >= 5: out.append(round((now - since) * 1000, 1)); break
-                if now - since > 5: out.append(None); break
+                if now - since > 15: out.append(None); break
                 time.sleep(0.001)
             time.sleep(random.uniform(0.12, 0.25))
     return out
