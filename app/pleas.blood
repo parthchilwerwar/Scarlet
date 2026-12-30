@@ -9,13 +9,13 @@ pub struct Plea {
     pub title: str
     pub code: str = ""
     pub words: str = ""
-    /// All of what somebody else says about it, when `words` have only the beginning.
-    pub more: str = ""
     pub choices: Vec<PleaWay>
     /// It has so many answers more.
     pub left: u64 = 0
-    /// No yes counts while a part of the code is hidden. A change can be looked at in its file as well.
+    /// No yes counts while a part of the code is hidden. A change can be looked at in its file as well: of its card only the first `top`
+    /// bytes, which stand nowhere else, have to be shown.
     pub whole: bool = true
+    pub top: u64 = 0
 }
 /// `safe`: it allows nothing, so it counts at once.
 pub struct PleaWay { pub name: str, pub msg: Msg, pub main: bool = false, pub safe: bool = false }
@@ -58,6 +58,12 @@ fn State.card_rows(s: State) -> u64 { std.f32.clamp((s.h - 600.0) / CARD_CODE_RO
 /// How many of `rows` have no place. The note about a single one would need more room than that one.
 fn State.beyond(s: State, rows: u64) -> u64 { if rows > s.card_rows() + 1 { rows - s.card_rows() } else { 0 } }
 fn State.card_hides(s: State) -> u64 { if s.card is .Some(k) { s.beyond(k.rows.len()) } else { 0 } }
+/// Something that a yes would allow is hidden, and wasn't opened yet.
+fn State.is_unread(s: State) -> bool {
+    let .Some(k) = s.card else { return false }
+    let hidden = s.card_hides()
+    hidden > 0 && !k.read && (k.plea.whole || k.rows[k.rows.len() - hidden].0 < k.plea.top)
+}
 /// From the edge of the panel to the code on both sides, and a letter of it: 0.6 of its 12.5 points.
 const CARD_SIDES: f32 = 68.0
 const CARD_CELL: f32 = 7.5
@@ -99,11 +105,10 @@ priv fn have_same_names(a: Vec<PleaWay>, b: Vec<PleaWay>) -> bool {
 /// The answers as they stand now. While a part of what a yes is about is hidden, the way to all of it comes first and there is no yes.
 fn State.card_ways(s: State) -> Vec<PleaWay> {
     let .Some(k) = s.card else { return [] }
-    let cut = !k.plea.more.is_empty()
-    if s.card_hides() == 0 && !cut { return k.plea.choices.clone() }
-    let all = PleaWay { name: "Read all of it", msg: .Card(.All(cut)), safe: true }
+    if s.card_hides() == 0 { return k.plea.choices.clone() }
+    let all = PleaWay { name: "Read all of it", msg: .Card(.All(false)), safe: true }
     let out: Vec<PleaWay> = []
-    if s.card_hides() > 0 && k.plea.whole && !k.read {
+    if s.is_unread() {
         all.main = true
         out.push(all)
         for x in k.plea.choices { if x.safe { out.push(x.clone()) } }
@@ -119,10 +124,11 @@ fn State.rest_card(mut s: State) {
     k.due = 0
     s.card = .Some(k)
 }
+fn State.is_first(s: State, of: str) -> bool { if s.card is .Some(k) { k.plea.of == of } else { false } }
 /// Whether a yes to this question doesn't count yet: its card has only just come, or a part of it is hidden.
 fn State.is_too_early(s: State, of: str) -> bool {
     let .Some(k) = s.card else { return false }
-    k.plea.of == of && (k.due != 0 || (k.plea.whole && !k.read && s.card_hides() > 0))
+    k.plea.of == of && (k.due != 0 || s.is_unread())
 }
 /// The answers of the card in sight, for the list of commands. Other programs name some of those about guests, so a word of ours stands
 /// before each: none can look like one of our own commands.
@@ -146,9 +152,8 @@ fn State.on_card(mut s: State, m: CardMsg) {
         .All(words) => {
             let .Some(k) = std.mem.take(mut s.card) else { return }
             k.read = true
-            let about = if k.plea.more.is_empty() { k.plea.words.clone() } else { k.plea.more.clone() }
             // The code comes last, so that nothing in it can pass for our words about it.
-            let all = if !words { k.plea.code.clone() } else if k.plea.code.is_empty() { about } else { "--- About it\n$about\n\n--- Exactly this\n${k.plea.code}" }
+            let all = if !words { k.plea.code.clone() } else if k.plea.code.is_empty() { k.plea.words.clone() } else { "--- About it\n${k.plea.words}\n\n--- Exactly this\n${k.plea.code}" }
             s.read_words(k.plea.title, all)
             s.card = .Some(k)
         }

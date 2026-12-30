@@ -220,12 +220,16 @@ test "a no is among the answers however many there are, and what a guest says ca
     for i in 0u64..40 { s.guest.pleas[0].choices.push(project.GuestChoice { id: "x$i", name: "Yes $i", kind: "allow_once" }) }
     s.guest.pleas[0].choices.push(project.GuestChoice { id: "n", name: "No", kind: "reject_once" })
     s.guest.pleas[0].act.words = "${"It is needed. ".repeat(100)}The end."
+    s.guest.pleas[0].shown = s.card_code(s.guest.pleas[0].act).words
     s.tend_card()
     s.rest_card()
-    assert ways_of(s) == "Yes 0* | Yes 1 | Yes 2 | Yes 3 | Yes 4 | Yes 5 | Yes 6 | No | Read all of it"
-    does(mut s, s.card_ways()[8].msg.clone())
+    assert ways_of(s) == "Read all of it* | No"
+    does(mut s, .Card(.All(true)))
     let assert .Some(x) = s.sheet
-    assert x.rows[0] == "--- About it" && x.rows.contains("--- Exactly this") && std.text.join(x.rows, "").contains("The end.") && x.rows[x.rows.len() - 1] == s.guest.pleas[0].act.command
+    assert x.rows[0] == "--- About it" && x.rows.contains("--- Exactly this") && std.text.join(x.rows, "").contains("The end.") && x.rows.contains(s.guest.pleas[0].act.command)
+    does(mut s, .Close)
+    s.rest_card()
+    assert ways_of(s) == "Yes 0* | Yes 1 | Yes 2 | Yes 3 | Yes 4 | Yes 5 | Yes 6 | No | Read all of it"
 }
 
 test "letters from right to left don't turn round what stands between them" {

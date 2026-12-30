@@ -26,19 +26,25 @@ pub struct Act {
     /// On one line, and as it was sent: some guests have all that they ask for in it.
     pub title: str = ""
     pub whole: str = ""
+    /// What it was called before a question gave it another name.
+    pub before: str = ""
     /// The protocol's word: read, edit, delete, move, search, execute, think, fetch.
     pub kind: str = ""
     pub state: ActState = .Waits
     /// Letter for letter. One that came in parts has marks around those that need them, as a shell would want.
     pub command: str = ""
+    /// What else its tool is called with, by name. What isn't words stands there as JSON.
+    pub given: Vec<(str, str)> = []
     /// What came out.
     pub words: str = ""
+    /// Only the beginning of that is kept.
+    pub short: bool = false
     pub diffs: Vec<GuestDiff> = []
     pub paths: Vec<str> = []
 }
-/// An answer that a guest offers for its question.
+/// An answer that a guest offers for its question. `whole`: all of its name, when that is too long for a button.
 @derive(Eq, Show)
-pub struct GuestChoice { pub id: str, pub name: str, pub kind: str }
+pub struct GuestChoice { pub id: str, pub name: str, pub kind: str, pub whole: str = "" }
 /// How freely it acts, in its own words.
 @derive(Eq, Show)
 pub struct GuestMode { pub id: str, pub name: str, pub about: str = "" }
@@ -315,7 +321,12 @@ priv fn GuestClient.asks(mut c: GuestClient, id: jsonrpc.Id, method: str, p: std
         "session/request_permission" => {
             let choices: Vec<GuestChoice> = []
             let left = p.field("options")?
-            while left.next_elem()? is .Some(x) { choices.push(GuestChoice { id: x.field("optionId")?.as_str()?, name: one_line(x.str_or("name", "")?, 60), kind: x.str_or("kind", "")? }) }
+            while left.next_elem()? is .Some(x) {
+                let whole = x.str_or("name", "")?
+                let name = one_line(whole, 60)
+                if !name.ends_with("…") { whole = "" }
+                choices.push(GuestChoice { id: x.field("optionId")?.as_str()?, name, kind: x.str_or("kind", "")?, whole })
+            }
             if idle || choices.is_empty() {
                 c.answer(id, "{\"outcome\":{\"outcome\":\"cancelled\"}}")
                 return true
@@ -375,8 +386,26 @@ priv fn part_shown(x: str) -> str {
     if x.is_empty() { "''" } else { x.clone() }
 }
 
+/// The command that a tool is called with, letter for letter, and everything else by its name.
+priv fn called_with(input: std.json.Value) -> (str, Vec<(str, str)>) {
+    let (command, rest): (str, Vec<(str, str)>) = ("", [])
+    if input is .Object { keys, values } { for i in 0..keys.len() {
+        if keys[i] == "command" && command.is_empty() {
+            if values[i] is .Str { value } { command = value.clone() } else if values[i] is .List { items } {
+                let all: Vec<str> = []
+                for k in 0..items.len() { if items[k] is .Str { value } { all.push(part_shown(value)) } }
+                if all.len() == items.len() { command = std.text.join(all, " ") }
+            }
+            if !command.is_empty() { continue }
+        }
+        rest.push((keys[i].clone(), values[i].as_str() ?? values[i].encode()))
+    } } else if !input.is_null() { rest.push(("input", input.as_str() ?? input.encode())) }
+    (command, rest)
+}
+
 /// Brings what is known about a step up to date with what it says, which may be a part only. `asked`: the person decides about it. Then
-/// a command counts only when it is said now, and a change from before only when the step is still called the same.
+/// a command counts only when it is said now. The rest of what was said before stays, for some guests ask only with a name for it. Under
+/// another name it goes when the question brings a command or a content of its own.
 priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor, asked: bool = false) -> Act fails { std.json.Bad } {
     let id = p.field("toolCallId")?.as_str()?
     let at = for i in 0..c.acts.len() { if c.acts[i].id == id { break i } } else {
@@ -386,12 +415,27 @@ priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor, asked: bool = fa
     let a = c.acts[at].clone()
     let whole = words_in(p, "title")?
     let title = one_line(whole, 300)
+    let input = there_in(p, "rawInput")?
+    let (command, given): (str, Vec<(str, str)>) = if input is .Some(x) { called_with(std.json.Value.parse_bytes(x.raw()?)?) } else { ("", []) }
     if asked {
-        a.command = ""
-        if !title.is_empty() && (title != a.title || whole != a.whole) {
-            a.diffs = []
-            a.paths = []
-            a.words = ""
+        if !a.command.is_empty() {
+            a.command = ""
+            a.given = []
+        }
+        if !title.is_empty() && whole != a.whole {
+            let brings = !command.is_empty()
+            if there_in(p, "content")? is .Some(x) {
+                let first = x
+                if first.next_elem()?.is_some() { brings = true }
+            }
+            if brings {
+                a.given = []
+                a.diffs = []
+                a.paths = []
+                a.words = ""
+                a.short = false
+            }
+            a.before = if brings { "" } else { a.whole.clone() }
         }
     }
     if !title.is_empty() {
@@ -407,18 +451,14 @@ priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor, asked: bool = fa
         "failed" => a.state = .Failed
         _ => {}
     }
-    if there_in(p, "rawInput")? is .Some(x) { if x.kind()? is .Object { if there_in(x, "command")? is .Some(w) {
-        if w.kind()? is .Str { a.command = w.as_str()? } else if w.kind()? is .Array {
-            let all: Vec<str> = []
-            let left = w
-            while left.next_elem()? is .Some(e) { if e.kind()? is .Str { all.push(part_shown(e.as_str()?)) } }
-            a.command = std.text.join(all, " ")
-        }
-    } } }
+    if input.is_some() {
+        if !command.is_empty() { a.command = command }
+        a.given = given
+    }
     if there_in(p, "locations")? is .Some(x) {
         a.paths = []
         let left = x
-        while left.next_elem()? is .Some(e) { if a.paths.len() < 20 { a.paths.push(words_in(e, "path")?) } }
+        while left.next_elem()? is .Some(e) { a.paths.push(words_in(e, "path")?) }
     }
     if there_in(p, "content")? is .Some(x) {
         let words: str = ""
@@ -435,11 +475,13 @@ priv fn GuestClient.act(mut c: GuestClient, p: std.json.Cursor, asked: bool = fa
                         diffs.push(GuestDiff { path, fresh, old, new })
                     } else { diffs.push(GuestDiff { path, fresh, old: "", new: "", large: more }) }
                 }
-                "content" => if there_in(e, "content")? is .Some(w) { if words_in(w, "type")? == "text" { words.push(words_in(w, "text")?) } }
-                _ => {}
+                "content" => if there_in(e, "content")? is .Some(w) { if words_in(w, "type")? == "text" { words.push(words_in(w, "text")?) } else if asked { words.push(std.json.Value.parse_bytes(w.raw()?)?.encode()) } }
+                _ => if asked { words.push(std.json.Value.parse_bytes(e.raw()?)?.encode()) }
             }
         }
-        a.words = cut_to(words, GUEST_OUT_MOST)
+        let most = if asked { GUEST_DIFF_MOST } else { GUEST_OUT_MOST }
+        a.short = words.len() > most
+        a.words = cut_to(words, most)
         if !diffs.is_empty() { a.diffs = diffs }
     }
     c.acts[at] = a.clone()

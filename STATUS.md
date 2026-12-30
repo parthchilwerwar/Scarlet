@@ -192,12 +192,16 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - `project/tools.blood` finds curl, Git, `secret-tool` and the shells by their full place, never in the open folder and never through a relative entry of PATH. As long as nobody
   said which folder is open it gives none: a new user of `Tools` has to wait for a message of the window. Who opens `/usr` or a home folder with the only curl in it gets "curl is missing".
 - `settings.json`, `guests`, `commands` and `trusted` are written by every window. `project/shared.blood` takes a lock, reads the file again and puts in only what this window changed.
-  A file of a newer version is never written, and the page says so.
+  A file of a newer version is never written, and the page says so. For each file one write is on its way at a time; what couldn't be written goes along with the next one.
+  An entry is compared by what it says. A tab or a line end in a folder's name makes its line a JSON list; lines from before are still read.
+- A service that a window removed comes back only when the person changes it in another one (`settings.touched`), never because something was learned of it.
 - A key belongs to its address (`Ask.Lock { url, key }`). `SCARLET_AI_KEY` counts only together with `SCARLET_AI_URL`.
 
 ### Guests
 - A yes is for one folder and one program with its full place; another program asks again. `claude`, which the adapter starts by itself, isn't part of that. The settings page takes a yes back.
-- A command over 200 KB can't be allowed, for its end isn't shown. A change that is too large to be shown is named on the card and can still be allowed.
+- **A yes allows nothing that the card doesn't show.** So everything that a question brings is on it (`State.card_code`): all fields that the tool is called with, the files that it
+  names, a name that is too long for our words. What stands there anyway, letter for letter, is left out. What has no place (200 KB, a change over 1 MB, more than 1000 files) can't be allowed.
+- What was told about a step before stays when the question brings neither a command nor a content, as Codex asks. A command from before never stands for what is asked now.
 - Tests with a guest have to set `guest.programs` as well as `guest.trusted`.
 - `project/acp.blood` speaks the Agent Client Protocol (version 1), `project/guests.blood` knows the agents, `guest_worker.blood` owns the running one, `app/guest.blood`
   has the state. How each is started agrees with the protocol's public registry of 30 December 2026.

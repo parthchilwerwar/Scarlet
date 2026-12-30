@@ -31,27 +31,30 @@ priv fn card_plan(mut v: ui.View<Msg>, s: State, w: f32) -> CardPlan {
     let least = if words.is_empty() { 0.0f32 } else { cut_h(std.num.min(words.len(), 3), if words.len() > 3 { 1 } else { 0 }, CARD_WORDS_ROW) + 6.0 }
     let most = std.f32.max((free - least) / WAYS_ROW, 2.0).to_u64()
     let ways = s.card_ways()
-    let (rows, left) = (choice_rows(mut v, ways, room), k.plea.left)
-    // An answer that says yes and has no place is left out rather than put over the edge of the window.
-    while rows.len() > most || (left > 0 && rows.len() + 1 > most) {
-        let i = ways.len()
-        while i > 0 && (ways[i - 1].safe || ways[i - 1].main) { i -= 1 }
-        if i == 0 { break }
-        let _ = ways.remove(i - 1) ?? break
-        left += 1
+    let (rows, left, hidden, answers): (Vec<(u64, u64)>, u64, u64, f32) = ([], k.plea.left, 0, 0.0)
+    loop {
         rows = choice_rows(mut v, ways, room)
-    }
-    let answers = rows.len().to_f32() * WAYS_ROW + (if left > 0 { MORE_ROW } else { 0.0 })
-    let fit = std.num.clamp(((free - answers - 6.0 - MORE_ROW) / CARD_WORDS_ROW).to_u64(), 1, CARD_ROWS)
-    let hidden = if words.len() > fit + 1 { words.len() - fit } else { 0 }
-    if hidden > 0 {
-        let at = for i in 0..ways.len() { if ways[i].msg is .Card(.All(_)) { break i } } else {
-            ways.push(PleaWay { name: "Read all of it", msg: .Nothing, safe: true })
-            ways.len() - 1
+        // An answer that says yes and has no place is left out rather than put over the edge of the window.
+        while rows.len() > most || (left > 0 && rows.len() + 1 > most) {
+            let i = ways.len()
+            while i > 0 && (ways[i - 1].safe || ways[i - 1].main) { i -= 1 }
+            if i == 0 { break }
+            let _ = ways.remove(i - 1) ?? break
+            left += 1
+            rows = choice_rows(mut v, ways, room)
         }
-        ways[at].msg = .Card(.All(true))
-        rows = choice_rows(mut v, ways, room)
         answers = rows.len().to_f32() * WAYS_ROW + (if left > 0 { MORE_ROW } else { 0.0 })
+        let fit = std.num.clamp(((free - answers - 6.0 - MORE_ROW) / CARD_WORDS_ROW).to_u64(), 1, CARD_ROWS)
+        hidden = if words.len() > fit + 1 { words.len() - fit } else { 0 }
+        if hidden == 0 { break }
+        let there = false
+        for i in 0..ways.len() { if ways[i].msg is .Card(.All(_)) {
+            ways[i].msg = .Card(.All(true))
+            there = true
+        } }
+        if there { break }
+        // The way to all of it needs a place as well.
+        ways.push(PleaWay { name: "Read all of it", msg: .Card(.All(true)), safe: true })
     }
     let h = 12.0 + 12.0 + 22.0 + code + (if words.is_empty() { 0.0 } else { cut_h(words.len(), hidden, CARD_WORDS_ROW) + 6.0 }) + answers + 8.0
     CardPlan { words, words_hidden: hidden, ways, rows, left, h }

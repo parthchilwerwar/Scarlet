@@ -13,8 +13,10 @@ pub struct GuestPlea {
     pub text: Option<str> = .None
     /// What the card shows of it, letter for letter. It is counted once, for it may be long.
     pub shown: str = ""
-    /// Its command goes on where the card can't show it: nobody can say yes to that.
+    /// Something of it has no place there: nobody can say yes to that.
     pub cut: bool = false
+    /// So much of `shown` comes before its changes.
+    pub top: u64 = 0
     /// The file in the window would be this after a yes, and that is seen there since this state of its text.
     priv then: str = ""
     priv rev: u64 = 0
@@ -541,8 +543,8 @@ priv fn State.guest_says(mut s: State, no: u64, move says: project.GuestSays, mu
             s.guest_thought()
             s.guest_act(act)
             let rel = if act.diffs.len() == 1 { agent.guest_place(s.root, act.diffs[0].path).ok() ?? "" } else { "" }
-            let shown = s.card_code(act)
-            s.guest.pleas.push(GuestPlea { q, cut: is_cut(act), act, choices, rel, shown })
+            let c = s.card_code(act, choices)
+            s.guest.pleas.push(GuestPlea { q, cut: c.cut, top: c.top, shown: c.words, act, choices, rel })
             // In a file that is open anyway the change is shown at once.
             if s.guest.pleas.len() == 1 { s.preview_first() }
         } else { s.tell_guest(.Choose { q, option: "" }) }
@@ -625,7 +627,7 @@ priv fn State.guest_act(mut s: State, a: project.Act) {
     } }
     if more + less > 0 { did.push("${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}") }
     let step = agent.Step { id: a.id.clone(), name: "$GUEST_STEP${a.kind}", args: "", done, did, result: a.words.clone(), refused: a.state is .Failed }
-    if a.state is .Done { for p in a.paths { if project.rel_of(s.root, p) is .Some(rel) { s.look_at(rel) } } }
+    if a.state is .Done { for p in a.paths[..std.num.min(a.paths.len(), 20)] { if project.rel_of(s.root, p) is .Some(rel) { s.look_at(rel) } } }
     let i = s.chat.talk.said.len()
     while i > 0 {
         i -= 1
@@ -696,7 +698,7 @@ priv fn State.follow_plea(mut s: State, i: u64) {
     if s.guest.pleas[k].text.is_some() {
         s.guest.pleas[k].mixed = then != s.guest.pleas[k].then
         s.guest.pleas[k].act.diffs = [project.GuestDiff { path: s.tabs[i].path.clone(), old: now, new: then, fresh: false }]
-        s.guest.pleas[k].shown = s.card_code(s.guest.pleas[k].act)
+        s.guest.pleas[k].shown = s.card_code(s.guest.pleas[k].act).words
         return
     }
     // This one it writes by itself, all of it, whatever is left of it here.
@@ -741,7 +743,7 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
         if !s.preview(i, q, d) { trouble = "The text of ${p.rel} here is not what this change is about." }
         if writes && trouble.is_empty() {
             s.guest.pleas[k].act.diffs = [d]
-            s.guest.pleas[k].shown = s.card_code(s.guest.pleas[k].act)
+            s.guest.pleas[k].shown = s.card_code(s.guest.pleas[k].act).words
         }
     }
     if trouble.is_empty() { return }
@@ -799,13 +801,14 @@ priv fn State.answer_guest(mut s: State, q: u64, option: str) {
 fn State.guest_decides(mut s: State, i: u64, yes: bool) -> bool {
     let q = s.tabs[i].guest
     if q == 0 { return false }
-    if yes && s.is_too_early(guest_card(q)) { return true }
     let option: str = ""
     if s.plea_at(q) is .Some(k) {
+        // A yes to more than this one change is said on the card, or while that is in sight, for there it stands what it is.
+        let seen = s.guest.pleas[k].top == 0 || s.agent.shown && s.is_first(guest_card(q)) && !s.is_unread()
+        if yes && seen && s.is_too_early(guest_card(q)) { return true }
         if s.guest.pleas[k].text.is_some() { option = if yes { "yes" } else { "" } } else {
             for x in s.guest.pleas[k].choices { if option.is_empty() && x.kind == (if yes { "allow_once" } else { "reject_once" }) { option = x.id.clone() } }
-            // A yes to more than this one change is said on the card, where it stands what it is.
-            if yes && option.is_empty() {
+            if yes && (option.is_empty() || !seen) {
                 s.agent.shown = true
                 s.tell("Answer on the card", "${s.guest_called()} doesn't ask about this one change only. Its card says what a yes would mean.")
                 return true
@@ -840,37 +843,71 @@ fn State.tend_guest(mut s: State) {
     } }
 }
 
-/// All that a guest wants to do, for the card: its command, and what it changes in which file. One that names neither says it in its
-/// title.
-priv fn State.card_code(s: State, a: project.Act) -> str {
-    if a.command.is_empty() && a.diffs.is_empty() {
-        let title = whole_words(if a.whole.is_empty() { a.title } else { a.whole.trim() })
-        return if a.words.is_empty() { title } else { "$title\n\n${agent.seen(a.words)}" }
+/// The part of a card that shows letter for letter what a yes allows, as `GuestPlea` keeps it.
+struct CardCode { words: str, top: u64 = 0, cut: bool = false }
+/// All that a guest wants to do, for the card: its command, what else it says of that, and what it changes in which file. One that names
+/// neither a command nor a change says it in its title.
+fn State.card_code(s: State, a: project.Act, answers: Vec<project.GuestChoice> = []) -> CardCode {
+    let parts: Vec<str> = []
+    if !a.command.is_empty() { parts.push(agent.seen(a.command)) } else if a.diffs.is_empty() {
+        parts.push(agent.seen(if a.whole.is_empty() { a.title } else { a.whole.trim() }))
+        if !a.words.is_empty() { parts.push(agent.seen(a.words)) }
     }
-    let out = if a.command.is_empty() { "" } else { whole_words(a.command) }
-    let named = a.diffs.len() > 1 || !a.command.is_empty()
+    let rows = s.card_rows_beside(a)
+    for x in answers { if !x.whole.is_empty() { rows.push("The answer “${x.name}” is: ${agent.seen(x.whole, "")}") } }
+    if !rows.is_empty() { parts.push(std.text.join(rows, "\n")) }
+    let c = CardCode { words: std.text.join(parts, "\n\n"), cut: a.short }
+    let n = c.words.len()
+    if n > CARD_MOST {
+        c.cut = true
+        c.words = "${c.words[0..c.words.floor_char_boundary(CARD_MOST)]}\n\nThere are ${(n - CARD_MOST) / 1000 + 1} KB more of this, which is too long to be shown."
+    }
+    c.top = c.words.len()
+    let named = a.diffs.len() > 1 || c.top > 0
     for i in 0..a.diffs.len() {
+        let d = a.diffs[i]
+        if i == CARD_FILES_MOST || d.large != 0 { c.cut = true }
+        if !c.words.is_empty() { c.words.push("\n\n") }
         if i == CARD_FILES_MOST {
-            out.push("\n\nThere are ${agent.count_of(a.diffs.len() - i, "more file")}, too many to be shown.")
+            c.words.push("There are ${agent.count_of(a.diffs.len() - i, "more file")}, too many to be shown.")
             break
         }
-        let d = a.diffs[i]
-        if !out.is_empty() { out.push("\n\n") }
-        if named || d.large != 0 { out.push("${s.place_shown(d.path)}\n") }
-        out.push(if d.large != 0 { "This change is too large to be shown: ${d.large / 1000} KB." } else { diff_words(d) })
+        if named || d.large != 0 { c.words.push("${s.place_shown(d.path)}${if d.fresh { ", the whole file" } else { "" }}\n") }
+        c.words.push(if d.large != 0 { "This change is too large to be shown: ${d.large / 1000} KB." } else { diff_words(d) })
     }
-    out
-}
-/// A command, or a title that may hold one. Of an endless one only the beginning, and that it goes on.
-priv fn whole_words(x: str) -> str {
-    let w = agent.seen(x)
-    if w.len() <= CARD_MOST { return w }
-    "${w[0..w.floor_char_boundary(CARD_MOST)]}\n\nThere are ${(w.len() - CARD_MOST) / 1000 + 1} KB more of this, which is too long to be shown."
+    c
 }
 const CARD_MOST: u64 = 200_000
-/// Whether the end of what it wants to do is missing on the card.
-priv fn is_cut(a: project.Act) -> bool { agent.seen(if !a.command.is_empty() { a.command } else if !a.diffs.is_empty() { "" } else if a.whole.is_empty() { a.title } else { a.whole.trim() }).len() > CARD_MOST }
 const CARD_FILES_MOST: u64 = 1000
+/// What a question brings besides its command and its changes, a line for each: what the tool is called with, the files that it names, and
+/// what is too long for our words under it. What stands on the card anyway, letter for letter, is left out.
+priv fn State.card_rows_beside(s: State, a: project.Act) -> Vec<str> {
+    let rows: Vec<str> = []
+    let titled = a.command.is_empty() && a.diffs.is_empty()
+    for (name, x) in a.given {
+        let there = match name {
+            "file_path" | "filePath" | "path" => a.diffs.any({ d => d.path == x })
+            "old_string" | "old_text" | "oldText" => a.diffs.any({ d => d.large == 0 && d.old == x })
+            "new_string" | "new_text" | "newText" | "content" => a.diffs.any({ d => d.large == 0 && d.new == x })
+            "description" | "plan" => x == a.whole || x == a.words && (titled || agent.as_said(x) == "“$x”")
+            // Our words say this one.
+            "cwd" => !a.command.is_empty() && s.is_open_folder(x)
+            _ => false
+        }
+        if !there { rows.push("${agent.seen(name, "")}: ${if x.is_empty() { "\"\"" } else { agent.seen(x, "") }}") }
+    }
+    for p in a.paths { if !a.diffs.any({ d => d.path == p }) && !a.given.any({ g => g.1 == p && g.0 != "cwd" }) { rows.push("File: ${s.place_shown(p)}") } }
+    let long: Vec<(str, str)> = if titled { [("All of its name before", a.before.clone())] } else { [("All of its name", a.whole.clone()), ("All of its name before", a.before.clone()), ("All that is said of it", a.words.clone())] }
+    for (what, x) in long { if agent.as_said(x).ends_with("…”") { rows.push("$what: ${agent.seen(x, "")}") } }
+    rows
+}
+priv fn State.is_open_folder(s: State, path: str) -> bool { project.rel_of(s.root, "$path/x") == .Some("x") }
+/// Where its command runs, as far as it says so.
+priv fn State.runs_where(s: State, a: project.Act) -> str {
+    let place: str = ""
+    for (name, x) in a.given { if name == "cwd" { place = x.clone() } }
+    if place.is_empty() { "" } else if s.is_open_folder(place) { ", in ${s.folder}" } else { ", not in ${s.folder} but in ${agent.as_said(place)}" }
+}
 /// A guest's path as the person knows it, and with nothing in it that isn't seen.
 priv fn State.place_shown(s: State, path: str) -> str { agent.seen(agent.guest_place(s.root, path).ok() ?? path.clone(), "") }
 
@@ -923,7 +960,7 @@ fn State.guest_plea(s: State) -> Option<Plea> {
                 of: TRUST_CARD
                 sign: .Warning
                 title: "Let $name work in ${s.folder}?"
-                code: "${s.root}\n$path"
+                code: "${agent.seen(s.root, "")}\n$path"
                 words: "It is your own program, not a part of Scarlet. By its own rules it can read and change files and run commands, and it follows what this project's settings tell it, hooks and commands included. Say yes only to a folder you trust."
                 choices: [PleaWay { name: "Let it work here", msg: .Guest(.Trust), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }]
             })
@@ -971,22 +1008,34 @@ fn State.guest_plea(s: State) -> Option<Plea> {
     let left = if p.cut { 0 } else { p.choices.len() - choices.len() }
     if noes == 0 { choices.push(PleaWay { name: "Don't allow it", msg: .Guest(.Choose { q: p.q, option: "" }), safe: true }) }
     // What it says about it stands on the card up to a limit, and can be read to its end.
-    let title = if names_more(p.act) { agent.as_said(p.act.title) } else { "" }
+    let title = if !p.act.before.is_empty() || names_more(p.act) { agent.as_said(p.act.whole) } else { "" }
+    let before = if p.act.before.is_empty() { "" } else { "\nBefore, $name called this step ${agent.as_said(p.act.before)}." }
     let words = if p.act.words.trim().is_empty() || p.act.command.is_empty() && p.act.diffs.is_empty() { "" } else { agent.as_said(p.act.words) }
-    let said = "${if title.is_empty() { "" } else { "\n$name calls this: $title" }}${if words.is_empty() { "" } else { "\n$name says: $words" }}"
-    let all = if title.ends_with("…”") || words.ends_with("…”") { "${if title.is_empty() { "" } else { "${agent.seen(p.act.title)}\n\n" }}${agent.seen(p.act.words)}" } else { "" }
+    let said = "${if title.is_empty() { "" } else { "\n$name calls this: $title" }}$before${if words.is_empty() { "" } else { "\n$name says: $words" }}"
+    let fresh = if !p.act.diffs.any({ d => d.fresh }) { "" } else if p.act.diffs.len() == 1 { " It writes the whole file: if there is one already, all that is in it goes." } else { " Where “the whole file” stands, all that is in it now goes." }
     let what = if p.rel.is_empty() { where_.clone() } else { project.name_of(where_) }
     let bar = if p.cut { "It is too long to be shown to its end, so it can't be allowed. " } else { "" }
-    if !p.act.command.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Terminal, title: if where_.is_empty() { "$name wants to run a command" } else { "$name wants to run a command and to change $what" }, code: p.shown.clone(), words: "${bar}It runs it itself, in ${s.folder}${if where_.is_empty() { "" } else { ", and writes $where_ itself" }}.$more$said", more: all, choices: see_too(choices, p), left }) }
-    if !where_.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to change $what", whole: false, code: p.shown.clone(), words: "It writes $where_ itself when you say yes.$more$said", more: all, choices: see_too(choices, p), left }) }
-    .Some(Plea { of: guest_card(p.q), sign: .Info, title: "$name asks", code: p.shown.clone(), words: "$bar${more.trim()}".trim().clone(), choices, left })
+    if !p.act.command.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Terminal, title: if where_.is_empty() { "$name wants to run a command" } else { "$name wants to run a command and to change $what" }, code: p.shown.clone(), words: "${bar}It runs it itself${s.runs_where(p.act)}${if where_.is_empty() { "" } else { ", and writes $where_ itself" }}.$fresh$more$said", choices: see_too(choices, p), left }) }
+    if !where_.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to change $what", whole: false, top: p.top, code: p.shown.clone(), words: "${bar}It writes $where_ itself when you say yes.$fresh$more$said", choices: see_too(choices, p), left }) }
+    .Some(Plea { of: guest_card(p.q), sign: .Info, title: "$name asks", code: p.shown.clone(), words: "$bar${more.trim()}$before".trim().clone(), choices, left })
 }
-/// Whether its title says something that neither its command nor the names of its files do. A single word only says what kind it is.
+/// Whether its title says more than its command or the name of a file that it changes, with one word before that. In doubt it does.
 priv fn names_more(a: project.Act) -> bool {
-    let t = a.title.replace("`", "").trim().clone()
-    if !t.contains(" ") || a.command.contains(t) { return false }
-    if !a.command.is_empty() { return !t.contains(a.command.trim()) }
-    !a.diffs.any({ d => t.contains(project.title_of(d.path)) })
+    let t = std.text.join(std.text.split_whitespace(a.whole), " ")
+    if t.is_empty() { return false }
+    let names: Vec<str> = [a.command.clone()]
+    for d in a.diffs {
+        names.push(d.path.clone())
+        names.push(project.title_of(d.path))
+    }
+    for x in names { if !x.is_empty() {
+        let n = std.text.join(std.text.split_whitespace(x), " ")
+        for q in [n, "`$n`"] { if t.ends_with(q) {
+            let word = t[..t.len() - q.len()]
+            if word.is_empty() || word.ends_with(" ") && std.bytes.of_str(word[..word.len() - 1]).all({ b => b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }) { return false }
+        } }
+    } }
+    true
 }
 priv fn see_too(all: Vec<PleaWay>, p: GuestPlea) -> Vec<PleaWay> {
     let out = all.clone()
