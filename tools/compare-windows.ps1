@@ -250,11 +250,11 @@ $codeArgs = "--user-data-dir=`"$now\data`" --extensions-dir=`"$now\extensions`""
 
 # "at": where lines 3 to 20 of the text are, seen from the window's upper left corner: x, y, w, h. "line": where line 2 is, in which is typed.
 $editors = [ordered]@{
-    "scarlet" = @{ at = 336, 131, 460, 392; line = 336, 109, 460, 21; words = ""; keeps = "Scarlet\last"; text = "scarlet 1`nfolder`t$project`nat`t0`ntab`t0`t0`t$small`n"; env = @{ APPDATA = $now } }
-    "vscode" = @{ from = "Microsoft.VisualStudioCode"; at = 422, 130, 440, 340; line = 422, 105, 440, 19; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
-    "vscode, no AI, no extensions" = @{ from = "Microsoft.VisualStudioCode"; at = 422, 130, 440, 340; line = 422, 105, 440, 19; words = "$codeArgs --disable-extensions `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($bare | ConvertTo-Json) }
-    "zed" = @{ from = "ZedIndustries.Zed"; at = 95, 161, 480, 430; line = 95, 137, 480, 24; words = "--user-data-dir `"$now\data`" `"$project`" `"$small`""; keeps = "data\config\settings.json"; text = ($zedQuiet | ConvertTo-Json); env = @{ ZED_ALLOW_EMULATED_GPU = "1" } }
-    "cursor" = @{ from = "Anysphere.Cursor"; at = 425, 280, 430, 215; line = $null; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
+    "scarlet" = @{ at = 301, 130, 496, 392; line = 301, 108, 496, 21; words = ""; keeps = "Scarlet\last"; text = "scarlet 1`nfolder`t$project`nat`t0`ntab`t0`t0`t$small`n"; env = @{ APPDATA = $now } }
+    "vscode" = @{ from = "Microsoft.VisualStudioCode"; at = 420, 128, 440, 342; line = 420, 109, 440, 19; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
+    "vscode, no AI, no extensions" = @{ from = "Microsoft.VisualStudioCode"; at = 420, 128, 440, 342; line = 420, 109, 440, 19; words = "$codeArgs --disable-extensions `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($bare | ConvertTo-Json) }
+    "zed" = @{ from = "ZedIndustries.Zed"; at = 84, 159, 490, 432; line = 84, 135, 490, 24; words = "--user-data-dir `"$now\data`" `"$project`" `"$small`""; keeps = "data\config\settings.json"; text = ($zedQuiet | ConvertTo-Json); env = @{ ZED_ALLOW_EMULATED_GPU = "1" } }
+    "cursor" = @{ from = "Anysphere.Cursor"; at = 421, 314, 440, 230; line = $null; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
 }
 if ($Only) { foreach ($n in @($editors.Keys)) { if ($n -notin $Only) { $editors.Remove($n) } } }
 
@@ -371,7 +371,7 @@ function Memory($p) {
 }
 function Put($at) { [int[]]@(($script:spot[0] + $at[0]), ($script:spot[1] + $at[1]), $at[2], $at[3]) }
 
-# ---- The settings of each, after two starts, so that nothing is counted that happens only once. Scarlet opens in the middle of the screen;
+# ---- The settings of each, after two starts (Zed: three), so that nothing is counted that happens only once. Scarlet opens in the middle of the screen;
 # the others are put where it is and closed as a person would, so that they remember.
 
 python (Join-Path $PSScriptRoot "compare-files.py") $project
@@ -383,7 +383,7 @@ foreach ($name in @("scarlet") + @($editors.Keys | Where-Object { $_ -ne "scarle
     New-Item -ItemType Directory -Force (Split-Path $first) | Out-Null
     if (-not $editors[$name]) { continue }
     [IO.File]::WriteAllText($first, $editors[$name].text)
-    foreach ($time in 1, 2) {
+    foreach ($time in $(if ($name -eq "zed") { 1, 2, 3 } else { 1, 2 })) {
         $p = Begin $name $false
         $w = Window $p
         Start-Sleep 25
@@ -392,7 +392,12 @@ foreach ($name in @("scarlet") + @($editors.Keys | Where-Object { $_ -ne "scarle
         if ($name -eq "scarlet") { $script:spot = [Win]::Where($w) }
         if (-not $script:spot) { $script:spot = [int[]](320, 100, 1280, 800) }
         "{0}, start {1}: '{2}' at {3}, {4} processes" -f $name, $time, [Win]::Title($w), ([Win]::Where($w) -join " "), $p.Pids().Count
-        if ($time -eq 1) { [Win]::Place($w, $script:spot); Start-Sleep 1 }
+        # Zed doesn't remember a place that it was put to, but can be told one.
+        if ($name -eq "zed") {
+            $is = [Win]::Where($w)
+            if ($time -eq 1) { $told = $script:spot } else { $told = 0..3 | ForEach-Object { $told[$_] + $script:spot[$_] - $is[$_] } }
+            $editors[$name].env["ZED_WINDOW_POSITION"] = "$($told[0]),$($told[1])"; $editors[$name].env["ZED_WINDOW_SIZE"] = "$($told[2]),$($told[3])"
+        } elseif ($time -eq 1 -and $editors[$name].line) { [Win]::Place($w, $script:spot); Start-Sleep 1 }
         [Win]::Front($w) | Out-Null
         Look "before-$name-$time"
         [Win]::Close($w)
@@ -420,7 +425,7 @@ function Check($name, $what, $at, $picture, $round) {
     $same = [Eye]::Same($known[$key], $picture, $at[2], $at[3])
     if ($same -lt 0.95) { Note ("round {0}, {1}: only {2:P0} like the first picture" -f $round, $key, $same); Look "$key-round-$round" }
 }
-function Type($name, $size, $round) {
+function Letters($name, $size, $round) {
     $at = Put $editors[$name].line; $t = [Typed]::new()
     [Hand]::Press($CTRL, 0x24); Start-Sleep -Milliseconds 300; [Hand]::Press(0x28); Start-Sleep -Milliseconds 500
     foreach ($again in 0, 1) {
@@ -444,7 +449,7 @@ for ($round = 1; $round -le $Rounds; $round++) {
             $w = Window $p 5
             if ($w -eq 0) { Note "round ${round}, ${name}: no window"; Look "$name-none-round-$round"; $p.End(); continue }
             $where = [Win]::Where($w)
-            if (($where -join " ") -ne ($script:spot -join " ")) { Note "round ${round}, ${name}: the window is at $($where -join ' '), not at $($script:spot -join ' ')" }
+            if ($e.line -and ($where -join " ") -ne ($script:spot -join " ")) { Note "round ${round}, ${name}: the window is at $($where -join ' '), not at $($script:spot -join ' ')" }
             if (-not [Win]::Front($w)) { Note "round ${round}, ${name}: not in front, but '$([Win]::Title([Win]::GetForegroundWindow()))'" }
             Check $name "small" $at $seen.Last $round
             if ($part -eq "files") {
@@ -463,9 +468,9 @@ for ($round = 1; $round -le $Rounds; $round++) {
                     }
                     Start-Sleep 12
                     $o.memory.all += Memory $p
-                    Type $name "huge" $round
+                    Letters $name "huge" $round
                 }
-            } elseif ($e.line) { Start-Sleep 5; Type $name "small" $round }
+            } elseif ($e.line) { Start-Sleep 5; Letters $name "small" $round }
             $p.End()
             Start-Sleep 1
         }

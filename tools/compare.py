@@ -35,14 +35,14 @@ ZED_QUIET = {"telemetry": {"diagnostics": False, "metrics": False}, "auto_update
 
 # "at": where lines 3 to 20 of the text are, x, y, w, h. "line": where line 2 is, in which is typed. "keeps": its settings, and where they lie in its folder.
 EDITORS = {
-    "scarlet": {"at": (336, 99, 460, 392), "line": (336, 77, 460, 21), "run": [f"{HERE}/scarlet"], "files": [f"{HERE}/scarlet", f"{HERE}/fonts", "/usr/local/lib/libwgpu_native.so"],
+    "scarlet": {"at": (300, 99, 496, 392), "line": (300, 77, 496, 21), "run": [f"{HERE}/scarlet"], "files": [f"{HERE}/scarlet", f"{HERE}/fonts", "/usr/local/lib/libwgpu_native.so"],
         "keeps": ("scarlet/last", f"scarlet 1\nfolder\t{PROJECT}\nat\t0\ntab\t0\t0\t{SMALL}\n"), "env": {"XDG_STATE_HOME": NOW}},
-    "vscode": {"at": (422, 130, 440, 340), "line": (422, 105, 440, 19), "run": [f"{CODE}/code", *CODE_ARGS, PROJECT, SMALL], "files": [CODE], "keeps": ("data/User/settings.json", json.dumps(QUIET, indent=1))},
-    "vscode, no AI, no extensions": {"at": (422, 130, 440, 340), "line": (422, 105, 440, 19), "run": [f"{CODE}/code", *CODE_ARGS, "--disable-extensions", PROJECT, SMALL], "files": [CODE],
+    "vscode": {"at": (420, 128, 440, 342), "line": (420, 109, 440, 19), "run": [f"{CODE}/code", *CODE_ARGS, PROJECT, SMALL], "files": [CODE], "keeps": ("data/User/settings.json", json.dumps(QUIET, indent=1))},
+    "vscode, no AI, no extensions": {"at": (420, 128, 440, 342), "line": (420, 109, 440, 19), "run": [f"{CODE}/code", *CODE_ARGS, "--disable-extensions", PROJECT, SMALL], "files": [CODE],
         "keeps": ("data/User/settings.json", json.dumps({**QUIET, "chat.disableAIFeatures": True}, indent=1))},
     "zed": {"at": (95, 161, 480, 430), "line": (95, 137, 480, 24), "run": [f"{ZED}/libexec/zed-editor", "--user-data-dir", f"{NOW}/data", PROJECT, SMALL], "files": [ZED],
         "keeps": ("data/config/settings.json", json.dumps(ZED_QUIET, indent=1)),
-        "env": {"ZED_ALLOW_EMULATED_GPU": "1", "ZED_ALLOW_ROOT": "true", "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json"}},
+        "env": {"ZED_ALLOW_EMULATED_GPU": "1", "ZED_WINDOW_POSITION": "0,0", "ZED_WINDOW_SIZE": "1280,800", "ZED_ALLOW_ROOT": "true", "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json"}},
     "cursor": {"at": (425, 280, 430, 215), "line": None, "run": [f"{CURSOR}/cursor", *CODE_ARGS, PROJECT, SMALL], "files": [CURSOR], "keeps": ("data/User/settings.json", json.dumps(QUIET, indent=1))},
 }
 if len(sys.argv) > 4: EDITORS = {n: EDITORS[n] for n in sys.argv[4:]}
@@ -81,24 +81,32 @@ class Screen:
         return since
     def end(self): self.lib.XCloseDisplay(self.door); self.x.terminate(); self.x.wait()
 
-def watch(screen, at, since, still=3.0, most=90.0):
-    """Every new picture of that part with its time, until nothing changed for `still` seconds."""
+def ink(p, ground):
+    """Where something stands: what differs from the colour that is the most usual in its row of the last picture."""
+    return abs(p.astype(int) - ground).max(2) > 60
+
+def marks(end, old):
+    """The letters of the last picture, and what is empty in it. With `old`, what stood there before, only the places where that was different."""
+    ground = np.median(end, axis=1, keepdims=True)
+    is_, was = ink(end, ground), None if old is None else ink(old, ground)
+    return ground, is_ if old is None else is_ & ~was, ~is_ if old is None else ~is_ & was
+
+def watch(screen, at, since, old=None, still=3.0, most=90.0):
+    """Every new picture of that part with its time, until there are letters that weren't there before and nothing changed for `still` seconds."""
     out = [(0.0, screen.part(at))]
     last = time.monotonic()
     while True:
         now, p = time.monotonic(), screen.part(at)
         if not np.array_equal(p, out[-1][1]): out.append((now - since, p)); last = now
-        if (now - last > still and len(out) > 1) or now - since > most: return out
+        if now - since > most: return out
+        if now - last > still and len(out) > 1:
+            if marks(p, old)[1].sum() >= 300: return out
+            last = now
         time.sleep(0.004)
 
-def ink(p, ground): return abs(p.astype(int) - ground).max(2) > 60
-
 def shown(seen, old=None):
-    """When the text was there, in milliseconds. `old`: what stood there before, of which nothing may count."""
-    ground = np.median(seen[-1][1], axis=1, keepdims=True)
-    end = ink(seen[-1][1], ground)
-    before = ~end if old is None else ink(old, ground)
-    letters, rest = end & (~before if old is not None else True), ~end & before
+    """When the text was there, in milliseconds."""
+    ground, letters, rest = marks(seen[-1][1], old)
     if letters.sum() < 300: return None
     for t, p in seen[1:]:
         now = ink(p, ground)
@@ -217,7 +225,7 @@ def main():
                         old = screen.part(e["at"])
                         screen.do("key", "ctrl+p"); time.sleep(1); screen.do("type", "--delay", "30", f"{size}.rs"); time.sleep(3)
                         t = time.monotonic(); screen.do("key", "Return")
-                        o["open"][size].append(shown(watch(screen, e["at"], t), old))
+                        o["open"][size].append(shown(watch(screen, e["at"], t, old), old))
                         time.sleep(12); o["memory"][size].append(memory(p.pid))
                         if run == 0: save(screen, f"{WORK}/{name}-{size}.png")
                     if e["line"]: o["type"]["huge"] += typing(screen, e["line"])
