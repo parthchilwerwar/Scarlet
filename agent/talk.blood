@@ -47,6 +47,15 @@ pub enum Trouble {
 @derive(Eq, Show)
 pub enum End { Open, Whole, Stopped, Failed(Trouble) }
 
+/// Something in a reply that only its service can read, and wants back unchanged. It stood behind so many bytes of the text and so
+/// many of the steps. Without `raw`, which is JSON, a new part of the text began here.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Thought { pub raw: str = "", pub text: u64 = 0, pub steps: u64 = 0 }
+/// `of` says whose they are: a talk that goes on with another service leaves them out. `before` is the mark of all that was sent
+/// before them, for a service that takes them back only behind exactly that.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Thoughts { pub of: str = "", pub before: u64 = 0, pub all: Vec<Thought> = [] }
+
 @derive(Eq, Show)
 pub struct Said {
     pub mine: bool
@@ -55,6 +64,10 @@ pub struct Said {
     pub end: End = .Whole
     /// What the agent asked for at the end of this part of its reply. The next part follows when all of it is done.
     pub steps: Vec<Step> = []
+    pub thoughts: Thoughts = Thoughts {}
+    /// The tokens it took, as the service counted them, and what they cost in millionths of a dollar.
+    pub used: Used = Used {}
+    pub cost: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -71,6 +84,12 @@ pub struct Talk {
 pub fn Talk.used(t: Talk) -> u64 {
     let n: u64 = 0
     for x in t.said { if x.mine { n = 0 } else { n += x.steps.len() } }
+    n
+}
+/// What it cost so far, in millionths of a dollar, as far as that is known.
+pub fn Talk.cost(t: Talk) -> u64 {
+    let n: u64 = 0
+    for x in t.said { n += x.cost }
     n
 }
 /// The files that the person added themself, by their place in the project.
@@ -134,17 +153,62 @@ pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey |
 
 @derive(std.Json)
 struct Head { scarlet: u64, title: str, who: u64 = 0 }
+/// What is read of a line; `Said.row` writes it.
 @derive(std.Json)
-struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [] }
+struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [], thoughts: Thoughts = Thoughts {}, used: Used = Used {}, cost: u64 = 0 }
 
-pub fn Talk.kept(t: Talk) -> str {
-    let out = "${std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who })}\n"
-    for x in t.said {
-        let end = match x.end { .Whole => "", .Failed(.Full) => "full", .Open | .Stopped => "stopped", .Failed(_) => "cut" }
-        out.push("${std.json.encode(Row { mine: x.mine, text: x.text.clone(), extras: x.extras.clone(), end, steps: x.steps.clone() })}\n")
+/// A talk as it is kept, a line for each message. In a long one only what is new has to be written out again.
+pub struct Rows { priv lines: Vec<str> = [], priv marks: Vec<u64> = [] }
+pub fn Rows.new() -> Rows { Rows {} }
+pub fn Rows.follow(mut r: Rows, t: Talk) {
+    if r.lines.is_empty() { r.lines.push("") }
+    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who })
+    r.marks.truncate(t.said.len())
+    r.lines.truncate(t.said.len() + 1)
+    for i in 0..t.said.len() {
+        let x = t.said[i]
+        let m = x.mark()
+        if i < r.marks.len() && r.marks[i] == m { continue }
+        let l = x.row()
+        if i < r.marks.len() {
+            r.marks[i] = m
+            r.lines[i + 1] = l
+        } else {
+            r.marks.push(m)
+            r.lines.push(l)
+        }
     }
-    out
 }
+priv fn Said.row(x: Said) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("mine", x.mine)
+    w.field_str("text", x.text)
+    w.field("extras", x.extras)
+    w.field_str("end", match x.end { .Whole => "", .Failed(.Full) => "full", .Open | .Stopped => "stopped", .Failed(_) => "cut" })
+    w.field("steps", x.steps)
+    if !x.thoughts.all.is_empty() { w.field("thoughts", x.thoughts) }
+    if x.used != (Used {}) { w.field("used", x.used) }
+    if x.cost > 0 { w.field_u64("cost", x.cost) }
+    w.end_object()
+    w.finish()
+}
+pub fn Rows.words(r: Rows) -> str { "${std.text.join(r.lines, "\n")}\n" }
+/// Another one for everything that is kept of it.
+priv fn Said.mark(x: Said) -> u64 {
+    let m = marked("${x.mine} ${x.end is .Whole} ${x.end is .Failed(.Full)} ${x.end is .Failed(_)} ${x.used} ${x.cost} ${x.extras.len()} ${x.steps.len()} ${x.thoughts.all.len()}", 1)
+    m = marked(x.text, m)
+    for e in x.extras { m = marked(e.text, marked("${e.name} ${e.from} ${e.to}", m)) }
+    for s in x.steps {
+        m = marked("${s.done} ${s.refused} ${s.out} ${s.id} ${s.name}", m)
+        m = marked(s.did, marked(s.result, marked(s.args, m)))
+    }
+    m = marked("${x.thoughts.of} ${x.thoughts.before}", m)
+    for o in x.thoughts.all { m = marked(o.raw, marked("${o.text} ${o.steps}", m)) }
+    m
+}
+/// The mark of what came before and then this.
+fn marked(words: str, before: u64) -> u64 { std.hash.wyhash(std.bytes.of_str(words), before) }
 priv fn head_in(line: str) -> Option<Head> {
     let h = (try std.json.decode<Head>(line)).ok()?
     if h.scarlet == 1 { .Some(h) } else { .None }
@@ -159,7 +223,7 @@ pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }
-            out.said.push(Said { mine: r.mine, text: r.text.clone(), extras: r.extras.clone(), end, steps: r.steps.clone() })
+            out.said.push(Said { mine: r.mine, text: r.text.clone(), extras: r.extras.clone(), end, steps: r.steps.clone(), thoughts: r.thoughts.clone(), used: r.used, cost: r.cost })
         }
     }
     .Some(out)

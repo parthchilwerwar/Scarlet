@@ -1,0 +1,178 @@
+/// OpenAI's newer way to ask, `/responses`. Nothing is left with the service: the whole talk goes along each time, and what the model
+/// thought comes back sealed, so that only the service can read it.
+namespace scarlet.agent
+
+fn responses_asking(id: str, all: Vec<Turn>, model: str, h: Hands, to: Service, bare: bool) -> Asking {
+    let whom = of_whom(to, model)
+    let some = false
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model)
+    w.field_bool("stream", true)
+    w.field_bool("store", false)
+    // OpenAI seals the thoughts without being asked to, and refuses this for models that don't think.
+    if host_of(to.url) != "api.openai.com" { w.field_raw("include", "[\"reasoning.encrypted_content\"]") ?? {} }
+    if !to.effort.is_empty() {
+        w.key("reasoning")
+        w.begin_object()
+        w.field_str("effort", to.effort)
+        w.end_object()
+    }
+    cache_key(mut w, id, to)
+    let ts = tools(h)
+    if !ts.is_empty() {
+        w.key("tools")
+        w.begin_array()
+        for t in ts {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.field_str("name", t.name)
+            w.field_str("description", t.about)
+            w.field_raw("parameters", t.takes) ?? {}
+            // Otherwise everything that may be left out would have to be there.
+            w.field_bool("strict", false)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    let first = 0u64
+    if !all.is_empty() { if all[0].who == "system" {
+        first = 1
+        w.field_str("instructions", all[0].words)
+    } }
+    w.key("input")
+    w.begin_array()
+    for i in first..all.len() {
+        let x = all[i]
+        if x.who == "assistant" {
+            // Which kind of words follow: said on the way, or the answer.
+            let phase = ""
+            for p in pieces(x, !bare && x.thoughts.of == whom) { match p {
+                .Raw(raw) => if phase_in(raw) is .Some(f) { phase = f } else {
+                    w.raw(raw) ?? w.null()
+                    some = true
+                }
+                .Text(t) => {
+                    w.begin_object()
+                    w.field_str("role", "assistant")
+                    w.field_str("content", t)
+                    if !phase.is_empty() { w.field_str("phase", phase) }
+                    w.end_object()
+                }
+                .Call(s) => {
+                    w.begin_object()
+                    w.field_str("type", "function_call")
+                    w.field_str("call_id", s.id)
+                    w.field_str("name", s.name)
+                    w.field_str("arguments", sound_args(s.args))
+                    w.end_object()
+                }
+            } }
+        } else {
+            w.begin_object()
+            if x.to.is_empty() {
+                w.field_str("role", "user")
+                w.field_str("content", x.words)
+            } else {
+                w.field_str("type", "function_call_output")
+                w.field_str("call_id", x.to)
+                w.field_str("output", x.words)
+            }
+            w.end_object()
+        }
+    }
+    w.end_array()
+    if h is .Closed { w.field_str("tool_choice", "none") }
+    w.end_object()
+    Asking { path: "/responses", body: w.finish(), thoughts: some }
+}
+/// The phase of the words that follow, if `raw` says that and is not a thought.
+priv fn phase_in(raw: str) -> Option<str> {
+    if !raw.starts_with("{\"phase\"") { return .None }
+    (try std.json.Cursor.new(std.bytes.of_str(raw)).str_or("phase", "")).ok()
+}
+
+fn Reader.responses_piece(mut r: Reader, c: std.json.Cursor, mut out: str) fails { std.json.Bad } {
+    match c.opt_str("type")? ?? c.opt_str("object")? ?? "" {
+        "response.output_text.delta" | "response.refusal.delta" => {
+            r.part.words = "said"
+            r.say(c.opt_str("delta")? ?? "", mut out)
+        }
+        "response.output_item.added" => if c.opt_field("item")? is .Some(x) { r.item_begins(x, c.u64_or("output_index", r.nths.len())?)? }
+        "response.function_call_arguments.delta" => {
+            let nth = c.u64_or("output_index", 0)?
+            for k in 0..r.steps.len() { if r.nths[k] == nth {
+                r.steps[k].args.push(c.opt_str("delta")? ?? "")
+                if r.steps[k].args.len() > ARGS_MOST { r.lose() }
+            } }
+        }
+        "response.output_item.done" => if c.opt_field("item")? is .Some(x) { r.item_ends(x, c.u64_or("output_index", r.nths.len())?, mut out)? }
+        "response.completed" | "response.incomplete" | "response.failed" => if c.opt_field("response")? is .Some(x) { r.responses_stops(x)? }
+        // It says what went wrong without an "error" around it.
+        "error" => r.fault(c)?
+        // One whole answer.
+        "response" => {
+            if c.opt_field("output")? is .Some(all) { if all.kind()? is .Array {
+                let (left, nth) = (all, 0u64)
+                while left.next_elem()? is .Some(x) {
+                    r.item_begins(x, nth)?
+                    r.item_ends(x, nth, mut out)?
+                    nth += 1
+                }
+            } }
+            r.responses_stops(c)?
+        }
+        _ => {}
+    }
+}
+priv fn Reader.item_begins(mut r: Reader, x: std.json.Cursor, nth: u64) fails { std.json.Bad } {
+    match x.opt_str("type")? ?? "" {
+        "reasoning" => r.thinks = true
+        "message" => {
+            r.part = Bit { kind: "message" }
+            let phase = x.opt_str("phase")? ?? ""
+            if !phase.is_empty() || r.size + r.steps.len() > 0 { r.keep(phase_words(phase)) }
+        }
+        "function_call" => {
+            if r.steps.len() == STEPS_AT_ONCE { return r.lose() }
+            r.thinks = true
+            r.steps.push(Step { id: x.opt_str("call_id")? ?? "", name: x.opt_str("name")? ?? "", args: "" })
+            r.nths.push(nth)
+        }
+        _ => {}
+    }
+}
+priv fn phase_words(phase: str) -> str { "{\"phase\":${std.json.encode(phase)}}" }
+priv fn Reader.item_ends(mut r: Reader, x: std.json.Cursor, nth: u64, mut out: str) fails { std.json.Bad } {
+    match x.opt_str("type")? ?? "" {
+        // Without its seal it can't be given back, for nothing was left with the service.
+        "reasoning" => if !(x.opt_field("encrypted_content")? is .None) { if x.field("encrypted_content")?.kind()? is .Str { r.keep((x.raw()?.to_str() ?? "").clone()) } }
+        "message" => if r.part.words.is_empty() { if x.opt_field("content")? is .Some(all) { if all.kind()? is .Array {
+            // Its words didn't come on the way.
+            let left = all
+            while left.next_elem()? is .Some(p) { r.say(p.opt_str("text")? ?? p.opt_str("refusal")? ?? "", mut out) }
+        } } }
+        "function_call" => for k in 0..r.steps.len() { if r.nths[k] == nth { if x.opt_str("arguments")? is .Some(all) { if !all.is_empty() { r.steps[k].args = all } } } }
+        _ => {}
+    }
+}
+priv fn Reader.responses_stops(mut r: Reader, x: std.json.Cursor) fails { std.json.Bad } {
+    if x.opt_field("usage")? is .Some(u) { if u.kind()? is .Object {
+        r.used = Used { into: count_in(u, "input_tokens")?, out: count_in(u, "output_tokens")? }
+        if u.opt_field("input_tokens_details")? is .Some(d) { if d.kind()? is .Object {
+            r.used.cached = count_in(d, "cached_tokens")?
+            r.used.written = count_in(d, "cache_write_tokens")?
+        } }
+    } }
+    match x.opt_str("status")? ?? "completed" {
+        "failed" | "cancelled" => {
+            r.finish = "error"
+            if x.opt_field("error")? is .Some(e) { r.fault(e)? }
+        }
+        "incomplete" => {
+            let why = if x.opt_field("incomplete_details")? is .Some(d) { if d.kind()? is .Object { d.opt_str("reason")? ?? "" } else { "" } } else { "" }
+            r.finish = if why == "content_filter" { "content_filter" } else { "length" }
+        }
+        _ => if r.finish != "error" { r.finish = if r.steps.is_empty() { "stop" } else { "tool_calls" } }
+    }
+}

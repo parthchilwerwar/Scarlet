@@ -1,0 +1,83 @@
+/// How much of a talk a model can take in, and what goes when it gets too much. Pure.
+namespace scarlet.agent
+
+/// One step gives back at most so many bytes: about 16,000 tokens. Whoever needs more looks at the next part.
+const RESULT_MOST: u64 = 64_000
+/// So many tokens a model is taken to read when nobody said how many it can. The models that are good with tools read more, and
+/// most of those that run on a computer like this one read less: those say so when it gets too much.
+pub const ROOM_GUESS: u64 = 100_000
+/// Even a model that could read more isn't given more than this. Every step reads all of it again, and that is paid for.
+const ROOM_MOST: u64 = 400_000
+/// Results shorter than this aren't worth taking out.
+const WORTH: u64 = 600
+const TAKEN: str = "Taken out to make room"
+
+/// Too long a text without its middle, for what matters stands mostly at the beginning and at the end.
+pub fn without_middle(words: str, most: u64) -> str {
+    if words.len() <= most { return words.clone() }
+    let b = std.bytes.of_str(words)
+    let (head, tail) = (most / 3 * 2, words.len() - most / 3)
+    // Whole lines, if they aren't too long.
+    let (h, t) = (head, tail)
+    while h > head - head / 8 && b[h - 1] != '\n' { h -= 1 }
+    while t < tail + head / 8 && t < words.len() && b[t - 1] != '\n' { t += 1 }
+    if b[h - 1] != '\n' { h = head }
+    if t == words.len() || b[t - 1] != '\n' { t = tail }
+    while !words.is_char_boundary(h) { h -= 1 }
+    while !words.is_char_boundary(t) { t += 1 }
+    "${words[0..h]}\n[${size_of(t - h)} left out here]\n${words[t..]}"
+}
+/// 900 bytes, 12 KB
+fn size_of(n: u64) -> str { if n < 1000 { "$n bytes" } else { "${(n + 500) / 1000} KB" } }
+
+/// Roughly how many tokens the next question is, with `rest` bytes of rules and tools: as many as the service counted the last time,
+/// and what came since then.
+pub fn Talk.tokens(t: Talk, rest: u64) -> u64 {
+    let (n, i) = (0u64, t.said.len())
+    while i > 0 {
+        i -= 1
+        let x = t.said[i]
+        if x.used.into > 0 {
+            for s in x.steps { n += s.result.len() }
+            return x.used.into + x.used.out + tokens(n)
+        }
+        n += x.weight()
+    }
+    tokens(n + rest)
+}
+
+/// Makes room when four fifths are full: old results go, the oldest first, until half of it is free. That is much at once, and seldom:
+/// each time the service has to read everything after the first change anew, at the full price. What the last steps found stays,
+/// for nobody has read that yet. True when something changed.
+pub fn Talk.make_room(mut t: Talk, room: u64, rest: u64) -> bool {
+    let all = std.num.min(if room == 0 { ROOM_GUESS } else { room }, ROOM_MOST)
+    let now = t.tokens(rest)
+    if now <= all / 5 * 4 { return false }
+    let (first, saved) = (t.said.len(), 0u64)
+    let last = for k in 0..t.said.len() { if !t.said[t.said.len() - 1 - k].steps.is_empty() { break t.said.len() - 1 - k } } else { 0u64 }
+    for i in 0..last {
+        for k in 0..t.said[i].steps.len() {
+            if now - std.num.min(tokens(saved), now) <= all / 2 { break }
+            let s = t.said[i].steps[k]
+            if !s.done || s.result.len() < WORTH || s.result.starts_with(TAKEN) { continue }
+            let note = "$TAKEN: ${size_of(s.result.len())} of what ${s.name} gave. ${s.did}. Use the tool again if you still need it."
+            saved += s.result.len() - std.num.min(note.len(), s.result.len())
+            t.said[i].steps[k].result = note
+            first = std.num.min(first, i)
+        }
+    }
+    // Now only the newest are left, and they have to be read: at least their beginning and their end.
+    if now - std.num.min(tokens(saved), now) > all / 5 * 4 && last < t.said.len() {
+        let each = std.num.max(all * 4 / 2 / std.num.max(t.said[last].steps.len(), 1), WORTH)
+        for k in 0..t.said[last].steps.len() { if t.said[last].steps[k].result.len() > each {
+            t.said[last].steps[k].result = without_middle(t.said[last].steps[k].result, each)
+            first = std.num.min(first, last)
+        } }
+    }
+    if first == t.said.len() { return false }
+    // What was counted before holds no longer.
+    for i in first..t.said.len() { t.said[i].used = Used {} }
+    true
+}
+/// Whether it can be read at all. It is only a guess, so it has to be clearly too much, and somebody must have said how much fits.
+pub fn Talk.fits(t: Talk, room: u64, rest: u64) -> bool { room == 0 || t.tokens(rest) <= room + room / 4 }
