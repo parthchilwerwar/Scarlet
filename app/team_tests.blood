@@ -582,3 +582,56 @@ test "another service checks when the person chose it, with its own model and pr
         assert k.who_is_asked() == "https://api.anthropic.com/v1 claude-opus-5-6/claude-opus-5-6"
     }
 }
+
+/// Chooses from the list of commands, with keys alone.
+priv fn Desk.picks(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.tells(.Pick(.Open(.Commands)))
+    k.type_in(words)
+    k.r.hit(.Enter)
+    k.settle()
+}
+test "all that is on the cards of the plan and of the check, and a helper's report, is reached with keys alone" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.r.hit(.Tab, ui.Mods { shift: true })
+        k.asks("Say hello")
+        let _ = k.takes([helper("Reader", "say All is well.")])
+        k.team_does()
+        k.hear(.Words { no: k.r.s.chat.no, text: "1. a.rs says hello" })
+        assert !commands(k.r.s).any({ x => x.name == "Do it" })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.picks("report of Reader")
+        assert k.sheet().contains("All is well.")
+        k.r.hit(.Escape)
+        k.picks("Change the plan")
+        k.type_in("Twice")
+        assert k.r.s.chat.words.text() == "Twice" && k.r.s.has_plan()
+        k.r.s.chat.asks = []
+        k.picks("Do it")
+        assert k.next_ask().0 is .Open && !commands(k.r.s).any({ x => x.name == "Do it" || x.name.contains("report") })
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "TWO")])
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.r.s.chat.talk.said[0].text = "PLAY:say [${found_words("a.rs", 2, "TWO", "Nobody can hear it.")},${found_words("b.rs", 1, "bee", "It stings.")}]"
+        k.picks("Check the changes")
+        assert k.r.s.team.no != 0
+        k.picks("Stop the check")
+        assert k.r.s.team.check.is_none() && k.r.s.wanted() == 0
+        k.r.s.team.asks = []
+        k.picks("Check the changes")
+        k.team_does()
+        k.picks("Go to stings")
+        assert k.tab().name == "b.rs"
+        k.picks("Go to a.rs:2")
+        assert k.tab().name == "a.rs" && k.tab().doc.sel.caret == 4
+        k.picks("Leave out b.rs")
+        k.tells(.Toggle(.Agent))
+        assert !commands(k.r.s).any({ x => x.name.contains("the bug at") })
+        k.tells(.Toggle(.Agent))
+        k.r.s.chat.asks = []
+        k.picks("Fix what the check found")
+        let t = k.next_ask().2
+        let words = t.said[t.said.len() - 1].text
+        assert words.contains("Nobody can hear it.") && !words.contains("stings") && k.r.s.team.check.is_none()
+    }
+}

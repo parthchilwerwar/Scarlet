@@ -56,6 +56,99 @@ function Choose($name, $wait = 500) { Keys "^+p"; Keys $name 300; Keys "{ENTER}"
 function Talk { $f = Get-ChildItem (Join-Path $env:APPDATA "Scarlet\chats") -Recurse -File -Filter *.jsonl -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1; if ($f) { Read $f.FullName } else { "" } }
 function Long { @(Get-CimInstance Win32_Process | Where-Object CommandLine -match "-n 300 127\.0\.0\.1") }
 
+# The helpers, a plan, and the two checks for bugs, with the model "team" of the made-up service. In a project of its own, in a folder below
+# the one that Git knows, and with a folder of its own for what the app keeps.
+function Team {
+    $repo = Join-Path $at "team"
+    $here = Join-Path $repo "my project"
+    $file = Join-Path $here "src\main.rs"
+    New-Item -ItemType Directory -Force (Split-Path $file), (Join-Path $at "team-app") | Out-Null
+    $loop = "    for i in 0..files.len() - 1 {"
+    $was = "use std::fs;`n`nfn main() -> std::io::Result<()> {`n$loop`n        println!(`"{}`", files[i].name);`n    }`n    Ok(())`n}`n"
+    Set-Content $file $was -NoNewline
+    Set-Content (Join-Path $here "README.md") "files`n" -NoNewline
+    git -C $repo init -q -b main
+    git -C $repo add .
+    git -C $repo -c user.name=Try -c user.email=try@example.invalid commit -q -m "start"
+    $kept = $env:APPDATA, $env:SCARLET_AI_MODEL
+    $env:APPDATA = Join-Path $at "team-app"
+    $env:SCARLET_AI_MODEL = "team"
+    $w = Start-Process -FilePath $Exe -ArgumentList "`"$here`"" -PassThru -RedirectStandardError (Join-Path $Pictures "team-errors.txt")
+    # What of ours asks the service right now.
+    function Curls { @(Get-CimInstance Win32_Process -Filter "Name='curl.exe' AND ParentProcessId=$($w.Id)").Count }
+    function Fourth { ((Read $file) -split "`n")[3] }
+    try {
+        $there = Until { $w.Refresh(); $w.HasExited -or $w.MainWindowHandle -ne 0 } 30
+        if (-not $there -or $w.HasExited) { Say $false "the window for the team opens"; return }
+        Start-Sleep 2
+        [Win]::SetForegroundWindow($w.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 500
+        Keys "^p"; Keys "main"; Keys "{ENTER}" 1000
+
+        Keys "^l"; Keys "With helpers"; Keys "{ENTER}" 1500; Look "helpers"
+        Say (Until { (Talk) -match "All 4 have reported" } 20) "a question starts four helpers, and the answer comes after their reports"
+        $reports = ([regex]::Matches((Talk), "\*\*src/main\.rs:4\*\* leaves out the last file")).Count
+        Say ($reports -eq 4) "all four read the project and reported ($reports)"
+        Choose "report of Bug" 800; Look "report"; Keys "{ESC}"
+
+        Choose "New chat" 800
+        Keys "^l"; Keys "With helpers"; Keys "{ENTER}" 0
+        $n = 0
+        $script:most = 0
+        $all = Until { $script:most = [Math]::Max($script:most, (Curls)); $script:most -ge 2 } 10
+        Say $all "several helpers ask at the same time: $script:most curl.exe"
+        Keys "{ESC}" 600
+        for ($i = 0; $i -lt 8; $i++) { $n += Curls; Start-Sleep -Milliseconds 200 }
+        Say ($n -eq 0) "after Stop no curl.exe of ours is left, and none comes"
+        Say (Until { (Talk) -match '"end":"stopped"' } 5) "the chat says that it was stopped"
+        $w.Refresh()
+        Say (-not $w.HasExited) "the window is still there"
+        Look "helpers-stopped"
+
+        Choose "New chat" 800
+        Keys "^l"; Keys "+{TAB}"; Keys "Make it right"; Keys "{ENTER}"
+        Say (Until { (Talk) -match "say how many files there were" } 15) "Shift+Tab, and a plan comes back"
+        Say ((Talk) -match "Refused: this is the plan" -and (Read $file) -eq $was) "what it proposed while planning was refused"
+        Start-Sleep 1; Look "plan"
+        Choose "Do it"
+        Say (Until { (Talk) -match "Proposed\. Have a look" } 15) "'Do it' carries out the plan"
+        Say ((Read $file) -eq $was) "what is proposed is not on the disk"
+
+        Choose "Check the changes" 5000; Look "checked"
+        Choose "Go to the bug at main" 800; Keys "X"; Keys "^s" 1500
+        Say ((Fourth) -eq "X$loop") "from the finding to its line, where typing goes on: '$(Fourth)'"
+        Keys "^z"; Keys "^s" 1500
+        Say ((Read $file) -eq $was) "and taken back"
+        Choose "Fix what the check found"
+        Say (Until { (Talk) -match "Fix this bug\..*src/main\.rs, line 4" } 5) "the finding goes to the agent"
+        Say (-not ((Talk) -match "files\.unwrap")) "the one that quotes a line that isn't there was left out"
+        Say (Until { ([regex]::Matches((Talk), "Proposed\. Have a look")).Count -eq 2 } 15) "and it proposes the repair"
+        Start-Sleep 1; Look "fixed"
+        Choose "Accept all changes"; Keys "^s" 1500
+        Say ((Read $file) -eq $was.Replace("len() - 1", "len()").Replace("    Ok(())", "    println!(`"{} files`", files.len());`n    Ok(())")) "both changes, accepted and saved, are in the file"
+
+        # Another program changes the file while it is closed here.
+        Keys "^w" 800
+        Set-Content $file "$was// more`n" -NoNewline
+        Start-Sleep 2
+        Choose "New chat" 800
+        Choose "Check my changes since" 5000; Look "since-the-commit"
+        Choose "Go to the bug at main" 1500; Keys "Y"; Keys "^s" 1500; Look "opened-at-the-line"
+        Say ((Read $file) -eq "$was// more`n".Replace($loop, "Y$loop")) "checked since the last commit: the finding opens the closed file at its line: '$(Fourth)'"
+
+        Keys "^l"; Keys "With helpers"; Keys "{ENTER}" 0
+        $busy = Until { (Curls) -ge 2 } 10
+        $w.CloseMainWindow() | Out-Null
+        Say ($busy -and $w.WaitForExit(10000) -and $w.ExitCode -eq 0) "the window closes while helpers work (exit code $($w.ExitCode))"
+        Say (Until { (Curls) -eq 0 } 2) "and no curl.exe of ours is left"
+        Read (Join-Path $Pictures "team-errors.txt")
+    } finally {
+        if (-not $w.HasExited) { Look "team-left"; Stop-Process -Id $w.Id }
+        $env:APPDATA = $kept[0]
+        $env:SCARLET_AI_MODEL = $kept[1]
+    }
+}
+
 $at = Join-Path ([IO.Path]::GetTempPath()) "scarlet-try-$PID"
 $one = Join-Path $at "first folder"
 $two = Join-Path $at "second"
@@ -166,5 +259,6 @@ if (-not $p.WaitForExit(3000)) { Look "closing" }
 Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit code $($p.ExitCode))"
 Read (Join-Path $Pictures "errors.txt")
 if (-not $p.HasExited) { Stop-Process -Id $p.Id }
+Team
 if (-not $ai.HasExited) { Stop-Process -Id $ai.Id }
 exit $script:bad

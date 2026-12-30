@@ -308,6 +308,30 @@ fn State.team_plea(s: State) -> Option<Plea> {
     ] })
 }
 
+/// By its name: all that can be pressed on the cards of the plan and of the check, and the report of each helper of the last question.
+fn State.team_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if !s.agent.shown { return out }
+    if s.has_plan() { if s.team_plea() is .Some(p) { for x in p.choices { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) } } }
+    if s.check_here() is .Some(x) {
+        out.push(Command { name: if x.no != 0 { "Stop the check" } else { "Close the check" }, msg: .Team(.CheckOff) })
+        if x.found.any({ f => f.1 }) { out.push(Command { name: "Fix what the check found", msg: .Team(.Fix) }) }
+        for i in 0..x.found.len() {
+            let (f, on_) = x.found[i]
+            let which = "the bug at ${project.name_of(f.rel)}:${f.line}: ${title_of(f.wrong)}"
+            out.push(Command { name: "Go to $which", msg: .Team(.GoTo(i)) })
+            out.push(Command { name: if on_ { "Leave out $which" } else { "Take in $which" }, msg: .Team(.Mark(i)) })
+        }
+    }
+    let i = s.chat.talk.said.len()
+    while i > 0 && !s.chat.talk.said[i - 1].mine {
+        i -= 1
+        let steps = s.chat.talk.said[i].steps
+        for nth in 0..steps.len() { if steps[nth].name == "start_helper" { out.push(Command { name: "See the report of ${name_in(steps[nth])}", msg: .Team(.Read { i, nth }) }) } }
+    }
+    out
+}
+
 /// The number of the check that goes on, or of the agent that is written; 0 for none. A check ends when its folder is left.
 fn State.team_wants(s: State) -> u64 {
     if s.team.check is .Some(x) { if x.root != s.root { return 0 } }
