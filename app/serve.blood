@@ -250,16 +250,19 @@ priv fn State.start_server(mut s: State, k: u64) {
     s.serve.all[k].stand = .Starting
     s.serve.asks.push((k, s.no, .Start(s.root.clone())))
 }
-/// The folders that may run code, one on each line.
+/// The folders that may run code.
 fn State.trusted_words(s: State) -> str {
     let all: str = ""
-    for x in s.serve.trusted { if !x.contains("\n") { all.push("$x\n") } }
+    for x in s.serve.trusted { all.push("${project.entry_line([x.clone()])}\n") }
     all
 }
 fn State.take_trusted(mut s: State, words: str) {
     let had = s.serve.trusted.contains(s.root)
     s.serve.trusted = []
-    for x in words.split("\n") { if !x.is_empty() && !s.serve.trusted.contains(x) { s.serve.trusted.push(x.clone()) } }
+    for l in words.split("\n") {
+        let x = project.entry_parts(l, shape_of(.Trusted))[0].clone()
+        if !x.is_empty() && !s.serve.trusted.contains(x) { s.serve.trusted.push(x) }
+    }
     // Another window took it back.
     if had && !s.serve.trusted.contains(s.root) { s.serve_for() }
 }

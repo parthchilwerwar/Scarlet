@@ -81,9 +81,9 @@ pub enum News {
     NotDone { what: str, why: str, rel: str = "" }
     Taken { no: u64, rel: str, content: Content }
     Heads { dir: str, heads: Vec<(str, str)> }
-    /// What a file that every window writes holds now. Or it was not reached, and still is what it was.
+    /// What a file that every window writes holds now. Or it was not reached.
     Shared { path: str, text: str }
-    NotShared { path: str, was: str }
+    NotShared { path: str }
     Fetched { path: str, text: str }
     /// Something happened in these places; empty when nobody knows where. From the watcher.
     /// Of these, `gone` are not there any more.
@@ -174,7 +174,7 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
         } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "$what was not ${if text.is_some() { "kept" } else { "deleted" }}", why: why(kind) }] }
         .Share { path, what, was, text, shape } => try { [News.Shared { text: share(path, was, text, shape)?, path }] } catch {
             std.sys.IoError { kind, .. } => {
-                let out: Vec<News> = [News.NotShared { path, was: was.clone() }]
+                let out: Vec<News> = [News.NotShared { path }]
                 if was != text { out.push(News.NotDone { what: "$what was not kept", why: why(kind) }) }
                 out
             }

@@ -15,22 +15,22 @@ test "of the settings only what changed here is written, and what nobody here kn
         ("{\"scarlet\":1,\"at\":1,\"services\":[{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"n\"}},{\"id\":2,\"to\":{\"url\":\"b\"}},{\"id\":4,\"to\":{}}],\"effort\":\"\"}", there.replace("\"m\"", "\"n\"").replace("{\"url\":\"b\"}}", "{\"url\":\"b\"}},{\"id\":4,\"to\":{}}"))
         // One is taken away, and the other one is chosen.
         ("{\"scarlet\":1,\"at\":2,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}],\"effort\":\"high\"}", there.replace("{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"m\",\"new\":true}},", "").replace("\"at\":3", "\"at\":2").replace("low", "high"))
-    ] { assert tight(written(was, text, there, .Json)) == now }
-    // One that the other window took away doesn't come back, unless something in it changed here.
+    ] { assert tight(written(was, text, there, .Json([]))) == now }
+    // One that the other window took away comes back only when the person changed it here.
     let less = "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}]}"
-    assert tight(written(was, was.replace("\"at\":1", "\"at\":2"), less, .Json)) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}],\"at\":2}"
-    assert tight(written(was, was.replace("\"m\"", "\"n\""), less, .Json)).contains("{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"n\"}}")
+    assert tight(written(was, was.replace("\"at\":1", "\"at\":2"), less, .Json([]))) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}],\"at\":2}"
+    for (id, back) in [(2u64, false), (1, true)] { assert tight(written(was, was.replace("\"m\"", "\"n\""), less, .Json([3, id]))).contains("{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"n\"}}") == back }
     // Without knowing what was there before nothing is taken away.
-    assert tight(written("", "{\"scarlet\":1,\"at\":2,\"services\":[{\"id\":9}]}", less, .Json)) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}},{\"id\":9}],\"at\":2}"
+    assert tight(written("", "{\"scarlet\":1,\"at\":2,\"services\":[{\"id\":9}]}", less, .Json([]))) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}},{\"id\":9}],\"at\":2}"
 }
 
 test "nobody writes over settings that a newer version wrote, or that can't be understood" {
-    for there in ["{\"scarlet\": 2}", "{\"scarlet\": 1, ", "[]", "7", "{}x"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json) == "nobody may" }
-    for there in ["", " \n", "{}", "{\"scarlet\": 1}", "{\"scarlet\": \"what\"}"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json).contains("\"at\"") }
+    for there in ["{\"scarlet\": 2}", "{\"scarlet\": 1, ", "[]", "7", "{}x"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json([])) == "nobody may" }
+    for there in ["", " \n", "{}", "{\"scarlet\": 1}", "{\"scarlet\": \"what\"}"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json([])).contains("\"at\"") }
 }
 
 test "of a file with a line for each entry only the lines that changed here are written" {
-    let shape: Shape = .Lines([("mode", 2), ("lore", 1), ("own", 1)])
+    let shape: Shape = .Lines([("trust", 3, 0), ("mode", 3, 2), ("lore", 3, 1), ("own", 2, 1)])
     let was = "trust\ta\t/p\nmode\ta\tplan\nlore\tyes\t/p\nown\tx --y\n"
     for (text, there, now) in [
         // One more, beside what somebody else added or a newer version wrote.
@@ -49,10 +49,33 @@ test "of a file with a line for each entry only the lines that changed here are 
     ] { assert written(was, text, there, shape) == now }
 }
 
+test "an entry is the same however it is written, and comes back as it was" {
+    let shape: Shape = .Lines([("trust", 3, 0), ("lore", 3, 1)])
+    let all: Vec<Vec<str>> = [["trust", "a", "/p"], ["trust", "a", "/p\tq"], ["lore", "yes", "/a\nb\r"], ["[x]"], ["[\"trust\"]"], ["/p\tq"], ["/p"]]
+    for parts in all {
+        let l = entry_line(parts)
+        assert !l.contains("\n") && entry_parts(l, shape) == parts
+    }
+    // As it was written before, with a tab in the name of the folder; and what isn't a list.
+    assert entry_parts("trust\ta\t/p\tq", shape) == ["trust", "a", "/p\tq"] && entry_parts("/p\tq", .Lines([])) == ["/p\tq"]
+    for l in ["[", "[]", "[1]", "[x]"] { assert entry_parts(l, shape) == [l.clone()] }
+    let was = "${entry_line(["trust", "a", "/p\tq"])}\n"
+    for there in [was.clone(), "trust\ta\t/p\tq\n", "[ \"trust\", \"a\", \"/p\\u0009q\" ]\n"] {
+        assert written(was, "", "${there}lore\tno\t/p\n", shape) == "lore\tno\t/p\n"
+        assert written(was, was, there, shape) == there && written("", was, there, shape) == was
+    }
+    // Commands go by what they say. A line that says nothing we know stays.
+    let make = "${std.json.encode(Allowed { folder: "/p", command: "make" })}\n"
+    for there in [make.clone(), "{\"folder\": \"/p\", \"command\": \"make\"}\n", "  {\"command\":\"\\u006dake\",\"folder\":\"/p\"}\r\n"] {
+        assert written(make, "", "$there${there}later\n", .Commands) == "later\n"
+        assert written(make, make, there, .Commands) == there && written("", make, there, .Commands) == make
+    }
+}
+
 priv fn shares(mut d: Disk, path: str, was: str, text: str) -> str needs { std.sys.Fs } {
     let out: str = ""
     for n in d.work(.Share { path: path.clone(), what: "This choice", was: was.clone(), text: text.clone(), shape: .Lines([]) }) {
-        out.push(match n { .Shared { text: x, .. } => "holds $x", .NotShared { was: x, .. } => "still $x", .NotDone { what, .. } => what.clone(), _ => "?" })
+        out.push(match n { .Shared { text: x, .. } => "holds $x", .NotShared { .. } => "not reached", .NotDone { what, .. } => ", $what", _ => "?" })
     }
     out
 }
@@ -68,11 +91,14 @@ test "the file is read again before it is written, and nothing else touches it" 
             assert shares(mut disk, at, "", "/b\n") == "holds /a\n/b\n"
             assert shares(mut disk, at, "/a\n", "") == "holds /b\n"
             assert std.sys.Fs.read_text(at)? == "/b\n" && shares(mut disk, at, "x", "x") == "holds /b\n"
-            // What can't be reached is said, and what the window should go on with. A look that fails is no news.
+            // What went with the file doesn't come back with what is new.
+            std.sys.Fs.remove(at)?
+            assert shares(mut disk, at, "/a\n", "/a\n/b\n") == "holds /b\n"
+            // What can't be reached is said. A look that fails is no news.
             std.sys.Fs.remove(at)?
             std.sys.Fs.make_dir_all("$at/in the way")?
-            assert shares(mut disk, at, "/a\n", "/a\n/c\n") == "still /a\nThis choice was not kept"
-            assert shares(mut disk, at, "/a\n", "/a\n") == "still /a\n"
+            assert shares(mut disk, at, "/a\n", "/a\n/c\n") == "not reached, This choice was not kept"
+            assert shares(mut disk, at, "/a\n", "/a\n") == "not reached"
         }?
     }
 }

@@ -12,10 +12,12 @@ pub struct SharedFile {
     of: Shared
     /// What it held when it was read last.
     raw: Option<str> = .None
-    /// What this window would have written then: the difference to now is what changed here.
+    /// What this window would have written then: the difference to now is what changed here, and isn't written yet.
     was: str = ""
-    /// So many answers are to come. Until the last one the file says nothing about what was changed here since.
-    due: u64 = 0
+    /// What is on its way to it, one after the other. Until the answer is there the file says nothing about what was changed here since.
+    sent: Option<str> = .None
+    /// The services in it that the person changed here.
+    ours: Vec<u64> = []
 }
 
 /// How a file is written by this window alone.
@@ -27,12 +29,14 @@ priv fn State.words_for(s: State, f: Shared) -> str {
         .Trusted => s.trusted_words()
     }
 }
-priv fn shape_of(f: Shared) -> project.Shape {
+/// What a line of these files says, for those with lines.
+fn shape_of(f: Shared) -> project.Shape {
     match f {
-        .Settings => .Json
+        .Settings => .Json([])
         // The last word about each: the mode of a guest, whether a folder's own words count.
-        .Guests => .Lines([("mode", 2), ("program", 2), ("lore", 1), ("own", 1), ("through", 1)])
-        .Commands | .Trusted => .Lines([])
+        .Guests => .Lines([("trust", 3, 0), ("program", 3, 2), ("mode", 3, 2), ("lore", 3, 1), ("own", 2, 1), ("through", 2, 1)])
+        .Commands => .Commands
+        .Trusted => .Lines([])
     }
 }
 priv fn State.shared_at(mut s: State, f: Shared) -> u64 {
@@ -44,30 +48,49 @@ priv fn State.shared_at(mut s: State, f: Shared) -> u64 {
 /// Something of it changed here.
 fn State.keep_shared(mut s: State, f: Shared) {
     if s.shelf.is_empty() { return }
-    let text = s.words_for(f)
-    if text != s.shared[s.shared_at(f)].was { s.share(f, text) }
+    let i = s.shared_at(f)
+    if s.shared[i].sent.is_none() && s.words_for(f) != s.shared[i].was { s.share(i) }
 }
-/// What other windows wrote is asked for.
+/// What other windows wrote is asked for. What couldn't be written before goes along.
 fn State.look_for_shared(mut s: State) {
     if s.shelf.is_empty() { return }
     for f in SHARED {
-        let same = s.shared[s.shared_at(f)].was.clone()
-        s.share(f, same)
+        let i = s.shared_at(f)
+        if s.shared[i].sent.is_none() { s.share(i) }
     }
 }
-priv fn State.share(mut s: State, f: Shared, text: str) {
-    let i = s.shared_at(f)
-    s.jobs.push(.Share { path: f.path(s.shelf), what: "This choice", was: s.shared[i].was.clone(), text: text.clone(), shape: shape_of(f) })
-    s.shared[i].was = text.clone()
-    s.shared[i].due += 1
+priv fn State.share(mut s: State, i: u64) {
+    let f = s.shared[i].of
+    let text = s.words_for(f)
+    s.shared[i].sent = .Some(text.clone())
+    s.jobs.push(s.share_of(i, s.shared[i].was, text))
+}
+priv fn State.share_of(mut s: State, i: u64, was: str, text: str) -> project.Job {
+    let f = s.shared[i].of
+    if f is .Settings { for id in std.mem.replace(mut s.settings.touched, []) { s.shared[i].ours.push(id) } }
+    .Share { path: f.path(s.shelf), what: "This choice", was: was.clone(), text: text.clone(), shape: if f is .Settings { .Json(s.shared[i].ours.clone()) } else { shape_of(f) } }
+}
+/// The window ends, and no answer can come any more. What is on its way may arrive or not: neither may leave behind what was taken back
+/// since.
+fn State.keep_the_rest(mut s: State) {
+    if s.shelf.is_empty() { return }
+    for i in 0..s.shared.len() {
+        let text = s.words_for(s.shared[i].of)
+        for was in [s.shared[i].sent.clone() ?? text.clone(), s.shared[i].was.clone()] { if was != text { s.jobs.push(s.share_of(i, was, text)) } }
+    }
 }
 
-/// The answer from the disk: what is in it now. Or it was not reached, and `words` are what this window had written before.
+/// The answer from the disk: what is in it now. Or it was not reached.
 fn State.shared_back(mut s: State, path: str, words: str, reached: bool) {
     let .Some(f) = s.shared_file(path) else { return }
     let i = s.shared_at(f)
-    s.shared[i].due -= std.num.min(s.shared[i].due, 1)
-    if reached { let _ = s.heard_shared(path, words) } else if s.shared[i].due == 0 { s.shared[i].was = words.clone() }
+    let sent = std.mem.take(mut s.shared[i].sent) ?? return
+    if reached {
+        s.shared[i].was = sent.clone()
+        s.shared[i].ours = []
+    }
+    // More was changed here meanwhile. Without that, what wasn't reached waits for the next change, or until somebody turns to the window.
+    if s.words_for(f) != sent { s.keep_shared(f) } else if reached { let _ = s.heard_shared(path, words) }
 }
 priv fn State.shared_file(s: State, path: str) -> Option<Shared> {
     if s.shelf.is_empty() { return .None }
@@ -78,7 +101,7 @@ priv fn State.shared_file(s: State, path: str) -> Option<Shared> {
 fn State.heard_shared(mut s: State, path: str, words: str) -> bool {
     let .Some(f) = s.shared_file(path) else { return false }
     let i = s.shared_at(f)
-    if s.shared[i].due > 0 || s.shared[i].raw == .Some(words.clone()) { return true }
+    if s.shared[i].sent.is_some() || s.shared[i].raw == .Some(words.clone()) { return true }
     s.shared[i].raw = .Some(words.clone())
     match f {
         .Settings => s.take_settings(words)
@@ -88,7 +111,19 @@ fn State.heard_shared(mut s: State, path: str, words: str) -> bool {
     }
     let text = s.words_for(f)
     s.shared[i].was = text
+    if f is .Settings { s.mend_choice(words) }
     true
+}
+/// The settings name a service as the chosen one that is in them no more. The one that this window has takes its place there.
+fn State.mend_choice(mut s: State, words: str) {
+    if words.trim().is_empty() { return }
+    let .Some((x, unread)) = read_settings(words) else { return }
+    if unread != 0 || x.services.any({ o => o.id == x.at }) { return }
+    let at = std.mem.replace(mut s.settings.at, x.at)
+    let was = s.settings_words()
+    s.settings.at = at
+    s.shared[s.shared_at(.Settings)].was = was
+    s.keep_settings()
 }
 /// This is in the file, and this window took it over.
 fn State.knows_shared(mut s: State, f: Shared, words: str) {

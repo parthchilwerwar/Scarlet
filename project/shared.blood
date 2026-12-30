@@ -4,11 +4,35 @@ namespace scarlet.project
 
 @derive(Eq, Show)
 pub enum Shape {
-    /// Objects go name by name, and lists of objects by their "id". Its number "scarlet" says which version wrote it.
-    Json
-    /// Each line is an entry of its own. For those that begin with such a word, the field with this number is what the entry says, and
-    /// the others tell which one it is.
-    Lines(Vec<(str, u64)>)
+    /// Objects go name by name, and lists of objects by their "id". Its number "scarlet" says which version wrote it. Of what another
+    /// window took out of a list only these come back: the person changed them here.
+    Json(Vec<u64>)
+    /// Each line is an entry of its own. One that begins with such a word has so many parts, and the one with this number is what the
+    /// entry says: the others tell which one it is. 0 when all of them do. Any other line is one part.
+    Lines(Vec<(str, u64, u64)>)
+    /// Each line is an `Allowed`, as JSON.
+    Commands
+}
+
+/// A command that runs without a question in this folder.
+@derive(std.Json)
+pub struct Allowed { pub folder: str, pub command: str }
+
+/// The parts of an entry as a line, with tabs between them. When a part has a tab or a line end in it, the line is a JSON list.
+pub fn entry_line(parts: Vec<str>) -> str {
+    let odd = parts[0].starts_with("[") || parts.any({ p => p.contains("\t") || p.contains("\n") || p.contains("\r") })
+    if odd { std.json.encode(parts) } else { std.text.join(parts, "\t") }
+}
+/// And back. What has more tabs than parts was written when nobody minded them: they belong to the last one.
+pub fn entry_parts(line: str, shape: Shape) -> Vec<str> {
+    if line.starts_with("[") { if (try std.json.decode<Vec<str>>(line)).ok() is .Some(x) { if !x.is_empty() { return x.clone() } } }
+    let parts = line.split("\t")
+    let most: u64 = 1
+    if shape is .Lines(kinds) { for (word, n, _) in kinds { if parts[0] == word { most = n } } }
+    if parts.len() <= most { return parts }
+    let out: Vec<str> = parts[..most - 1].to_vec()
+    out.push(std.text.join(parts[most - 1..].to_vec(), "\t"))
+    out
 }
 
 /// Writes what is different between `was` and `text` into the file at `path`, and gives back what is in there now. Where nothing is
@@ -20,11 +44,7 @@ fn share(path: str, was: str, text: str, shape: Shape) -> str needs { std.sys.Fs
     // One window after the other. Where the system can't do that, it goes without.
     let lock = (try std.sys.Fs.lock_path(in_dir(dir, "shared"))).ok()
     defer if move lock is .Some(l) { l.release() }
-    if !std.sys.Fs.exists(path)? {
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
-        return text.clone()
-    }
-    let there = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    let there = if std.sys.Fs.exists(path)? { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } else { "" }
     let out = merged(was, text, there, shape) ?? return there
     if out != there { std.sys.Fs.write_atomic(path, std.bytes.of_str(out))? }
     out
@@ -32,17 +52,17 @@ fn share(path: str, was: str, text: str, shape: Shape) -> str needs { std.sys.Fs
 
 /// `now` with what changed from `was` to `text`. None when nobody may write over it.
 fn merged(was: str, text: str, now: str, shape: Shape) -> Option<str> {
-    if shape is .Lines(says) { return .Some(lines_together(was, text, now, says)) }
+    let .Json(ours) = shape else { return .Some(lines_together(was, text, now, shape)) }
     if now.trim().is_empty() { return .Some(text.clone()) }
     let there = (try std.json.Value.parse(now)).ok()?
     let mine = (try std.json.Value.parse(text)).ok()?
     if !there.is_object() || version_in(there) > version_in(mine) { return .None }
-    let one = together((try std.json.Value.parse(was)).ok() ?? .Null, mine, there)
+    let one = together((try std.json.Value.parse(was)).ok() ?? .Null, mine, there, ours)
     (try std.json.format_pretty(one)).ok()
 }
 priv fn version_in(v: std.json.Value) -> u64 { if v.get_view("scarlet") is .Some(n) { n.as_u64() ?? 0 } else { 0 } }
 
-priv fn together(was: std.json.Value, text: std.json.Value, now: std.json.Value) -> str {
+priv fn together(was: std.json.Value, text: std.json.Value, now: std.json.Value, ours: Vec<u64>) -> str {
     if was == text { return now.encode() }
     if text is .Object { keys, values } { if now is .Object { keys: there, values: theirs } {
         let out: Vec<str> = []
@@ -50,7 +70,7 @@ priv fn together(was: std.json.Value, text: std.json.Value, now: std.json.Value)
             let name = std.json.encode(there[i])
             let before = (try was.get(there[i])).ok()
             // What neither was nor is here came from somebody else, or from another version.
-            if text.get_view(there[i]) is .Some(x) { out.push("$name:${together(before ?? .Null, x, theirs[i])}") } else if before.is_none() { out.push("$name:${theirs[i].encode()}") }
+            if text.get_view(there[i]) is .Some(x) { out.push("$name:${together(before ?? .Null, x, theirs[i], ours)}") } else if before.is_none() { out.push("$name:${theirs[i].encode()}") }
         }
         for i in 0..keys.len() {
             let same = if was.get_view(keys[i]) is .Some(b) { b == values[i] } else { false }
@@ -67,14 +87,12 @@ priv fn together(was: std.json.Value, text: std.json.Value, now: std.json.Value)
             let n = name_in_list(x)
             known.insert(n.clone(), true)
             let old = before.get_cloned(n)
-            if mine.get_cloned(n) is .Some(k) { out.push(together(if old is .Some(o) { item_of(was, o) } else { .Null }, items[k], x)) } else if old.is_none() { out.push(x.encode()) }
+            if mine.get_cloned(n) is .Some(k) { out.push(together(if old is .Some(o) { item_of(was, o) } else { .Null }, items[k], x, ours)) } else if old.is_none() { out.push(x.encode()) }
         }
         for i in 0..items.len() {
             let x = items[i]
             let n = name_in_list(x)
-            // One that is the same as before was taken away by another window.
-            let same = if before.get_cloned(n) is .Some(o) { item_of(was, o) == x } else { false }
-            if !known.contains(n) && !same { out.push(x.encode()) }
+            if !known.contains(n) && (!before.contains(n) || ours.any({ id => n == "id $id" })) { out.push(x.encode()) }
         }
         return "[${std.text.join(out, ",")}]"
     } }
@@ -89,17 +107,18 @@ priv fn named_in(v: std.json.Value) -> std.Map<str, u64> {
 }
 priv fn item_of(v: std.json.Value, i: u64) -> std.json.Value { (try v.at(i)).ok() ?? .Null }
 
-priv fn lines_together(was: str, text: str, now: str, says: Vec<(str, u64)>) -> str {
-    let (before, mine) = (lines_kept(was), lines_kept(text))
+priv fn lines_together(was: str, text: str, now: str, shape: Shape) -> str {
+    let (before, mine) = (entries_in(was, shape), entries_in(text, shape))
     let new: Vec<str> = []
-    for l in mine { if !before.contains(l) { new.push(l.clone()) } }
+    for x in mine { if !before.contains(x) { new.push(x.clone()) } }
     let out: str = ""
     for l in lines_kept(now) {
+        let x = as_we_write(l, shape)
         // It went here, or says something else from now on.
-        let gone = before.contains(l) && !mine.contains(l)
-        if !gone && !new.any({ n => entry_of(n, says) == entry_of(l, says) }) { out.push("$l\n") }
+        let gone = before.contains(x) && !mine.contains(x)
+        if !gone && !new.any({ n => entry_of(n, shape) == entry_of(x, shape) }) { out.push("$l\n") }
     }
-    for l in new { out.push("$l\n") }
+    for x in new { out.push("$x\n") }
     out
 }
 priv fn lines_kept(t: str) -> Vec<str> {
@@ -107,13 +126,19 @@ priv fn lines_kept(t: str) -> Vec<str> {
     for l in t.split("\n") { if !l.is_empty() { out.push(l.clone()) } }
     out
 }
-/// The line without what it says.
-priv fn entry_of(line: str, says: Vec<(str, u64)>) -> str {
-    let parts = line.split("\t")
-    for (word, nth) in says { if parts[0] == word {
-        let out: str = ""
-        for i in 0..parts.len() { if i != nth { out.push("${parts[i]}\t") } }
-        return out
-    } }
-    line.clone()
+priv fn entries_in(t: str, shape: Shape) -> Vec<str> {
+    let out = lines_kept(t)
+    for i in 0..out.len() { out[i] = as_we_write(out[i], shape) }
+    out
+}
+/// The entry in this line, however somebody else wrote it.
+priv fn as_we_write(line: str, shape: Shape) -> str {
+    if shape is .Commands { return if (try std.json.decode<Allowed>(line)).ok() is .Some(x) { std.json.encode(x) } else { line.clone() } }
+    entry_line(entry_parts(line, shape))
+}
+/// The entry without what it says.
+priv fn entry_of(line: str, shape: Shape) -> Vec<str> {
+    let parts = entry_parts(line, shape)
+    if shape is .Lines(kinds) { for (word, _, says) in kinds { if says != 0 && parts[0] == word { let _ = parts.remove(says) ?? "" } } }
+    parts
 }

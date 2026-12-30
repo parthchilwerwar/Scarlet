@@ -88,10 +88,140 @@ test "what was read before a change doesn't take the change back" {
         let share = k.r.s.shared.len()
         k.r.s.on_settings(.ThinkAll("low"), mut c)
         k.r.s.jobs = []
-        k.does(.Got(.NotShared { path: "$APP/settings.json", was: in_app("settings.json") }))
+        k.does(.Got(.NotShared { path: "$APP/settings.json" }))
         k.sets(.Use(3))
         let there = saved_in(in_app("settings.json")) ?? Saved {}
         assert there.effort == "low" && there.at == 3 && k.r.s.shared.len() == share
+    }
+}
+
+/// What was asked of the disk last, and wasn't done.
+priv fn Desk.fails(mut k: Desk, name: str) needs { std.sys.Fs } {
+    k.r.s.jobs = []
+    k.does(.Got(.NotShared { path: project.in_dir(APP, name) }))
+}
+
+test "what was taken back stays so, whichever of the writes fails" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        let c = ui.Cmds.new<Msg>()
+        let make = "${std.json.encode(project.Allowed { folder: "/p", command: "make" })}\n"
+        for (first, second) in [(true, false), (false, true), (true, true)] {
+            put("$APP/commands", "$make${make.replace("make", "test")}")?
+            let k = next_desk()?
+            assert k.r.s.allowed_commands() == ["make", "test"]
+            k.r.s.on_run(.Forget("make"), mut c)
+            k.r.s.on_run(.Forget("test"), mut c)
+            // One after the other: the second one knows how the first one ended.
+            assert k.r.s.jobs.len() == 1
+            if first { k.fails("commands") }
+            if second { k.fails("commands") }
+            k.settle()
+            assert k.r.s.allowed_commands().is_empty()
+            k.turned_to()
+            assert k.r.s.allowed_commands().is_empty() && in_app("commands") == ""
+        }
+        // Allowed and taken back at once, while the first is on its way; and the window ends then.
+        for arrives in [true, false] {
+            put("$APP/commands", make.replace("make", "test"))?
+            let k = next_desk()?
+            k.r.s.runs.always.push(("/p", "make"))
+            k.r.s.keep_shared(.Commands)
+            if !arrives { k.r.s.jobs = [] }
+            k.r.s.on_run(.Forget("make"), mut c)
+            k.r.s.on_run(.Forget("test"), mut c)
+            k.r.s.keep_the_rest()
+            for j in std.mem.replace(mut k.r.s.jobs, []) { let _ = k.d.work(j.clone()) }
+            assert in_app("commands") == "" && next_desk()?.r.s.allowed_commands().is_empty()
+        }
+    }
+}
+
+test "what a file says counts by its sense and not by its letters" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        put("$APP/commands", "{\"folder\": \"/p\", \"command\": \"make\"}\n")?
+        put("$APP/trusted", "/p\tq\n")?
+        let k = next_desk()?
+        assert k.r.s.allowed_commands() == ["make"] && k.r.s.serve.trusted == ["/p\tq"]
+        k.sets(.Unallow("make"))
+        k.sets(.Distrust("/p\tq"))
+        assert in_app("commands") == "" && in_app("trusted") == ""
+    }
+}
+
+test "a folder with a tab or a line end in its name is trusted like any other" {
+    provide { std.sys.MemFs } {
+        for root in ["/p\tq", "/p\nq", "/p\rq", "/p"] {
+            let k = next_desk()?
+            k.r.s.root = root.clone()
+            k.r.s.chat.talk.guest = "claude"
+            k.r.s.guest.run = 5
+            k.r.s.guest.trusted.push(("claude", root.clone()))
+            k.r.s.guest.programs.push(("claude", "/bin/c"))
+            k.r.s.keep_shared(.Guests)
+            k.r.s.serve.trusted.push(root.clone())
+            k.r.s.keep_shared(.Trusted)
+            k.tells(.Guest(.Lore(true)))
+            k.settle()
+            assert k.r.s.guest.run == 5
+            let next = next_desk()?
+            next.r.s.root = root.clone()
+            next.r.s.chat.talk.guest = "claude"
+            assert next.r.s.guest.trusted.contains(("claude", root.clone())) && next.r.s.lore_said() == .Some(true) && next.r.s.serve.trusted.contains(root)
+        }
+    }
+}
+
+test "when the chosen service was removed by another window, the first one answers, and the file says so" {
+    provide { std.sys.MemFs } {
+        let a = set_desk()?
+        let b = next_desk()?
+        b.sets(.Use(2))
+        a.turned_to()
+        assert a.r.s.settings.at == 1
+        let before = in_app("settings.json")
+        a.sets(.Drop(2))
+        a.does(.Yes)
+        let there = saved_in(in_app("settings.json")) ?? Saved {}
+        assert there.services.len() == 2 && there.at == 1
+        b.turned_to()
+        assert b.r.s.settings.at == 1 && b.r.s.chat.service.url == made_up(0).url && (if b.r.s.note is .Some(n) { n.why.contains(" is not set up any more. From now on ") } else { false })
+        // A file that was left so is mended at the start, and says it once.
+        put("$APP/settings.json", before.replace("\"at\": 2", "\"at\": 77"))?
+        let c = talk_desk()?
+        c.r.s.recall(settings_text(APP), FromEnv {})
+        assert c.r.s.settings.at == 1 && c.r.s.chat.service.url == made_up(0).url && c.r.s.note.is_some() && c.r.s.settings.told == .Some(c.r.s.chat.service.clone())
+        c.settle()
+        assert (saved_in(in_app("settings.json")) ?? Saved {}).at == 1
+        let d = next_desk()?
+        assert d.r.s.settings.at == 1 && d.r.s.note.is_none()
+    }
+}
+
+priv fn in_the_file() -> Vec<Owned> needs { std.sys.Fs } { (saved_in(in_app("settings.json")) ?? Saved {}).services.clone() }
+test "a removed service comes back only when the person changes it, and not when something is learned of it" {
+    provide { std.sys.MemFs } {
+        for way in ["learned", "named", "chosen"] {
+            let a = set_desk()?
+            let b = next_desk()?
+            a.sets(.Drop(1))
+            a.does(.Yes)
+            assert in_the_file().len() == 2 && b.r.s.settings.at == 1
+            match way {
+                "learned" => b.hear(.Learned { no: 1, to: agent.Service { counts: false, ..b.r.s.chat.service.clone() } })
+                "named" => b.r.s.model_heard("another")
+                _ => b.r.s.model_taken("another")
+            }
+            b.settle()
+            let back = way == "chosen"
+            assert "$way ${in_the_file().len()} ${b.r.s.settings.mine.len()} ${b.r.s.settings.at == 1}" == "$way ${if back { 3u64 } else { 2 }} ${if back { 3u64 } else { 2 }} $back"
+        }
+        // The only one is gone, and what answers on this computer names its model.
+        let k = talk_desk()?
+        k.r.s.recall("", FromEnv {})
+        k.r.s.model_heard("qwen3")
+        assert k.r.s.settings.mine.is_empty() && k.r.s.chat.service.model == "qwen3"
     }
 }
 
@@ -118,7 +248,9 @@ test "a service that only a newer version understands costs no other one, and st
         assert json.contains("Realtime")
         put("$APP/settings.json", json)?
         let k = next_desk()?
-        assert k.r.s.note.is_none() && k.r.s.settings.mine.len() == 2 && k.r.s.settings.unread == 1 && !k.r.s.settings.newer
+        assert k.r.s.settings.mine.len() == 2 && k.r.s.settings.unread == 1 && !k.r.s.settings.newer
+        // It was the chosen one. Here another one answers, and for the newer version it still is.
+        assert k.r.s.settings.at == 2 && (if k.r.s.note is .Some(n) { n.why.contains("can't be read by this version") } else { false }) && in_app("settings.json") == json
         assert file_words(k.r.s.settings).starts_with("One service was set up in a way")
         k.sets(.Open)
         k.sets(.Use(3))

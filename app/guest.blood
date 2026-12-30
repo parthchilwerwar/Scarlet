@@ -198,14 +198,16 @@ priv fn State.guest_here(s: State) -> Option<project.GuestHere> {
 // What is kept of them, in the app's own folder
 
 fn State.guests_words(s: State) -> str {
-    let all: str = ""
-    for (id, root) in s.guest.trusted { if !root.contains("\n") { all.push("trust\t$id\t$root\n") } }
-    for (id, path) in s.guest.programs { if !path.contains("\n") { all.push("program\t$id\t$path\n") } }
-    for (id, mode) in s.guest.modes_kept { all.push("mode\t$id\t$mode\n") }
-    for (root, yes) in s.lore.said { if !root.contains("\n") { all.push("lore\t${if yes { "yes" } else { "no" }}\t$root\n") } }
-    if !s.guest.own.is_empty() { all.push("own\t${s.guest.own}\n") }
-    if !s.guest.through.is_empty() { all.push("through\t${s.guest.through}\n") }
-    all
+    let all: Vec<Vec<str>> = []
+    for (id, root) in s.guest.trusted { all.push(["trust", id.clone(), root.clone()]) }
+    for (id, path) in s.guest.programs { all.push(["program", id.clone(), path.clone()]) }
+    for (id, mode) in s.guest.modes_kept { all.push(["mode", id.clone(), mode.clone()]) }
+    for (root, yes) in s.lore.said { all.push(["lore", if yes { "yes" } else { "no" }, root.clone()]) }
+    if !s.guest.own.is_empty() { all.push(["own", s.guest.own.clone()]) }
+    if !s.guest.through.is_empty() { all.push(["through", s.guest.through.clone()]) }
+    let out: str = ""
+    for x in all { out.push("${project.entry_line(x)}\n") }
+    out
 }
 fn State.take_guests(mut s: State, words: str) {
     let (own, through, said) = (std.mem.take(mut s.guest.own), std.mem.take(mut s.guest.through), s.lore_said())
@@ -214,7 +216,7 @@ fn State.take_guests(mut s: State, words: str) {
     s.guest.modes_kept = []
     s.lore.said = []
     for l in words.split("\n") {
-        let p = l.split("\t")
+        let p = project.entry_parts(l, shape_of(.Guests))
         match p[0] {
             "trust" => if p.len() == 3 { s.guest.trusted.push((p[1].clone(), p[2].clone())) }
             "program" => if p.len() == 3 { s.guest.programs.push((p[1].clone(), p[2].clone())) }

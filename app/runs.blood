@@ -391,9 +391,6 @@ priv fn State.show_output(mut s: State, command: str, words: str, more: bool = f
 
 // What runs without a question
 
-@derive(std.Json)
-struct Allowed { folder: str, command: str }
-
 /// The commands that run without a question in the open project: what `take_run` goes by, and what a settings page shows.
 fn State.allowed_commands(s: State) -> Vec<str> {
     let out: Vec<str> = []
@@ -402,13 +399,13 @@ fn State.allowed_commands(s: State) -> Vec<str> {
 }
 fn State.commands_words(s: State) -> str {
     let all: str = ""
-    for (root, x) in s.runs.always { all.push("${std.json.encode(Allowed { folder: root.clone(), command: x.clone() })}\n") }
+    for (root, x) in s.runs.always { all.push("${std.json.encode(project.Allowed { folder: root.clone(), command: x.clone() })}\n") }
     all
 }
 /// Takes what was kept in the app's folder. A line that can't be read is left out.
 fn State.bring_commands(mut s: State, kept: str) {
     s.runs.always = []
-    for l in kept.split("\n") { if std.Result.ok(try std.json.decode<Allowed>(l)) is .Some(x) {
+    for l in kept.split("\n") { if std.Result.ok(try std.json.decode<project.Allowed>(l)) is .Some(x) {
         let one = (x.folder, x.command)
         if !s.runs.always.contains(one) { s.runs.always.push(one) }
     } }

@@ -59,6 +59,8 @@ pub struct Settings {
     /// The file is from a newer version, so nothing is written into it. And so many services in it can't be read here.
     pub newer: bool = false
     pub unread: u64 = 0
+    /// The services that the person changed here since the file was written.
+    pub touched: Vec<u64> = []
 }
 
 /// A part of a service that can be written in.
@@ -174,7 +176,7 @@ fn first_service(x: Saved, env: FromEnv) -> agent.Service {
         let wire: agent.Wire = if agent.maker_of(env.url) is .Some(m) { m.wire } else { .Chat }
         return agent.Service { url: env.url.clone(), wire, keyed: env.has_key() }.with_model(known)
     }
-    let to = agent.Service { url: agent.LOCAL }
+    let to = if x.services.is_empty() { agent.Service { url: agent.LOCAL } } else { x.services[0].to.clone() }
     for o in x.services { if o.id == x.at { to = o.to.clone() } }
     if !env.model.is_empty() { to = to.with_model(agent.known_model(to.url, env.model) ?? agent.Known { name: env.model.clone() }) }
     to
@@ -189,11 +191,12 @@ fn State.recall(mut s: State, json: str, env: FromEnv) {
         s.adopt(x, unread)
     } else { was = s.set_aside(json) }
     s.settings.env = env.clone()
-    s.settings.at = x.at
-    if s.owned(x.at).is_none() { s.settings.at = 0 }
-    s.knows_shared(.Settings, was)
     s.settings.told = .Some(first_service(x, env))
     if !env.url.is_empty() || !env.model.is_empty() { s.settings.guest = .Some(first_service(x, env)) }
+    s.settings.at = x.at
+    if s.owned(x.at).is_none() { s.choose_another(x.at) }
+    s.knows_shared(.Settings, was)
+    s.mend_choice(was)
     s.files.shown = x.start.files
     s.agent.shown = x.start.agent
     s.settle_service()
@@ -244,8 +247,10 @@ fn State.take_settings(mut s: State, json: str) {
     }
     s.adopt(x, unread)
     // Each window keeps the service it has, as long as that is there.
-    if s.settings.at != 0 && s.owned(s.settings.at).is_none() { if s.owned(x.at).is_some() { s.settings.at = x.at } else if s.settings.guest.is_none() { s.nobody() } }
-    if !s.chat.busy { s.settle_service() }
+    let gone = s.settings.at != 0 && s.owned(s.settings.at).is_none()
+    if gone { s.choose_another(x.at) }
+    if s.settings.at == 0 && gone && s.settings.guest.is_none() { s.nobody() }
+    if gone || !s.chat.busy { s.settle_service() }
 }
 
 // The service that answers
@@ -261,6 +266,15 @@ fn called(to: agent.Service) -> str { if !to.name.is_empty() { to.name.clone() }
 fn State.base(s: State) -> agent.Service {
     if s.settings.guest is .Some(x) { return x.clone() }
     s.owned(s.settings.at) ?? s.chat.service.clone()
+}
+/// The chosen service is not there any more. The one that the file names answers from now on, or the first one.
+priv fn State.choose_another(mut s: State, named: u64) {
+    if s.settings.mine.is_empty() {
+        s.settings.at = 0
+        return
+    }
+    s.settings.at = if s.owned(named).is_some() { named } else { s.settings.mine[0].id }
+    if s.settings.guest.is_none() { s.tell("Another service answers", "The one that was chosen ${if s.settings.unread > 0 { "can't be read by this version of Scarlet" } else { "is not set up any more" }}. From now on ${called(s.base())} answers.") }
 }
 /// Nobody is left who was chosen: whatever answers on this computer does.
 priv fn State.nobody(mut s: State) {
@@ -321,17 +335,21 @@ priv fn State.use_service(mut s: State, id: u64) {
     s.tune()
     s.chat.asks.push(.Models)
 }
-/// The model was chosen in the panel, or the service named the one it has.
+/// The person chose the model in the panel.
 fn State.model_taken(mut s: State, name: str) {
-    let to = agent.Service { model: name.clone(), ..s.base() }.with_model(s.facts(name))
-    if s.settings.guest.is_some() { s.settings.guest = .Some(to) } else if s.owned(s.settings.at).is_some() { s.put_service(s.settings.at, to) } else {
-        // Without having set up anything, on this computer.
-        to.name = called(to)
-        s.settings.at = s.put_service(0, to)
+    if s.settings.guest.is_none() {
+        if s.owned(s.settings.at).is_none() {
+            // Without having set up anything, on this computer.
+            let to = s.base()
+            to.name = called(to)
+            s.settings.at = s.put_service(0, to)
+        }
+        s.settings.touched.push(s.settings.at)
     }
-    s.settle_service()
-    s.keep_settings()
+    s.model_heard(name)
 }
+/// The service named the one it has.
+fn State.model_heard(mut s: State, name: str) { s.amend(agent.Service { model: name.clone(), ..s.base() }.with_model(s.facts(name))) }
 /// Puts it into the list, or in the place of the one with this number.
 priv fn State.put_service(mut s: State, id: u64, to: agent.Service) -> u64 {
     for i in 0..s.settings.mine.len() { if s.settings.mine[i].id == id {
@@ -756,6 +774,7 @@ fn State.save_setup(mut s: State, mut c: ui.Cmds<Msg>) {
     if to.name.is_empty() { to.name = called(to) }
     let was = if s.owned(f.id) is .Some(x) { x.url } else { "" }
     let id = s.put_service(f.id, to)
+    s.settings.touched.push(id)
     if !was.is_empty() { s.leave_door(was) }
     if !f.key.words.is_empty() { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new(f.key.words)) }) }
     s.settings.form = .None
