@@ -5,6 +5,8 @@ pub struct Crew {
     /// In the order they were made.
     pub all: Vec<agent.Persona> = []
     pub form: Option<Form> = .None
+    /// The form was filled in by the agent, and hasn't got the keyboard yet.
+    pub came: bool = false
 }
 
 /// One of them as it is being written.
@@ -14,12 +16,17 @@ pub struct Form {
     pub name: str = ""
     pub model: str = ""
     pub orders: text.Doc
+    /// What a new one should do, in a sentence: a model makes the rest of it.
+    pub wish: str = ""
+    pub writing: bool = false
+    /// Why that didn't work.
+    pub trouble: str = ""
     /// How it was when the form was opened.
     priv was: agent.Persona
 }
 priv fn Form.of(p: agent.Persona) -> Form { Form { id: p.id, name: p.name.clone(), model: p.model.clone(), orders: text.Doc.new(p.orders), was: p.clone() } }
 pub fn Form.persona(f: Form) -> agent.Persona { agent.Persona { id: f.id, name: f.name.clone(), orders: f.orders.text(), model: f.model.clone() }.tidy() }
-priv fn Form.is_changed(f: Form) -> bool { f.persona() != f.was.tidy() }
+priv fn Form.is_changed(f: Form) -> bool { f.persona() != f.was.tidy() || !f.wish.trim().is_empty() }
 
 pub enum CrewMsg {
     /// The list of them.
@@ -28,6 +35,10 @@ pub enum CrewMsg {
     Take(u64)
     New
     Edit(u64)
+    /// What it should do, and that the model shall write it, or shall stop.
+    Wish(str)
+    Write
+    WriteOff
     Name(str)
     Model(str)
     /// The models there are, for the form.
@@ -38,7 +49,7 @@ pub enum CrewMsg {
     Delete(u64)
 }
 @derive(Copy, Eq, Show)
-pub enum FormPart { Name, Model, Orders }
+pub enum FormPart { Wish, Name, Model, Orders }
 
 /// Where the form lies in the window, and how many rows its instructions have.
 @derive(Copy)
@@ -49,14 +60,20 @@ const FORM_ROWS: u64 = 14
 const FORM_HEAD: f32 = 64.0
 /// All of it but the rows of the instructions.
 const FORM_REST: f32 = 262.0
+/// What a new one has more: the field for the sentence, with its name.
+const FORM_WISH: f32 = 70.0
 pub fn State.form_at(s: State) -> FormAt {
     let w = std.f32.min(FORM_W, s.w - 40.0)
-    let rows = std.num.min(((s.h - 40.0 - FORM_REST) / BOX_ROW).to_u64(), FORM_ROWS)
-    let h = FORM_REST + rows.to_f32() * BOX_ROW
+    let rest = FORM_REST + (if s.is_new_form() { FORM_WISH } else { 0.0 })
+    let rows = std.num.min(((s.h - 40.0 - rest) / BOX_ROW).to_u64(), FORM_ROWS)
+    let h = rest + rows.to_f32() * BOX_ROW
     FormAt { x: std.f32.round((s.w - w) * 0.5), y: std.f32.round(std.f32.max((s.h - h) * 0.35, 20.0)), w, h, rows }
 }
 
+fn State.is_new_form(s: State) -> bool { if s.crew.form is .Some(f) { f.id == 0 } else { false } }
+
 /// Where the keyboard goes in the form.
+fn wish_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("wish").child("w").child("f") }
 fn name_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("who").child("a").child("name").child("f") }
 priv fn model_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("who").child("b").child("model").child("f") }
 fn orders_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("box").child("box").child("keys") }
@@ -101,6 +118,13 @@ fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
         }
         .New => s.open_form(agent.Persona { id: 0, name: "", orders: "" }, mut c)
         .Edit(id) => if s.persona(id) is .Some(p) { s.open_form(p, mut c) }
+        .Wish(x) => if std.mem.take(mut s.crew.form) is .Some(f) {
+            f.wish = x
+            f.trouble = ""
+            s.crew.form = .Some(f)
+        }
+        .Write => s.write_agent()
+        .WriteOff => s.stop_writing()
         .Name(x) => if std.mem.take(mut s.crew.form) is .Some(f) {
             f.name = x
             s.crew.form = .Some(f)
@@ -119,9 +143,9 @@ fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
         .Models => {
             s.chat.asks.push(.Models)
             let at = s.form_at()
-            on(mut s, .MenuOpen { x: at.x + at.w * 0.5 + 7.0, y: at.y + FORM_HEAD + 68.0, of: .Kinds }, mut c)
+            on(mut s, .MenuOpen { x: at.x + at.w * 0.5 + 7.0, y: at.y + FORM_HEAD + 68.0 + (if s.is_new_form() { FORM_WISH } else { 0.0 }), of: .Kinds }, mut c)
         }
-        .To(x) => c.focus(match x { .Name => name_id(), .Model => model_id(), .Orders => orders_id() })
+        .To(x) => c.focus(match x { .Wish => wish_id(), .Name => name_id(), .Model => model_id(), .Orders => orders_id() })
         .Save => s.save_form(mut c)
         .Delete(id) => if s.persona(id).is_some() { s.ask(.Persona(id), mut c) }
     }
@@ -134,14 +158,74 @@ priv fn State.open_form(mut s: State, move p: agent.Persona, mut c: ui.Cmds<Msg>
     s.hush()
     let new = p.id == 0
     s.crew.form = .Some(Form.of(p))
-    c.focus(if new { name_id() } else { orders_id() })
+    c.focus(if new { wish_id() } else { orders_id() })
 }
+/// Has the chosen model write the name and the instructions from the sentence.
+priv fn State.write_agent(mut s: State) {
+    let .Some(f) = std.mem.take(mut s.crew.form) else { return }
+    if !f.writing && !f.wish.trim().is_empty() {
+        if s.wanted() != 0 { f.trouble = if s.chat.busy { "The agent is busy. Wait for its reply, or stop it." } else { s.busy_words() } } else {
+            s.chat.no += 1
+            s.team.no = s.chat.no
+            f.writing = true
+            f.trouble = ""
+            s.team.asks.push(.Write { no: s.team.no, task: agent.Task { orders: agent.WRITER.clone(), name: "a writer of instructions", task: f.wish.trim().clone(), hands: .None, model: s.chat.service.model.clone() } })
+        }
+    }
+    s.crew.form = .Some(f)
+}
+priv fn State.stop_writing(mut s: State) {
+    let .Some(f) = std.mem.take(mut s.crew.form) else { return }
+    if f.writing { s.team.no = 0 }
+    f.writing = false
+    s.crew.form = .Some(f)
+}
+/// What the model wrote goes into the form. Whether it is kept is up to the person.
+fn State.agent_written(mut s: State, r: agent.Report) {
+    let .Some(f) = std.mem.take(mut s.crew.form) else { return }
+    f.writing = false
+    if r.trouble.is_some() { f.trouble = s.trouble_words(r.trouble) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
+    s.crew.form = .Some(f)
+}
+/// The instructions from before can be had back with Ctrl+Z.
+priv fn Form.take(mut f: Form, name: str, orders: str) {
+    f.name = name.clone()
+    f.orders.select_all()
+    f.orders.insert(orders)
+    f.orders.settle()
+    f.orders.place(0, false)
+}
+/// The agent of the chat made one up: the form comes with it filled in, and only the person can save it.
+fn State.take_agent(mut s: State, mut step: agent.Step, want: agent.Want) {
+    let .Agent { name, orders } = want else { return }
+    let p = agent.Persona { id: 0, name: name.clone(), orders: orders.clone() }.tidy()
+    if p.name.is_empty() || p.orders.is_empty() || p.orders.len() > agent.ORDERS_MOST {
+        step.finish("Refused: it needs a name, and instructions of at most ${agent.ORDERS_MOST} bytes.", "No agent was filled in: ${if p.orders.len() > agent.ORDERS_MOST { "its instructions are too long" } else { "its name or its instructions are missing" }}", true)
+        return
+    }
+    if s.crew.form.is_some() || s.ask.is_some() || s.key.is_some() {
+        step.finish("Refused: something else is open in the window. Show the person the name and the instructions in your answer instead.", "The form for “${p.name}” was not opened, for something else is open", true)
+        return
+    }
+    s.menu = .None
+    s.pick = .None
+    s.chat.hint = .None
+    s.hush()
+    let f = Form.of(agent.Persona { id: 0, name: "", orders: "" })
+    f.take(p.name, p.orders)
+    s.crew.form = .Some(f)
+    s.crew.came = true
+    step.finish("The form for the agent is open, with this name and these instructions in it. The person may change it, and saves it or not.", "Filled in the form for “${p.name}”")
+}
+/// The keyboard follows a form that came by itself.
+fn State.form_came(mut s: State, mut c: ui.Cmds<Msg>) { if std.mem.replace(mut s.crew.came, false) && s.crew.form.is_some() { c.focus(orders_id()) } }
 /// Leaves the form, but asks first when something in it would be lost.
 fn State.leave_form(mut s: State, mut c: ui.Cmds<Msg>) {
     let .Some(f) = s.crew.form else { return }
     if f.is_changed() { s.ask(.Form, mut c) } else { s.shut_form(mut c) }
 }
 fn State.shut_form(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.stop_writing()
     s.crew.form = .None
     s.composing = ""
     s.home = .Ask

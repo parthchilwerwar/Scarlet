@@ -1,4 +1,5 @@
-/// The team: helpers that the agent makes for itself, the plan before the work, and the check after it. Only one writes.
+/// The team: helpers that the agent makes for itself, the plan before the work, and the check after it. Only one writes; all others
+/// look, and nothing they say changes a file.
 namespace scarlet
 
 pub struct Team {
@@ -6,20 +7,460 @@ pub struct Team {
     pub asks: Vec<HelpAsk> = []
     /// The next message asks for a plan first.
     pub plan: bool = false
+    /// The chat whose last request was for a plan; "" when it was for work.
+    pub planned: str = ""
+    /// When the helpers of the reply began, by their step, in milliseconds.
+    pub began: Vec<(u64, u64)> = []
+    /// The number of what runs besides the replies: a check, or the writing of an agent; 0 for none.
+    pub no: u64 = 0
+    pub check: Option<Check> = .None
+    /// The model that checks; "" for the one that is chosen in the panel.
+    pub checker: str = ""
 }
+
+/// A look for bugs, and what came of it.
+pub struct Check {
+    /// 0 when it is done.
+    pub no: u64
+    /// The folder it was made in: its findings belong there.
+    pub root: str
+    /// What is checked, as in "Checking the changes".
+    pub what: str
+    pub now: str = "Thinking"
+    pub looks: u64 = 0
+    pub model: str
+    /// What was found, and whether it shall be fixed.
+    pub found: Vec<(agent.Finding, bool)> = []
+    pub lost: u64 = 0
+    pub skipped: u64 = 0
+    pub trouble: Option<(str, str)> = .None
+    /// The tokens it took, and what they cost in millionths of a dollar, if that is known.
+    pub used: agent.Used = agent.Used {}
+    pub cost: u64 = 0
+    pub top: f32 = 0.0
+}
+@derive(Copy, Eq, Show)
+pub enum CheckOf { Changes, File, Commit }
 
 pub enum TeamMsg {
     Heard(HelpNews)
+    /// "Plan first", on or off.
+    Plan
+    /// With the keyboard in the box.
+    PlanNow
+    DoIt
+    /// Something to ask, sent at once.
+    Say(str)
+    /// All that the helper of the step `nth` of message `i` did.
+    Read { i: u64, nth: u64 }
+    Check(CheckOf)
+    CheckOff
+    /// A finding is one of those to fix, or isn't.
+    Mark(u64)
+    GoTo(u64)
+    Fix
+    Roll { dy: f32, most: f32 }
+    Checkers
+    Checker(str)
 }
 
-pub enum HelpAsk { Nothing }
-pub enum HelpNews { Nothing }
-
-fn State.on_team(mut _s: State, move m: TeamMsg, mut _c: ui.Cmds<Msg>) {
-    match move m { .Heard(_) => {} }
+/// What the threads of the helpers are asked. Whatever is no longer wanted by its number is left.
+pub enum HelpAsk {
+    Help { no: u64, nth: u64, task: agent.Task }
+    /// `pairs` are the files before and after; without them it is what changed since the last commit, or the file that `task` names.
+    Check { no: u64, of: CheckOf, task: agent.Task, pairs: Vec<agent.Pair> = [], asked: str = "" }
+    Write { no: u64, task: agent.Task }
+}
+pub enum HelpNews {
+    /// It isn't waiting any more.
+    Begun { no: u64, nth: u64 }
+    Beat { no: u64, nth: u64, beat: agent.Beat }
+    Helped { no: u64, nth: u64, report: agent.Report }
+    Checked { no: u64, checked: agent.Checked }
+    /// There is nothing to check, for this reason.
+    NoCheck { no: u64, why: str }
+    Written { no: u64, report: agent.Report }
 }
 
-/// The step `nth` of the reply wants a helper.
-fn State.take_helper(mut _s: State, mut step: agent.Step, _nth: u64, _want: agent.Want) { step.refuse(.Odd, "") }
+fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Heard(n) => s.heard_team(move n)
+        .Plan => {
+            s.team.plan = !s.team.plan
+            s.hush()
+        }
+        .PlanNow => {
+            s.team.plan = true
+            on(mut s, .Chat(.Go), mut c)
+        }
+        .DoIt => if s.has_plan() {
+            s.team.plan = false
+            s.say_this("Do it: carry out the plan.", mut c)
+        }
+        .Say(words) => s.say_this(words, mut c)
+        .Read { i, nth } => {
+            if i >= s.chat.talk.said.len() || nth >= s.chat.talk.said[i].steps.len() { return }
+            let x = s.chat.talk.said[i].steps[nth].clone()
+            on(mut s, .Chat(.Read { title: name_in(x), text: helper_words(x) }), mut c)
+        }
+        .Check(of) => s.start_check(of)
+        .CheckOff => {
+            if s.team.check is .Some(x) { if x.no != 0 && x.no == s.team.no { s.team.no = 0 } }
+            s.team.check = .None
+            s.hush()
+        }
+        .Mark(i) => if std.mem.take(mut s.team.check) is .Some(x) {
+            if i < x.found.len() { x.found[i].1 = !x.found[i].1 }
+            s.team.check = .Some(x)
+        }
+        .GoTo(i) => s.go_to_finding(i, mut c)
+        .Fix => {
+            let .Some(x) = s.team.check else { return }
+            let words: str = ""
+            let n: u64 = 0
+            for (f, on_) in x.found { if on_ {
+                n += 1
+                words.push("\n\n$n. ${f.rel}, line ${f.line}: `${f.quote.trim()}`\n${f.wrong}")
+            } }
+            if n == 0 || !s.may_say() { return }
+            s.team.check = .None
+            s.say_this("Fix ${if n == 1 { "this bug" } else { "these bugs" }}. Look at each one first: if it is none, say so instead of changing anything.$words", mut c)
+        }
+        .Roll { dy, most } => if std.mem.take(mut s.team.check) is .Some(x) {
+            x.top = std.f32.clamp(x.top + dy, 0.0, most)
+            s.team.check = .Some(x)
+        }
+        .Checkers => {
+            s.agent.shown = true
+            s.chat.asks.push(.Models)
+            on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Checkers }, mut c)
+        }
+        .Checker(name) => {
+            s.team.checker = name.clone()
+            s.menu = .None
+            if !s.shelf.is_empty() { s.jobs.push(.Keep { path: project.in_dir(s.shelf, "checker"), text: name }) }
+            s.go_home(mut c)
+        }
+    }
+}
 
-fn State.team_plea(_s: State) -> Option<Plea> { .None }
+// The helpers of a reply
+
+/// The step `nth` of the reply wants a helper. What the step says to the person has a line for its name, one for how long and how much,
+/// one for what it does or found, and then one for each thing it looked at.
+fn State.take_helper(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want) {
+    let .Helper { name, orders, task, model } = want else { return }
+    if task.trim().is_empty() || orders.len() + task.len() > agent.ORDERS_MOST * 2 {
+        step.finish(if task.trim().is_empty() { "Refused: say in “task” what the helper shall find out." } else { "Refused: that is too long. Tell it in fewer words." }, "$name\n\nNot started: ${if task.trim().is_empty() { "it was given nothing to do" } else { "its instructions were too long" }}", true)
+        return
+    }
+    if s.chat.talk.helpers(nth) >= agent.HELPERS_MOST {
+        step.finish("Refused: one request may have ${agent.HELPERS_MOST} helpers, and they are used up. Go on with what you know, or look yourself.", "$name\n\nNot started: one request may have ${agent.HELPERS_MOST} helpers", true)
+        return
+    }
+    step.did = "$name\n\nWaiting for its turn"
+    s.team.asks.push(.Help { no: s.chat.no, nth, task: agent.Task { name: name.clone(), orders: orders.clone(), task: task.clone(), ..s.bare_task(s.model_for(model)) } })
+}
+/// The one that was asked for, if the service has it. As long as its list isn't there, the service itself says when it hasn't.
+priv fn State.model_for(s: State, name: str) -> str { if name.is_empty() || !(s.chat.models.is_empty() || s.chat.models.contains(name)) { s.model() } else { name.clone() } }
+/// What every helper gets: the project, as the agent sees it.
+priv fn State.bare_task(s: State, model: str) -> agent.Task { agent.Task { task: "", model: model.clone(), other: s.model(), room: if model == s.model() { s.chat.service.room } else { 0 }, lore: s.lore.words.clone(), root: s.root.clone(), open: s.unwritten(.Search { words: "", folder: "" }), given: s.chat.talk.given() } }
+
+pub fn name_in(x: agent.Step) -> str { line_in(x.did, 0) }
+/// The line `n` of what a helper's step says.
+pub fn line_in(did: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n {
+        at = std.bytes.find_byte(did, at, did.len(), '\n') + 1
+        if at > did.len() { return "" }
+    }
+    did[at..std.bytes.find_byte(did, at, did.len(), '\n')].clone()
+}
+/// All of it, to read.
+priv fn helper_words(x: agent.Step) -> str {
+    let out: str = ""
+    if x.done { out.push("--- ${if x.refused { "What happened" } else { "Report" }} ---\n\n${agent.untagged(x.result)}\n\n") }
+    if x.want() is .Helper { orders, task, .. } { out.push("--- What it was told ---\n\n${orders.trim()}\n\n${task.trim()}\n\n") }
+    let looked: str = ""
+    let rows = x.did.split("\n")
+    for i in 3..std.num.max(rows.len(), 3) { looked.push("${rows[i]}\n") }
+    if !looked.is_empty() { out.push("--- What it looked at ---\n\n$looked\n") } else if !x.done { out.push("--- Right now ---\n\n${line_in(x.did, 2)}\n") }
+    if x.used.into + x.used.out > 0 { out.push("--- What it took ---\n\n${agent.count_of(x.used.into + x.used.out, "token")}\n") }
+    out.trim_end()
+}
+/// How long something took, in words.
+fn took_words(ms: u64) -> str { if ms < 1000 { "under 1 s" } else if ms < 60_000 { "${ms / 1000} s" } else { "${ms / 60_000} min ${ms / 1000 % 60} s" } }
+
+priv fn State.heard_team(mut s: State, move n: HelpNews) {
+    match move n {
+        .Begun { no, nth } => if s.has_helper(no, nth) {
+            s.team.began.push((nth, s.now))
+            s.helper_says(nth, 0, "Thinking")
+        } else if s.team.no == no && no != 0 { s.check_says(0, "Thinking") }
+        .Beat { no, nth, beat } => {
+            let mine = s.has_helper(no, nth)
+            if !mine && (no == 0 || s.team.no != no) { return }
+            match move beat {
+                .Model(name) => if s.chat.service.model.is_empty() { s.chat.service.model = name }
+                .Looks { looks, now } => if mine { s.helper_says(nth, looks, now) } else { s.check_says(looks, now) }
+                .Used(x) => if mine {
+                    let last = s.chat.talk.said.len() - 1
+                    s.chat.talk.said[last].steps[nth].used.add(x)
+                    // What another model costs isn't known here.
+                    if s.chat.talk.said[last].steps[nth].want() is .Helper { model, .. } { if s.model_for(model) == s.model() { s.chat.talk.said[last].cost += s.chat.service.price.of(x) } }
+                } else if std.mem.take(mut s.team.check) is .Some(k) {
+                    k.used.add(x)
+                    if k.model == s.model() { k.cost += s.chat.service.price.of(x) }
+                    s.team.check = .Some(k)
+                }
+            }
+        }
+        .Helped { no, nth, report } => if s.has_helper(no, nth) {
+            s.helper_done(nth, report)
+            s.take_steps()
+        }
+        .Checked { no, checked } => if s.team.no == no && no != 0 { s.check_done(checked) }
+        .NoCheck { no, why } => if s.team.no == no && no != 0 {
+            s.team.no = 0
+            s.team.check = .None
+            s.tell("Nothing to check", why)
+        }
+        .Written { no, report } => if s.team.no == no && no != 0 {
+            s.team.no = 0
+            s.agent_written(report)
+        }
+    }
+}
+/// Whether that step of that reply still waits for its helper.
+priv fn State.has_helper(s: State, no: u64, nth: u64) -> bool {
+    if !s.chat.busy || no != s.chat.no || s.chat.talk.said.is_empty() { return false }
+    let steps = s.chat.talk.said[s.chat.talk.said.len() - 1].steps
+    nth < steps.len() && steps[nth].out && steps[nth].name == "start_helper"
+}
+priv fn State.helper_says(mut s: State, nth: u64, looks: u64, now: str) {
+    let last = s.chat.talk.said.len() - 1
+    let name = name_in(s.chat.talk.said[last].steps[nth])
+    s.chat.talk.said[last].steps[nth].did = "$name\n${if looks == 0 { "" } else { agent.count_of(looks, "look") }}\n$now"
+}
+priv fn State.helper_done(mut s: State, nth: u64, r: agent.Report) {
+    let last = s.chat.talk.said.len() - 1
+    let step = s.chat.talk.said[last].steps[nth].clone()
+    let name = name_in(step)
+    let from = s.now
+    for (k, at) in s.team.began { if k == nth { from = at } }
+    let why = s.trouble_words(r.trouble)
+    let told = r.told(name, why)
+    let short = if !why.is_empty() { why } else if r.blind { "Saw nothing: ${r.model} can't use tools" } else { agent.first_words(r.text) }
+    step.finish(told, "$name\n${agent.count_of(r.looked.len(), "look")}, ${took_words(if s.now > from { s.now - from } else { 0 })}\n$short${if r.looked.is_empty() { "" } else { "\n${std.text.join(r.looked, "\n")}" }}", !why.is_empty() || r.blind)
+    step.out = false
+    s.chat.talk.said[last].steps[nth] = step
+}
+/// What went wrong with a helper, in one or two sentences; "" when nothing did.
+fn State.trouble_words(s: State, t: Option<agent.Trouble>) -> str {
+    match t {
+        .None => ""
+        .Some(.Enough) => "It looked ${agent.LOOKS_MOST} times and still wanted more."
+        .Some(.Missed) => "Its answer was empty."
+        .Some(x) => {
+            let (what, why) = x.words(s.chat.service)
+            "$what. $why"
+        }
+    }
+}
+
+// The plan
+
+/// Whether what is asked now, or next, is a plan.
+pub fn State.plans(s: State) -> bool { if s.chat.busy { !s.team.planned.is_empty() } else { s.team.plan } }
+/// What goes along after the rules: how a plan is made, if one is, and what the project says about itself.
+fn State.lore_now(s: State) -> str { if !s.plans() { s.lore.words.clone() } else if s.lore.words.is_empty() { agent.PLANNER.clone() } else { "${agent.PLANNER}\n\n${s.lore.words}" } }
+/// The chat goes out. With a new message of the person's it is said anew whether it is about a plan: what is switched meanwhile counts
+/// for the next one.
+fn State.team_begins(mut s: State) {
+    s.team.began = []
+    let n = s.chat.talk.said.len()
+    if n > 0 { if s.chat.talk.said[n - 1].mine { s.team.planned = if s.team.plan { s.chat.talk.id.clone() } else { "" } } }
+}
+/// What only looks may be done while a plan is made, whatever the agent asks for.
+fn State.is_barred(s: State, want: agent.Want) -> bool { s.plans() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Problems { .. } | .Helper { .. } | .Skill { .. } | .Not(_, _)) }
+fn refuse_in_plan(mut step: agent.Step) { step.finish("Refused: this is the plan, and nothing is changed or run yet. Put it into the plan.", "Not done: a plan changes nothing", true) }
+
+/// The last reply is a plan that nobody has answered yet.
+pub fn State.has_plan(s: State) -> bool {
+    let n = s.chat.talk.said.len()
+    if s.chat.busy || n == 0 || s.team.planned.is_empty() || s.team.planned != s.chat.talk.id { return false }
+    let x = s.chat.talk.said[n - 1]
+    !x.mine && x.end is .Whole && x.steps.is_empty() && !x.text.trim().is_empty()
+}
+fn State.team_plea(s: State) -> Option<Plea> {
+    if !s.has_plan() { return .None }
+    .Some(Plea { sign: .Check, title: "Is this the plan?", words: "Nothing was changed yet, and every change will still wait for your Accept.", choices: [
+        PleaWay { name: "Do it", msg: .Team(.DoIt), main: true }
+        PleaWay { name: "Change the plan", msg: .Team(.PlanNow) }
+    ] })
+}
+
+/// The number of the check that goes on, or of the agent that is written; 0 for none. A check ends when its folder is left.
+fn State.team_wants(s: State) -> u64 {
+    if s.team.check is .Some(x) { if x.root != s.root { return 0 } }
+    s.team.no
+}
+/// Nothing else is being done or written right now. If something is, it says so.
+fn State.may_say(mut s: State) -> bool {
+    if s.chat.busy {
+        s.tell("The agent is busy", "Wait for its reply, or stop it.")
+        return false
+    }
+    if s.wanted() == 0 { return true }
+    s.tell("One thing at a time", s.busy_words())
+    false
+}
+fn State.busy_words(s: State) -> str {
+    if s.team_wants() == 0 { "A change to some lines is still being written. Wait for it, or close its box." } else if s.team.check is .Some(_) { "The check is still going on. Wait for it, or stop it." } else { "An agent is still being written. Wait for it, or close its form." }
+}
+/// Sends a message of these words. What the person was writing stays in the box.
+fn State.say_this(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
+    if !s.may_say() { return }
+    s.hush()
+    s.agent.shown = true
+    let mine = std.mem.replace(mut s.chat.words, text.Doc.new(words))
+    let chips = std.mem.replace(mut s.chat.chips, [])
+    s.send(mut c)
+    s.chat.words = mine
+    s.chat.chips = chips
+}
+
+// The check
+
+priv fn State.start_check(mut s: State, of: CheckOf) {
+    s.menu = .None
+    s.hush()
+    if !s.may_say() { return }
+    let t = s.bare_task(if s.team.checker.is_empty() { s.model() } else { s.team.checker.clone() })
+    let what = "the changes"
+    let pairs: Vec<agent.Pair> = []
+    let asked: str = ""
+    match of {
+        .Changes => {
+            pairs = s.proposed_pairs()
+            if pairs.is_empty() {
+                s.tell("Nothing to check", "There are no proposed changes.")
+                return
+            }
+            asked = s.asked_for()
+        }
+        .File => {
+            if !s.has_tab() { return }
+            let x = s.tabs[s.at]
+            let .Some(rel) = project.rel_of(s.root, x.path) else {
+                s.tell("This file can't be checked", "It is not in the open folder.")
+                return
+            }
+            if !(x.page is .Text) || x.doc.buf.len() > EXTRA_MOST {
+                s.tell("This file can't be checked", if x.page is .Text | .Large(_) { "It is larger than 200 KB." } else { "It is not text." })
+                return
+            }
+            if (x.hidden || agent.is_secret(rel)) && !t.given.contains(rel) {
+                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
+                return
+            }
+            what = x.name.clone()
+            t = agent.check_file(t, rel, x.proposed())
+        }
+        .Commit => what = "what changed since the last commit"
+    }
+    s.agent.shown = true
+    s.chat.no += 1
+    s.team.no = s.chat.no
+    s.team.check = .Some(Check { no: s.team.no, root: s.root.clone(), what, model: t.model.clone() })
+    s.team.asks.push(.Check { no: s.team.no, of, task: t, pairs, asked })
+}
+/// The files with proposed changes, before and after.
+fn State.proposed_pairs(s: State) -> Vec<agent.Pair> {
+    let out: Vec<agent.Pair> = []
+    let given = s.chat.talk.given()
+    for t in s.tabs { if t.is_proposed() { if project.rel_of(s.root, t.path) is .Some(rel) { if !(t.hidden || agent.is_secret(rel)) || given.contains(rel) { out.push(agent.Pair { rel, old: t.doc.text(), new: t.proposed(), gone: t.fate is .Goes, to: if t.fate is .Moves(to) { to.clone() } else { "" } }) } } } }
+    out
+}
+/// What the person said in this chat, the last of it when it was much. The replies don't go along: who checks shall see the code only.
+priv fn State.asked_for(s: State) -> str {
+    let out: str = ""
+    for x in s.chat.talk.said { if x.mine && by_itself(x).is_none() { out.push("${x.text.trim()}\n\n") } }
+    let from = if out.len() > 4000 { out.len() - 4000 } else { 0 }
+    while !out.is_char_boundary(from) { from += 1 }
+    std.text.trim(out[from..])
+}
+priv fn State.check_says(mut s: State, looks: u64, now: str) {
+    if std.mem.take(mut s.team.check) is .Some(x) {
+        x.looks = looks
+        x.now = now.clone()
+        s.team.check = .Some(x)
+    }
+}
+priv fn State.check_done(mut s: State, r: agent.Checked) {
+    s.team.no = 0
+    let .Some(x) = std.mem.take(mut s.team.check) else { return }
+    x.no = 0
+    x.model = r.report.model.clone()
+    x.looks = r.report.looked.len()
+    x.lost = r.lost
+    x.skipped = r.skipped.len()
+    let why = s.trouble_words(r.report.trouble)
+    if !why.is_empty() { x.trouble = .Some(("The check did not come to an end", why)) } else if r.odd { x.trouble = .Some(("The check came to nothing", "${if x.model.is_empty() { "The model" } else { x.model }} didn't answer with a list of bugs. Try another model.")) }
+    for f in r.found { x.found.push((f.clone(), true)) }
+    s.team.check = .Some(x)
+}
+/// The check that is shown: one that was made in another folder isn't.
+pub fn State.check_here(s: State) -> Option<Check> {
+    let .Some(x) = s.team.check else { return .None }
+    if x.root == s.root { .Some(x.clone()) } else { .None }
+}
+priv fn State.go_to_finding(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    let .Some(x) = s.team.check else { return }
+    if i >= x.found.len() || x.root != s.root { return }
+    let f = x.found[i].0.clone()
+    let path = project.join(s.root, f.rel)
+    if s.tab_at(path) is .Some(k) { if s.tabs[k].page is .Text {
+        // Where the line is now: the text may have changed since.
+        let line = agent.line_with(s.tabs[k].proposed(), f.quote, f.line) ?? f.line
+        let at = s.tabs[k].place_of(line)
+        s.show(k, mut c)
+        s.choose(k, at, at)
+        return
+    } }
+    s.open_file(path, mut c, Place { point: .Some(text.Point { line: if f.line > 0 { f.line - 1 } else { 0 } }) })
+}
+/// Where the line `line`, counted from 1 in the text with all proposed changes, begins in the text as it is. A line that is only proposed
+/// begins where its change does.
+fn Tab.place_of(t: Tab, line: u64) -> u64 {
+    let (left, at) = (if line > 0 { line - 1 } else { 0 }, 0u64)
+    let b = t.doc.buf
+    for x in t.blocks {
+        let same = b.line_of(x.from) - b.line_of(at)
+        if left < same { break }
+        left -= same
+        if left < x.come() { return x.from }
+        left -= x.come()
+        at = x.to
+    }
+    b.line_start(std.num.min(b.line_of(at) + left, b.lines() - 1))
+}
+
+// Something to begin with
+
+/// A thing to ask, for an empty chat.
+pub struct Idea { pub label: str, pub sign: Sign, pub msg: Msg }
+/// Three or four of them, chosen by what is open.
+pub fn State.ideas(s: State) -> Vec<Idea> {
+    if s.root.is_empty() { return [Idea { label: "Open folder", sign: .FolderOpen, msg: .Files(.Choose) }] }
+    let out: Vec<Idea> = []
+    let here = s.here_file()
+    if s.changes().0 > 0 { out.push(Idea { label: "Check the changes", sign: .Check, msg: .Team(.Check(.Changes)) }) }
+    if here is .Lines(_, _, _) { out.push(Idea { label: "Explain these lines", sign: .Info, msg: .Team(.Say("Explain what these lines do, and why they are there.")) }) }
+    if here is .Whole(_) | .Lines(_, _, _) { out.push(Idea { label: "Find bugs in this file", sign: .Search, msg: .Team(.Check(.File)) }) }
+    if here is .Whole(_) { out.push(Idea { label: "Explain this file", sign: .Info, msg: .Team(.Say("Explain what this file does and how it fits into the project.")) }) }
+    if out.len() < 2 { if s.git.now is .Some(g) { if !g.first && !g.changes.is_empty() { out.push(Idea { label: "Check what I changed", sign: .Branch, msg: .Team(.Check(.Commit)) }) } } }
+    if out.len() < 3 { out.push(Idea { label: "Explain this project", sign: .Folder, msg: .Team(.Say("Explain this project: what it is for, how it is built up, and where to begin reading.")) }) }
+    out.push(Idea { label: "Plan a change", sign: .Pencil, msg: .Team(.PlanNow) })
+    out
+}

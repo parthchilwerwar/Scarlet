@@ -8,6 +8,8 @@ fn Desk.crew(mut k: Desk, move m: CrewMsg) needs { std.sys.Fs } {
 /// Makes one with the keyboard, as a person does.
 fn Desk.makes(mut k: Desk, name: str, orders: str) needs { std.sys.Fs } {
     k.crew(.New)
+    // Past the sentence from which a model would write the rest.
+    k.r.hit(.Tab)
     k.type_in(name)
     // Past the model, which stays the one of the panel.
     k.r.hit(.Tab)
@@ -74,6 +76,7 @@ test "a form with something new in it isn't closed without asking" {
         k.r.hit(.Escape)
         assert k.r.s.crew.form.is_none() && k.r.s.ask.is_none()
         k.crew(.New)
+        k.r.hit(.Tab)
         k.type_in("Boss")
         // It can't be saved without instructions, and says so.
         k.r.ctrl('s')
@@ -97,6 +100,7 @@ test "a form with something new in it isn't closed without asking" {
         assert k.r.s.crew.form.is_none() && k.r.s.crew.all[0].orders == "Be brief\nand kind"
         // The same name twice would be a riddle in the list.
         k.crew(.New)
+        k.r.hit(.Tab)
         k.type_in("boss")
         let assert .Some(f) = k.r.s.crew.form
         assert k.r.s.lacks(f) == "There is already one by this name."
@@ -157,6 +161,7 @@ test "what can't be kept is told" {
     provide { std.sys.MemFs } {
         let k = talk_desk()?
         k.crew(.New)
+        k.r.hit(.Tab)
         k.type_in("Boss")
         k.r.turn(.Focus { id: orders_id() })
         k.type_in("Be brief")

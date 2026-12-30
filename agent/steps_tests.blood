@@ -164,7 +164,7 @@ test "what the steps found goes back in the right order, and every step has an a
     let all = turns(t, .Open)
     assert all.len() == 6 && all[2].who == "assistant" && all[2].steps[0].id == all[3].to && all[3].words == "a.rs" && all[4].to == "z" && all[4].words.contains("stopped") && all[5].words == "Go on"
     let c = std.json.Cursor.new(std.bytes.of_str(body_of(t, "m", .Open)))
-    assert c.field("tools")?.index(3)?.field("function")?.field("name")?.as_str()? == "propose_edit" && c.opt_field("tool_choice")?.is_none()
+    assert c.field("tools")?.index(5)?.field("function")?.field("name")?.as_str()? == "propose_edit" && c.opt_field("tool_choice")?.is_none()
     assert c.field("messages")?.index(2)?.field("tool_calls")?.index(1)?.field("function")?.field("arguments")?.as_str()? == "{\"path\":\"a.rs\"}"
     assert std.json.Cursor.new(std.bytes.of_str(body_of(t, "m", .Closed))).field("tool_choice")?.as_str()? == "none" && !body_of(t, "m", .None).contains("propose_edit\",\"description")
     assert t.used() == 0 && Talk { said: t.said[0..3].to_vec() }.used() == 2
@@ -220,6 +220,6 @@ test "every tool takes what its schema says, and helpers get none that does some
         let c = std.json.Cursor.new(std.bytes.of_str(t.takes))
         assert c.field("type")?.as_str()? == "object" && !t.about.is_empty()
     }
-    assert tools(.Open).len() == 9 && tools(.Closed).len() == 9 && tools(.Lines).is_empty() && tools(.None).is_empty()
-    for h in [Hands.Reads, .Plan] { for t in tools(h) { assert t.name == "list_files" || t.name == "read_file" || t.name == "search" } }
+    assert tools(.Open).len() == 11 && tools(.Closed).len() == 11 && tools(.Lines).is_empty() && tools(.None).is_empty()
+    for h in [Hands.Reads, .Plan] { for t in tools(h) { assert t.name == "list_files" || t.name == "read_file" || t.name == "search" || (h is .Plan && (t.name == "start_helper" || t.name == "problems")) } }
 }

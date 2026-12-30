@@ -18,6 +18,8 @@ pub struct Step {
     pub refused: bool = false
     /// It was given to somebody and isn't back yet.
     pub out: bool = false
+    /// The tokens it took by itself, when a helper did it. Those of the reply around it are not in here.
+    pub used: Used = Used {}
 }
 
 /// So many steps one request may take.
@@ -66,6 +68,8 @@ pub enum Want {
     Problems { rel: str }
     /// Another agent, made by this one for one task. It only looks.
     Helper { name: str, orders: str, task: str, model: str }
+    /// An agent for the person to keep: only a form that is filled in.
+    Agent { name: str, orders: str }
     /// Instructions of the project for a kind of work, by their name.
     Skill { name: str }
     /// It can't be done, for this reason; the text is the place it was about.
@@ -162,6 +166,9 @@ pub fn Step.want(s: Step) -> Want {
         let .Some(rel) = place_in(path) else { return .Not(.Outside, path) }
         let whole = rel.is_empty()
         match s.name {
+            // What is missing is told where they are started.
+            "start_helper" => out = .Helper { name: helper_name(c.opt_str("name")? ?? ""), orders: c.opt_str("instructions")? ?? "", task: c.opt_str("task")? ?? "", model: std.text.trim(c.opt_str("model")? ?? "") }
+            "propose_agent" => out = .Agent { name: c.opt_str("name")? ?? "", orders: c.opt_str("instructions")? ?? "" }
             "list_files" => out = .List { folder: rel }
             "search" => {
                 let words = c.opt_str("words")? ?? ""
@@ -233,6 +240,7 @@ pub fn Want.doing(w: Want) -> str {
         .Run { command, .. } => "Running ${in_marks(command)}"
         .Problems { rel } => if rel.is_empty() { "Looking for problems" } else { "Looking for problems in $rel" }
         .Helper { name, .. } => "$name is at work"
+        .Agent { .. } => "Filling in the form for an agent"
         .Skill { name } => "Reading how ${in_marks(name)} is done"
         .Not(_, _) => "Checking a step"
     }
@@ -316,17 +324,24 @@ pub fn tools(h: Hands) -> Vec<Tool> {
         Tool { name: "read_file", about: "The text of a file of the project.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"from_line\":{\"type\":\"integer\",\"description\":\"The first line, counted from 1. Leave it out to begin at the top.\"},\"to_line\":{\"type\":\"integer\",\"description\":\"The last line. Leave it out to read on to the end.\"}},\"required\":[\"path\"]}" }
         Tool { name: "search", about: "The lines of the project that hold some words. Capitals don't matter.", takes: "{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\",\"description\":\"The words, exactly as they stand in the file. No patterns.\"},\"path\":{\"type\":\"string\",\"description\":\"A folder to look in. Leave it out to look everywhere.\"}},\"required\":[\"words\"]}" }
     ]
-    if h is .Reads | .Plan { return out }
+    if h is .Reads { return out }
+    out.push(helper_tool())
+    if h is .Plan {
+        out.push(problems_tool())
+        return out
+    }
+    out.push(agent_tool())
     out.push(Tool { name: "propose_edit", about: "Proposes a change to a file that you have read. The person sees it as a diff and accepts or rejects it; the file on the disk stays as it is.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"old_text\":{\"type\":\"string\",\"description\":\"The exact text to replace, letter for letter, with enough lines around it that it is in the file only once.\"},\"new_text\":{\"type\":\"string\",\"description\":\"The text to put in its place.\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}" })
     for x in [
         Tool { name: "propose_file", about: "Proposes a new file with its whole text. The person sees it as a diff, and it is on the disk only after they accepted and saved it.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Where it shall be, like src/new.rs. Folders that aren't there are made.\"},\"text\":{\"type\":\"string\",\"description\":\"All that shall be in it.\"}},\"required\":[\"path\",\"text\"]}" }
         Tool { name: "propose_delete", about: "Proposes to delete a file. It goes only when the person accepts.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/old.rs. No folders.\"}},\"required\":[\"path\"]}" }
         Tool { name: "propose_move", about: "Proposes to give a file another name or place. Until the person accepts, it stays where it is.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file as it is now, like src/old.rs\"},\"to\":{\"type\":\"string\",\"description\":\"Where it shall be, from the project's folder on, like src/new.rs\"}},\"required\":[\"path\",\"to\"]}" }
         Tool { name: "run_command", about: "Runs one command in the project's folder with ${if on_windows() { "cmd.exe" } else { "sh" }}, and gives you its exit code and what it printed. The person sees the command and decides whether it runs. Use it to build, to test and to look at results. It gets no input, so nothing that asks questions. Servers and watchers never end: tell the person to start those in the terminal. Files are not made or changed with it: propose those, for they can be reviewed.", takes: "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Exactly what is run\"},\"why\":{\"type\":\"string\",\"description\":\"What it is for, in a few words for the person\"},\"seconds\":{\"type\":\"integer\",\"description\":\"How long it may take. 120 if you leave it out, 600 at most.\"}},\"required\":[\"command\",\"why\"]}" }
-        Tool { name: "problems", about: "What the language servers find wrong in a file, or in all open files: errors and warnings with their lines, your proposals not counted. Quicker than a build.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs. Leave it out for all open files.\"}}}" }
+        problems_tool()
     ] { out.push(x.clone()) }
     out
 }
+priv fn problems_tool() -> Tool { Tool { name: "problems", about: "What the language servers find wrong in a file, or in all open files: errors and warnings with their lines, your proposals not counted. Quicker than a build.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs. Leave it out for all open files.\"}}}" } }
 priv fn on_windows() -> bool { std.path.host_flavor() is .Windows }
 /// Bytes that the tools add to what is sent.
 pub fn tools_weight(h: Hands) -> u64 {

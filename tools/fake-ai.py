@@ -20,6 +20,7 @@ The model's name says what happens:
   steps     asks for what the message says: {"steps": [[["read_file", {"path": "a.rs"}]], ...]}, a list for each round
   loop      asks for the files again and again, until it may not        stubborn  also when it may not
   notools   400 when there are tools        lines     the lines it was given last, with a comment behind each
+  team      starts four helpers, plans, checks and writes agents, as `team` below says; it isn't in the list of models
   hurried   429 twice, wait 1 second, then like good  away      hangs up once before a word, then like good
   spent     429, no money left                        shy       doesn't know "stream_options"
   newer     has tools only behind /responses          untold    400, the service was started without tools
@@ -54,6 +55,41 @@ fn main() {
 Done — that's all."""
 
 
+def team(system, first, last, rounds, results):
+    """What the model "team" does: words, or a list of steps. It is the agent, each of its helpers, the one that checks and the one that
+    writes agents, depending on what it was told. Every answer takes half a second."""
+    time.sleep(0.5)
+    if "Write the instructions for an agent" in first:
+        return "SQL reviewer\n\nYou look over SQL. Name every query that will be slow, the slowest first, with its file and line.\nChange nothing that you weren't asked to."
+    if "Instead of a report answer with one fenced block of JSON" in first:
+        if rounds == 0:
+            return [("read_file", {"path": "src/main.rs"})]
+        return "```json\n" + json.dumps([
+            {"file": "src/main.rs", "line": 4, "quote": "    for i in 0..files.len() - 1 {", "wrong": "The last file is never printed, and an empty folder makes the program panic.", "sure": "high"},
+            {"file": "src/main.rs", "line": 9, "quote": "    files.unwrap();", "wrong": "Made up: this line is nowhere.", "sure": "high"},
+        ]) + "\n```"
+    if "You are a helper: another agent" in system:
+        steps = [[("list_files", {})], [("read_file", {"path": "src/main.rs"}), ("search", {"words": "files"})], [("read_file", {"path": "README.md"})]]
+        if rounds < len(steps):
+            return steps[rounds]
+        return "**src/main.rs:4** leaves out the last file.\n\n- `0..files.len() - 1` ends one too early.\n\nWhat I could not find out: whether anybody calls it with an empty folder."
+    if "The person wants a plan" in system:
+        if rounds == 0:
+            return [("read_file", {"path": "src/main.rs"})]
+        if rounds == 1:
+            return [("propose_edit", {"path": "src/main.rs", "old_text": "0..files.len() - 1", "new_text": "0..files.len()"})]
+        return "The loop leaves out the last file.\n\n1. `src/main.rs`: walk over `0..files.len()`.\n2. `src/main.rs`: say how many files there were.\n\n**Checked** with `cargo test` and in an empty folder."
+    helpers = [("start_helper", {"name": n, "instructions": "You look at one side of the project only.", "task": t}) for n, t in [("Bug finder", "Look for bugs in src."), ("Reader of the manual", "Does README.md tell the truth?"), ("Tester", "Which cases have no test?"), ("Guard", "Which input could do harm?")]]
+    if "one at a time" in last:
+        return [helpers[rounds]] if rounds < 4 else f"All {len(results)} have reported, one after the other."
+    if "helpers" in last:
+        return helpers if rounds == 0 else f"All {len(results)} have reported. The loop in `src/main.rs` leaves out the last file."
+    if "SQL" in last:
+        return [("propose_agent", {"name": "SQL reviewer", "instructions": "You look over SQL. Name every query that will be slow."})] if rounds == 0 else "The form is open. Change what you like, and save it."
+    steps = [[("read_file", {"path": "src/main.rs"})], [("propose_edit", {"path": "src/main.rs", "old_text": "0..files.len() - 1", "new_text": "0..files.len()"})]]
+    if "Fix" not in last:
+        steps[1] = [("propose_edit", {"path": "src/main.rs", "old_text": "    Ok(())\n", "new_text": "    println!(\"{} files\", files.len());\n    Ok(())\n"})]
+    return steps[rounds] if rounds < 2 else "Proposed. Have a look."
 
 
 def mark(*what):
@@ -524,7 +560,7 @@ class Fake(BaseHTTPRequestHandler):
             return self.tell(500, "<html><h1>Oh no</h1></html>", "text/html")
         if m == "long":
             return self.refuse(400, "prompt is too long: 9000 tokens > 4096 maximum" if self.way() == "messages" else "This model's maximum context length is 4096 tokens.")
-        if m not in MODELS and not (self.way().startswith("messages") and m.startswith("claude")):
+        if m not in MODELS and m != "team" and not (self.way().startswith("messages") and m.startswith("claude")):
             return self.refuse(404, f"model: {m}" if self.way() == "messages" else f'model "{m}" not found, try pulling it first')
         if m == "notools" and "tools" in sent:
             return self.refuse(400, "registry.ollama.ai/library/notools:latest does not support tools")
@@ -573,6 +609,12 @@ class Fake(BaseHTTPRequestHandler):
             v.think("Let me see.")
             time.sleep(0.1)
             v.say("Thought about it.")
+        elif m == "team":
+            them = [x["content"] for x in q["messages"] if x["role"] == "user"]
+            does = team(q["messages"][0]["content"] if q["messages"][0]["role"] == "system" else "", them[0], them[-1], rounds, results)
+            if isinstance(does, list):
+                return v.ask(does)
+            v.say(does)
         elif m == "helper" and ("calc.py" in q["messages"][last]["content"] or "/new problems" in q["messages"][last]["content"]):
             test = "import unittest\n\nfrom calc import mean\n\n\nclass Mean(unittest.TestCase):\n    def test_of_three(self):\n        self.assertEqual(mean([1, 2, 3]), 2)\n"
             run = ("run_command", {"command": "python3 -m unittest -v tests.test_calc", "why": "To see whether the tests pass."})
