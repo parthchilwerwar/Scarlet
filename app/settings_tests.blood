@@ -235,7 +235,7 @@ test "a command that may always run is taken back on the page" {
     provide { std.sys.MemFs } {
         let k = set_desk()?
         k.r.s.root = "/p"
-        k.r.s.bring_commands("{\"folder\":\"/p\",\"command\":\"npm test\"}\n{\"folder\":\"/p\",\"command\":\"make\"}\n{\"folder\":\"/q\",\"command\":\"make\"}\n")
+        std.sys.Fs.write("/home/app/commands", std.bytes.of_str("{\"folder\":\"/p\",\"command\":\"npm test\"}\n{\"folder\":\"/p\",\"command\":\"make\"}\n{\"folder\":\"/q\",\"command\":\"make\"}\n"))?
         k.sets(.Open)
         k.sets(.Show(.Agent))
         assert k.r.s.allowed_commands() == ["npm test", "make"]
@@ -518,7 +518,7 @@ test "the panels of the start are as they were chosen" {
 test "a folder is no longer trusted with language servers when it is taken out of the list" {
     provide { std.sys.MemFs } {
         let k = set_desk()?
-        k.r.s.serve.trusted = ["/p", "/q"]
+        std.sys.Fs.write("/home/app/trusted", std.bytes.of_str("/p\n/q\n"))?
         k.sets(.Open)
         k.sets(.Show(.Editor))
         k.sets(.Distrust("/p"))
@@ -549,7 +549,7 @@ test "the first start looks whether a model answers here, and offers the page wh
 
 test "everything on the page is reached with Tab, has room at every size, and is said by name" {
     for (w, h) in [(900.0f32, 600.0f32), (1280.0, 800.0), (1920.0, 1080.0)] {
-        for name in ["settings", "settings-first", "settings-agent", "settings-editor", "settings-about", "setup", "setup-list", "setup-more", "setup-other", "setup-bad"] {
+        for name in ["settings", "settings-first", "settings-odd", "settings-agent", "settings-editor", "settings-about", "setup", "setup-list", "setup-more", "setup-other", "setup-bad"] {
             let s = pretend(name)
             s.w = w
             s.h = h
@@ -620,7 +620,7 @@ test "nothing in a project changes the settings" {
         k.r.s.look_for_settings()
         k.settle()
         // Not even as an answer to what was asked for in the app's own folder.
-        assert !k.r.s.heard_settings("/q/settings.json", evil)
+        assert !k.r.s.heard_shared("/q/settings.json", evil)
         k.sets(.Close)
         k.asks("Hello")
         assert k.went() == "say claude-opus-5-6"

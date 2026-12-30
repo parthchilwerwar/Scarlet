@@ -63,9 +63,11 @@ priv fn draw_services(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32)
     for i in 0..agent.MAKERS.len() { if !x.mine.any({ o => agent.same_door(o.to.url, agent.MAKERS[i].url) }) { new.push(i) } }
     new.push(agent.MAKERS.len())
     let grid = std.f32.ceil(new.len().to_f32() / 3.0) * (MAKER_ROW + 6.0) + 36.0
-    let intro: f32 = if env.is_empty() { 44.0 } else { 64.0 }
+    let odd = file_words(x)
+    let intro: f32 = 44.0 + if env.is_empty() { 0.0f32 } else { 20.0 } + if odd.is_empty() { 0.0f32 } else { 20.0 }
     lines(mut v, "intro", "The chosen one answers in the agent's panel. A key goes to its own service only${if std.os.target() is .Windows | .Linux { ", and is kept in ${store_name()}" } else { "" }}.", type_of(13.0, REGULAR, DIM))
     if !env.is_empty() { line(mut v, "env", env, .Fill, type_of(12.5, REGULAR, AMBER)) }
+    if !odd.is_empty() { line(mut v, "odd", odd, .Fill, type_of(12.5, REGULAR, AMBER)) }
     gap(mut v, "g", 12.0)
     let own = (if x.guest.is_some() { 1u64 } else { 0 })
     let fit = std.num.max(((h - intro - grid) / OWNED_ROW).to_u64(), 2) - own
@@ -101,11 +103,21 @@ fn env_words(e: FromEnv) -> str {
     let set: Vec<str> = []
     if !e.url.is_empty() { set.push("SCARLET_AI_URL") }
     if !e.model.is_empty() { set.push("SCARLET_AI_MODEL") }
-    if e.key { set.push("SCARLET_AI_KEY") }
-    if set.is_empty() { return "" }
+    if e.has_key() { set.push("SCARLET_AI_KEY") }
+    let lone = if e.key && !e.has_key() { "SCARLET_AI_KEY is not used: SCARLET_AI_URL has to say which service it is for." } else { "" }
+    if set.is_empty() { return lone }
     let last = set.len() - 1
     let all = if last == 0 { set[0].clone() } else { "${std.text.join(set[0..last].to_vec(), ", ")} and ${set[last]}" }
-    "$all ${if last == 0 { "is" } else { "are" }} set. At every start ${if last == 0 { "it counts" } else { "they count" }} more than what is chosen here."
+    "$all ${if last == 0 { "is" } else { "are" }} set. At every start ${if last == 0 { "it counts" } else { "they count" }} more than what is chosen here.${if lone.is_empty() { "" } else { " $lone" }}"
+}
+/// What the file with the settings holds that this version can't deal with.
+fn file_words(x: Settings) -> str {
+    if x.newer { return "A newer Scarlet wrote these settings. What you change here counts only until you close this window." }
+    match x.unread {
+        0 => ""
+        1 => "One service was set up in a way that this Scarlet can't read. It is left as it is."
+        n => "$n services were set up in a way that this Scarlet can't read. They are left as they are."
+    }
 }
 priv fn owned_row(mut v: ui.View<Msg>, look: Look, s: State, id: u64, to: agent.Service, nth: u64, fit: u64) {
     let on = if s.settings.guest.is_some() { id == 0 } else { id == s.settings.at }
@@ -329,14 +341,14 @@ priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
     v.describe_switch(on)
 }
 /// A list of things that were allowed once, each with a way back.
-priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<str>, none: str, fit: u64, what: str, back: (str) -> SettingsMsg) {
+priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<str>, none: str, fit: u64, what: str, back: (u64) -> SettingsMsg) {
     if all.is_empty() { line(mut v, "none", none, .Fill, type_of(13.0, REGULAR, FAINT)) }
     let first = std.num.min(s.settings.first, all.len() - std.num.min(fit, all.len()))
     v.col("all", ui.Box { h: .Hug }) { v =>
         for i in first..std.num.min(first + fit, all.len()) {
             v.row_ix(i, ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.04)) }) }) { v =>
                 line(mut v, "t", all[i], .Fill, type_of(12.5, MONO, TEXT))
-                icon(mut v, look, "x", .Close, "$what: ${all[i]}", .Settings(back(all[i])), 26.0, 12.0)
+                icon(mut v, look, "x", .Close, "$what: ${all[i]}", .Settings(back(i)), 26.0, 12.0)
             }
             gap(mut v, "g$i", 4.0)
         }
@@ -362,8 +374,18 @@ priv fn draw_agent_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
         switch_row(mut v, "lore", "The agent follows the project's own instructions, as in AGENTS.md", yes, .Settings(.Lore(!yes)))
         gap(mut v, "g3", 18.0)
     }
+    let guests = s.guests_let_in()
+    let room = std.num.max(((h - if guests.is_empty() { 230.0f32 } else { 290.0 } - if s.lore_allowed().is_some() { 60.0f32 } else { 0.0 }) / 40.0).to_u64(), 2)
+    let few = std.num.min(guests.len(), std.num.max(room / 2, 1))
     named(mut v, "Commands that run in this project without a question")
-    allowed_rows(mut v, look, s, s.allowed_commands(), if s.root.is_empty() { "No folder is open." } else { "None. Every command is shown to you first." }, std.num.max(((h - 280.0) / 40.0).to_u64(), 2), "Ask again for this command") { x => .Unallow(x.clone()) }
+    let commands = s.allowed_commands()
+    v.col("commands", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, commands, if s.root.is_empty() { "No folder is open." } else { "None. Every command is shown to you first." }, std.num.max(room - few, 1), "Ask again for this command") { i => .Unallow(commands[i].clone()) } }
+    if guests.is_empty() { return }
+    gap(mut v, "g4", 14.0)
+    named(mut v, "Other people's agents that may work in a folder")
+    let rows: Vec<str> = []
+    for (_, name, root) in guests { rows.push("$name in $root") }
+    v.col("guests", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, rows, "", few, "Ask again before this one works there") { i => .Dismiss { who: guests[i].0.clone(), root: guests[i].2.clone() } } }
 }
 
 priv fn draw_editor_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
@@ -376,7 +398,7 @@ priv fn draw_editor_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) 
     named(mut v, "Folders where language servers may run")
     lines(mut v, "why", "A language server finds mistakes and definitions. It may run code of the project, so each folder is asked about once.", type_of(12.5, REGULAR, FAINT))
     gap(mut v, "g2", 8.0)
-    allowed_rows(mut v, look, s, s.serve.trusted, "None so far.", std.num.max(((h - 280.0) / 40.0).to_u64(), 2), "No language servers in") { x => .Distrust(x.clone()) }
+    allowed_rows(mut v, look, s, s.serve.trusted, "None so far.", std.num.max(((h - 280.0) / 40.0).to_u64(), 2), "No language servers in") { i => .Distrust(s.serve.trusted[i].clone()) }
 }
 
 priv fn draw_about(mut v: ui.View<Msg>, look: Look, s: State) {

@@ -48,12 +48,12 @@ priv fn OddWay.over(move l: OddWay) {
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move news)
 }
-priv fn OddDesk.does(mut g: OddDesk, move m: GuestMsg) needs { std.sys.Fs } {
+fn OddDesk.does(mut g: OddDesk, move m: GuestMsg) needs { std.sys.Fs } {
     g.k.tells(.Guest(m))
     g.k.settle()
 }
 /// Lets both work until this is so, or for a while.
-priv fn OddDesk.until(mut g: OddDesk, l: OddWay, done: (State) -> bool) -> bool needs { std.sys.Fs } {
+fn OddDesk.until(mut g: OddDesk, l: OddWay, done: (State) -> bool) -> bool needs { std.sys.Fs } {
     for _ in 0u64..600 {
         g.k.settle()
         for a in std.mem.replace(mut g.k.r.s.guest.asks, []) { let _ = l.asks.try_send(a.clone()) }
@@ -64,18 +64,18 @@ priv fn OddDesk.until(mut g: OddDesk, l: OddWay, done: (State) -> bool) -> bool 
 }
 
 /// Asks it, and waits until it wants something or is done.
-priv fn OddDesk.asks_it(mut g: OddDesk, l: OddWay, words: str) needs { std.sys.Fs } {
+fn OddDesk.asks_it(mut g: OddDesk, l: OddWay, words: str) needs { std.sys.Fs } {
     g.k.keys('l')
     g.k.type_in(words)
     g.k.r.hit(.Enter)
     let _ = g.until(l) { s => s.plea().is_some() || !s.chat.busy }
 }
 /// Presses this answer, and waits for the end.
-priv fn OddDesk.answers(mut g: OddDesk, l: OddWay, name: str) needs { std.sys.Fs, std.r#test.Asserts } {
+fn OddDesk.answers(mut g: OddDesk, l: OddWay, name: str) needs { std.sys.Fs, std.r#test.Asserts } {
     g.presses(name)
     assert g.until(l) { s => !s.chat.busy }
 }
-priv fn OddDesk.presses(mut g: OddDesk, name: str) needs { std.sys.Fs, std.r#test.Asserts } {
+fn OddDesk.presses(mut g: OddDesk, name: str) needs { std.sys.Fs, std.r#test.Asserts } {
     let all = if g.k.r.s.plea() is .Some(c) { c.choices } else { [] }
     let found = false
     for x in all { if x.name == name {
@@ -86,20 +86,20 @@ priv fn OddDesk.presses(mut g: OddDesk, name: str) needs { std.sys.Fs, std.r#tes
     g.k.settle()
 }
 /// The title of the card, and what stands there letter for letter.
-priv fn OddDesk.card(g: OddDesk) -> (str, str) { if g.k.r.s.plea() is .Some(c) { (c.title, c.code) } else { ("", "") } }
-priv fn OddDesk.words(g: OddDesk) -> str { if g.k.r.s.plea() is .Some(c) { c.words } else { "" } }
-priv fn OddDesk.ways(g: OddDesk) -> str {
+fn OddDesk.card(g: OddDesk) -> (str, str) { if g.k.r.s.plea() is .Some(c) { (c.title, c.code) } else { ("", "") } }
+fn OddDesk.words(g: OddDesk) -> str { if g.k.r.s.plea() is .Some(c) { c.words } else { "" } }
+fn OddDesk.ways(g: OddDesk) -> str {
     let out: str = ""
     if g.k.r.s.plea() is .Some(c) { for x in c.choices { out.push("${x.name}${if x.main { "*" } else { "" }}; ") } }
     out
 }
 /// All that it said to the last question.
-priv fn OddDesk.reply(g: OddDesk) -> str {
+fn OddDesk.reply(g: OddDesk) -> str {
     let out: str = ""
     for x in g.k.r.s.chat.talk.said { if x.mine { out = "" } else { out.push(x.text) } }
     out
 }
-priv fn OddDesk.file(g: OddDesk, rel: str) -> str needs { std.sys.Fs } { on_disk("${g.dir}/p/$rel") }
+fn OddDesk.file(g: OddDesk, rel: str) -> str needs { std.sys.Fs } { on_disk("${g.dir}/p/$rel") }
 
 test "what a guest writes stays in the project, and out of what Git leaves out" {
     provide { std.sys.Host, std.tasks.PoolTasks } {

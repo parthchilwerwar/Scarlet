@@ -35,8 +35,13 @@ pub struct Guest {
     /// The command that the person typed for another one, and the one that is being typed.
     pub own: str = ""
     pub typing: Option<str> = .None
-    /// Which guest may work in which folder.
+    /// Which guest may work in which folder, and the program that the person said yes to, with its full place. Another one asks again.
     pub trusted: Vec<(str, str)> = []
+    pub programs: Vec<(str, str)> = []
+    /// Those that the person said yes to in this window while nobody knew where the program is: the first one found is meant.
+    priv any: Vec<str> = []
+    /// Where the program of the shown guest was found, if that isn't known from looking for all.
+    pub found: str = ""
     /// The mode that was last chosen for each.
     pub modes_kept: Vec<(str, str)> = []
     /// The address of the service that Claude Code answers through; "" for its own login.
@@ -87,8 +92,11 @@ pub enum GuestMsg {
     Lore(bool)
 }
 
-pub struct GuestStart { pub run: u64, pub id: str, pub own: str, pub root: str, pub session: str, pub mode: str, pub through: Option<agent.Service> = .None }
+/// `path`: only this program is started; "" when the person said yes to whichever is found.
+pub struct GuestStart { pub run: u64, pub who: str, pub id: str, pub own: str, pub root: str, pub session: str, pub mode: str, pub through: Option<agent.Service> = .None, pub path: str = "" }
 pub enum GuestAsk {
+    /// Where is the program of the person's own command?
+    Find { own: str, root: str }
     /// Which are installed, for somebody who works in this folder?
     Look(str)
     Begin(GuestStart)
@@ -105,6 +113,11 @@ pub enum GuestAsk {
 pub enum GuestNews {
     Here(Vec<project.GuestHere>)
     From { run: u64, no: u64, says: project.GuestSays }
+    /// Where the program of the person's own command is.
+    Found { own: str, path: str }
+    /// This program was started for the guest `who`. Or it was not, for it is another one than the person said yes to.
+    Begun { who: str, path: str }
+    Moved { run: u64, path: str }
     /// The program ended, and its last words.
     Over { run: u64, why: str }
     Content { q: u64, barred: Option<agent.Refusal>, content: project.Content, at: project.Whereabouts = project.Whereabouts {} }
@@ -123,9 +136,59 @@ pub fn State.guest_called(s: State) -> str {
 }
 /// What the person said yes to: a command of their own counts letter for letter.
 priv fn State.guest_key(s: State) -> str { if s.chat.talk.guest == "own" { "own ${s.guest.own}" } else { s.chat.talk.guest.clone() } }
+/// The person said yes to this guest in this folder, and it still is the same program.
 priv fn State.guest_trusted(s: State) -> bool {
+    if !s.guest_let_in() { return false }
+    // While it runs, that was looked at.
+    if s.guest.run != 0 { return true }
+    let known = s.guest_program_known()
+    if known.is_empty() { return s.guest.any.contains(s.guest_key()) }
+    let there = s.guest_path()
+    there.is_empty() || there == known
+}
+priv fn State.guest_let_in(s: State) -> bool {
     let id = s.guest_key()
     s.guest.trusted.any { x => x.0 == id && x.1 == s.root }
+}
+/// The program that the person said yes to; "" when none is known.
+priv fn State.guest_program_known(s: State) -> str { s.guest_program_of(s.guest_key()) }
+priv fn State.guest_program_of(s: State, id: str) -> str {
+    for (k, path) in s.guest.programs { if k == id { return path.clone() } }
+    ""
+}
+/// Where its program is now, as far as the window knows.
+priv fn State.guest_path(s: State) -> str { if !s.guest.found.is_empty() { s.guest.found.clone() } else if s.guest_here() is .Some(g) { if g.ready { g.path.clone() } else { "" } } else { "" } }
+/// The yes was to this program. Said about another one before, it counts no more in any folder but this.
+priv fn State.guest_is_at(mut s: State, id: str, path: str) {
+    let known = s.guest_program_of(id)
+    if known == path { return }
+    let root = s.root.clone()
+    if !known.is_empty() { s.guest.trusted.retain { x => x.0 != id || x.1 == root } }
+    s.guest.programs.retain { x => x.0 != id }
+    s.guest.programs.push((id.clone(), path.clone()))
+}
+/// The yes is taken back, here or in another window: a guest that works by it ends.
+fn State.dismiss_guest(mut s: State, who: str, root: str) {
+    s.guest.trusted.retain { x => !(x.0 == who && x.1 == root) }
+    s.guest.any.retain { x => x != who }
+    if !s.guest.trusted.any({ x => x.0 == who }) { s.guest.programs.retain { x => x.0 != who } }
+    s.keep_shared(.Guests)
+    s.guest_unwanted()
+}
+priv fn State.guest_unwanted(mut s: State) {
+    if s.guest.run == 0 || s.guest_let_in() { return }
+    let name = s.guest_called()
+    s.guest_leaves()
+    if s.chat.busy { s.end_reply(.Failed(.Guest { name, why: "You took back that it may work in this folder." })) }
+}
+/// Every yes, for the page of settings: which guest, what it is called, and the folder.
+pub fn State.guests_let_in(s: State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for (id, root) in s.guest.trusted {
+        let name = if id.starts_with("own ") { id[4..].clone() } else { project.guest_name(id) }
+        out.push((id.clone(), if name.is_empty() { id.clone() } else { name }, root.clone()))
+    }
+    out
 }
 priv fn State.guest_here(s: State) -> Option<project.GuestHere> {
     if s.guest.here is .Some(all) { for g in all { if g.id == s.chat.talk.guest { return .Some(g.clone()) } } }
@@ -134,25 +197,29 @@ priv fn State.guest_here(s: State) -> Option<project.GuestHere> {
 
 // What is kept of them, in the app's own folder
 
-priv fn State.guests_path(s: State) -> str { project.in_dir(s.shelf, "guests") }
-fn State.look_for_guests(mut s: State) { if !s.shelf.is_empty() { s.jobs.push(.Fetch { path: s.guests_path() }) } }
-fn State.keep_guests(mut s: State) {
-    if s.shelf.is_empty() { return }
+fn State.guests_words(s: State) -> str {
     let all: str = ""
     for (id, root) in s.guest.trusted { if !root.contains("\n") { all.push("trust\t$id\t$root\n") } }
+    for (id, path) in s.guest.programs { if !path.contains("\n") { all.push("program\t$id\t$path\n") } }
     for (id, mode) in s.guest.modes_kept { all.push("mode\t$id\t$mode\n") }
     for (root, yes) in s.lore.said { if !root.contains("\n") { all.push("lore\t${if yes { "yes" } else { "no" }}\t$root\n") } }
     if !s.guest.own.is_empty() { all.push("own\t${s.guest.own}\n") }
     if !s.guest.through.is_empty() { all.push("through\t${s.guest.through}\n") }
-    s.jobs.push(.Keep { path: s.guests_path(), text: all })
+    all
 }
 /// False when it is another file.
-fn State.heard_guests(mut s: State, path: str, words: str) -> bool {
-    if s.shelf.is_empty() || path != s.guests_path() { return false }
+fn State.heard_guests(mut s: State, path: str, words: str) -> bool { path == Shared.Guests.path(s.shelf) && s.heard_shared(path, words) }
+fn State.take_guests(mut s: State, words: str) {
+    let (own, through, said) = (std.mem.take(mut s.guest.own), std.mem.take(mut s.guest.through), s.lore_said())
+    s.guest.trusted = []
+    s.guest.programs = []
+    s.guest.modes_kept = []
+    s.lore.said = []
     for l in words.split("\n") {
         let p = l.split("\t")
         match p[0] {
             "trust" => if p.len() == 3 { s.guest.trusted.push((p[1].clone(), p[2].clone())) }
+            "program" => if p.len() == 3 { s.guest.programs.push((p[1].clone(), p[2].clone())) }
             "mode" => if p.len() == 3 { s.guest.modes_kept.push((p[1].clone(), p[2].clone())) }
             "lore" => if p.len() == 3 { s.lore.said.push((p[2].clone(), p[1] == "yes")) }
             "own" => if p.len() == 2 { s.guest.own = p[1].clone() }
@@ -160,8 +227,11 @@ fn State.heard_guests(mut s: State, path: str, words: str) -> bool {
             _ => {}
         }
     }
-    s.look_for_lore()
-    true
+    // The talk that is shown here goes on with whom it began, and a program answers through what it was started with.
+    if s.chat.talk.guest == "own" && !own.is_empty() { s.guest.own = own }
+    if s.guest.run != 0 { s.guest.through = through }
+    if s.lore_said() != said { s.look_for_lore() }
+    s.guest_unwanted()
 }
 
 // Beginning and ending
@@ -179,6 +249,8 @@ fn State.guest_may_hear(mut s: State) -> bool {
     } }
     if !s.guest_trusted() {
         s.guest.card = .Trust
+        // A word without a place stands for whatever program the system finds. The person should see which one that is.
+        if s.chat.talk.guest == "own" { s.guest.asks.push(.Find { own: s.guest.own.clone(), root: s.root.clone() }) }
         return false
     }
     s.guest.card = .Nothing
@@ -201,7 +273,7 @@ priv fn State.start_guest(mut s: State) {
     let mode = for (k, m) in s.guest.modes_kept { if k == id { break m.clone() } } else { "" }
     // One that isn't set up any more has no address, and the thread says so. It never falls back to the login by itself.
     let through: Option<agent.Service> = if s.chat.talk.guest != "claude" || s.guest.through.is_empty() { .None } else { .Some(for x in s.guest_ways() { if x.url == s.guest.through { break x.clone() } } else { agent.Service { url: "" } }) }
-    s.guest.asks.push(.Begin(GuestStart { run: s.guest.run, id: s.chat.talk.guest.clone(), own: s.guest.own.clone(), root: s.root.clone(), session: s.chat.talk.session.clone(), mode, through }))
+    s.guest.asks.push(.Begin(GuestStart { run: s.guest.run, who: id, id: s.chat.talk.guest.clone(), own: s.guest.own.clone(), root: s.root.clone(), session: s.chat.talk.session.clone(), mode, through, path: s.guest_program_known() }))
 }
 /// Another talk is shown, or none: whoever was there leaves.
 fn State.guest_leaves(mut s: State) {
@@ -217,6 +289,7 @@ fn State.guest_leaves(mut s: State) {
     s.guest.size = 0
     s.guest.cost = ""
     s.guest.card = .Nothing
+    s.guest.found = ""
     s.drop_pleas()
 }
 /// The service that it answers through is gone, or the key for it: a program that was given that key ends.
@@ -283,8 +356,11 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             s.guest.card = .Nothing
             if s.root.is_empty() || !s.has_guest() { return }
             if !s.guest_trusted() {
-                s.guest.trusted.push((s.guest_key(), s.root.clone()))
-                s.keep_guests()
+                if !s.guest_let_in() { s.guest.trusted.push((s.guest_key(), s.root.clone())) }
+                // Where it isn't known yet, the thread that starts it says which one it is.
+                let path = s.guest_path()
+                if !path.is_empty() { s.guest_is_at(s.guest_key(), path) } else if s.guest_program_known().is_empty() { s.guest.any.push(s.guest_key()) }
+                s.keep_shared(.Guests)
             }
             s.start_guest()
             c.focus(ask_id())
@@ -331,7 +407,7 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             s.guest.modes_kept.retain { x => x.0 != who }
             // One in which it asks for nothing at all has to be chosen anew each time.
             if !is_free_mode(id) { s.guest.modes_kept.push((who, id)) }
-            s.keep_guests()
+            s.keep_shared(.Guests)
             c.focus(ask_id())
         }
         .Knob { id, to } => {
@@ -344,7 +420,7 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             if s.chat.busy { return }
             if !url.is_empty() && !s.guest_ways().any({ x => x.url == url }) { return }
             s.guest.through = url
-            s.keep_guests()
+            s.keep_shared(.Guests)
             // It is said when the program starts.
             s.guest_leaves()
             if s.guest_may_hear() { s.start_guest() }
@@ -358,8 +434,10 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
         .OwnText(x) => if s.guest.typing.is_some() { s.guest.typing = .Some(x) }
         .OwnSave => {
             let .Some(x) = std.mem.take(mut s.guest.typing) else { return }
-            s.guest.own = std.text.join(std.text.split_whitespace(x), " ")
-            s.keep_guests()
+            // A place in the open folder is meant from there, and is that one from now on.
+            s.guest.own = project.placed_command(std.text.join(std.text.split_whitespace(x), " "), s.root)
+            s.guest.found = ""
+            s.keep_shared(.Guests)
             if s.guest.own.is_empty() { c.focus(ask_id()) } else {
                 if s.chat.talk.guest == "own" { s.put_talk(agent.Talk {}) }
                 on(mut s, .Guest(.Take("own")), mut c)
@@ -394,6 +472,20 @@ priv fn State.heard_guest(mut s: State, move n: GuestNews, mut c: ui.Cmds<Msg>) 
         .Here(all) => {
             s.guest.here = .Some(all)
             if s.guest.card is .Get { if s.guest_here() is .Some(g) { if g.ready { s.guest.card = .Nothing } } }
+        }
+        .Found { own, path } => if s.chat.talk.guest == "own" && own == s.guest.own { s.guest.found = path }
+        // It is the first one since the yes, or the one that the yes was about.
+        .Begun { who, path } => if s.guest.trusted.any({ x => x.0 == who }) {
+            s.guest_is_at(who, path)
+            s.keep_shared(.Guests)
+        }
+        .Moved { run, path } => if run == s.guest.run && run != 0 {
+            let name = s.guest_called()
+            s.guest_leaves()
+            s.guest.found = path.clone()
+            s.guest.card = .Trust
+            s.guest.asks.push(.Look(s.root.clone()))
+            if s.chat.busy { s.end_reply(.Failed(.Guest { name, why: "Its program is another one than the one you said yes to: $path. Look at it above, and send your message again." })) }
         }
         .Over { run, why } => if run == s.guest.run && run != 0 {
             s.guest.run = 0
@@ -824,7 +916,9 @@ fn State.guest_plea(s: State) -> Option<Plea> {
     let name = s.guest_called()
     match s.guest.card {
         .Trust => {
-            let path = if s.guest_here() is .Some(g) { g.path } else if s.chat.talk.guest == "own" { s.guest.own.clone() } else { name.clone() }
+            let there = s.guest_path()
+            let own = if s.chat.talk.guest == "own" { s.guest.own.clone() } else { "" }
+            let path = if there.is_empty() { if own.is_empty() { name.clone() } else { own } } else if own.is_empty() || own == there { there } else { "$own\n$there" }
             return .Some(Plea {
                 of: TRUST_CARD
                 sign: .Warning

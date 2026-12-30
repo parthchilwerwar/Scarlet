@@ -1,0 +1,171 @@
+/// Two windows with one folder of the app's own: what each writes, and what each learns of the other. And a file that isn't as it was.
+namespace scarlet
+
+priv const APP: str = "/home/app"
+/// Another window, which has read all that is there.
+priv fn next_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    k.r.s.recall(settings_text(APP), FromEnv {})
+    k.turned_to()
+    k.r.s.chat.asks = []
+    k
+}
+/// Somebody turns to the window.
+priv fn Desk.turned_to(mut k: Desk) needs { std.sys.Fs } {
+    k.r.s.look_for_settings()
+    k.settle()
+}
+priv fn in_app(name: str) -> str needs { std.sys.Fs } { on_disk("$APP/$name") }
+priv fn Desk.hosts(k: Desk) -> str {
+    let out: str = ""
+    for x in k.r.s.settings.mine { out.push("${agent.host_of(x.to.url)} ") }
+    out
+}
+
+test "a window that nobody looks at doesn't write over what another one added" {
+    provide { std.sys.MemFs } {
+        let a = set_desk()?
+        let b = next_desk()?
+        b.sets(.Open)
+        b.sets(.Add(3))
+        b.sets(.Save)
+        b.sets(.ThinkAll("low"))
+        // This one learns something of its own service, and knows nothing of the other window yet.
+        a.hear(.Learned { no: 1, to: agent.Service { counts: false, ..a.r.s.chat.service.clone() } })
+        let there = saved_in(in_app("settings.json")) ?? Saved {}
+        assert there.services.len() == 4 && there.effort == "low" && there.services[0].to.counts == false && there.services[3].to.url == made_up(3).url
+        // And has it now, without having been turned to.
+        assert a.r.s.settings.mine.len() == 4 && a.r.s.settings.effort == "low" && a.r.s.settings.at == 1
+        // One that is removed here is gone there, and doesn't come back from there.
+        a.sets(.Drop(2))
+        a.does(.Yes)
+        b.sets(.ThinkAll("high"))
+        assert a.hosts() == b.hosts() && b.r.s.settings.mine.len() == 3 && (saved_in(in_app("settings.json")) ?? Saved {}).services.len() == 3
+    }
+}
+
+test "a no to the project's words, a folder and a command stays a no in every window" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(APP)?
+        put("$APP/guests", "lore\tyes\t/p\nlater\tx\ntrust\tclaude\t/p\nprogram\tclaude\t/bin/c\n")?
+        put("$APP/trusted", "/p\n/q\n")?
+        put("$APP/commands", "{\"folder\":\"/p\",\"command\":\"make\"}\n{\"folder\":\"/p\",\"command\":\"test\"}\n")?
+        let a = next_desk()?
+        let b = next_desk()?
+        assert a.r.s.lore_said() == .Some(true) && a.r.s.serve.trusted.len() == 2 && a.r.s.allowed_commands().len() == 2
+        b.tells(.Guest(.Lore(false)))
+        b.sets(.Distrust("/p"))
+        b.sets(.Unallow("make"))
+        assert in_app("guests").contains("lore\tno\t/p\n")
+        // This one says yes to other things, before anybody turned to it.
+        a.r.s.runs.always.push(("/p", "lint"))
+        a.r.s.keep_shared(.Commands)
+        a.r.s.serve.trusted.push("/r")
+        a.r.s.keep_shared(.Trusted)
+        a.r.s.guest.modes_kept.push(("claude", "plan"))
+        a.r.s.keep_shared(.Guests)
+        a.settle()
+        assert in_app("trusted") == "/q\n/r\n" && !in_app("commands").contains("make") && in_app("commands").contains("lint")
+        assert in_app("guests") == "later\tx\ntrust\tclaude\t/p\nprogram\tclaude\t/bin/c\nlore\tno\t/p\nmode\tclaude\tplan\n"
+        assert a.r.s.lore_said() == .Some(false) && a.r.s.allowed_commands() == ["test", "lint"] && a.r.s.serve.trusted == ["/q", "/r"]
+        b.turned_to()
+        assert b.r.s.allowed_commands() == ["test", "lint"] && b.r.s.serve.trusted == ["/q", "/r"] && b.r.s.guest.modes_kept.len() == 1
+    }
+}
+
+test "what was read before a change doesn't take the change back" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        // The window asked for the file, and the person was faster than the disk.
+        k.r.s.look_for_settings()
+        let c = ui.Cmds.new<Msg>()
+        k.r.s.on_settings(.ThinkAll("high"), mut c)
+        k.r.s.on_settings(.Use(2), mut c)
+        k.settle()
+        assert k.r.s.settings.effort == "high" && k.r.s.settings.at == 2
+        assert (saved_in(in_app("settings.json")) ?? Saved {}).at == 2
+        // What couldn't be written goes along with the next change.
+        let share = k.r.s.shared.len()
+        k.r.s.on_settings(.ThinkAll("low"), mut c)
+        k.r.s.jobs = []
+        k.does(.Got(.NotShared { path: "$APP/settings.json", was: in_app("settings.json") }))
+        k.sets(.Use(3))
+        let there = saved_in(in_app("settings.json")) ?? Saved {}
+        assert there.effort == "low" && there.at == 3 && k.r.s.shared.len() == share
+    }
+}
+
+test "settings that break while the window runs are mended once, with what the window has" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        put("$APP/settings.json", "{ broken")?
+        for _ in 0u64..3 {
+            k.r.s.now += 1000
+            k.turned_to()
+        }
+        let copies: Vec<str> = []
+        for f in std.sys.Fs.list(APP)? { if f.name.contains("damaged") { copies.push(f.name.clone()) } }
+        assert copies.len() == 1 && in_app(copies[0]) == "{ broken"
+        assert (saved_in(in_app("settings.json")) ?? Saved {}).services.len() == 3 && k.r.s.settings.mine.len() == 3
+        assert if k.r.s.note is .Some(n) { n.why.contains("goes on with the settings of this window") } else { false }
+    }
+}
+
+test "a service that only a newer version understands costs no other one, and stays in the file" {
+    provide { std.sys.MemFs } {
+        let _ = set_desk()?
+        let json = in_app("settings.json").replace("\"Messages\"", "\"Realtime\"")
+        assert json.contains("Realtime")
+        put("$APP/settings.json", json)?
+        let k = next_desk()?
+        assert k.r.s.note.is_none() && k.r.s.settings.mine.len() == 2 && k.r.s.settings.unread == 1 && !k.r.s.settings.newer
+        assert file_words(k.r.s.settings).starts_with("One service was set up in a way")
+        k.sets(.Open)
+        k.sets(.Use(3))
+        k.sets(.Add(4))
+        k.sets(.Save)
+        assert in_app("settings.json").contains("Realtime") && k.r.s.settings.mine.len() == 3 && k.r.s.settings.unread == 1
+        for (bad, n) in [("{\"services\": [1, {\"id\": 1}, null]}", 3u64), ("{\"at\": \"x\", \"start\": 5, \"effort\": {}}", 0)] {
+            let assert .Some((x, unread)) = read_settings(bad)
+            assert unread == n && x == Saved {}
+        }
+        for bad in ["[]", "{\"services\": {}}", "{\"at\": 1"] { assert read_settings(bad).is_none() }
+    }
+}
+
+test "nothing is written into settings of a newer version, and the page says so" {
+    provide { std.sys.MemFs } {
+        let _ = set_desk()?
+        let json = in_app("settings.json").replace("\"scarlet\": 1", "\"scarlet\": 2")
+        assert json.contains("\"scarlet\": 2")
+        put("$APP/settings.json", json)?
+        let k = next_desk()?
+        k.sets(.Open)
+        assert k.r.s.settings.mine.len() == 3 && file_words(k.r.s.settings).contains("newer Scarlet")
+        k.sets(.ThinkAll("high"))
+        k.sets(.Use(2))
+        // It counts here, and nowhere else.
+        assert k.r.s.settings.effort == "high" && k.r.s.settings.at == 2 && in_app("settings.json") == json && k.r.s.note.is_none()
+        // Also when the newer one came after this window began.
+        let old = talk_desk()?
+        old.r.s.recall(json.replace("\"scarlet\": 2", "\"scarlet\": 1"), FromEnv {})
+        old.sets(.ThinkAll("low"))
+        assert in_app("settings.json") == json && old.r.s.settings.newer
+    }
+}
+
+test "a key of the environment without an address goes to nobody, and the page says why" {
+    provide { std.sys.MemFs } {
+        let _ = set_desk()?
+        let json = in_app("settings.json").replace("\"keyed\": true", "\"keyed\": false")
+        for (env, name) in [(FromEnv { key: true }, ""), (FromEnv { key: true, model: "special" }, "special")] {
+            let k = talk_desk()?
+            k.r.s.recall(json, env)
+            assert !env.has_key() && !first_service(saved_in(json) ?? Saved {}, env).keyed && !k.r.s.chat.service.keyed
+            // It doesn't make a start of its own: the chosen service stays.
+            assert k.r.s.chat.service.url == made_up(0).url && (name.is_empty() || k.r.s.chat.service.model == name)
+            assert env_words(env).contains("SCARLET_AI_KEY is not used: SCARLET_AI_URL has to say")
+        }
+        assert FromEnv { key: true, url: "https://a.example/v1" }.has_key() && !env_words(FromEnv { key: true, url: "https://a.example/v1" }).contains("not used")
+    }
+}

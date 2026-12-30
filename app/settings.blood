@@ -23,9 +23,11 @@ pub struct AtStart { pub files: bool = true, pub agent: bool = true, pub shells:
 @derive(Eq, Show, std.Json)
 pub struct Saved { pub scarlet: u64 = 1, pub at: u64 = 0, pub services: Vec<Owned> = [], pub effort: str = "", pub start: AtStart = AtStart {} }
 
-/// What the environment says: it counts more than the file, for this start.
+/// What the environment says: it counts more than the file, for this start. A key counts only together with an address, for otherwise
+/// nobody said whom it is for.
 @derive(Eq, Show)
 pub struct FromEnv { pub url: str = "", pub model: str = "", pub key: bool = false }
+fn FromEnv.has_key(e: FromEnv) -> bool { e.key && !e.url.is_empty() }
 
 pub struct Settings {
     /// The page, while it is open.
@@ -54,8 +56,9 @@ pub struct Settings {
     /// Why the menu has no models to show.
     pub why: str = ""
     pub copied: str = ""
-    /// The file as it was read or written last.
-    pub file: str = ""
+    /// The file is from a newer version, so nothing is written into it. And so many services in it can't be read here.
+    pub newer: bool = false
+    pub unread: u64 = 0
 }
 
 /// A part of a service that can be written in.
@@ -129,6 +132,8 @@ pub enum SettingsMsg {
     Unallow(str)
     Lore(bool)
     Distrust(str)
+    /// The guest `who` may not work in the folder `root` any more.
+    Dismiss { who: str, root: str }
     /// Further down or up in a long list.
     Further(i64)
     Copy(str)
@@ -136,41 +141,57 @@ pub enum SettingsMsg {
 
 // The file
 
-priv fn settings_path(shelf: str) -> str { project.in_dir(shelf, "settings.json") }
 fn settings_text(shelf: str) -> str needs { std.sys.Fs } {
     if shelf.is_empty() { return "" }
-    std.text.from_utf8_lossy((try std.sys.Fs.read(settings_path(shelf))).ok() ?? [])
+    std.text.from_utf8_lossy((try std.sys.Fs.read(Shared.Settings.path(shelf))).ok() ?? [])
 }
-/// None when it can't be understood.
-fn saved_in(json: str) -> Option<Saved> {
-    if json.trim().is_empty() { return .Some(Saved {}) }
-    (try std.json.decode<Saved>(json)).ok()
+/// What can be read of it, and how many services can't be. None when it is damaged.
+priv fn read_settings(json: str) -> Option<(Saved, u64)> {
+    if json.trim().is_empty() { return .Some((Saved {}, 0)) }
+    let all = (try std.json.Value.parse(json)).ok()?
+    if !all.is_object() { return .None }
+    let x = Saved {}
+    if all.get_view("scarlet") is .Some(v) { x.scarlet = v.as_u64() ?? x.scarlet }
+    if all.get_view("at") is .Some(v) { x.at = v.as_u64() ?? 0 }
+    if all.get_view("effort") is .Some(v) { x.effort = v.as_str() ?? "" }
+    if all.get_view("start") is .Some(v) { x.start = (try std.json.decode<AtStart>(v.encode())).ok() ?? AtStart {} }
+    let unread: u64 = 0
+    if all.get_view("services") is .Some(v) {
+        if !v.is_array() { return .None }
+        for i in 0..v.len() {
+            // One of them may speak a format that only a newer version knows.
+            let one: Option<Owned> = if v.at_view(i) is .Some(o) { (try std.json.decode<Owned>(o.encode())).ok() } else { .None }
+            if move one is .Some(o) { x.services.push(o) } else { unread += 1 }
+        }
+    }
+    .Some((x, unread))
 }
+fn saved_in(json: str) -> Option<Saved> { if read_settings(json) is .Some((x, _)) { .Some(x.clone()) } else { .None } }
 /// The service of this start, before the window is there.
 fn first_service(x: Saved, env: FromEnv) -> agent.Service {
     if !env.url.is_empty() {
         let known = agent.known_model(env.url, env.model) ?? agent.Known { name: env.model.clone() }
         let wire: agent.Wire = if agent.maker_of(env.url) is .Some(m) { m.wire } else { .Chat }
-        return agent.Service { url: env.url.clone(), wire, keyed: env.key }.with_model(known)
+        return agent.Service { url: env.url.clone(), wire, keyed: env.has_key() }.with_model(known)
     }
     let to = agent.Service { url: agent.LOCAL }
     for o in x.services { if o.id == x.at { to = o.to.clone() } }
     if !env.model.is_empty() { to = to.with_model(agent.known_model(to.url, env.model) ?? agent.Known { name: env.model.clone() }) }
-    if env.key { to.keyed = true }
     to
 }
 
 /// At the start: what was kept, and what the environment says to it.
 fn State.recall(mut s: State, json: str, env: FromEnv) {
     let x = Saved {}
-    if saved_in(json) is .Some(y) {
-        x = y
-        s.settings.file = json.clone()
-    } else { s.set_aside(json) }
+    let was = json.clone()
+    if read_settings(json) is .Some((y, unread)) {
+        x = y.clone()
+        s.adopt(x, unread)
+    } else { was = s.set_aside(json) }
     s.settings.env = env.clone()
-    s.adopt(x)
     s.settings.at = x.at
     if s.owned(x.at).is_none() { s.settings.at = 0 }
+    s.knows_shared(.Settings, was)
     s.settings.told = .Some(first_service(x, env))
     if !env.url.is_empty() || !env.model.is_empty() { s.settings.guest = .Some(first_service(x, env)) }
     s.files.shown = x.start.files
@@ -188,45 +209,41 @@ priv fn State.look_here(mut s: State) {
 /// The terminals of the start need their folder first.
 fn State.open_panels(mut s: State, mut c: ui.Cmds<Msg>) { if s.settings.start.shells && s.asked_no == 1 && s.shells.all.is_empty() { on(mut s, .Shell(.New), mut c) } }
 
-priv fn State.adopt(mut s: State, x: Saved) {
+priv fn State.adopt(mut s: State, x: Saved, unread: u64) {
+    s.settings.newer = x.scarlet > Saved {}.scarlet
+    s.settings.unread = unread
     s.settings.mine = x.services.clone()
     s.settings.effort = x.effort.clone()
     s.settings.start = x.start
 }
-/// A file that can't be understood stays beside the new one, for it may be worth mending.
-priv fn State.set_aside(mut s: State, json: str) {
+/// A file that can't be understood stays beside the new one, for it may be worth mending. In its place comes what this window has,
+/// which is given back.
+priv fn State.set_aside(mut s: State, json: str) -> str {
     let name = "settings-damaged-${std.num.max(s.now, 1)}.json"
+    let new = s.settings_words()
     s.jobs.push(.Hold { path: project.in_dir(s.shelf, name), what: "The damaged settings file", text: .Some(json.clone()) })
-    s.tell("Your settings could not be read", "The file is damaged. Scarlet starts with fresh settings, and keeps the old file as $name in ${s.shelf}.")
-    s.keep_settings()
+    s.jobs.push(.Hold { path: Shared.Settings.path(s.shelf), what: "This setting", text: .Some(new.clone()) })
+    s.tell("Your settings could not be read", "The file is damaged. Scarlet ${if s.settings.mine.is_empty() { "starts with fresh settings" } else { "goes on with the settings of this window" }}, and keeps the old file as $name in ${s.shelf}.")
+    new
 }
-fn State.keep_settings(mut s: State) {
-    if s.shelf.is_empty() { return }
-    let json = std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start })
-    if json == s.settings.file { return }
-    s.settings.file = json.clone()
-    s.jobs.push(.Hold { path: settings_path(s.shelf), what: "This setting", text: .Some(json) })
-}
-/// Another window may have changed them.
+fn State.settings_words(s: State) -> str { std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start }) }
+fn State.keep_settings(mut s: State) { if !s.settings.newer { s.keep_shared(.Settings) } }
+/// Another window may have changed them, and what else all windows share.
 fn State.look_for_settings(mut s: State) {
-    if s.shelf.is_empty() { return }
-    s.jobs.push(.Fetch { path: settings_path(s.shelf) })
-    if s.settings.lost { s.look_here() }
+    s.look_for_shared()
+    if !s.shelf.is_empty() && s.settings.lost { s.look_here() }
 }
-/// False when it is another file.
-fn State.heard_settings(mut s: State, path: str, json: str) -> bool {
-    if s.shelf.is_empty() || path != settings_path(s.shelf) { return false }
-    if json == s.settings.file || json.trim().is_empty() { return true }
-    let .Some(x) = saved_in(json) else {
-        s.set_aside(json)
-        return true
+fn State.take_settings(mut s: State, json: str) {
+    if json.trim().is_empty() { return }
+    let .Some((x, unread)) = read_settings(json) else {
+        let new = s.set_aside(json)
+        s.knows_shared(.Settings, new)
+        return
     }
-    s.settings.file = json.clone()
-    s.adopt(x)
+    s.adopt(x, unread)
     // Each window keeps the service it has, as long as that is there.
     if s.settings.at != 0 && s.owned(s.settings.at).is_none() { if s.owned(x.at).is_some() { s.settings.at = x.at } else if s.settings.guest.is_none() { s.nobody() } }
     if !s.chat.busy { s.settle_service() }
-    true
 }
 
 // The service that answers
@@ -567,6 +584,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
         .Unallow(x) => s.on_run(.Forget(x), mut c)
         .Lore(yes) => s.let_lore(yes)
         .Distrust(root) => s.distrust(root)
+        .Dismiss { who, root } => s.dismiss_guest(who, root)
         .Further(by) => s.settings.first = std.num.max(s.settings.first.to_i64() + by, 0).to_u64()
         .Copy(x) => {
             s.wishes.push(.Copy(x.clone()))
@@ -791,6 +809,6 @@ fn State.remove_service(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
 /// Language servers don't run in this folder any more, until the person allows it again.
 priv fn State.distrust(mut s: State, root: str) {
     s.serve.trusted.retain { x => x != root }
-    s.keep_trusted()
+    s.keep_shared(.Trusted)
     if root == s.root { s.serve_for() }
 }

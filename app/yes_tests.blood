@@ -1,0 +1,117 @@
+/// The person's yes to a guest: for one folder and one program, shown with its full place, and taken back when they like.
+namespace scarlet
+
+priv fn Desk.trusts(k: Desk) -> str needs { std.sys.Fs } { on_disk("/home/app/guests") }
+
+test "a guest whose program is another one than the person said yes to asks again" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        with_odd([("a.txt", "hello\n")]) { mut g, l =>
+            g.asks_it(l, "around")
+            let who = "own ${g.k.r.s.guest.own}"
+            let python = if g.k.r.s.guest.programs.is_empty() { "" } else { g.k.r.s.guest.programs[0].1.clone() }
+            assert python.starts_with("/") && python.contains("python") && g.k.r.s.guest.programs == [(who.clone(), python.clone())]
+            assert on_disk("${g.dir}/app/guests").contains("program\t$who\t$python\n")
+            // In the meantime PATH leads elsewhere, or somebody put another one there: here the yes was to one that is gone.
+            let c = ui.Cmds.new<Msg>()
+            on(mut g.k.r.s, .Chat(.New), mut c)
+            g.k.r.s.guest.programs = [(who.clone(), "/old/python3")]
+            g.k.r.s.guest.trusted.push((who.clone(), "/another"))
+            g.k.keys('l')
+            g.k.type_in("around")
+            g.k.r.hit(.Enter)
+            assert g.until(l) { s => !s.chat.busy }
+            assert g.k.r.s.guest.run == 0 && g.card().0.starts_with("Let python3 work in p?") && g.card().1 == "${g.dir}/p\n${g.k.r.s.guest.own}\n$python"
+            assert g.k.r.s.chat.talk.said[1].end is .Failed(.Guest { .. }) && g.reply() == ""
+            // A yes to this one is none for the other folder, where nobody was asked about it.
+            g.presses("Let it work here")
+            assert g.k.r.s.guest.programs == [(who.clone(), python.clone())] && g.k.r.s.guest.trusted == [(who.clone(), "${g.dir}/p")]
+            g.asks_it(l, "around")
+            assert g.until(l) { s => !s.chat.busy } && g.card().0 == "" && !g.reply().is_empty()
+        }?
+    }
+}
+
+test "a yes that is taken back ends the guest, also when another window did it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        with_odd([("a.txt", "hello\n")]) { mut g, l =>
+            for elsewhere in [false, true] {
+                g.asks_it(l, "both")
+                assert g.k.r.s.guest.run != 0 && g.k.r.s.guests_let_in().len() == 1
+                let (who, name, root) = g.k.r.s.guests_let_in()[0].clone()
+                assert name == g.k.r.s.guest.own && root == "${g.dir}/p"
+                if elsewhere {
+                    let file = "${g.dir}/app/guests"
+                    assert (try put(file, on_disk(file).replace("trust\t$who\t$root\n", ""))).ok().is_some()
+                    g.k.r.s.look_for_settings()
+                    g.k.settle()
+                } else { g.k.tells(.Settings(.Dismiss { who, root })) }
+                g.k.settle()
+                assert g.k.r.s.guest.run == 0 && g.k.r.s.guest.asks.any({ a => a is .End }) && !g.k.r.s.chat.busy && !on_disk("${g.dir}/app/guests").contains("trust\t")
+                g.k.keys('l')
+                g.k.type_in("around")
+                g.k.r.hit(.Enter)
+                assert g.card().0.starts_with("Let python3 work in p?")
+                g.presses("Let it work here")
+                g.k.r.s.chat.words = text.Doc.new("")
+            }
+        }?
+    }
+}
+
+test "a guest's yes stands on the page of settings, and goes from there" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        put("/home/app/guests", "trust\tclaude\t/p\nprogram\tclaude\t/bin/c\ntrust\town x --y\t/p\ntrust\town x --y\t/q\nprogram\town x --y\t/bin/x\nown\tx --y\n")?
+        k.sets(.Open)
+        k.r.s.look_for_settings()
+        k.settle()
+        k.sets(.Show(.Agent))
+        assert k.r.s.guests_let_in() == [("claude", "Claude Code", "/p"), ("own x --y", "x --y", "/p"), ("own x --y", "x --y", "/q")]
+        k.clicks(on_page(["guests", "all"]).index(1).child("x"))
+        assert k.trusts() == "trust\tclaude\t/p\nprogram\tclaude\t/bin/c\ntrust\town x --y\t/q\nprogram\town x --y\t/bin/x\nown\tx --y\n"
+        // With the last folder goes what was said about its program.
+        k.clicks(on_page(["guests", "all"]).index(1).child("x"))
+        assert k.trusts() == "trust\tclaude\t/p\nprogram\tclaude\t/bin/c\nown\tx --y\n"
+    }
+}
+
+test "a known guest that was found elsewhere since the yes asks again, and so does a yes from before programs were kept" {
+    provide { std.sys.MemFs } {
+        for (kept, asks) in [("trust\tclaude\t/p\nprogram\tclaude\t/bin/c\n", false), ("trust\tclaude\t/p\nprogram\tclaude\t/old/c\n", true), ("trust\tclaude\t/p\n", true), ("trust\tclaude\t/q\nprogram\tclaude\t/bin/c\n", true)] {
+            let k = set_desk()?
+            put("/home/app/guests", kept)?
+            k.r.s.look_for_settings()
+            k.settle()
+            k.r.s.guest.here = .Some([project.GuestHere { id: "claude", name: "Claude Code", path: "/bin/c", ready: true }])
+            k.tells(.Guest(.Take("claude")))
+            assert (k.r.s.guest.card is .Trust) == asks && (k.r.s.guest.run != 0) == !asks
+            if asks {
+                assert if k.r.s.plea() is .Some(c) { c.code == "/p\n/bin/c" } else { false }
+                k.tells(.Guest(.Trust))
+            }
+            let path = for a in k.r.s.guest.asks { if a is .Begin(b) { break b.path.clone() } } else { "" }
+            assert k.r.s.guest.run != 0 && path == "/bin/c"
+        }
+    }
+}
+
+test "the command of one's own names its place in full" {
+    if std.os.windows() { return }
+    provide { std.sys.MemFs } {
+        for (typed, kept) in [("tools/agent --acp", "/p/tools/agent --acp"), ("./a  b", "/p/a b"), ("../x/agent", "/x/agent"), ("\"my tools/agent\" \"a b\"", "\"/p/my tools/agent\" \"a b\""), ("agent --in tools/x", "agent --in tools/x"), ("/bin/agent x/y", "/bin/agent x/y")] {
+            let k = set_desk()?
+            k.tells(.Guest(.Own))
+            k.tells(.Guest(.OwnText(typed.clone())))
+            k.tells(.Guest(.OwnSave))
+            k.settle()
+            assert k.r.s.guest.own == kept && k.trusts() == "own\t$kept\n"
+            // The card shows exactly that.
+            assert if k.r.s.plea() is .Some(c) { c.code == "/p\n$kept" } else { false }
+        }
+    }
+    provide { std.sys.Host } {
+        // One that was kept that way by an older version isn't looked for from where Scarlet was started.
+        assert project.guest_program("own", "tools/odd-guest.py", "/p", ["PATH=/usr/bin"], "") is .Err(_)
+    }
+}

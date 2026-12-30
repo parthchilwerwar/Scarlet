@@ -95,6 +95,21 @@ pub fn command_name(line: str) -> str {
     n
 }
 
+/// The same command, where a program that is named by its place in the folder `root` has its full place.
+pub fn placed_command(line: str, root: str) -> str {
+    let ws = words_of_command(line)
+    let flavor = std.path.host_flavor()
+    if ws.is_empty() || root.is_empty() || !has_place(ws[0]) || std.path.is_abs_in(flavor, ws[0]) { return line.clone() }
+    let first = std.path.normalize_in(flavor, std.path.join_in(flavor, root, ws[0]))
+    let out = if first.contains(" ") { "\"$first\"" } else { first }
+    // The rest stays as it was typed.
+    let rest = line.clone()
+    for x in ["\"${ws[0]}\"", ws[0].clone()] { if line.starts_with(x) { rest = line[x.len()..].clone() } }
+    "$out$rest"
+}
+/// Whether it says where the program is, and not only what it is called.
+priv fn has_place(word: str) -> bool { word.contains("/") || word.contains("\\") }
+
 /// The program for a guest and its surroundings, or why there is none. `own` is the person's command, for the guest "own".
 pub fn guest_program(id: str, own: str, root: str, env: Vec<str>, home: str) -> std.Result<(Program, Vec<str>), str> needs { std.sys.Fs } {
     let all = with_local(env, home)
@@ -102,7 +117,9 @@ pub fn guest_program(id: str, own: str, root: str, env: Vec<str>, home: str) -> 
         let ws = words_of_command(own)
         if ws.is_empty() { return .Err("There is no command for it.") }
         let name = command_name(own)
-        let whole = ws[0].contains("/") || ws[0].contains("\\")
+        let whole = has_place(ws[0])
+        // Its place has to be named in full, for otherwise it would depend on where Scarlet was started.
+        if whole && !std.path.is_abs_in(std.path.host_flavor(), ws[0]) { return .Err("Name the full place of ${ws[0]}.") }
         let path = if whole { if std.sys.Fs.exists(ws[0]) ?? false { ws[0].clone() } else { "" } } else { found(ws[0], root, all) ?? "" }
         if path.is_empty() { return .Err("There is no program ${ws[0]}.") }
         let args = ws[1..].to_vec()

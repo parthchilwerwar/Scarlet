@@ -24,6 +24,7 @@ fn tend_guests(asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door
 priv fn small_ask(a: GuestAsk, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { std.sys.Fs } {
     match a {
         .Look(root) => tell(.Here(project.guests_here(root, env, home)))
+        .Find { own, root } => if project.guest_program("own", own, root, env, home) is .Ok((p, _)) { tell(.Found { own: own.clone(), path: p.path.clone() }) }
         .Fetch { q, root, rel } => {
             let path = project.join(root, rel)
             // Before the look for links, so that one that comes in between isn't taken for the way there.
@@ -49,6 +50,11 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
             return .None
         }
     }
+    if !b.path.is_empty() && b.path != p.path {
+        tell(.Moved { run, path: p.path.clone() })
+        return .None
+    }
+    tell(.Begun { who: b.who.clone(), path: p.path.clone() })
     let gate: Option<project.GuestGate> = .None
     let key = agent.Key.new("")
     if b.through is .Some(to) {
@@ -76,7 +82,7 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
                         let (text, trouble) = part_of_file(root, rel, line, limit, open, given)
                         c.take(.Text { q, text, trouble })
                     }
-                    .Look(_) | .Fetch { .. } | .Lore { .. } | .Skill { .. } => small_ask(a, env, home, tell)
+                    .Look(_) | .Find { .. } | .Fetch { .. } | .Lore { .. } | .Skill { .. } => small_ask(a, env, home, tell)
                     .Begin(_) | .End => next = .Some(a.clone())
                 }
             }

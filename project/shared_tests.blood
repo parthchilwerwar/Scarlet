@@ -1,0 +1,103 @@
+/// Two windows and one file.
+namespace scarlet.project
+
+priv fn written(was: str, text: str, there: str, shape: Shape) -> str { merged(was, text, there, shape) ?? "nobody may" }
+/// The same without spaces.
+priv fn tight(json: str) -> str { if (try std.json.Value.parse(json)).ok() is .Some(v) { v.encode() } else { json.clone() } }
+
+test "of the settings only what changed here is written, and what nobody here knows stays" {
+    let was = "{\"scarlet\":1,\"at\":1,\"services\":[{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"m\"}},{\"id\":2,\"to\":{\"url\":\"b\"}}],\"effort\":\"\"}"
+    let there = "{\"scarlet\":1,\"later\":[1,{\"x\":null}],\"at\":3,\"services\":[{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"m\",\"new\":true}},{\"id\":3,\"to\":{\"url\":\"c\"}},{\"id\":2,\"to\":{\"url\":\"b\"}}],\"effort\":\"low\"}"
+    for (text, now) in [
+        // Nothing here.
+        (was.clone(), there.clone())
+        // A part of one service, and one more.
+        ("{\"scarlet\":1,\"at\":1,\"services\":[{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"n\"}},{\"id\":2,\"to\":{\"url\":\"b\"}},{\"id\":4,\"to\":{}}],\"effort\":\"\"}", there.replace("\"m\"", "\"n\"").replace("{\"url\":\"b\"}}", "{\"url\":\"b\"}},{\"id\":4,\"to\":{}}"))
+        // One is taken away, and the other one is chosen.
+        ("{\"scarlet\":1,\"at\":2,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}],\"effort\":\"high\"}", there.replace("{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"m\",\"new\":true}},", "").replace("\"at\":3", "\"at\":2").replace("low", "high"))
+    ] { assert tight(written(was, text, there, .Json)) == now }
+    // One that the other window took away doesn't come back, unless something in it changed here.
+    let less = "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}]}"
+    assert tight(written(was, was.replace("\"at\":1", "\"at\":2"), less, .Json)) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}}],\"at\":2}"
+    assert tight(written(was, was.replace("\"m\"", "\"n\""), less, .Json)).contains("{\"id\":1,\"to\":{\"url\":\"a\",\"model\":\"n\"}}")
+    // Without knowing what was there before nothing is taken away.
+    assert tight(written("", "{\"scarlet\":1,\"at\":2,\"services\":[{\"id\":9}]}", less, .Json)) == "{\"scarlet\":1,\"services\":[{\"id\":2,\"to\":{\"url\":\"b\"}},{\"id\":9}],\"at\":2}"
+}
+
+test "nobody writes over settings that a newer version wrote, or that can't be understood" {
+    for there in ["{\"scarlet\": 2}", "{\"scarlet\": 1, ", "[]", "7", "{}x"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json) == "nobody may" }
+    for there in ["", " \n", "{}", "{\"scarlet\": 1}", "{\"scarlet\": \"what\"}"] { assert written("{}", "{\"scarlet\": 1, \"at\": 1}", there, .Json).contains("\"at\"") }
+}
+
+test "of a file with a line for each entry only the lines that changed here are written" {
+    let shape: Shape = .Lines([("mode", 2), ("lore", 1), ("own", 1)])
+    let was = "trust\ta\t/p\nmode\ta\tplan\nlore\tyes\t/p\nown\tx --y\n"
+    for (text, there, now) in [
+        // One more, beside what somebody else added or a newer version wrote.
+        ("${was}trust\tb\t/p\n", "later\t1\n${was}trust\tc\t/q\n", "later\t1\n${was}trust\tc\t/q\ntrust\tb\t/p\n")
+        // Taken away here, or there.
+        (was.replace("trust\ta\t/p\n", ""), was.clone(), was.replace("trust\ta\t/p\n", ""))
+        ("${was}mode\tb\tx\n", was.replace("trust\ta\t/p\n", ""), "${was.replace("trust\ta\t/p\n", "")}mode\tb\tx\n")
+        // The last word about the same thing counts, and there is only one.
+        (was.replace("yes", "no"), was.replace("plan", "auto"), "trust\ta\t/p\nmode\ta\tauto\nown\tx --y\nlore\tno\t/p\n")
+        (was.replace("plan", "ask"), was.replace("plan", "auto"), "trust\ta\t/p\nlore\tyes\t/p\nown\tx --y\nmode\ta\task\n")
+        (was.replace("x --y", "z"), "own\tother\n", "own\tz\n")
+        // Both said the same.
+        ("${was}trust\tb\t/p\n", "${was}trust\tb\t/p\n", "${was}trust\tb\t/p\n")
+        ("", was.clone(), "")
+        (was.clone(), "", "")
+    ] { assert written(was, text, there, shape) == now }
+}
+
+priv fn shares(mut d: Disk, path: str, was: str, text: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for n in d.work(.Share { path: path.clone(), what: "This choice", was: was.clone(), text: text.clone(), shape: .Lines([]) }) {
+        out.push(match n { .Shared { text: x, .. } => "holds $x", .NotShared { was: x, .. } => "still $x", .NotDone { what, .. } => what.clone(), _ => "?" })
+    }
+    out
+}
+test "the file is read again before it is written, and nothing else touches it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let at = "$d/app/trusted"
+            let disk = Disk {}
+            // Looking makes no file, and no folder.
+            assert shares(mut disk, at, "", "") == "holds " && !std.sys.Fs.exists("$d/app")?
+            assert shares(mut disk, at, "", "/a\n") == "holds /a\n"
+            // The other window knows nothing of that.
+            assert shares(mut disk, at, "", "/b\n") == "holds /a\n/b\n"
+            assert shares(mut disk, at, "/a\n", "") == "holds /b\n"
+            assert std.sys.Fs.read_text(at)? == "/b\n" && shares(mut disk, at, "x", "x") == "holds /b\n"
+            // What can't be reached is said, and what the window should go on with. A look that fails is no news.
+            std.sys.Fs.remove(at)?
+            std.sys.Fs.make_dir_all("$at/in the way")?
+            assert shares(mut disk, at, "/a\n", "/a\n/c\n") == "still /a\nThis choice was not kept"
+            assert shares(mut disk, at, "/a\n", "/a\n") == "still /a\n"
+        }?
+    }
+}
+
+test "two windows that write at the same moment both get their word in" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let at = "$d/commands"
+            scope {
+                let one = fork { add_many(at, "a") }
+                let two = fork { add_many(at, "b") }
+                let _ = one.join()
+                let _ = two.join()
+            }
+            let all = std.sys.Fs.read_text(at)?
+            for i in 0..40u64 { assert all.contains("a$i\n") && all.contains("b$i\n") }
+            assert lines_kept(all).len() == 80
+        }?
+    }
+}
+priv fn add_many(at: str, name: str) needs { std.sys.Fs } {
+    let mine = ""
+    for i in 0..40u64 {
+        let more = "$mine$name$i\n"
+        let _ = (try share(at, mine, more, .Lines([]))).ok()
+        mine = more
+    }
+}

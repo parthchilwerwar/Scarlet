@@ -1,0 +1,99 @@
+/// The files in the app's own folder that every window writes: the settings, what is known of guests, the commands that run without a
+/// question, and the folders where language servers may run. A window writes only what changed in it. What others wrote it learns from
+/// the answer, and whenever somebody turns to it.
+namespace scarlet
+
+@derive(Copy, Eq, Show)
+pub enum Shared { Settings, Guests, Commands, Trusted }
+priv const SHARED: [Shared; 4] = [.Settings, .Guests, .Commands, .Trusted]
+fn Shared.path(f: Shared, shelf: str) -> str { project.in_dir(shelf, match f { .Settings => "settings.json", .Guests => "guests", .Commands => "commands", .Trusted => "trusted" }) }
+
+pub struct SharedFile {
+    of: Shared
+    /// What it held when it was read last.
+    raw: Option<str> = .None
+    /// What this window would have written then: the difference to now is what changed here.
+    was: str = ""
+    /// So many answers are to come. Until the last one the file says nothing about what was changed here since.
+    due: u64 = 0
+}
+
+/// How a file is written by this window alone.
+priv fn State.words_for(s: State, f: Shared) -> str {
+    match f {
+        .Settings => s.settings_words()
+        .Guests => s.guests_words()
+        .Commands => s.commands_words()
+        .Trusted => s.trusted_words()
+    }
+}
+priv fn shape_of(f: Shared) -> project.Shape {
+    match f {
+        .Settings => .Json
+        // The last word about each: the mode of a guest, whether a folder's own words count.
+        .Guests => .Lines([("mode", 2), ("program", 2), ("lore", 1), ("own", 1), ("through", 1)])
+        .Commands | .Trusted => .Lines([])
+    }
+}
+priv fn State.shared_at(mut s: State, f: Shared) -> u64 {
+    for i in 0..s.shared.len() { if s.shared[i].of == f { return i } }
+    s.shared.push(SharedFile { of: f })
+    s.shared.len() - 1
+}
+
+/// Something of it changed here.
+fn State.keep_shared(mut s: State, f: Shared) {
+    if s.shelf.is_empty() { return }
+    let text = s.words_for(f)
+    if text != s.shared[s.shared_at(f)].was { s.share(f, text) }
+}
+/// What other windows wrote is asked for.
+fn State.look_for_shared(mut s: State) {
+    if s.shelf.is_empty() { return }
+    for f in SHARED {
+        let same = s.shared[s.shared_at(f)].was.clone()
+        s.share(f, same)
+    }
+}
+priv fn State.share(mut s: State, f: Shared, text: str) {
+    let i = s.shared_at(f)
+    s.jobs.push(.Share { path: f.path(s.shelf), what: "This choice", was: s.shared[i].was.clone(), text: text.clone(), shape: shape_of(f) })
+    s.shared[i].was = text.clone()
+    s.shared[i].due += 1
+}
+
+/// The answer from the disk: what is in it now. Or it was not reached, and `words` are what this window had written before.
+fn State.shared_back(mut s: State, path: str, words: str, reached: bool) {
+    let .Some(f) = s.shared_file(path) else { return }
+    let i = s.shared_at(f)
+    s.shared[i].due -= std.num.min(s.shared[i].due, 1)
+    if reached { let _ = s.heard_shared(path, words) } else if s.shared[i].due == 0 { s.shared[i].was = words.clone() }
+}
+priv fn State.shared_file(s: State, path: str) -> Option<Shared> {
+    if s.shelf.is_empty() { return .None }
+    for f in SHARED { if path == f.path(s.shelf) { return .Some(f) } }
+    .None
+}
+/// What is in one of these files counts here from now on. False when it is another file.
+fn State.heard_shared(mut s: State, path: str, words: str) -> bool {
+    let .Some(f) = s.shared_file(path) else { return false }
+    let i = s.shared_at(f)
+    if s.shared[i].due > 0 || s.shared[i].raw == .Some(words.clone()) { return true }
+    s.shared[i].raw = .Some(words.clone())
+    match f {
+        .Settings => s.take_settings(words)
+        .Guests => s.take_guests(words)
+        .Commands => s.bring_commands(words)
+        .Trusted => s.take_trusted(words)
+    }
+    let text = s.words_for(f)
+    s.shared[i].was = text
+    true
+}
+/// This is in the file, and this window took it over.
+fn State.knows_shared(mut s: State, f: Shared, words: str) {
+    let text = s.words_for(f)
+    let i = s.shared_at(f)
+    s.shared[i].raw = .Some(words.clone())
+    s.shared[i].was = text
+}

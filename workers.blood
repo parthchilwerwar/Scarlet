@@ -157,11 +157,13 @@ const CALM_NS: u64 = 20_000_000
 /// A program in a terminal.
 struct Slot { id: u64, session: ui.terminal.LocalSession, since: std.time.Timer, ended: bool = false }
 
-/// The shell to start, with what it is told: the first of these that is there and doesn't come from the open folder.
+/// The shell to start, with what it is told: the first of these that is there. On Windows none but the last, which is the system's own,
+/// may lie in the open folder.
 fn shells_here(env: Vec<str>) -> Vec<(str, Vec<str>)> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<(str, Vec<str>)> = []
     if std.os.windows() {
         for (_, places) in project.tools_here(["pwsh.exe", "powershell.exe", "cmd.exe"], env).all { for p in places { out.push((p.clone(), if p.lower().ends_with("cmd.exe") { [] } else { ["-NoLogo"] })) } }
+        out.push((std.sys.shell_command("").program.clone(), []))
         return out
     }
     if std.sys.Env.var_non_empty("SHELL") is .Some(x) { out.push((x, [])) }
@@ -218,8 +220,9 @@ priv fn shell_does(mut slots: Vec<Slot>, move a: ShellAsk, news: std.sync.Channe
     match move a {
         .Start { id, dir, rows, cols } => {
             let size = dots().grid_for(cols.to_f32(), rows.to_f32())
-            for (program, args) in shells {
-                if project.is_inside(dir, program) { continue }
+            for i in 0..shells.len() {
+                let (program, args) = shells[i].clone()
+                if std.os.windows() && i + 1 < shells.len() && project.is_inside(dir, program) { continue }
                 let session = try { ui.terminal.LocalSession.spawn_with_env(program, args, if dir.is_empty() { home } else { dir }, size, [], .None, hide.clone())? } catch { std.sys.IoError { .. } => continue }
                 let _ = news.try_send(.Began { id, name: shell_name(program) })
                 slots.push(Slot { id, session: move session, since: std.time.Timer.start() })

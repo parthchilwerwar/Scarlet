@@ -184,7 +184,7 @@ priv fn State.serve_does(mut s: State, m: ServeMsg, mut c: ui.Cmds<Msg>) {
         .Start => {
             if !s.serve.trusted.contains(s.root) {
                 s.serve.trusted.push(s.root.clone())
-                s.keep_trusted()
+                s.keep_shared(.Trusted)
             }
             s.serve.all[k].unwanted = false
             // Whether it is there may have changed, and starting says so.
@@ -198,7 +198,7 @@ priv fn State.serve_does(mut s: State, m: ServeMsg, mut c: ui.Cmds<Msg>) {
         .Stop => {
             s.serve.all[k].unwanted = true
             s.serve.trusted.retain { x => x != s.root }
-            s.keep_trusted()
+            s.keep_shared(.Trusted)
             s.serve.asks.push((k, s.no, .Stop))
         }
         .Again => {
@@ -251,11 +251,17 @@ priv fn State.start_server(mut s: State, k: u64) {
     s.serve.asks.push((k, s.no, .Start(s.root.clone())))
 }
 /// The folders that may run code, one on each line.
-fn State.keep_trusted(mut s: State) {
-    if s.shelf.is_empty() { return }
+fn State.trusted_words(s: State) -> str {
     let all: str = ""
     for x in s.serve.trusted { if !x.contains("\n") { all.push("$x\n") } }
-    s.jobs.push(.Keep { path: project.in_dir(s.shelf, "trusted"), text: all })
+    all
+}
+fn State.take_trusted(mut s: State, words: str) {
+    let had = s.serve.trusted.contains(s.root)
+    s.serve.trusted = []
+    for x in words.split("\n") { if !x.is_empty() && !s.serve.trusted.contains(x) { s.serve.trusted.push(x.clone()) } }
+    // Another window took it back.
+    if had && !s.serve.trusted.contains(s.root) { s.serve_for() }
 }
 
 /// Keeps the servers right after anything has happened: finds the one for the open file, gives them the texts they need and
