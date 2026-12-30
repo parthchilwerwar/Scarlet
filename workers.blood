@@ -98,21 +98,19 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
         d.ring.hold(url, key)
         d.clone()
     }
-    if at.key.is_empty() {
-        at.key = at.ring.key_for(at.to)
-        door.with { mut d => d.key = at.key.clone() }
-        if !at.key.is_empty() {
-            let _ = news.try_send(.Locked { url: at.to.url.clone(), there: true, kept: .None })
-            wake(window)
-        }
-    }
+    // Another one is looked for only when it is asked, for the window has to know the open folder first: see `project.Tools`.
+    let sought = !at.key.is_empty()
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
         if a is .Turn(to) {
-            at = agent.Door { to: to.clone(), key: if agent.same_door(to.url, at.to.url) { at.key.clone() } else { at.ring.key_for(to) }, ring: at.ring.clone() }
+            at = agent.Door { to: to.clone(), key: if sought && agent.same_door(to.url, at.to.url) { at.key.clone() } else { at.ring.key_for(to) }, ring: at.ring.clone() }
             door.with { mut d => d = at.clone() }
-            let _ = news.try_send(.Locked { url: to.url.clone(), there: !at.key.is_empty(), kept: .None })
-            wake(window)
+            // A keyring that is still closed at the start is no reason to forget that there is a key.
+            if sought || !at.key.is_empty() {
+                let _ = news.try_send(.Locked { url: to.url.clone(), there: !at.key.is_empty(), kept: .None })
+                wake(window)
+            }
+            sought = true
             continue
         }
         if a is .Lock { url, key } {

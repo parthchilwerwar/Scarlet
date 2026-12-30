@@ -3,8 +3,9 @@
 namespace scarlet.project
 
 pub struct Tools {
-    /// The open folder, and the one that is being opened. That may be a file: then its folder is meant.
-    pub roots: Vec<str> = []
+    /// The open folder, and the one that is being opened. That may be a file: then its folder is meant. As long as nobody said which
+    /// they are, no program is given.
+    pub roots: Option<Vec<str>> = .None
     /// Each with all the places where it is, in the order of PATH.
     pub all: Vec<(str, Vec<str>)> = []
 }
@@ -15,8 +16,9 @@ pub fn tools_here(names: Vec<str>, env: Vec<str>) -> Tools needs { std.sys.Fs } 
 }
 /// The first place of it that isn't in the project.
 pub fn Tools.place(t: Tools, name: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(open) = t.roots else { return .None }
     let roots: Vec<str> = []
-    for r in t.roots {
+    for r in open {
         let file = (try std.sys.Fs.stat(r)).ok().map({ move x => x.kind is .File }) ?? false
         roots.push(if file { dir_of(r) ?? r.clone() } else { r.clone() })
     }

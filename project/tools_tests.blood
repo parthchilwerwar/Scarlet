@@ -23,18 +23,21 @@ test "a program is taken from a place that is named in full, and never from the 
             let env: Vec<str> = ["HOME=/", "PATH=./node_modules/.bin::bin:$d/p/bin:$d/linked:$d/links:$d/none:$d/own:$d/usr"]
             let t = tools_here(["curl", "secret-tool"], env)
             assert t.place("secret-tool").is_none() && t.place("git").is_none()
-            // Before a folder is open, it is the first one there is. One that is found by where we are never counts.
+            // Whoever asks before it is known which folder is open gets none.
+            assert t.place("curl").is_none()
+            // Without a folder it is the first one there is. One that is found by where we are never counts.
+            t.roots = .Some(["", ""])
             assert t.place("curl") == .Some("$d/p/bin/curl")
             for root in ["$d/p", "$d/p/bin", "$d/other-name", "$d/p/a.txt"] {
-                t.roots = ["", root.clone()]
+                t.roots = .Some(["", root.clone()])
                 assert t.place("curl") == .Some("$d/own/curl")
             }
-            t.roots = ["$d/own", "$d/p"]
+            t.roots = .Some(["$d/own", "$d/p"])
             assert t.place("curl") == .Some("$d/usr/curl")
-            t.roots = [d.clone()]
+            t.roots = .Some([d.clone()])
             assert t.place("curl").is_none()
             // A name that only begins the same is another folder.
-            t.roots = ["$d/ow"]
+            t.roots = .Some(["$d/ow"])
             assert t.place("curl") == .Some("$d/p/bin/curl")
         }?
     }

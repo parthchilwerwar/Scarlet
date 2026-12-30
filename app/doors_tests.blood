@@ -251,3 +251,69 @@ test "Claude Code ends when the service that it answers through is removed, move
         assert k.r.s.chat.busy && k.r.s.guest.run != 0
     }
 }
+
+/// A store that writes down each look into it.
+priv layer Watched(out: std.sync.Shared<std.sync.Mutex<Vec<str>>>): agent.Safe {
+    fn get(name: str) -> Vec<u8> fails { agent.SafeError } {
+        std.sync.Shared.with_mutex(out) { mut all => all.push(name.clone()) }
+        std.bytes.of_str("sk-stored")
+    }
+    fn put(_name: str, _secret: [u8]) fails { agent.SafeError } { fail .Refused }
+    fn forget(_name: str) fails { agent.SafeError } { fail .Refused }
+}
+test "at the start the key is looked for when the window asks for it, and not before" {
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let todo: Vec<agent.Ask> = []
+        provide { std.sys.MemFs } {
+            // The window asks as it reads the settings. With a key in the environment there is nothing to look for.
+            let k = set_desk()?
+            k.r.s.chat.asks = []
+            k.r.s.recall(k.r.s.settings_words(), FromEnv { url: "https://api.example.com/v1", key: true })
+            assert k.errands() == ""
+            k.r.s.recall(k.r.s.settings_words(), FromEnv {})
+            todo = std.mem.replace(mut k.r.s.chat.asks, [])
+            assert todo.len() == 1
+        }
+        let looks = std.sync.Shared.new_mutex(Vec<str>.new())
+        defer std.sync.Shared.release_mutex(move looks)
+        let asks: std.sync.Channel<agent.Ask> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asks)
+        let news: std.sync.Channel<agent.News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let (wanted, window) = (std.sync.Mutex.new(0u64), std.sync.Mutex.new(0u64))
+        defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+        defer { let _ = std.sync.Mutex.into_inner(move window) }
+        let door = std.sync.Mutex.new(agent.Door { to: made_up(0), key: agent.Key.new("") })
+        defer { let _ = std.sync.Mutex.into_inner(move door) }
+        let calls = std.sync.Shared.new_mutex(Vec<str>.new())
+        defer std.sync.Shared.release_mutex(move calls)
+        scope {
+            let t = fork { provide { Tapped(calls), Watched(looks) } { talk_on(asks, news, door, wanted, window) } }
+            defer {
+                std.sync.Channel.close(asks)
+                let _ = t.join()
+            }
+            assert !(news.recv_timeout(300_000_000) is .Ok(_)) && std.sync.Shared.with_mutex(looks) { mut x => x.is_empty() }
+            for a in todo { let _ = asks.try_send(a.clone()) }
+            assert news.recv_timeout(5_000_000_000) is .Ok(.Locked { there: true, .. })
+            assert std.sync.Shared.with_mutex(looks) { mut x => x.clone() } == ["Scarlet:api.anthropic.com"]
+            assert door.with { mut d => d.key.words == "sk-stored" }
+        }
+    }
+}
+
+test "whatever is said about a key names the address that it is for, on this computer with the port" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        for (url, at) in [("http://127.0.0.1:33199/v1", "127.0.0.1:33199"), ("http://127.0.0.1:42295/v1", "127.0.0.1:42295"), ("https://API.example.com/v1", "api.example.com")] {
+            k.r.s.chat.service = agent.Service { url: url.clone() }
+            k.tells(.Key(.Open))
+            assert k.r.spoken().any({ x => x.1.contains(at) }) && agent.vault_name(url) == "Scarlet:$at"
+            k.r.hit(.Escape)
+            for how in [agent.Kept.Stored, .ForNow, .Refused, .Forgotten, .Stays] {
+                k.r.s.key_note(how, url)
+                assert (if k.r.s.note is .Some(n) { n.why.contains(at) } else { false })
+            }
+        }
+    }
+}
