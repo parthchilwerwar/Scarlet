@@ -86,7 +86,7 @@ def work(no, words, blocks):
             say(f"word{i} ")
     if "through" in words:
         gate = (HERE.get("gate") or {}).get("gateway") or {}
-        said = json.dumps([gate.get("baseUrl"), gate.get("headers"), os.environ.get("ANTHROPIC_MODEL"), sorted(k for k in os.environ if "KEY" in k or "TOKEN" in k), any("key" in a for a in sys.argv)])
+        said = json.dumps([gate.get("baseUrl"), gate.get("headers"), os.environ.get("ANTHROPIC_MODEL"), sorted(k for k in os.environ if "KEY" in k or "TOKEN" in k), any("sk-" in a for a in sys.argv)])
         say("Through: " + said)
     if "usage" in words:
         tell(sessionUpdate="usage_update", used=23400, size=200000, cost={"amount": 0.1249, "currency": "USD"})
