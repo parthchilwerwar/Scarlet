@@ -1,4 +1,186 @@
-/// New files, deleted ones and renamed ones that the agent proposes.
+/// New files, deleted ones and renamed ones that the agent proposes. Each is a tab with something in store, and stands in the list of
+/// what is to review. The disk hears of it when the person has said yes: a new file is made by saving it, the others at once.
 namespace scarlet
 
-fn State.take_file(mut _s: State, mut step: agent.Step, _nth: u64, _want: agent.Want) { step.refuse(.Odd, "") }
+/// What the agent wants to happen to the file of a tab, besides the changes in its text.
+@derive(Eq, Show)
+pub enum Fate {
+    Stays
+    /// It isn't there yet. Its text is the proposed change.
+    New
+    Goes
+    /// To this place in the project.
+    Moves(str)
+}
+
+/// Whether something in the tab waits for the person's word.
+pub fn Tab.is_proposed(t: Tab) -> bool { !t.blocks.is_empty() || !(t.fate is .Stays) }
+/// How many yeses it takes: one for each change, and one for the file.
+pub fn Tab.count_proposed(t: Tab) -> u64 { t.blocks.len() + (if t.fate is .Goes | .Moves(_) || (t.fate is .New && t.blocks.is_empty()) { 1 } else { 0 }) }
+
+/// The files that "Accept all" would delete.
+pub fn State.to_go(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.tabs { if t.fate is .Goes { out.push(project.rel_of(s.root, t.path) ?? t.name.clone()) } }
+    out
+}
+
+/// The step `nth` wants something done with a file. Whether that can be is looked up on the disk first.
+fn State.take_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want) {
+    let (rel, given) = match want {
+        .Make { rel, text: words } => {
+            if words.contains("\0") {
+                step.refuse(.NotText, rel)
+                return
+            }
+            (rel.clone(), Vec<str>.new())
+        }
+        .Remove { rel } => (rel.clone(), s.chat.talk.given())
+        // Where it goes is looked at first, and where it is when that is free.
+        .Move { rel, to } => {
+            if rel == to {
+                step.refuse(.There, to)
+                return
+            }
+            (to.clone(), Vec<str>.new())
+        }
+        _ => {
+            step.refuse(.Odd, "")
+            return
+        }
+    }
+    let new = want is .Make { .. } | .Move { .. }
+    if new && !good_name(rel) {
+        step.refuse(.Name, rel)
+        return
+    }
+    // One of its own that isn't on the disk yet is changed here.
+    if s.tab_new(if want is .Move { rel: from, .. } { from.clone() } else { rel }) is .Some(i) {
+        if want is .Make { text: words, .. } {
+            s.put_new(mut step, i, rel, words)
+            return
+        }
+        if want is .Remove { .. } {
+            s.tabs[i].fate = .Stays
+            s.lose_tab(i)
+            step.finish("The new file is no longer proposed.", "Took back the new file $rel")
+            return
+        }
+    }
+    if new && s.is_meant(rel) {
+        step.refuse(.There, rel)
+        return
+    }
+    s.chat.asks.push(.Fetch { no: s.chat.no, nth, root: s.root.clone(), rel, given })
+}
+/// A new file by this name that is only proposed.
+priv fn State.tab_new(s: State, rel: str) -> Option<u64> {
+    let i = s.tab_at(project.join(s.root, rel))?
+    if s.tabs[i].fate is .New { .Some(i) } else { .None }
+}
+/// A tab stands for this place already, or will.
+priv fn State.is_meant(s: State, rel: str) -> bool {
+    if s.tab_at(project.join(s.root, rel)).is_some() { return true }
+    s.tabs.any { t => t.fate == .Moves(rel.clone()) }
+}
+
+/// The disk was looked at: `barred` is what keeps the file at `rel` from being seen, and `content` what it holds.
+/// Without an end the step still waits for the second look.
+fn State.fetched_file(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want, rel: str, barred: Option<agent.Refusal>, content: project.Content) {
+    let free = barred == .Some(.NotThere)
+    match want {
+        .Make { rel: at, text: words } => {
+            if !free || s.is_meant(at) {
+                step.refuse(barred ?? .There, at)
+                return
+            }
+            let i = s.tab_beside(project.join(s.root, at))
+            s.tabs[i].page = .Text
+            s.tabs[i].fate = .New
+            s.put_new(mut step, i, at, words)
+        }
+        .Move { rel: from, to } if rel == to => {
+            if !free || s.is_meant(to) {
+                step.refuse(barred ?? .There, to)
+                return
+            }
+            if s.tab_new(from) is .Some(i) {
+                s.call_tab(i, to)
+                let mark = s.mark_seen(from)
+                if mark is .Some(m) { s.saw(to, m) }
+                step.finish("The new file is proposed as $to now.", "Proposed the new file as $to")
+                return
+            }
+            s.chat.asks.push(.Fetch { no: s.chat.no, nth, root: s.root.clone(), rel: from.clone(), given: s.chat.talk.given() })
+        }
+        .Remove { .. } | .Move { .. } => {
+            if barred is .Some(r) {
+                step.refuse(r, rel)
+                return
+            }
+            let path = project.join(s.root, rel)
+            let i = s.tab_at(path) ?? s.tab_beside(path)
+            if s.tabs[i].page is .Waiting { s.fill(i, content.clone()) }
+            if s.tabs[i].moving {
+                step.refuse(.Changed, rel)
+                return
+            }
+            if s.tabs[i].clash.is_some() {
+                step.refuse(.Torn, rel)
+                return
+            }
+            if want is .Move { to, .. } {
+                s.tabs[i].fate = .Moves(to.clone())
+                step.finish("Proposed. Until the person accepts it, the file is still at $rel: read and change it there.", "Proposed to rename $rel to $to")
+            } else {
+                // What it wanted to change in it no longer matters.
+                s.tabs[i].put_blocks([])
+                s.tabs[i].fate = .Goes
+                step.finish("Proposed. The file is there until the person accepts.", "Proposed to delete $rel")
+            }
+            s.tabs[i].measure()
+        }
+        _ => step.refuse(.Odd, "")
+    }
+}
+priv fn State.put_new(mut s: State, mut step: agent.Step, i: u64, rel: str, words: str) {
+    let then = words.replace("\r\n", "\n")
+    s.tabs[i].follow()
+    s.tabs[i].put_blocks(text.blocks_between(s.tabs[i].doc.text(), then))
+    s.saw(rel, agent.mark_of(then))
+    let n = text.lines_in(then)
+    step.finish("Proposed. The person sees the new file as a diff and hasn't decided yet.", "Proposed the new file $rel${if n > 0 { "  +$n" } else { "" }}")
+}
+/// The tab is called by another place from now on.
+fn State.call_tab(mut s: State, i: u64, rel: str) {
+    s.tabs[i].path = project.join(s.root, rel)
+    s.tabs[i].name = project.name_of(rel)
+    s.tabs[i].colours = Colours.new(s.tabs[i].name, s.tabs[i].doc.buf.lines())
+}
+
+/// The person decided about the file in place `i`, and the changes in its text are settled. A tab may go with a no to a new file.
+fn State.settle_fate(mut s: State, i: u64, yes: bool) {
+    let rel = project.rel_of(s.root, s.tabs[i].path) ?? return
+    match std.mem.replace(mut s.tabs[i].fate, .Stays) {
+        .Stays => {}
+        .New => {
+            // It has to be saved to be there, also when there is nothing in it.
+            if yes || s.tabs[i].doc.buf.len() > 0 { s.tabs[i].doc.mark_unsaved() } else { s.lose_tab(i) }
+        }
+        .Goes => if yes {
+            s.tabs[i].moving = true
+            s.jobs.push(.Remove { no: s.no, rel })
+        }
+        .Moves(to) => if yes {
+            s.tabs[i].moving = true
+            s.jobs.push(.Rename { no: s.no, from: rel, to })
+        }
+    }
+    if i < s.tabs.len() { s.tabs[i].measure() }
+}
+/// The tab goes, and the open one stays open.
+priv fn State.lose_tab(mut s: State, i: u64) {
+    let _ = s.tabs.remove(i) ?? return
+    if s.at > i || s.at >= s.tabs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
+    if s.tabs.is_empty() { s.find = .None }
+}

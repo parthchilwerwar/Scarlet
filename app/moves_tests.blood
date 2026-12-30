@@ -1,0 +1,156 @@
+/// New files, deleted ones and renamed ones that the agent proposes: nothing is on the disk before the person said yes.
+namespace scarlet
+
+fn new_file(rel: str, words: str) -> (str, str) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", rel)
+    w.field_str("text", words)
+    w.end_object()
+    ("propose_file", w.finish())
+}
+fn del_file(rel: str) -> (str, str) { ("propose_delete", "{\"path\":\"$rel\"}") }
+fn ren_file(rel: str, to: str) -> (str, str) { ("propose_move", "{\"path\":\"$rel\",\"to\":\"$to\"}") }
+/// All files under `dir`, to see that nothing else has changed.
+fn all_in(dir: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name == "." || e.name == ".." { continue }
+        let at = project.in_dir(dir, e.name)
+        names.push(if e.kind is .Dir { "${e.name}(${all_in(at)})" } else { e.name.clone() })
+    }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+test "a new file is on the disk only after Accept and saving, with its folders" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let before = all_in("/p")
+        let done = k.takes([new_file("src/deep/new.rs", "one\ntwo\n"), read("src/deep/new.rs"), ("search", "{\"words\":\"TWO\"}"), ("list_files", "{\"path\":\"src\"}"), edit("src/deep/new.rs", "two\n", "2\nthree\n")])
+        for x in done { assert !x.refused }
+        assert done[0].did == "Proposed the new file src/deep/new.rs  +2" && done[1].result.contains("one\ntwo\n") && done[2].result.contains("src/deep/new.rs:2: two") && done[3].result.contains("src/deep/new.rs")
+        let i = k.tab_named("new.rs")
+        assert k.r.s.changes() == (1, 3, 0) && k.r.s.tabs[i].fate is .New && k.r.s.tabs[i].blocks.len() == 1 && k.tab().name == "a.rs"
+        assert all_in("/p") == before && !k.r.s.kept(true).contains("new.rs")
+        k.review(.File { id: k.r.s.tabs[i].id, yes: true })
+        assert k.r.s.tabs[i].doc.text() == "one\n2\nthree\n" && k.r.s.tabs[i].is_unsaved() && k.r.s.changes().0 == 0 && all_in("/p") == before
+        k.does(.SaveAll)
+        assert on_disk("/p/src/deep/new.rs") == "one\n2\nthree\n" && !k.r.s.tabs[i].is_unsaved() && k.r.s.kept(true).contains("new.rs")
+    }
+}
+
+test "a rejected new file leaves nothing, no tab either; an empty one can be made" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let before = all_in("/p")
+        let _ = k.takes([new_file("x.rs", "x\n"), new_file("src/__init__.py", ""), new_file("y.rs", "y\n")])
+        assert k.r.s.changes() == (3, 2, 0) && k.r.s.tabs.len() == 4
+        k.review(.File { id: k.r.s.tabs[k.tab_named("x.rs")].id, yes: false })
+        assert k.r.s.tabs.len() == 3 && k.tab().name == "a.rs"
+        // With the key, while it is the open one.
+        k.review(.Open(k.r.s.tabs[k.tab_named("y.rs")].id))
+        k.r.ctrl_alt('n')
+        assert k.r.s.tabs.len() == 2
+        k.review(.Open(k.r.s.tabs[k.tab_named("__init__.py")].id))
+        k.r.ctrl_alt('y')
+        assert k.tab().is_unsaved() && all_in("/p") == before
+        k.keys('s')
+        assert on_disk("/p/src/__init__.py") == "" && !k.tab().is_unsaved() && k.r.s.changes().0 == 0
+    }
+}
+
+test "the agent may write its new file again, call it something else, and take it back" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let before = all_in("/p")
+        let done = k.takes([new_file("x.rs", "x\n"), new_file("x.rs", "better\n"), ren_file("x.rs", "src/z.rs"), edit("src/z.rs", "better", "best"), new_file("w.rs", "w\n"), del_file("w.rs"), read("w.rs")])
+        for i in 0..6u64 { assert !done[i].refused }
+        assert done[6].refused && k.r.s.tabs.len() == 2 && k.r.s.tabs[1].proposed() == "best\n"
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/p/src/z.rs") == "best\n" && all_in("/p") == before.replace("src()", "src(z.rs)")
+    }
+}
+
+test "what may not be made, deleted or renamed is refused, and nothing opens" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        std.sys.Fs.symlink("/p/a.rs", "/p/link.rs")?
+        let before = all_in("/p")
+        let tries: Vec<((str, str), agent.Refusal, str)> = [
+            (new_file("a.rs", "x"), .There, "a.rs"), (new_file("src", "x"), .Folder, "src"), (new_file("../x.rs", "x"), .Outside, "../x.rs"), (new_file("/tmp/x", "x"), .Outside, "/tmp/x")
+            (new_file(".env.local", "x"), .Secret, ".env.local"), (new_file("src/id_rsa", "x"), .Secret, "src/id_rsa"), (new_file("a.rs/x.rs", "x"), .Name, "a.rs/x.rs"), (new_file(".git/hooks/post-commit", "x"), .Hidden, ".git/hooks/post-commit")
+            (new_file("src/.GIT/config", "x"), .Hidden, "src/.GIT/config"), (new_file("what?.rs", "x"), .Name, "what?.rs"), (new_file("private.txt", "x"), .Hidden, "private.txt"), (new_file("new/link.rs", "\0"), .NotText, "new/link.rs"), (new_file("link.rs", "x"), .Link, "link.rs")
+            (del_file("src"), .Folder, "src"), (del_file("no.rs"), .NotThere, "no.rs"), (del_file(".env"), .Secret, ".env"), (del_file("private.txt"), .Hidden, "private.txt"), (del_file("../p/a.rs/../../etc"), .Outside, "../p/a.rs/../../etc"), (del_file("link.rs"), .Link, "link.rs")
+            (ren_file("a.rs", "b.rs"), .There, "b.rs"), (ren_file("a.rs", "a.rs"), .There, "a.rs"), (ren_file("a.rs", ".env.x"), .Secret, ".env.x"), (ren_file("a.rs", "../a.rs"), .Outside, "../a.rs"), (ren_file(".env", "e.txt"), .Secret, ".env")
+            (ren_file("src", "lib"), .Folder, "src"), (ren_file("no.rs", "yes.rs"), .NotThere, "no.rs"), (ren_file("a.rs", "private.txt"), .Hidden, "private.txt"),
+        ]
+        let steps: Vec<(str, str)> = []
+        for (x, _, _) in tries { steps.push(x.clone()) }
+        let done = k.takes(steps)
+        for i in 0..tries.len() { assert "${tries[i].0.1} ${done[i].result}" == "${tries[i].0.1} ${tries[i].1.words(tries[i].2).0}" }
+        assert k.r.s.tabs.len() == 1 && k.r.s.changes().0 == 0 && all_in("/p") == before
+        // Two for one place, too.
+        let done = k.takes([ren_file("a.rs", "n.rs"), ren_file("b.rs", "n.rs"), new_file("n.rs", "x")])
+        assert !done[0].refused && done[1].refused && done[2].refused
+    }
+}
+
+test "a file is deleted and another one renamed only with a yes, and changes to it go along" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        put("/p/src/c.rs", "see\n")?
+        let before = all_in("/p")
+        let done = k.takes([del_file("ten.rs"), read("b.rs"), edit("b.rs", "bee", "cow"), ren_file("b.rs", "lib/bee.rs"), del_file("src/c.rs")])
+        for x in done { assert !x.refused }
+        let ten = k.tab_named("ten.rs")
+        // All of it is shown as going, and the text is still there.
+        assert k.r.s.changes() == (3, 1, 12) && k.r.s.tabs[ten].hunks.len() == 1 && k.r.s.tabs[ten].hunks[0].line == 10 && k.r.s.tabs[ten].hunks[0].first == 0
+        assert k.r.s.to_go() == ["ten.rs", "src/c.rs"] && all_in("/p") == before
+        // The key that accepts one change after the other doesn't delete.
+        k.review(.Open(k.r.s.tabs[ten].id))
+        k.r.ctrl_alt('y')
+        k.settle()
+        assert k.r.s.note.is_some() && all_in("/p") == before
+        k.r.ctrl_alt('n')
+        k.settle()
+        assert k.r.s.tabs[ten].fate is .Stays && k.r.s.tabs[ten].hunks.is_empty() && k.r.s.to_go() == ["src/c.rs"]
+        // Accept and save in one breath: it is saved where it goes.
+        k.tells(.Review(.All(true)))
+        k.tells(.Files(.SaveAll))
+        k.settle()
+        assert on_disk("/p/lib/bee.rs") == "cow\n" && on_disk("/p/b.rs") == "(none)" && on_disk("/p/src/c.rs") == "(none)" && on_disk("/p/ten.rs").starts_with("line 1\n")
+        assert k.tab_named("c.rs") == std.u64.MAX && k.r.s.tabs[k.tab_named("bee.rs")].path == "/p/lib/bee.rs" && !k.r.s.tabs[k.tab_named("bee.rs")].is_unsaved()
+        // The agent knows it by its new name, as it is.
+        assert !k.takes([edit("lib/bee.rs", "cow", "pig")])[0].refused
+    }
+}
+
+test "text that wasn't saved outlives a deleted file, and a rename that fails keeps everything" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.does(.Row("b.rs"))
+        k.does(.Row("b.rs"))
+        k.type_in("mine ")
+        let _ = k.takes([del_file("b.rs"), ren_file("ten.rs", "eleven.rs")])
+        put("/p/eleven.rs", "somebody was faster\n")?
+        k.review(.All(true))
+        let b = k.tab_named("b.rs")
+        assert on_disk("/p/b.rs") == "(none)" && k.r.s.tabs[b].doc.text() == "mine bee\n" && k.r.s.tabs[b].is_unsaved() && !k.r.s.tabs[b].moving
+        assert on_disk("/p/ten.rs").starts_with("line 1\n") && on_disk("/p/eleven.rs") == "somebody was faster\n" && k.r.s.note.is_some() && !k.r.s.tabs[k.tab_named("ten.rs")].moving
+        k.does(.SaveAll)
+        assert on_disk("/p/b.rs") == "mine bee\n"
+    }
+}
+
+test "somebody else makes the file first: it is not written over" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([new_file("x.rs", "ours\n")])
+        put("/p/x.rs", "theirs\n")?
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/p/x.rs") == "theirs\n" && k.r.s.tabs[k.tab_named("x.rs")].clash.is_some()
+    }
+}

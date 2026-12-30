@@ -37,6 +37,7 @@ pub fn barred(root: str, rel: str, given: Vec<str>) -> Option<Refusal> needs { s
         .File => .None
         .Folder => .Some(.Folder)
         .Missing => .Some(.NotThere)
+        .Shut => .Some(.Name)
         .Link => .Some(.Link)
         .Hidden => if ours { .None } else { .Some(.Hidden) }
     }
@@ -56,10 +57,11 @@ pub fn text_of(content: scarlet.project.Content) -> std.Result<str, Refusal> {
 pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { std.sys.Fs } {
     match l.want {
         .Read { rel, from, to } => {
-            if barred(l.root, rel, l.given) is .Some(r) {
-                step.refuse(r, rel)
+            // A new file that is only proposed can be read all the same.
+            if barred(l.root, rel, l.given) is .Some(r) { if !(r is .NotThere && l.open.any({ x => x.0 == rel })) {
+                step.refuse(if r is .Name { .NotThere } else { r }, rel)
                 return .Some(Seen { step })
-            }
+            } }
             let whole = for (name, words) in l.open { if name == rel { break words.clone() } } else {
                 match text_of(scarlet.project.content_of(scarlet.project.join(l.root, rel))) {
                     .Ok(t) => t
@@ -87,6 +89,10 @@ pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { st
                 true
             }
             if !whole { return .None }
+            for (rel, _) in only_here(l, folder) {
+                n += 1
+                if names.len() < LIST_MOST { names.push(rel.clone()) }
+            }
             let out = tagged(Extra { name: if folder.is_empty() { "the files of the project" } else { "the files in $folder" }, text: std.text.join(names, "\n") }, false)
             if n > names.len() { out.push("These are the first $LIST_MOST of $n files. List a folder to see the others.") }
             step.finish(if n == 0 { "There are no files${place_words(folder)}." } else { out.trim() }, "Listed ${count_of(n, "file")}${place_words(folder)}")
@@ -97,21 +103,11 @@ pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { st
             let (n, files) = (0u64, 0u64)
             let q = scarlet.text.Query { text: words.replace("\r\n", "\n") }
             let whole = scarlet.project.walk(l.root, on) { rel, path =>
-                if inside(rel, folder) && !is_secret(rel) {
-                    let found = scarlet.project.sought(rel, path, q, l.open, PLACES_MOST + 1 - n)
-                    if !found.places.is_empty() { files += 1 }
-                    let last = std.u64.MAX
-                    for p in found.places {
-                        // One line for all that is in it.
-                        if p.line == last { continue }
-                        last = p.line
-                        n += 1
-                        if n <= PLACES_MOST { out.push("$rel:${p.line + 1}: ${p.part.trim()}\n") }
-                    }
-                }
+                if inside(rel, folder) && !is_secret(rel) { put_places(scarlet.project.sought(rel, path, q, l.open, PLACES_MOST + 1 - n), rel, mut out, mut n, mut files) }
                 n <= PLACES_MOST
             }
             if !whole { return .None }
+            for (rel, path) in only_here(l, folder) { if n <= PLACES_MOST { put_places(scarlet.project.sought(rel, path, q, l.open, PLACES_MOST + 1 - n), rel, mut out, mut n, mut files) } }
             let more = n > PLACES_MOST
             let told = tagged(Extra { name: "places", text: out }, false)
             if more { told.push("There are more than $PLACES_MOST. Look for something rarer, or in one folder.") }
@@ -127,6 +123,23 @@ pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { st
             step.refuse(.Odd, "")
             .Some(Seen { step })
         }
+    }
+}
+/// The open texts of files that aren't on the disk, new ones that are only proposed among them: each with its whole path.
+priv fn only_here(l: Look, folder: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for (rel, _) in l.open { if inside(rel, folder) && barred(l.root, rel, []) is .Some(.NotThere) { out.push((rel.clone(), scarlet.project.join(l.root, rel))) } }
+    out
+}
+priv fn put_places(found: scarlet.project.Found, rel: str, mut out: str, mut n: u64, mut files: u64) {
+    if !found.places.is_empty() { files += 1 }
+    let last = std.u64.MAX
+    for p in found.places {
+        // One line for all that is in it.
+        if p.line == last { continue }
+        last = p.line
+        n += 1
+        if n <= PLACES_MOST { out.push("$rel:${p.line + 1}: ${p.part.trim()}\n") }
     }
 }
 priv fn inside(rel: str, folder: str) -> bool { folder.is_empty() || scarlet.project.is_within(rel, folder) }

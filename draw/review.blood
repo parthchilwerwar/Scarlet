@@ -29,7 +29,7 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
     let out: Vec<Row> = []
     let before: u64 = 0
     // Compared with the last commit the rows between the lines are what is gone.
-    let past = t.blocks.is_empty()
+    let past = !t.is_proposed()
     let (rows, lines) = if past { (GONE, ADDED) } else { (ADDED, GONE) }
     for nth in 0..t.hunks.len() {
         let k = t.hunks[nth]
@@ -71,7 +71,7 @@ fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
     for k in t.hunks {
         let mid = row_y(t, k.line + before)
         before += k.rows
-        let past = t.blocks.is_empty()
+        let past = !t.is_proposed()
         for (words, rgb, from, n) in [("−", GONE, if past { mid } else { t.y_of(k.first) }, if past { k.rows } else { k.line - k.first }), ("+", ADDED, if past { t.y_of(k.line) } else { mid }, if past { k.to - k.line } else { k.rows })] {
             // Only those in sight.
             let first = if from < 0.0 - CODE_ROW { ((0.0 - from) / CODE_ROW).to_u64() } else { 0 }
@@ -108,28 +108,41 @@ fn draw_hunk_deeds(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) {
 
 /// How the open file stands, over the foot of its text.
 fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
+    if !t.is_proposed() { return }
     let n = t.blocks.len()
-    if n == 0 { return }
     let (more, less) = t.counts()
     let st = type_of(13.0, MEDIUM, TEXT)
     let at = t.block_here() ?? 0
-    let words = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
-    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + 298.0, s.mid_w() - 24.0)
+    let changes = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
+    let (words, no, yes) = match t.fate {
+        .Stays => (changes, "Reject file", "Accept file")
+        .New => ("New file", "Reject file", "Accept file")
+        .Goes => ("To be deleted", "Keep the file", "Delete the file")
+        .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", "Reject file", if n > 0 { "Accept file" } else { "Rename" })
+    }
+    let w = std.f32.min(wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no, st) + wide(mut v, yes, st) + 162.0, s.mid_w() - 24.0)
     // What the disk says stands below it.
     let up: f32 = if t.clash.is_some() || t.gone { 108.0 } else { 58.0 }
     float(mut v, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - up, w, 46.0) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
-            word(mut v, "t", words, st)
+            if t.fate is .Goes { sign(mut v, look, "i", .Trash, 16.0, 15.0, GONE) }
+            if t.fate is .Moves(_) { line(mut v, "t", words, .Fill, st) } else { word(mut v, "t", words, st) }
             draw_counts(mut v, more, less, 13.0)
             v.space()
             v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
                 icon(mut v, look, "up", .ChevronUp, "Previous change", .Review(.Go(.Back)), 26.0, 13.0)
                 icon(mut v, look, "down", .ChevronDown, "Next change", .Review(.Go(.Ahead)), 26.0, 13.0)
             }
-            pill(mut v, look, "no", "Reject file", .Review(.File { id: t.id, yes: false }))
-            pill(mut v, look, "yes", "Accept file", .Review(.File { id: t.id, yes: true }), .None, .Main)
+            pill(mut v, look, "no", no, .Review(.File { id: t.id, yes: false }))
+            pill(mut v, look, "yes", yes, .Review(.File { id: t.id, yes: true }), .None, .Main)
         }
     }
+}
+
+/// "a.rs → b.rs", with the folders when it goes to another one.
+priv fn moved_words(s: State, t: Tab, to: str) -> str {
+    let rel = project.rel_of(s.root, t.path) ?? t.name.clone()
+    if project.folder_of(rel) == project.folder_of(to) { "${t.name} → ${project.name_of(to)}" } else { "$rel → $to" }
 }
 
 // In the agent's panel
@@ -141,7 +154,12 @@ fn changed_h(s: State) -> f32 {
     let (files, _, _) = s.changes()
     if files == 0 { return 0.0 }
     let rows = if files > CHANGED_MOST { CHANGED_MOST + 1 } else { files }
-    12.0 + 38.0 + rows.to_f32() * CHANGED_ROW + 6.0
+    12.0 + 38.0 + rows.to_f32() * CHANGED_ROW + (if s.to_go().is_empty() { 0.0 } else { CHANGED_ROW }) + 6.0
+}
+/// What "Accept all" would delete, so that nobody does it unawares.
+priv fn goes_words(s: State) -> str {
+    let all = s.to_go()
+    if all.is_empty() { "" } else if all.len() == 1 { "Accept all also deletes ${project.name_of(all[0])}" } else { "Accept all also deletes ${all.len()} files" }
 }
 fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let (files, more, less) = s.changes()
@@ -152,22 +170,29 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 line(mut v, "t", "${agent.count_of(files, "file")} to review", px(std.f32.max(w - 206.0, 40.0)), type_of(12.5, HALF, TEXT))
                 v.space()
                 tiny(mut v, "no", "Reject all", "", .Review(.All(false)))
-                tiny(mut v, "yes", "Accept all", "", .Review(.All(true)), true)
+                tiny(mut v, "yes", "Accept all", if s.to_go().is_empty() { "" } else { "Also deletes ${std.text.join(s.to_go(), ", ")}" }, .Review(.All(true)), true)
+            }
+            if !s.to_go().is_empty() {
+                v.row("goes", ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                    sign(mut v, look, "i", .Warning, 16.0, 13.0, AMBER)
+                    line(mut v, "t", goes_words(s), .Fill, type_of(12.0, REGULAR, AMBER))
+                }
             }
             let shown: u64 = 0
             for i in 0..s.tabs.len() {
                 let t = s.tabs[i]
-                if t.blocks.is_empty() || shown == CHANGED_MOST { continue }
+                if !t.is_proposed() || shown == CHANGED_MOST { continue }
                 shown += 1
                 let (a, b) = t.counts()
+                let named = if t.fate is .Moves(to) { moved_words(s, t, to) } else { t.name.clone() }
                 v.row_ix(t.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, i == s.at) }) { v =>
                     v.on_click(.Review(.Open(t.id)))
-                    sign(mut v, look, "i", .Pencil, 16.0, 13.0, DIM)
-                    line(mut v, "n", t.name, .Fill, type_of(12.5, MEDIUM, TEXT))
+                    sign(mut v, look, "i", match t.fate { .New => .Plus, .Goes => .Trash, _ => .Pencil }, 16.0, 13.0, match t.fate { .New => ADDED, .Goes => GONE, _ => DIM })
+                    line(mut v, "n", named, .Fill, type_of(12.5, MEDIUM, TEXT))
                     draw_counts(mut v, a, b, 12.0)
                 }
-                v.describe_label(t.name)
-                chosen(mut v, i == s.at, say_counts(a, b))
+                v.describe_label(named)
+                chosen(mut v, i == s.at, "${match t.fate { .New => "new file, ", .Goes => "to be deleted, ", _ => "" }}${say_counts(a, b)}")
             }
             if files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }

@@ -546,7 +546,9 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
         .Fetched { no, nth, rel, barred, content } => if s.chat.busy && no == s.chat.no && nth < s.chat.talk.said[last - 1].steps.len() {
             let step = s.chat.talk.said[last - 1].steps[nth].clone()
-            if barred is .Some(r) { step.refuse(r, rel) } else if step.want() is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content)) }
+            let want = step.want()
+            if want is .Make { .. } | .Remove { .. } | .Move { .. } { s.fetched_file(mut step, nth, want, rel, barred, content) } else if barred is .Some(r) { step.refuse(r, rel) } else if want is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content)) }
+            step.out = !step.done
             s.chat.talk.said[last - 1].steps[nth] = step
             s.take_steps()
         }
@@ -598,7 +600,13 @@ priv fn State.unwritten(s: State, want: agent.Want) -> Vec<(str, str)> {
     for t in s.tabs {
         let .Some(rel) = project.rel_of(s.root, t.path) else { continue }
         if !(t.page is .Text) { continue }
-        let counts = if want is .Read { rel: r, .. } { r == rel } else if want is .Search { .. } { t.is_unsaved() || !t.blocks.is_empty() } else { false }
+        let counts = match want {
+            .Read { rel: r, .. } => r == rel
+            .Search { .. } => t.is_unsaved() || !t.blocks.is_empty()
+            // New files are listed although they are only proposed.
+            .List { .. } => t.fate is .New
+            _ => false
+        }
         if counts { out.push((rel, t.proposed())) }
     }
     out

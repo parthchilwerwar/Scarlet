@@ -174,7 +174,7 @@ fn State.ask(mut s: State, move a: Ask, mut c: ui.Cmds<Msg>) {
 priv fn stamp_in(x: project.Content) -> Option<project.Stamp> { if x is .Text { stamp, .. } { .Some(stamp) } else { .None } }
 
 /// Allowed on Windows too, where most of it is not, and never a way out of the folder.
-priv fn good_name(name: str) -> bool {
+fn good_name(name: str) -> bool {
     for part in name.split("/") {
         if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return false }
         let b: [u8] = part
@@ -249,7 +249,8 @@ fn State.save(mut s: State, i: u64, anyway: bool) {
     if !t.doc.is_changed() && !anyway { return }
     // It says so above the text, and that is what has to be answered.
     if t.clash.is_some() && !anyway { return }
-    if t.saving {
+    // Where it is going to be isn't sure for a moment.
+    if t.saving || t.moving {
         s.tabs[i].again = true
         return
     }
@@ -258,6 +259,13 @@ fn State.save(mut s: State, i: u64, anyway: bool) {
     s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point })
 }
 
+/// The file is where it shall be. A saving that waited for that goes on.
+priv fn State.landed(mut s: State, i: u64) {
+    s.tabs[i].moving = false
+    if !s.tabs[i].again || s.tabs[i].saving { return }
+    s.tabs[i].again = false
+    s.save(i, false)
+}
 /// What was going to happen after saving doesn't.
 priv fn State.stay(mut s: State, i: u64) {
     s.tabs[i].saving = false
@@ -409,6 +417,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
             s.tabs[i].doc.mark_saved_at(point)
+            if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
             s.look_git()
             s.saved_for_server(tab)
             if s.tabs[i].again {
@@ -440,9 +449,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             for i in 0..s.tabs.len() {
                 let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { continue }
                 if !project.is_within(rel, from) { continue }
-                s.tabs[i].path = project.join(s.root, "$to${rel[from.len()..]}")
-                s.tabs[i].name = project.name_of("$to${rel[from.len()..]}")
-                s.tabs[i].colours = Colours.new(s.tabs[i].name, s.tabs[i].doc.buf.lines())
+                let now = "$to${rel[from.len()..]}"
+                s.call_tab(i, now)
+                // The agent knows it by its new name.
+                if s.mark_seen(rel) is .Some(m) { s.saw(now, m) }
+                s.landed(i)
             }
             if s.row == from { s.row = to }
         }
@@ -451,11 +462,17 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             let i: u64 = 0
             while i < s.tabs.len() {
                 let inside = project.rel_of(s.root, s.tabs[i].path).map({ move x => project.is_within(x, rel) }) ?? false
-                if inside && !s.tabs[i].is_unsaved() && !s.tabs[i].saving { s.drop_tab(i, mut c) } else { i += 1 }
+                if inside && !s.tabs[i].is_unsaved() && !s.tabs[i].saving { s.drop_tab(i, mut c) } else {
+                    if inside { s.landed(i) }
+                    i += 1
+                }
             }
             s.look_at(rel)
         }
-        .NotDone { what, why } => s.tell(what, why)
+        .NotDone { what, why, rel } => {
+            s.tell(what, why)
+            for i in 0..s.tabs.len() { if s.tabs[i].moving && project.rel_of(s.root, s.tabs[i].path) == .Some(rel.clone()) { s.landed(i) } }
+        }
         .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
             s.touched_for_servers(rels, gone)
@@ -578,7 +595,7 @@ pub fn State.kept(s: State, places: bool) -> str {
     let out = "scarlet 1\nfolder\t${s.root}\nat\t${s.at}\n"
     for t in s.tabs {
         // A name with a line break in it would make two lines.
-        if t.path.is_empty() || t.path.contains("\n") { continue }
+        if t.path.is_empty() || t.path.contains("\n") || t.fate is .New { continue }
         let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
         out.push("tab\t$caret\t$top\t${t.path}\n")
     }
