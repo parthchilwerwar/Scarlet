@@ -265,6 +265,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 if real && s.focused && s.no != 0 { sh.every("git", std.time.millis(2000), .Git(.Look)) }
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.serve.rest != 0 { sh.at("rest", s.serve.rest, .Serve(.Rested)) }
+                if s.card is .Some(k) { if k.due != 0 { sh.at("card", k.due, .Card(.Ready(k.n))) } }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
             { _id, s, mut v =>
@@ -297,6 +298,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             r.invalidate(ui.app.MAIN)
         }
         if real {
+            s.clock = ui.WindowHost.now_ns()
             s.now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             shared.with { mut w => w = r.window_handle(ui.app.MAIN) }
             loop {
@@ -365,6 +367,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             if s.choosing {
                 s.choosing = false
                 let m = choose_folder(s.root)
+                s.clock = ui.WindowHost.now_ns()
                 let _ = r.send(mut s, ui.app.MAIN, m) { mut s, move m, mut c => on(mut s, move m, mut c) }
             }
             for j in std.mem.replace(mut s.jobs, []) { let _ = jobs.try_send(j.clone()) }

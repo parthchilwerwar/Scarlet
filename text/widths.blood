@@ -87,3 +87,49 @@ pub fn Buffer.nth_in_line(b: Buffer, at: u64) -> u64 {
     }
     n
 }
+
+/// Where the lines of `words` break when `cols` letters fit in a row: after a space, unless that lies too far back. Every byte is in one
+/// of the rows, but for the line ends between them.
+pub fn rows_of_columns(words: str, cols: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let w = Widths {}
+    let most = std.num.max(cols, 1).to_f32()
+    let from: u64 = 0
+    for l in words.split("\n") {
+        let end = from + l.len()
+        let (row, x, i) = (from, 0.0f32, from)
+        // After the last space of this row, and how wide everything is up to there.
+        let (gap, gap_x) = (from, 0.0f32)
+        while i < end {
+            let n = after(words, i)
+            let one = w.of(words[i..n], 0.0)
+            if x + one > most && i > row {
+                // One space may stand beyond the edge.
+                if words.byte(i) == ' ' && words.byte(i - 1) != ' ' {
+                    out.push((row, n))
+                    row = n
+                    i = n
+                    x = 0.0
+                } else {
+                    let far = gap_x * 2.0 > most
+                    let cut = if far { gap } else { i }
+                    out.push((row, cut))
+                    row = cut
+                    x = if far { x - gap_x } else { 0.0 }
+                }
+                gap = row
+                gap_x = 0.0
+                continue
+            }
+            x += one
+            i = n
+            if words.byte(n - 1) == ' ' {
+                gap = n
+                gap_x = x
+            }
+        }
+        if end > row || end == from { out.push((row, end)) }
+        from = end + 1
+    }
+    out
+}

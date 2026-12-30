@@ -2,12 +2,155 @@
 namespace scarlet
 
 /// A question with its answers. `code` is shown letter for letter and never cut without a word about it.
-pub struct Plea { pub sign: Sign, pub title: str, pub code: str = "", pub words: str = "", pub choices: Vec<PleaWay> }
-pub struct PleaWay { pub name: str, pub msg: Msg, pub main: bool = false }
+pub struct Plea {
+    /// Which question it is, as "run 3".
+    pub of: str
+    pub sign: Sign
+    pub title: str
+    pub code: str = ""
+    pub words: str = ""
+    /// All of what somebody else says about it, when `words` have only the beginning.
+    pub more: str = ""
+    pub choices: Vec<PleaWay>
+    /// It has so many answers more.
+    pub left: u64 = 0
+    /// No yes counts while a part of the code is hidden. A change can be looked at in its file as well.
+    pub whole: bool = true
+}
+/// `safe`: it allows nothing, so it counts at once.
+pub struct PleaWay { pub name: str, pub msg: Msg, pub main: bool = false, pub safe: bool = false }
+
+/// The card in sight. What has to be counted out for it is counted once, and not for every picture.
+pub struct PleaCard {
+    pub plea: Plea
+    /// Since when it stands there as it does, as a number that no other has.
+    pub n: u64
+    /// A yes counts only after this time of `State.clock`, for a click or a key that was meant for something else may still be on its
+    /// way. 0 when it is over.
+    pub due: u64
+    /// The person opened all of it.
+    pub read: bool = false
+    /// Nothing lies over it.
+    priv open: bool = false
+    priv cols: u64 = 0
+    /// Where the lines of the code break.
+    pub rows: Vec<(u64, u64)> = []
+}
+pub enum CardMsg {
+    /// The time is over for the card with this number.
+    Ready(u64)
+    /// All of it over the window, also the words when they are cut.
+    All(bool)
+}
+const CARD_REST_NS: u64 = 500_000_000
 
 /// The one that is asked first.
 pub fn State.plea(s: State) -> Option<Plea> {
     if s.run_plea() is .Some(c) { return .Some(c) }
     if s.guest_plea() is .Some(c) { return .Some(c) }
     s.team_plea()
+}
+
+const CARD_CODE_ROW: f32 = 18.0
+/// So many rows, six in the lowest window; beyond them it says how many more there are, and all can be read.
+const CARD_ROWS: u64 = 10
+fn State.card_rows(s: State) -> u64 { std.f32.clamp((s.h - 600.0) / CARD_CODE_ROW + 6.0, 6.0, CARD_ROWS.to_f32()).to_u64() }
+/// How many of `rows` have no place. The note about a single one would need more room than that one.
+fn State.beyond(s: State, rows: u64) -> u64 { if rows > s.card_rows() + 1 { rows - s.card_rows() } else { 0 } }
+fn State.card_hides(s: State) -> u64 { if s.card is .Some(k) { s.beyond(k.rows.len()) } else { 0 } }
+/// From the edge of the panel to the code on both sides, and a letter of it: 0.6 of its 12.5 points.
+const CARD_SIDES: f32 = 68.0
+const CARD_CELL: f32 = 7.5
+
+/// After every message: is it still the same question, with the same answers in the same place?
+fn State.tend_card(mut s: State) {
+    let .Some(p) = s.plea() else {
+        s.card = .None
+        return
+    }
+    let open = s.agent.shown && s.sheet.is_none() && s.ask.is_none() && s.key.is_none() && s.crew.form.is_none() && s.guest.typing.is_none() && !s.settings.open
+    let cols = std.f32.max((s.width_of(.Agent) - CARD_SIDES) / CARD_CELL, 1.0).to_u64()
+    if std.mem.take(mut s.card) is .Some(k) { if k.plea.of == p.of && k.plea.title == p.title && k.plea.code == p.code {
+        if k.open != open || k.plea.words != p.words || !have_same_names(k.plea.choices, p.choices) {
+            s.cards += 1
+            k.n = s.cards
+            k.due = s.clock + CARD_REST_NS
+            k.open = open
+        }
+        if k.cols != cols {
+            k.cols = cols
+            k.rows = card_breaks(p.code, cols)
+        }
+        k.plea = p
+        s.card = .Some(k)
+        return
+    } }
+    s.cards += 1
+    let rows = card_breaks(p.code, cols)
+    s.card = .Some(PleaCard { plea: p, n: s.cards, due: s.clock + CARD_REST_NS, open, cols, rows })
+}
+priv fn card_breaks(code: str, cols: u64) -> Vec<(u64, u64)> { if code.is_empty() { [] } else { text.rows_of_columns(code, cols) } }
+priv fn have_same_names(a: Vec<PleaWay>, b: Vec<PleaWay>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].name != b[i].name { return false } }
+    true
+}
+
+/// The answers as they stand now. While a part of what a yes is about is hidden, the way to all of it comes first and there is no yes.
+fn State.card_ways(s: State) -> Vec<PleaWay> {
+    let .Some(k) = s.card else { return [] }
+    let cut = !k.plea.more.is_empty()
+    if s.card_hides() == 0 && !cut { return k.plea.choices.clone() }
+    let all = PleaWay { name: "Read all of it", msg: .Card(.All(cut)), safe: true }
+    let out: Vec<PleaWay> = []
+    if s.card_hides() > 0 && k.plea.whole && !k.read {
+        all.main = true
+        out.push(all)
+        for x in k.plea.choices { if x.safe { out.push(x.clone()) } }
+    } else {
+        out = k.plea.choices.clone()
+        out.push(all)
+    }
+    out
+}
+/// As if it had been in sight for long.
+fn State.rest_card(mut s: State) {
+    let .Some(k) = std.mem.take(mut s.card) else { return }
+    k.due = 0
+    s.card = .Some(k)
+}
+/// Whether a yes to this question doesn't count yet: its card has only just come, or a part of it is hidden.
+fn State.is_too_early(s: State, of: str) -> bool {
+    let .Some(k) = s.card else { return false }
+    k.plea.of == of && (k.due != 0 || (k.plea.whole && !k.read && s.card_hides() > 0))
+}
+/// The answers of the card in sight, for the list of commands. Other programs name some of those about guests, so a word of ours stands
+/// before each: none can look like one of our own commands.
+fn State.listed_ways(s: State) -> Vec<PleaWay> {
+    let .Some(k) = s.card else { return [] }
+    if !s.agent.shown { return [] }
+    let out = s.card_ways()
+    if k.plea.of.starts_with("run ") || k.plea.of == PLAN_CARD { return out }
+    for i in 0..out.len() { if !(out[i].msg is .Card(_)) { out[i].name = "Answer: ${out[i].name}" } }
+    out
+}
+/// Whether this line of the list is an answer that doesn't count yet.
+pub fn State.is_resting(s: State, name: str) -> bool {
+    for x in s.listed_ways() { if x.name == name { return !x.safe && (if s.card is .Some(k) { k.due != 0 } else { false }) } }
+    false
+}
+
+fn State.on_card(mut s: State, m: CardMsg) {
+    match m {
+        .Ready(n) => if s.card is .Some(k) { if k.n == n { s.rest_card() } }
+        .All(words) => {
+            let .Some(k) = std.mem.take(mut s.card) else { return }
+            k.read = true
+            let about = if k.plea.more.is_empty() { k.plea.words.clone() } else { k.plea.more.clone() }
+            // The code comes last, so that nothing in it can pass for our words about it.
+            let all = if !words { k.plea.code.clone() } else if k.plea.code.is_empty() { about } else { "--- About it\n$about\n\n--- Exactly this\n${k.plea.code}" }
+            s.read_words(k.plea.title, all)
+            s.card = .Some(k)
+        }
+    }
 }

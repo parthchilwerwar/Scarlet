@@ -1,0 +1,231 @@
+/// The cards that ask something: when an answer counts, what has to be in sight first, and that everything has a place in the window.
+namespace scarlet
+
+/// The names of the answers on the card, the main one with a star, in brackets those that don't count yet.
+priv fn ways_of(s: State) -> str {
+    let out: Vec<str> = []
+    for x in s.card_ways() {
+        let name = "${x.name}${if x.main { "*" } else { "" }}"
+        out.push(if !x.safe && s.is_too_early(card_of(s)) { "($name)" } else { name })
+    }
+    std.text.join(out, " | ")
+}
+priv fn card_of(s: State) -> str { if s.card is .Some(k) { k.plea.of.clone() } else { "" } }
+priv fn does(mut s: State, move m: Msg) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, m, mut c)
+}
+/// The time after which a yes counts is over.
+priv fn waits(mut s: State) { if s.card is .Some(k) { does(mut s, .Card(.Ready(k.n))) } }
+priv fn asks_to_run(mut s: State, command: str) {
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    r.command = command.clone()
+    s.runs.now = .Some(r)
+}
+priv fn card_rect(r: Rig) -> ui.Rect { r.w.rect_of(ui.key("window").child("all").child("agent").child("card-out").child("card")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+test "a double click on \"Run\" doesn't also run the next command, which nobody has read yet" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("true"), a_run("rm -rf ~/work")])
+        k.r.show()
+        let card = ui.key("window").child("all").child("agent").child("card-out").child("card")
+        let assert .Some(b) = k.r.w.rect_of(card.index(0).child("c0"))
+        let (x, y) = (b.x + b.w * 0.5, b.y + b.h * 0.5)
+        // The card has only just come: "Run" looks resting, and does nothing.
+        k.r.press(x, y)
+        assert k.ran() == "" && ways_of(k.r.s) == "(Run*) | (Always run this here) | Don't run"
+        assert k.r.spoken().any({ n => n.1.starts_with("Run, ") && n.1.contains("dimmed") }) && !k.r.spoken().any({ n => n.1.starts_with("Run, button") })
+        waits(mut k.r.s)
+        k.r.show()
+        assert k.r.spoken().any({ n => n.1.starts_with("Run, button") })
+        k.r.press(x, y)
+        assert k.ran() == "[1 /p 120 true]"
+        // It takes a few thousandths of a second, and the next one is asked for at the same place.
+        k.ends(.Code(0), "")
+        assert k.asked().0 == "rm -rf ~/work"
+        k.r.press(x, y)
+        assert k.ran() == ""
+        // The time that was up for the first card doesn't count for this one.
+        does(mut k.r.s, .Card(.Ready(1)))
+        k.r.press(x, y)
+        assert k.ran() == ""
+        waits(mut k.r.s)
+        k.r.show()
+        k.r.press(x, y)
+        assert k.ran() == "[2 /p 120 rm -rf ~/work]"
+    }
+}
+
+test "on every card a yes counts only after half a second, and a no at once" {
+    for name in ["command", "goes", "script", "guest-trust", "guest-get", "guest-login", "guest-edit", "guest-asks", "lore", "plan"] {
+        let first = pretend(name)
+        assert first.card.is_some()
+        let of = card_of(first)
+        for i in 0..first.card_ways().len() {
+            let s = pretend(name)
+            // Away and back again, so it has only just come.
+            does(mut s, .Toggle(.Agent))
+            does(mut s, .Toggle(.Agent))
+            let x = s.card_ways()[i].clone()
+            if x.msg is .Guest(.See(_)) | .Card(_) | .Team(.PlanNow) { continue }
+            does(mut s, x.msg.clone())
+            assert "$name, ${x.name}: ${card_of(s) == of}" == "$name, ${x.name}: ${!x.safe}"
+            if x.safe { continue }
+            waits(mut s)
+            does(mut s, x.msg.clone())
+            assert "$name, ${x.name}: ${card_of(s)}" == "$name, ${x.name}: "
+        }
+    }
+}
+
+test "a guest's change is not accepted in its file either as long as its card has only just come" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.does(.Row("b.rs"))
+        k.has_a_guest()
+        let act = project.Act { id: "e", title: "Edit b.rs", kind: "edit", diffs: [project.GuestDiff { path: "/p/b.rs", old: "bee", new: "wasp", fresh: false }] }
+        k.guest_tells(.Asks { q: 1, act, choices: [project.GuestChoice { id: "y", name: "Yes", kind: "allow_once" }, project.GuestChoice { id: "n", name: "No", kind: "reject_once" }] })
+        assert ways_of(k.r.s) == "(Yes*) | No | Show it in the file"
+        does(mut k.r.s, .Toggle(.Agent))
+        does(mut k.r.s, .Review(.File { id: k.tab().id, yes: true }))
+        assert card_of(k.r.s) == "guest 1" && !k.r.s.guest.asks.any({ a => a is .Tell { what: .Choose { .. }, .. } })
+        k.r.show()
+        assert k.r.spoken().any({ n => n.1.starts_with("Accept, ") && n.1.contains("dimmed") })
+        waits(mut k.r.s)
+        does(mut k.r.s, .Review(.File { id: k.tab().id, yes: true }))
+        assert card_of(k.r.s) == "" && k.r.s.guest.asks.any({ a => a is .Tell { what: .Choose { option: "y", .. }, .. } })
+    }
+}
+
+test "in the list of commands an answer that doesn't count yet does nothing, and the list stays" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("make")])
+        does(mut k.r.s, .Toggle(.Agent))
+        does(mut k.r.s, .Toggle(.Agent))
+        does(mut k.r.s, .Pick(.Open(.Commands)))
+        does(mut k.r.s, .Pick(.Text("Always run")))
+        assert k.r.s.is_resting("Always run this here") && !k.r.s.is_resting("Don't run") && !k.r.s.is_resting("Save")
+        does(mut k.r.s, .Pick(.Take))
+        assert k.r.s.pick.is_some() && k.ran() == ""
+        waits(mut k.r.s)
+        does(mut k.r.s, .Pick(.Take))
+        assert k.r.s.pick.is_none() && k.ran() == "[1 /p 120 make]"
+    }
+}
+
+test "no command can be run from the card before all of it was shown" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        let _ = k.takes([a_run("${"echo building\n".repeat(30)}rm -rf ~/work")])
+        waits(mut k.r.s)
+        k.r.show()
+        assert ways_of(k.r.s) == "Read all of it* | Don't run"
+        // Neither with a message from elsewhere nor from the list.
+        for way in [RunWay.Yes, .Always, .Whole] { does(mut k.r.s, .Run(.Answer(1, way))) }
+        assert k.ran() == "" && answers_listed(k.r.s) == ["Read all of it", "Don't run"]
+        // A screen reader hears no more than what is in sight, and that there is more.
+        let heard = k.r.spoken()
+        assert heard.any({ n => n.1.contains("echo building\nand 21 more lines") })
+        assert !heard.any({ n => n.1.contains("rm -rf") })
+        k.press_card(0)
+        assert k.sheet().ends_with("echo building\nrm -rf ~/work") && k.r.s.sheet.is_some()
+        does(mut k.r.s, .Close)
+        assert ways_of(k.r.s) == "(Run*) | (Always run this here) | Don't run | Read all of it"
+        waits(mut k.r.s)
+        k.press_card(0)
+        assert k.ran().ends_with("rm -rf ~/work]") && card_of(k.r.s) == ""
+        // The next one has to be read, too.
+        k.ends(.Code(0), "")
+        let _ = k.question()
+        let _ = k.takes([a_run("${"echo again\n".repeat(30)}rm -rf ~/work")])
+        waits(mut k.r.s)
+        assert ways_of(k.r.s) == "Read all of it* | Don't run"
+        k.press_card(1)
+        assert k.step(0).refused && k.ran() == ""
+    }
+}
+
+test "of a command everything is in sight that has a place: one row more rather than a note about it" {
+    let s = pretend("command")
+    for (h, most) in [(1200.0f32, 11u64), (800.0, 11), (600.0, 7)] {
+        s.h = h
+        for n in 1u64..14 {
+            asks_to_run(mut s, "${"echo\n".repeat(n - 1)}echo")
+            s.tend_card()
+            assert (h, n, s.card_hides() == 0) == (h, n, n <= most)
+        }
+    }
+    // As wide as the panel, whatever it is pulled to.
+    asks_to_run(mut s, "x".repeat(400))
+    s.tend_card()
+    assert s.card_hides() > 0
+    s.w = 1600.0
+    s.agent.w = 700.0
+    s.tend_card()
+    assert s.card_hides() == 0
+}
+
+test "a guest's command has to be read as well; its change can be looked at in the file" {
+    let s = pretend("guest-asks")
+    s.guest.pleas[0].shown = "${"make\n".repeat(30)}rm -rf ~/work"
+    s.tend_card()
+    waits(mut s)
+    assert ways_of(s) == "Read all of it* | No"
+    does(mut s, .Guest(.Choose { q: 1, option: "y" }))
+    does(mut s, .Guest(.Choose { q: 1, option: "a" }))
+    assert card_of(s) == "guest 1"
+    does(mut s, .Card(.All(false)))
+    does(mut s, .Close)
+    waits(mut s)
+    does(mut s, .Guest(.Choose { q: 1, option: "y" }))
+    assert card_of(s) == ""
+    let e = pretend("guest-edit")
+    e.guest.pleas[0].shown = "+ x\n".repeat(30)
+    e.tend_card()
+    waits(mut e)
+    assert ways_of(e) == "Yes, and don't ask again this session | Yes* | No, and tell Claude what to do differently | Show it in the file | Read all of it"
+}
+
+test "long words and many answers leave the buttons in the window" {
+    for (w, h) in [(1280.0f32, 800.0f32), (900.0, 600.0), (900.0, 640.0), (900.0, 700.0), (1000.0, 740.0), (1000.0, 760.0), (1000.0, 900.0)] { for name in ["guest-asks", "guest-edit", "guest-trust", "command", "script", "goes", "lore", "plan", "guest-login", "guest-get"] {
+        let s = pretend(name)
+        s.w = w
+        s.h = h
+        if s.guest.pleas.len() > 0 {
+            s.guest.pleas[0].act.words = "It is needed for the tests of this.\n".repeat(700)
+            for i in 0u64..400 { s.guest.pleas[0].choices.push(project.GuestChoice { id: "x$i", name: "Yes, and don't ask again for commands that begin with number $i", kind: "allow_always" }) }
+        }
+        does(mut s, .Nothing)
+        assert s.card_ways().len() <= 11
+        let r = rig(s)
+        let c = card_rect(r)
+        let assert .Some(b) = r.w.rect_of(ui.key("window").child("all").child("agent").child("ask"))
+        assert "$name $w $h: ${c.h > 0.0} ${c.y >= 42.0} ${c.y + c.h <= b.y + 0.5} ${b.y + b.h <= h + 0.5}" == "$name $w $h: true true true true"
+    } }
+}
+
+test "a no is among the answers however many there are, and what a guest says can be read to its end" {
+    let s = pretend("guest-asks")
+    s.guest.pleas[0].choices = []
+    for i in 0u64..40 { s.guest.pleas[0].choices.push(project.GuestChoice { id: "x$i", name: "Yes $i", kind: "allow_once" }) }
+    s.guest.pleas[0].choices.push(project.GuestChoice { id: "n", name: "No", kind: "reject_once" })
+    s.guest.pleas[0].act.words = "${"It is needed. ".repeat(100)}The end."
+    s.tend_card()
+    s.rest_card()
+    assert ways_of(s) == "Yes 0* | Yes 1 | Yes 2 | Yes 3 | Yes 4 | Yes 5 | Yes 6 | No | Read all of it"
+    does(mut s, s.card_ways()[8].msg.clone())
+    let assert .Some(x) = s.sheet
+    assert x.rows[0] == "--- About it" && x.rows.contains("--- Exactly this") && std.text.join(x.rows, "").contains("The end.") && x.rows[x.rows.len() - 1] == s.guest.pleas[0].act.command
+}
+
+test "letters from right to left don't turn round what stands between them" {
+    // Two words of Hebrew with "&&" between them: three pieces, each painted after the other.
+    let row = "rm א && ב x"
+    let out: Vec<str> = []
+    for (a, z) in runs_of(row) { out.push(row[a..z].clone()) }
+    assert out == ["rm ", "א", " && ", "ב", " x"]
+    assert runs_of("cargo test").len() == 1 && runs_of("").is_empty() && runs_of("שלום").len() == 1
+}

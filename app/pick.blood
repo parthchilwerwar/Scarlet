@@ -93,8 +93,7 @@ pub fn commands(s: State) -> Vec<Command> {
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
         } }
     }
-    // The answers about a command, as long as its card is in sight. Those of a guest's card stand in `guest_commands`.
-    if s.agent.shown { if s.run_plea() is .Some(p) { for x in p.choices { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) } } }
+    for x in s.listed_ways() { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     if s.has_tab() && !s.root.is_empty() { out.push(Command { name: "Check this file", msg: .Team(.Check(.File)) }) }
     if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
@@ -366,6 +365,10 @@ priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
         s.pick = .Some(p)
         return
     }
+    if p.items[i] is .Command(name) { if s.is_resting(name) {
+        s.pick = .Some(p)
+        return
+    } }
     // Whatever is still being looked for.
     if p.kind is .Words { s.asks.push(.Nothing) }
     match p.items[i] {

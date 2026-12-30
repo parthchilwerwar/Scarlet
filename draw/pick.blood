@@ -40,7 +40,7 @@ fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
                 let first = std.num.min((top / PICK_ROW).to_u64(), p.items.len())
                 let end = std.num.min(first + rows + 1, p.items.len())
                 v.list("list", ui.Box { h: px(room + 12.0), pad: ui.Insets.all(6.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * PICK_ROW, sticky: .None, count: p.items.len() }) { v =>
-                    for i in first..end { draw_item(mut v, look, p, i, w - 12.0) }
+                    for i in first..end { draw_item(mut v, look, s, p, i, w - 12.0) }
                 }
                 v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Pick(.Roll(dy))) } else { .Pass } }
             }
@@ -70,11 +70,13 @@ priv fn foot_of(p: Picker) -> str {
     }
 }
 
-priv fn draw_item(mut v: ui.View<Msg>, look: Look, p: Picker, i: u64, w: f32) {
+priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, w: f32) {
     let on = i == p.at
     let x = p.items[i]
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) })
-    let fg = if on { 0xffffffu32 } else { TEXT }
+    // An answer that doesn't count yet looks as it does on its card.
+    let rests = if x is .Command(name) { s.is_resting(name) } else { false }
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on && rests { white(0.09) } else if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on && rests { white(0.09) } else if on { ink(BLOOD) } else { white(0.07) }) })
+    let fg = if rests { FAINT } else if on { 0xffffffu32 } else { TEXT }
     let faint = if on { 0xffd9de } else { FAINT }
     v.row_ix(i, ui.Box { h: px(PICK_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
         v.on_click(.Pick(.TakeAt(i)))

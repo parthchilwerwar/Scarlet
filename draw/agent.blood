@@ -144,7 +144,7 @@ priv fn sign_of(t: agent.Step) -> Sign {
 /// What a press on a step shows.
 priv fn said_by(t: agent.Step) -> str { if t.name.starts_with(GUEST_STEP) { "Read what came of it" } else { "Show what it printed" } }
 /// As much of a line as there is room for.
-priv fn fitting(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> str {
+fn fitting(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> str {
     let all = v.measure_text(words, font)
     if all <= room { return words.clone() }
     let to = std.num.min((words.len().to_f32() * room / all).to_u64() + 8, words.len())
@@ -521,20 +521,24 @@ fn draw_sheet(mut v: ui.View<Msg>, look: Look, s: State, x: Sheet) {
     let w = std.f32.min(SHEET_COLS.to_f32() * 7.5 + 48.0, s.w - 40.0)
     let h = s.sheet_h()
     let (files, tokens) = s.outgoing()
+    let all = x.rows.len().to_f32() * SHEET_ROW
+    let long = all > h
     float(mut v, "sheet", std.f32.round((s.w - w) * 0.5), 50.0, w, h + 90.0) { v =>
         v.col("in", ui.Box { h: .Fill }) { v =>
             v.row("head", ui.Box { h: px(52.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { v =>
                 word(mut v, "t", if x.title.is_empty() { "What is sent" } else { x.title }, type_of(FORM_PT, TITLES, TEXT))
-                line(mut v, "n", if x.title.is_empty() && s.has_guest() { "to ${s.guest_called()}" } else if x.title.is_empty() { "about ${short(tokens)} tokens to ${agent.host_of(s.chat.service.url)}" } else { "" }, .Fill, type_of(12.5, REGULAR, FAINT))
+                line(mut v, "n", if x.title.is_empty() && s.has_guest() { "to ${s.guest_called()}" } else if x.title.is_empty() { "about ${short(tokens)} tokens to ${agent.host_of(s.chat.service.url)}" } else if long { agent.count_of(x.rows.len(), "line") } else { "" }, .Fill, type_of(12.5, REGULAR, FAINT))
                 icon(mut v, look, "x", .Close, "Close", .Close)
             }
             divider(mut v, "l")
             v.stack("rows", ui.Box { h: px(h + 30.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
                 let first = (x.top / SHEET_ROW).to_u64()
-                for i in first..std.num.min(first + (h / SHEET_ROW).to_u64() + 3, x.rows.len()) {
-                    let l = x.rows[i]
-                    let title = l.starts_with("--- ")
-                    if !l.is_empty() { let _ = v.paint_text(l.replace("\t", "    "), ui.PaintText { at: ui.Rect { x: 24.0, y: 12.0 + i.to_f32() * SHEET_ROW - x.top, w: w, h: SHEET_ROW }, color: ink(if title { AMBER } else { DIM }), font: ui.Font.sized(12.5, MONO) }) }
+                let last = std.num.min(first + (h / SHEET_ROW).to_u64() + 3, x.rows.len())
+                for i in first..last { exact_row(mut v, x.rows[i], 24.0, 12.0 + i.to_f32() * SHEET_ROW - x.top, w - 48.0, SHEET_ROW, if x.rows[i].starts_with("--- ") { AMBER } else { DIM }) }
+                v.describe(0u8, std.text.join(x.rows[std.num.min(first, last)..last].to_vec(), "\n"))
+                if long {
+                    let (room, bar) = (h + 30.0, std.f32.max(h * h / all, 28.0))
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 9.0, y: std.f32.min(x.top / (all - h), 1.0) * (room - bar - 4.0) + 2.0, w: 4.0, h: bar }, fill: white(0.24), radius: 2.0 })
                 }
             }
             v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Chat(.Turn(dy))) } else { .Pass } }

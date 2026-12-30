@@ -1,0 +1,42 @@
+/// Where long lines break for a box of so many letters.
+namespace scarlet.text
+
+fn broken(words: str, cols: u64) -> str {
+    let out: Vec<str> = []
+    for (a, z) in rows_of_columns(words, cols) { out.push(words[a..z].clone()) }
+    std.text.join(out, "|")
+}
+
+test "a line breaks after a space, or in a word that is too long" {
+    assert broken("cargo test --all", 11) == "cargo test |--all"
+    // One space may stand beyond the edge, more are shown.
+    assert broken("cargo test --all", 10) == "cargo test |--all" && broken("cargo test     x", 10) == "cargo test |    x"
+    // A space far back is no place to break, or half of each row would be empty.
+    assert broken("a bbbbbbbbbbbb", 8) == "a bbbbbb|bbbbbb"
+    assert broken("", 5) == "" && broken("a\n\nb\n", 5) == "a||b|" && broken("abcde", 5) == "abcde" && broken("abcde ", 5) == "abcde "
+    // Wide letters take two places, and a tab four.
+    assert broken("你好世界", 5) == "你好|世界" && broken("\t\tx", 6) == "\t|\tx" && broken("你", 1) == "你"
+}
+
+test "no letter is lost where lines break, and no row is wider than it may be" (seed: u64, mut t: std.Tape) {
+    for _ in 0u64..40 {
+        let s: str = ""
+        for _ in 0u64..t.pick(120) { s.push(["a", "bc", " ", "  ", "-", "\n", "é", "世", "\t"][t.pick(9)]) }
+        let cols = t.pick(30) + 4
+        let (at, w) = (0u64, Widths {})
+        for (a, z) in rows_of_columns(s, cols) {
+            // Only the end of a line lies between two rows.
+            assert a == at || (a == at + 1 && s[at..a] == "\n")
+            let x: f32 = 0.0
+            let i = a
+            while i < z {
+                let n = after(s, i)
+                x += w.of(s[i..n], 0.0)
+                i = n
+            }
+            assert x <= cols.to_f32() || (x <= cols.to_f32() + 1.0 && s.byte(z - 1) == ' ')
+            at = z
+        }
+        assert at == s.len()
+    }
+}

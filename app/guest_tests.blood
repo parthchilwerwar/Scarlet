@@ -72,6 +72,11 @@ priv fn GuestDesk.asks_it(mut g: GuestDesk, words: str) needs { std.sys.Fs } {
 }
 /// A command by its name, as it is typed.
 priv fn GuestDesk.picks(mut g: GuestDesk, name: str) needs { std.sys.Fs } {
+    // Unlike the fingers of a test, people take their time to read a card.
+    g.k.r.s.rest_card()
+    g.picks_at_once(name)
+}
+priv fn GuestDesk.picks_at_once(mut g: GuestDesk, name: str) needs { std.sys.Fs } {
     g.k.r.ctrl_shift('p')
     g.k.type_in(name)
     g.k.r.hit(.Enter)
@@ -275,6 +280,10 @@ test "a guest is chosen and answered with keys alone" {
             g.k.type_in("edit")
             g.k.r.hit(.Enter)
             assert g.until(l) { s => !s.guest.pleas.is_empty() }
+            // A yes that comes with the card was meant for something else: it stands there, and does nothing.
+            g.picks_at_once("Answer: Yes")
+            assert g.k.r.s.is_resting("Answer: Yes") && !g.k.r.s.is_resting("Answer: No") && !g.k.r.s.guest.pleas.is_empty() && g.file("a.txt") == "hello\nworld\n"
+            g.k.r.hit(.Escape)
             // "Yes, always" stands before it, and isn't what was typed.
             g.picks("Answer: Yes")
             assert g.until(l) { s => !s.chat.busy }

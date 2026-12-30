@@ -32,9 +32,8 @@ fn Desk.ends(mut k: Desk, end: RunEnd, words: str) needs { std.sys.Fs } {
 }
 /// The names of the answers on the card, the main one with a star.
 fn Desk.card(k: Desk) -> str {
-    let .Some(p) = k.r.s.plea() else { return "" }
     let out: Vec<str> = []
-    for x in p.choices { out.push("${x.name}${if x.main { "*" } else { "" }}") }
+    for x in k.r.s.card_ways() { out.push("${x.name}${if x.main { "*" } else { "" }}") }
     std.text.join(out, " | ")
 }
 /// The command on the card, and the words under it.
@@ -42,6 +41,7 @@ fn Desk.asked(k: Desk) -> (str, str) { if k.r.s.plea() is .Some(p) { (p.code.clo
 fn Desk.sheet(k: Desk) -> str { if k.r.s.sheet is .Some(x) { std.text.join(x.rows, "\n") } else { "" } }
 /// Presses the so-manieth answer on the card, where it is drawn.
 fn Desk.press_card(mut k: Desk, nth: u64) needs { std.sys.Fs } {
+    k.r.s.rest_card()
     k.r.show()
     let card = ui.key("window").child("all").child("agent").child("card-out").child("card")
     for row in 0..nth + 1 { if k.r.w.rect_of(card.index(row).child("c$nth")) is .Some(b) {
@@ -279,9 +279,9 @@ test "all that was printed can be read, while it runs and after it" {
 }
 
 /// What the list of commands offers about a command that waits.
-priv fn answers_listed(s: State) -> Vec<str> {
+fn answers_listed(s: State) -> Vec<str> {
     let out: Vec<str> = []
-    for x in commands(s) { if x.msg is .Run(_) { out.push(x.name.clone()) } }
+    for x in commands(s) { if x.msg is .Run(_) | .Card(_) { out.push(x.name.clone()) } }
     out
 }
 

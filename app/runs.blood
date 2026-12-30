@@ -176,13 +176,13 @@ fn State.run_plea(s: State) -> Option<Plea> {
     let (n, mine) = (s.count_all_proposed(), s.not_saved())
     let words: Vec<str> = []
     if !r.trouble.is_empty() { words.push(r.trouble.clone()) }
-    if !r.why.is_empty() { words.push("The agent says: “${r.why}”") }
     if n > 0 {
         words.push("${if n == 1 { "A proposed change waits" } else { "$n proposed changes wait" }} for your answer. The command sees only what is saved.")
         let gone = s.to_go()
         if !gone.is_empty() { words.push("Accepting them all deletes ${and_so_on(gone)}.") }
         if !mine.is_empty() { words.push("Your own edits in ${and_so_on(mine)} are saved with them.") }
     } else if !mine.is_empty() { words.push("${if mine.len() == 1 { "${mine[0]} has edits that aren't" } else { "Edits in ${and_so_on(mine)} aren't" }} saved. The command sees only what is saved.") }
+    if !r.why.is_empty() { words.push("The agent says: ${agent.as_said(r.why)}") }
     let ways: Vec<PleaWay> = if n > 0 { [
         PleaWay { name: "Accept ${agent.count_of(n, "change")}, save and run", msg: .Run(.Answer(r.no, .Whole)), main: true }
         PleaWay { name: "Run without ${if n == 1 { "it" } else { "them" }}", msg: .Run(.Answer(r.no, .Yes)) }
@@ -193,14 +193,14 @@ fn State.run_plea(s: State) -> Option<Plea> {
         PleaWay { name: "Run", msg: .Run(.Answer(r.no, .Yes)), main: true }
         PleaWay { name: "Always run this here", msg: .Run(.Answer(r.no, .Always)) }
     ] }
-    ways.push(PleaWay { name: "Don't run", msg: .Run(.Answer(r.no, .No)) })
-    .Some(Plea { sign: .Terminal, title: "Run this command?", code: r.command.clone(), words: std.text.join(words, "\n"), choices: ways })
+    ways.push(PleaWay { name: "Don't run", msg: .Run(.Answer(r.no, .No)), safe: true })
+    .Some(Plea { of: "run ${r.no}", sign: .Terminal, title: "Run this command?", code: r.command.clone(), words: std.text.join(words, "\n"), choices: ways })
 }
 
 priv fn State.answer_run(mut s: State, no: u64, way: RunWay) {
     let .Some(r) = std.mem.take(mut s.runs.now) else { return }
-    // The word was about another command, or was given already.
-    if r.no != no || !(r.stage is .Asked) {
+    // The word was about another command, was given already, or comes too early.
+    if r.no != no || !(r.stage is .Asked) || (!(way is .No) && s.is_too_early("run $no")) {
         s.runs.now = .Some(r)
         return
     }

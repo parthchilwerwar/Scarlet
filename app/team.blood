@@ -101,7 +101,7 @@ fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
             s.team.plan = true
             on(mut s, .Chat(.Go), mut c)
         }
-        .DoIt => if s.has_plan() {
+        .DoIt => if s.has_plan() && !s.is_too_early(PLAN_CARD) {
             s.team.plan = false
             s.say_this("Do it: carry out the plan.", mut c)
         }
@@ -300,19 +300,19 @@ pub fn State.has_plan(s: State) -> bool {
     let x = s.chat.talk.said[n - 1]
     !x.mine && x.end is .Whole && x.steps.is_empty() && !x.text.trim().is_empty()
 }
+const PLAN_CARD: str = "plan"
 fn State.team_plea(s: State) -> Option<Plea> {
     if !s.has_plan() { return .None }
-    .Some(Plea { sign: .Check, title: "Is this the plan?", words: "Nothing was changed yet, and every change will still wait for your Accept.", choices: [
+    .Some(Plea { of: PLAN_CARD, sign: .Check, title: "Is this the plan?", words: "Nothing was changed yet, and every change will still wait for your Accept.", choices: [
         PleaWay { name: "Do it", msg: .Team(.DoIt), main: true }
-        PleaWay { name: "Change the plan", msg: .Team(.PlanNow) }
+        PleaWay { name: "Change the plan", msg: .Team(.PlanNow), safe: true }
     ] })
 }
 
-/// By its name: all that can be pressed on the cards of the plan and of the check, and the report of each helper of the last question.
+/// By its name: all that can be pressed on the list of the check, and the report of each helper of the last question.
 fn State.team_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
     if !s.agent.shown { return out }
-    if s.has_plan() { if s.team_plea() is .Some(p) { for x in p.choices { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) } } }
     if s.check_here() is .Some(x) {
         out.push(Command { name: if x.no != 0 { "Stop the check" } else { "Close the check" }, msg: .Team(.CheckOff) })
         if x.found.any({ f => f.1 }) { out.push(Command { name: "Fix what the check found", msg: .Team(.Fix) }) }

@@ -1,22 +1,66 @@
 /// The card that asks something, over the box.
 namespace scarlet
 
-const CARD_CODE_ROW: f32 = 18.0
 const CARD_WORDS_ROW: f32 = 18.0
-/// So many rows of code, fewer in a low window; beyond them it says how many more there are, and all can be read.
-const CARD_ROWS: u64 = 10
-priv fn card_rows(s: State) -> u64 { std.f32.clamp((s.h - 600.0) / CARD_CODE_ROW + 4.0, 2.0, CARD_ROWS.to_f32()).to_u64() }
 /// A question in a low window needs the room of what stands above and below it.
-fn is_tight(s: State) -> bool { s.h < 760.0 && s.plea().is_some() }
+fn is_tight(s: State) -> bool { s.h < 760.0 && s.card.is_some() }
 priv fn card_code_font() -> ui.Font { ui.Font.sized(12.5, MONO) }
 priv fn card_words_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
+/// Rows and, when there are more, a line that says so.
+priv fn cut_h(rows: u64, hidden: u64, row: f32) -> f32 { (rows - hidden).to_f32() * row + (if hidden > 0 { MORE_ROW } else { 0.0 }) }
+priv const MORE_ROW: f32 = 20.0
+priv const WAYS_ROW: f32 = 36.0
 
-/// The answers in rows, as many in each as fit.
+/// What of the card has a place in this window. The code comes first (`State.card_rows`), then the answers, and the words get the rest.
+priv struct CardPlan {
+    words: Vec<(u64, u64)> = []
+    words_hidden: u64 = 0
+    ways: Vec<PleaWay> = []
+    /// The answers in rows, as many in each as fit, and how many are left out.
+    rows: Vec<(u64, u64)> = []
+    left: u64 = 0
+    h: f32 = 0.0
+}
+priv fn card_plan(mut v: ui.View<Msg>, s: State, w: f32) -> CardPlan {
+    let .Some(k) = s.card else { return CardPlan {} }
+    let room = w - 24.0 - 24.0
+    let words = if k.plea.words.is_empty() { [] } else { rows_of(mut v, k.plea.words, room, card_words_font()) }
+    let code = if k.rows.is_empty() { 0.0f32 } else { cut_h(k.rows.len(), s.card_hides(), CARD_CODE_ROW) + 14.0 + 8.0 }
+    let others = ask_h(mut v, s, w) + changed_h(s) + guest_plan_h(s) + check_h(mut v, s, w)
+    let free = s.h - 42.0 - others - 12.0 - 12.0 - 22.0 - 8.0 - code
+    let least = if words.is_empty() { 0.0f32 } else { cut_h(std.num.min(words.len(), 3), if words.len() > 3 { 1 } else { 0 }, CARD_WORDS_ROW) + 6.0 }
+    let most = std.f32.max((free - least) / WAYS_ROW, 2.0).to_u64()
+    let ways = s.card_ways()
+    let (rows, left) = (choice_rows(mut v, ways, room), k.plea.left)
+    // An answer that says yes and has no place is left out rather than put over the edge of the window.
+    while rows.len() > most || (left > 0 && rows.len() + 1 > most) {
+        let i = ways.len()
+        while i > 0 && (ways[i - 1].safe || ways[i - 1].main) { i -= 1 }
+        if i == 0 { break }
+        let _ = ways.remove(i - 1) ?? break
+        left += 1
+        rows = choice_rows(mut v, ways, room)
+    }
+    let answers = rows.len().to_f32() * WAYS_ROW + (if left > 0 { MORE_ROW } else { 0.0 })
+    let fit = std.num.clamp(((free - answers - 6.0 - MORE_ROW) / CARD_WORDS_ROW).to_u64(), 1, CARD_ROWS)
+    let hidden = if words.len() > fit + 1 { words.len() - fit } else { 0 }
+    if hidden > 0 {
+        let at = for i in 0..ways.len() { if ways[i].msg is .Card(.All(_)) { break i } } else {
+            ways.push(PleaWay { name: "Read all of it", msg: .Nothing, safe: true })
+            ways.len() - 1
+        }
+        ways[at].msg = .Card(.All(true))
+        rows = choice_rows(mut v, ways, room)
+        answers = rows.len().to_f32() * WAYS_ROW + (if left > 0 { MORE_ROW } else { 0.0 })
+    }
+    let h = 12.0 + 12.0 + 22.0 + code + (if words.is_empty() { 0.0 } else { cut_h(words.len(), hidden, CARD_WORDS_ROW) + 6.0 }) + answers + 8.0
+    CardPlan { words, words_hidden: hidden, ways, rows, left, h }
+}
 priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (from, x) = (0u64, 0.0f32)
     for i in 0..cs.len() {
-        let w = wide(mut v, cs[i].name, type_of(12.5, HALF, TEXT)) + 28.0
+        let w = std.f32.min(wide(mut v, cs[i].name, type_of(13.0, HALF, TEXT)) + 30.0, room)
         if x > 0.0 && x + w > room {
             out.push((from, i))
             from = i
@@ -27,23 +71,13 @@ priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u6
     if !cs.is_empty() { out.push((from, cs.len())) }
     out
 }
-priv fn choices_of(mut v: ui.View<Msg>, c: Plea, room: f32, most: u64) -> Vec<PleaWay> {
-    let out = c.choices.clone()
-    if rows_of(mut v, c.code, room - 20.0, card_code_font()).len() > most { out.push(PleaWay { name: "Read all of it", msg: .Chat(.Read { title: c.title.clone(), text: c.code.clone() }) }) }
-    out
-}
 
-fn plea_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 {
-    let .Some(c) = s.plea() else { return 0.0 }
-    let room = w - 24.0 - 24.0
-    let code = if c.code.is_empty() { 0u64 } else { rows_of(mut v, c.code, room - 20.0, card_code_font()).len() }
-    let words = if c.words.is_empty() { 0u64 } else { rows_of(mut v, c.words, room, card_words_font()).len() }
-    let cs = choices_of(mut v, c, room, card_rows(s))
-    12.0 + 12.0 + 22.0 + (if code > 0 { std.num.min(code, card_rows(s)).to_f32() * CARD_CODE_ROW + 14.0 + (if code > card_rows(s) { 20.0 } else { 0.0 }) + 8.0 } else { 0.0 }) + (if words > 0 { words.to_f32() * CARD_WORDS_ROW + 6.0 } else { 0.0 }) + choice_rows(mut v, cs, room).len().to_f32() * 36.0 + 8.0
-}
+fn plea_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 { card_plan(mut v, s, w).h }
 
 fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
-    let .Some(c) = s.plea() else { return }
+    let .Some(k) = s.card else { return }
+    let c = k.plea
+    let p = card_plan(mut v, s, w)
     let room = w - 24.0 - 24.0
     v.col("card-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
         v.col("card", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(BLOOD, 0.6)) }) }) { v =>
@@ -51,28 +85,86 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 sign(mut v, look, "i", c.sign, 16.0, 14.0, AMBER)
                 line(mut v, "t", c.title, px(room - 26.0), type_of(13.0, HALF, TEXT))
             }
-            if !c.code.is_empty() {
-                let rows = rows_of(mut v, c.code, room - 20.0, card_code_font())
-                let n = std.num.min(rows.len(), card_rows(s))
+            if !k.rows.is_empty() {
+                let hidden = s.card_hides()
+                let n = k.rows.len() - hidden
                 gap(mut v, "g", 4.0)
-                v.stack("code", ui.Box { h: px(n.to_f32() * CARD_CODE_ROW + 14.0 + (if rows.len() > n { 20.0 } else { 0.0 })), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
-                    for i in 0..n { let _ = v.paint_text(c.code[rows[i].0..rows[i].1], ui.PaintText { at: ui.Rect { x: 10.0, y: 7.0 + i.to_f32() * CARD_CODE_ROW, w: room, h: CARD_CODE_ROW }, color: ink(TEXT), font: card_code_font() }) }
-                    if rows.len() > n { let _ = v.paint_text("and ${agent.count_of(rows.len() - n, "more line")}", ui.PaintText { at: ui.Rect { x: 10.0, y: 7.0 + n.to_f32() * CARD_CODE_ROW, w: room, h: 20.0 }, color: ink(AMBER), font: card_words_font() }) }
-                    holds(mut v, c.code)
+                v.stack("code", ui.Box { h: px(cut_h(k.rows.len(), hidden, CARD_CODE_ROW) + 14.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+                    for i in 0..n { exact_row(mut v, c.code[k.rows[i].0..k.rows[i].1], 10.0, 7.0 + i.to_f32() * CARD_CODE_ROW, room - 20.0, CARD_CODE_ROW, TEXT) }
+                    if hidden > 0 { note_more(mut v, more_rows(hidden), 10.0, 7.0 + n.to_f32() * CARD_CODE_ROW, room) }
+                    v.describe(0u8, "${c.code[0..k.rows[n - 1].1]}${if hidden > 0 { "\n${more_rows(hidden)}" } else { "" }}")
                 }
                 gap(mut v, "g2", 4.0)
             }
-            if !c.words.is_empty() {
-                let rows = rows_of(mut v, c.words, room, card_words_font())
-                v.stack("words", ui.Box { h: px(rows.len().to_f32() * CARD_WORDS_ROW + 6.0) }) { v =>
-                    for i in 0..rows.len() { let _ = v.paint_text(c.words[rows[i].0..rows[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
+            if !p.words.is_empty() {
+                let n = p.words.len() - p.words_hidden
+                v.stack("words", ui.Box { h: px(cut_h(p.words.len(), p.words_hidden, CARD_WORDS_ROW) + 6.0) }) { v =>
+                    for i in 0..n { let _ = v.paint_text(c.words[p.words[i].0..p.words[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
+                    if p.words_hidden > 0 { note_more(mut v, more_rows(p.words_hidden), 0.0, 2.0 + n.to_f32() * CARD_WORDS_ROW, room) }
                     holds(mut v, c.words)
                 }
             }
-            let cs = choices_of(mut v, c, room, card_rows(s))
-            for (a, z) in choice_rows(mut v, cs, room) {
-                v.row_ix(a, ui.Box { h: px(36.0), gap: 6.0, align: .Center }) { v => for i in a..z { pill(mut v, look, "c$i", cs[i].name, cs[i].msg.clone(), .None, if cs[i].main { .Main } else { .Plain }) } }
+            for (a, z) in p.rows {
+                v.row_ix(a, ui.Box { h: px(WAYS_ROW), gap: 6.0, align: .Center }) { v => for i in a..z {
+                    let x = p.ways[i]
+                    let name = fitting(mut v, x.name, room - 30.0, ui.Font.sized(13.0, HALF))
+                    pill(mut v, look, "c$i", name, x.msg.clone(), .None, if k.due != 0 && !x.safe { .Resting } else if x.main { .Main } else { .Plain })
+                    if name != x.name {
+                        v.describe_label(x.name)
+                        tip(mut v, x.name, v.hover_within(v.scope_id().child("c$i")))
+                    }
+                } }
             }
+            if p.left > 0 { v.stack("left", ui.Box { h: px(MORE_ROW) }) { v => note_more(mut v, "and ${agent.count_of(p.left, "more answer")} that have no place here", 0.0, 0.0, room) } }
         }
     }
+}
+priv fn note_more(mut v: ui.View<Msg>, words: str, x: f32, y: f32, room: f32) {
+    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y, w: room, h: MORE_ROW }, color: ink(AMBER), font: card_words_font() })
+}
+priv fn more_rows(n: u64) -> str { "and ${agent.count_of(n, "more line")}" }
+
+/// A row of something that is shown letter for letter. Letters of scripts that run from right to left turn round what stands between
+/// them, and the font a letter comes from can be wider than ours: so each such run stands by itself, in the order in which it is
+/// read, and everything gets smaller rather than being cut off.
+fn exact_row(mut v: ui.View<Msg>, words: str, x: f32, y: f32, room: f32, h: f32, rgb: u32) {
+    let row = words.replace("\t", "    ")
+    let end = row.len()
+    while end > 0 && row.byte(end - 1) == ' ' { end -= 1 }
+    if end == 0 { return }
+    let parts = runs_of(row[0..end].clone())
+    let (font, all) = (card_code_font(), 0.0f32)
+    let wides: Vec<f32> = []
+    for (a, z) in parts {
+        let w = v.measure_text(row[a..z], font)
+        wides.push(w)
+        all += w
+    }
+    let k = if all > room + 1.0 { room / all } else { 1.0 }
+    let at = x
+    for i in 0..parts.len() {
+        let _ = v.paint_text(row[parts[i].0..parts[i].1], ui.PaintText { at: ui.Rect { x: at, y, w: wides[i] * k + 8.0, h }, color: ink(rgb), font: ui.Font.sized(12.5 * k, MONO) })
+        at += wides[i] * k
+    }
+}
+/// Where a text has to be taken apart so that it is painted in the order of its bytes: around each word from right to left.
+fn runs_of(row: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, i, back) = (0u64, 0u64, false)
+    while i < row.len() {
+        let n = text.after(row, i)
+        let is = runs_back(row[i..n].clone())
+        if is != back && i > from {
+            out.push((from, i))
+            from = i
+        }
+        back = is
+        i = n
+    }
+    if row.len() > from { out.push((from, row.len())) }
+    out
+}
+priv fn runs_back(g: str) -> bool {
+    for c in g.chars() { return (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefe) || (c >= 0x10800 && c <= 0x10fff) || (c >= 0x1e800 && c <= 0x1efff) }
+    false
 }

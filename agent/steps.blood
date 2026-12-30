@@ -268,6 +268,15 @@ pub fn in_marks(words: str) -> str {
     "“${w[0..at]}…”"
 }
 
+/// The same for a card: up to 300 bytes, and nothing in them could pass for the end of the quotation. Cut, it ends with "…”".
+pub fn as_said(words: str) -> str {
+    let head = words[0..words.floor_char_boundary(3_000)]
+    let out: str = ""
+    for c in head.chars() { if hides(c) { out.push(" ") } else { match c { 0x22 | 0xab | 0xbb | 0x201c | 0x201d | 0x201e | 0x201f => out.push("'"), _ => out.push_char(c) } } }
+    let all = std.text.join(std.text.split_whitespace(out), " ")
+    if all.len() <= 300 && head.len() == words.len() { "“$all”" } else { "“${all[0..all.floor_char_boundary(300)]}…”" }
+}
+
 /// `whole` with `new` in the place of `old`, which has to be in it exactly once. Line ends don't count, for models write "\n"
 /// only; the file keeps its own.
 pub fn replaced(whole: str, old: str, new: str) -> std.Result<str, Refusal> {
