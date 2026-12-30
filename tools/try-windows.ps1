@@ -50,6 +50,11 @@ function Look($name) {
 }
 function Keys($k, $wait = 500) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $wait }
 function Read($path) { if (Test-Path $path) { Get-Content -Raw -LiteralPath $path } else { "" } }
+# A command of Scarlet's by its name, the answers on the agent's card among them.
+function Choose($name, $wait = 500) { Keys "^+p"; Keys $name 300; Keys "{ENTER}" $wait }
+# What the last talk holds on the disk, and the processes of the long command.
+function Talk { $f = Get-ChildItem (Join-Path $env:APPDATA "Scarlet\chats") -Recurse -File -Filter *.jsonl -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1; if ($f) { Read $f.FullName } else { "" } }
+function Long { @(Get-CimInstance Win32_Process | Where-Object CommandLine -match "-n 300 127\.0\.0\.1") }
 
 $at = Join-Path ([IO.Path]::GetTempPath()) "scarlet-try-$PID"
 $one = Join-Path $at "first folder"
@@ -109,6 +114,33 @@ Say ((Read $code) -eq $rust) "Accept alone changes nothing on the disk"
 Keys "^s" 1500
 Say ((Read $code) -eq $rust.Replace("len() - 1", "len()")) "one accepted change, saved, is in the file, and only that"
 Keys "^+g" 2500; Look "git"; Keys "^+g"
+
+# The agent's hands: a new file and a command with one press, one that may always run, and Stop.
+$note = Join-Path $one "notes\note.txt"
+$told = "from the agent नमस्ते"
+Choose "Reject all changes" 800
+Choose "New chat" 800
+Keys "^l"; Keys "Write a note"; Keys "{ENTER}" 4000; Look "wants-to-run"
+Say (-not (Test-Path (Split-Path $note))) "a proposed file and a command that waits leave the disk alone"
+Choose "save and run"
+Say (Until { (Read $note) -eq "$told`n" }) "one press on 'Accept 1 change, save and run' writes the new file"
+Say (Until { (Talk) -match "Exit code 0 [^{]*$told" }) "the command saw it, and what it printed came back with all its letters"
+Start-Sleep 2; Look "ran"
+$allowed = Join-Path $env:APPDATA "Scarlet\commands"
+Say (-not (Test-Path $allowed) -or -not (Read $allowed)) "nothing may run by itself yet"
+Choose "Always run this"
+Say (Until { (Read $allowed) -match '"command":"echo again"' }) "'Always run this here' is kept in the app's own folder: $((Read $allowed).Trim())"
+Say (Until { ([regex]::Matches((Talk), "Exit code 0 [^{]*again")).Count -eq 2 }) "the same command then runs without a question"
+Start-Sleep 2; Look "always"
+Say ((Long).Count -eq 0) "another command still asks"
+Choose "Run"
+Say (Until { (Long).Count -ge 2 }) "the long command runs: $((Long | ForEach-Object Name) -join ', ')"
+Look "long"
+Keys "^l"; Keys "{ESC}"
+Say (Until { (Long).Count -eq 0 } 5) "Stop ends it with everything it started"
+$p.Refresh()
+Say (-not $p.HasExited) "and only that: the window is still there"
+Start-Sleep 1; Look "stopped"
 
 Keys "^o" 500
 $dialog = Until { [Win]::Class() -eq "#32770" }

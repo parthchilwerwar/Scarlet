@@ -116,6 +116,8 @@ fn State.on_run(mut s: State, move m: RunMsg, mut c: ui.Cmds<Msg>) {
     }
 }
 
+/// Whether the system's shell runs all of it. The one of Windows would run the first line and forget the others.
+priv fn takes_lines(flavor: std.path.PathFlavor, command: str) -> bool { !(flavor is .Windows) || !command.contains("\n") }
 /// The step `nth` of the reply wants to run something, or to know the problems.
 fn State.take_run(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want) {
     let (command, why, limit) = match want {
@@ -129,8 +131,7 @@ fn State.take_run(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want
             return
         }
     }
-    // Windows' shell would run the first line and forget the others.
-    if std.path.host_flavor() is .Windows && command.contains("\n") {
+    if !takes_lines(std.path.host_flavor(), command) {
         step.refuse(.Lines, "")
         return
     }

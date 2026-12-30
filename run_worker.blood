@@ -67,6 +67,7 @@ priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: st
     let left: Option<(std.sys.Exit, u64)> = .None
     // What it printed last, and when that was told.
     let (told, told_at) = ("", 0u64)
+    let looked_at: u64 = 0
     let open = true
     loop {
         let now = since.elapsed_ns()
@@ -83,7 +84,11 @@ priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: st
             }
             .Err(_) => {}
         }
-        if left.is_none() { if (child.try_wait() ?? .None) is .Some(x) { left = .Some((x, now)) } }
+        // Not before every piece of a loud program: that would take longer than reading it.
+        if left.is_none() && (!open || now - looked_at >= RUN_LOOK_NS) {
+            looked_at = now
+            if (child.try_wait() ?? .None) is .Some(x) { left = .Some((x, now)) }
+        }
         if left is .Some((x, at)) { if !open || now - at > LEFT_LOUD_NS {
             end = ended(x)
             break

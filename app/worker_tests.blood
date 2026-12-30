@@ -1,16 +1,16 @@
-/// The thread that runs commands, with real programs of the system. On Windows the same is to be tried by hand.
+/// The thread that runs commands, with real programs of the system: `sh`, and `cmd` on Windows.
 namespace scarlet
 
-priv fn start_next(asks: std.sync.Channel<RunAsk>, commands: Vec<(str, u64)>, mut sent: u64) {
+priv fn start_next(asks: std.sync.Channel<RunAsk>, dir: str, commands: Vec<(str, u64)>, mut sent: u64) {
     if sent == commands.len() { return }
     sent += 1
-    let _ = asks.try_send(.Start { no: sent, dir: "/usr", command: commands[sent - 1].0.clone(), limit: commands[sent - 1].1 })
+    let _ = asks.try_send(.Start { no: sent, dir: dir.clone(), command: commands[sent - 1].0.clone(), limit: commands[sent - 1].1 })
 }
 struct Ran { end: RunEnd, ms: u64, text: str, told: str, lines: Vec<str> }
 
-/// Runs them one after the other in `/usr` and answers what came of each. After the first output with `stop_at` in it, the person
+/// Runs them one after the other in `dir` and answers what came of each. After the first output with `stop_at` in it, the person
 /// stops it, or closes the window.
-priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin"], close: bool = false) -> Vec<Ran> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin"], close: bool = false, dir: str = "/usr") -> Vec<Ran> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let out: Vec<Ran> = []
     let asks: std.sync.Channel<RunAsk> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move asks)
@@ -21,21 +21,22 @@ priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH
     scope {
         let hand = fork { run_on(asks, news, env, window) }
         let sent: u64 = 0
-        start_next(asks, commands, mut sent)
+        start_next(asks, dir, commands, mut sent)
         let lines: Vec<str> = []
-        for _ in 0u64..1200 {
+        let since = std.time.Timer.start()
+        while since.elapsed_ms() < 45_000 {
             match news.recv_timeout(25_000_000) {
                 .Ok(.Last { line: x, .. }) => {
                     lines.push(x.clone())
                     if !stop_at.is_empty() && x.contains(stop_at) { if close { std.sync.Channel.close(asks) } else {
                         let _ = asks.try_send(.Stop)
                         // It waits until the first one is gone.
-                        start_next(asks, commands, mut sent)
+                        start_next(asks, dir, commands, mut sent)
                     } }
                 }
                 .Ok(.Over { no, end, ms, out: p }) => {
                     out.push(Ran { end, ms, text: p.text(), told: p.told(), lines: std.mem.replace(mut lines, []) })
-                    if no == sent { start_next(asks, commands, mut sent) }
+                    if no == sent { start_next(asks, dir, commands, mut sent) }
                 }
                 _ => {}
             }
@@ -46,6 +47,189 @@ priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH
     }
     out
 }
+
+// What is the same on every system
+
+/// One thing to do, as `sh` and as `cmd` want it, and what has to come of it.
+struct Case { sh: str, cmd: str, end: RunEnd, text: str }
+priv fn both(words: str, move end: RunEnd, text: str) -> Case { Case { sh: words.clone(), cmd: words.clone(), end, text: text.clone() } }
+priv fn here(sh: str, cmd: str) -> str { if std.os.windows() { cmd.clone() } else { sh.clone() } }
+
+/// A project with letters and spaces in its names, and a folder with small programs, as `npm` puts them there: a `.cmd` on Windows.
+priv fn bench(d: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (rel, words) in [
+        ("with sp\u{e4}ce/in side.txt", "one\ntwo words\n")
+        ("with sp\u{e4}ce/नमस्ते.txt", "ü 🎉\n")
+        ("tools/greet", "#!/bin/sh\necho \"greet $$1\"\nexit 7\n")
+        ("tools/greet.cmd", "@echo off\r\necho greet %~1\r\nexit /b 7\r\n")
+        ("tools/fine", "#!/bin/sh\necho fine\n")
+        ("tools/fine.cmd", "@echo off\r\necho fine\r\n")
+        ("lure", "#!/bin/sh\necho from the project\n")
+        ("lure.cmd", "@echo from the project\r\n")
+        // Writes into the file it is given, many times a second, until somebody ends it.
+        ("beat", "#!/bin/sh\nwhile :; do echo x >> \"$$1\"; $${2:-:} noise; sleep 0.1; done\n")
+        ("beat.cmd", "@echo off\r\n:again\r\necho x>>%1\r\nif not \"%2\"==\"\" echo noise\r\nping -n 1 127.0.0.1>nul\r\ngoto again\r\n")
+    ] {
+        let to = project.join(d, rel)
+        if project.dir_of(to) is .Some(up) { std.sys.Fs.make_dir_all(up)? }
+        std.sys.Fs.write(to, std.bytes.of_str(words))?
+    }
+}
+/// What the program itself has around it, as it is, with the folder `tools` before all others and a key that no command may see.
+priv fn around(d: str) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<(str, str)> = []
+    let path = here("/usr/bin:/bin", "")
+    for (k, v) in std.sys.Env.vars() { if k.is_empty() { continue } else if k.upper() == "PATH" { path = v.clone() } else if !k.upper().starts_with("SCARLET") { all.push((k.clone(), v.clone())) } }
+    all.push(("PATH", "${project.join(d, "tools")}${here(":", ";")}$path"))
+    all.push(("SCARLET_AI_KEY", "sk-very-secret"))
+    all.push(("SCARLET_MINE", "my own"))
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(all) ?? std.sys.EnvMap.empty()) } { agent.env_without_key() }
+}
+/// The same, after the small programs were allowed to run: `sh` asks for that.
+priv fn ready(d: str) -> Vec<str> needs { Bell, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let env = around(d)
+    if !std.os.windows() { assert ran([("chmod +x tools/greet tools/fine lure beat", 20)], "", env, false, d)[0].end == .Code(0) }
+    env
+}
+
+test "exit codes, quotes, spaces, other letters and small programs are the same on every system" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            bench(d)?
+            let env = ready(d)
+            let cases: Vec<Case> = [
+                both("exit 3", .Code(3), "")
+                // Too large for a byte there. It must never read as "all is well".
+                Case { sh: "exit 255", cmd: "exit -1", end: .Code(255), text: "" }
+                Case { sh: "exit 1", cmd: "exit 256", end: .Code(1), text: "" }
+                both("echo one&& echo two", .Code(0), "one\ntwo\n")
+                Case { sh: "sh -c 'exit 5' && echo no", cmd: "cmd /c exit 5 && echo no", end: .Code(5), text: "" }
+                Case { sh: "echo wrong >&2; echo right", cmd: ">&2 echo wrong& echo right", end: .Code(0), text: "wrong\nright\n" }
+                both("echo 50% off", .Code(0), "50% off\n")
+                both("echo नमस्ते äé 🎉", .Code(0), "नमस्ते äé 🎉\n")
+                Case { sh: "cat 'with sp\u{e4}ce/in side.txt'", cmd: "type \"with sp\u{e4}ce\\in side.txt\"", end: .Code(0), text: "one\ntwo words\n" }
+                Case { sh: "cat \"with sp\u{e4}ce/नमस्ते.txt\"", cmd: "type \"with sp\u{e4}ce\\नमस्ते.txt\"", end: .Code(0), text: "ü 🎉\n" }
+                Case { sh: "ls 'with sp\u{e4}ce'", cmd: "dir /b \"with sp\u{e4}ce\"", end: .Code(0), text: "in side.txt\nनमस्ते.txt\n" }
+                Case { sh: "cd 'with sp\u{e4}ce' && grep \"two words\" \"in side.txt\"", cmd: "cd \"with sp\u{e4}ce\" && findstr /c:\"two words\" \"in side.txt\"", end: .Code(0), text: "two words\n" }
+                // By its name through PATH, and in quotes from the first letter to the last.
+                both("greet hello", .Code(7), "greet hello\n")
+                Case { sh: "\"tools/greet\" \"x  & y\"", cmd: "\"tools\\greet.cmd\" \"x  y\"", end: .Code(7), text: here("greet x  & y\n", "greet x  y\n") }
+                both("fine && greet you", .Code(7), "fine\ngreet you\n")
+                // Nobody answers a question: the input is at its end.
+                Case { sh: "read x; echo \"got [$$x]\"", cmd: "pause>nul& echo got []", end: .Code(0), text: "got []\n" }
+                Case { sh: "true", cmd: "ver>nul", end: .Code(0), text: "" }
+            ]
+            let commands: Vec<(str, u64)> = []
+            for x in cases { commands.push((here(x.sh, x.cmd), 20)) }
+            let all = ran(commands, "", env, false, d)
+            // Said with its command, so that a log from far away tells what is wrong.
+            let (want, got) = ("", "")
+            for i in 0..cases.len() {
+                want.push("${commands[i].0}\n  ${cases[i].end} ${std.json.encode(cases[i].text)}\n")
+                got.push(if i < all.len() { "${commands[i].0}\n  ${all[i].end} ${std.json.encode(all[i].text)}\n" } else { "${commands[i].0}\n  never came\n" })
+            }
+            std.r#test.assert_eq_str("what came of each", got, want)
+        }?
+    }
+}
+
+test "a program that lies in the project isn't found by its bare name, and nobody sees the key" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            bench(d)?
+            let env = ready(d)
+            let all = ran([("lure", 20), (here("./lure", ".\\lure"), 20), (here("env", "set"), 20)], "", env, false, d)
+            assert all.len() == 3
+            assert all[0].end != .Code(0) && !all[0].text.contains("from the project")
+            assert all[1].end == .Code(0) && all[1].text == "from the project\n"
+            let seen = all[2].text
+            assert !seen.contains("sk-very-secret") && !seen.upper().contains("SCARLET_AI_KEY")
+            // The rest is what a terminal has.
+            for x in ["SCARLET_MINE=my own\n", "TERM=dumb\n", "SCARLET_RUN=", "GIT_TERMINAL_PROMPT=0\n"] { assert seen.contains(x) }
+            if std.os.windows() { assert seen.upper().contains("SYSTEMROOT=") }
+        }?
+    }
+}
+
+test "output comes in pieces while it goes on, also when one ends inside of a letter" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let env = around(d)
+            let slowly = here("printf 'one\\nh\\303'; sleep 0.6; printf '\\251 two\\n'; sleep 0.6; printf '\\377 three\\n'", "powershell -NoProfile -Command \"$$o=[Console]::OpenStandardOutput(); function p([byte[]]$$b){$$o.Write($$b,0,$$b.Length); $$o.Flush()}; p 111,110,101,10,104,195; Start-Sleep -m 600; p 169,32,116,119,111,10; Start-Sleep -m 600; p 255,32,116,104,114,101,101,10\"")
+            let all = ran([(slowly, 40)], "", env, false, d)
+            std.r#test.assert_eq_str("the whole", all[0].text, "one\nhé two\n\u{fffd} three\n")
+            assert all[0].ms >= 1200 && all[0].lines.contains("h") && all[0].lines.contains("hé two")
+        }?
+    }
+}
+
+test "a loud program is read to its end, and little of it is kept" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let env = around(d)
+            let big = "a line of nothing\n".repeat(400_000)
+            std.sys.Fs.write(project.join(d, "big.txt"), std.bytes.of_str(big))?
+            let loud = here("cat big.txt; echo the end", "type big.txt& echo the end")
+            let all = ran([(loud, 40)], "", env, false, d)
+            assert all[0].end == .Code(0) && all[0].text.len() < 500_000 && all[0].told.len() < 25_000
+            assert all[0].told.starts_with("a line of nothing\n") && all[0].told.contains("lines left out here]") && all[0].told.ends_with("the end\n")
+        }?
+    }
+}
+
+/// Begins something that goes on in the background and writes into `file`, waits until it does, says so, and then does `then`.
+priv fn beating(file: str, then: str, loud: bool = false) -> str {
+    here(
+        "./beat $file${if loud { " echo" } else { "" }} & while [ ! -e $file ]; do sleep 0.05; done; echo it may go; $then",
+        "start \"\" /b cmd /c .\\beat.cmd $file${if loud { " loud" } else { "" }}& (for /l %i in (1,1,60) do @if not exist $file ping -n 2 127.0.0.1>nul)& echo it may go& $then",
+    )
+}
+/// Whether something wrote into the file, and nothing does any more.
+priv fn is_still(d: str, file: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let to = project.join(d, file)
+    let before = (std.sys.Fs.read(to) ?? []).len()
+    std.sys.Clock.sleep(std.time.millis(1500))
+    before > 0 && (std.sys.Fs.read(to) ?? []).len() == before
+}
+
+test "Stop, the end of the time and a closed window end a command with everything it started" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            bench(d)?
+            let env = ready(d)
+            let on = here("sleep 100", "ping -n 100 127.0.0.1>nul")
+            let all = ran([(beating("one.txt", on), 60), ("echo next", 20)], "may go", env, false, d)
+            assert all.len() == 2 && all[0].end == .Stopped && all[0].text == "it may go\n" && all[1].text == "next\n"
+            assert is_still(d, "one.txt")
+            let all = ran([(beating("two.txt", on), 60)], "may go", env, true, d)
+            assert all[0].end == .Stopped && is_still(d, "two.txt")
+            // Long enough for its beginning, on a slow computer too.
+            let all = ran([(beating("three.txt", on), 12)], "", env, false, d)
+            assert all[0].end == .Late && all[0].ms >= 12_000 && all[0].ms < 20_000 && all[0].text == "it may go\n"
+            assert is_still(d, "three.txt")
+        }?
+    }
+}
+
+test "what goes on behind a command that has ended doesn't hold it up, and ends with it" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            bench(d)?
+            let env = ready(d)
+            let all = ran([(beating("quiet.txt", "exit 4"), 40), (beating("loud.txt", "exit 0", true), 40)], "", env, false, d)
+            assert all.len() == 2 && all[0].end == .Code(4) && all[1].end == .Code(0)
+            assert all[0].text == "it may go\n" && all[1].text.contains("it may go\n")
+            assert is_still(d, "quiet.txt") && is_still(d, "loud.txt")
+        }?
+    }
+}
+
+test "a command of several lines is refused where the shell would forget all but the first" {
+    assert !takes_lines(.Windows, "echo one\necho two") && takes_lines(.Posix, "echo one\necho two") && takes_lines(.Windows, "echo one && echo two")
+}
+
+// What only a system with `sh` has
+
 /// Whether no process with this number runs any more; waits a while for its end.
 priv fn is_dead(pid: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if pid.len() < 2 { return false }
@@ -85,24 +269,6 @@ test "what a command gets to see is the program's own surroundings without the k
     }
 }
 
-test "output comes while it goes on, in pieces that cut a letter in two" {
-    if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
-        let all = ran([("printf 'one\\nh\\303'; sleep 0.4; printf '\\251 two\\n'; sleep 0.3; printf '\\377 three\\n'", 20)])
-        assert all[0].text == "one\nhé two\n\u{fffd} three\n" && all[0].ms >= 700
-        assert all[0].lines.len() >= 2 && all[0].lines[0] == "h" && all[0].lines.contains("hé two")
-    }
-}
-
-test "a loud program is read to its end, and little of it is kept" {
-    if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
-        let all = ran([("yes 'a line of nothing' | head -c 40000000; echo; echo the end", 30)])
-        assert all[0].end == .Code(0) && all[0].text.len() < 500_000 && all[0].told.len() < 25_000
-        assert all[0].told.starts_with("a line of nothing\n") && all[0].told.contains("lines left out here]") && all[0].told.ends_with("the end\n")
-    }
-}
-
 test "at the end of its time a command is stopped, and what it started goes with it" {
     if std.os.windows() { return }
     provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
@@ -125,15 +291,5 @@ test "Stop ends it at once and the next one runs; with the window everything end
         let last = ran([("sleep 982 & echo \"pids $$$$ $$! go\"; wait", 60)], " go", ["PATH=/usr/bin:/bin"], true)
         let ws = last[0].text.split(" ")
         assert is_dead(ws[1]) && is_dead(ws[2])
-    }
-}
-
-test "what a command leaves behind doesn't hold it up, and ends too" {
-    if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
-        let all = ran([("sleep 991 & echo \"pids $$! left\"; exit 4", 60), ("sh -c 'while :; do echo noise; sleep 0.05; done' & echo \"pids $$! left\"", 60)])
-        assert all[0].end == .Code(4) && all[0].ms < 3000 && is_dead(all[0].text.split(" ")[1])
-        assert all[1].end == .Code(0) && all[1].ms < 6000
-        assert is_dead(all[1].text.split("pids ")[1].split(" ")[0])
     }
 }
