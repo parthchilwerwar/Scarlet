@@ -455,6 +455,8 @@ priv fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
         s.tell("One thing at a time", "A change to some lines is still being written. Wait for it, or close its box.")
         return
     }
+    // The reply is there, and only the servers still look at it.
+    if s.runs.check.is_some() && !s.chat.words.text().trim().is_empty() { s.stop() }
     if s.chat.busy || s.chat.words.text().trim().is_empty() { return }
     for x in s.chat.chips { if x.waiting { return } }
     let t = s.next_talk()
@@ -477,10 +479,11 @@ priv fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     s.chat.hint = .None
     s.composing = ""
     s.chat.top = .None
+    s.runs.rounds = 0
     s.question()
 }
 /// Sends the talk as it stands, and makes room for the reply.
-priv fn State.question(mut s: State) {
+fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
@@ -493,9 +496,10 @@ priv fn State.question(mut s: State) {
 /// Ends the reply at once; what came so far stays.
 fn State.stop(mut s: State) {
     if !s.chat.busy { return }
-    s.end_reply(.Stopped)
+    s.stop_run()
+    s.end_reply(if s.drop_check() { .Whole } else { .Stopped })
 }
-priv fn State.end_reply(mut s: State, move how: agent.End) {
+fn State.end_reply(mut s: State, move how: agent.End) {
     s.chat.busy = false
     s.chat.thinks = false
     let n = s.chat.talk.said.len()
@@ -525,7 +529,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
             s.chat.parts[last - 1].grow(s.chat.talk.said[last - 1].text, mut s.chat.next)
         }
         .Used { no: _, used: _ } => {}
-        .Done { no, end } => if s.chat.busy && no == s.chat.no { s.end_reply(end) }
+        .Done { no, end } => if s.chat.busy && no == s.chat.no { if !(end is .Whole && s.begin_check()) { s.end_reply(end) } }
         .Plain { no, model } => {
             s.chat.plain = model
             if s.chat.busy && no == s.chat.no { s.chat.thinks = false }
@@ -547,7 +551,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         .Fetched { no, nth, rel, barred, content } => if s.chat.busy && no == s.chat.no && nth < s.chat.talk.said[last - 1].steps.len() {
             let step = s.chat.talk.said[last - 1].steps[nth].clone()
             let want = step.want()
-            if want is .Make { .. } | .Remove { .. } | .Move { .. } { s.fetched_file(mut step, nth, want, rel, barred, content) } else if barred is .Some(r) { step.refuse(r, rel) } else if want is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content)) }
+            if want is .Make { .. } | .Remove { .. } | .Move { .. } { s.fetched_file(mut step, nth, want, rel, barred, content) } else if want is .Problems { .. } { s.look_there(mut step, nth, rel, barred, content) } else if barred is .Some(r) { step.refuse(r, rel) } else if want is .Edit { rel: to, old, new } { let _ = s.propose(mut step, to, old, new, .Some(content)) }
             step.out = !step.done
             s.chat.talk.said[last - 1].steps[nth] = step
             s.take_steps()
@@ -653,6 +657,8 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
         }
     }
     s.chat.talk = t
+    s.runs.outs = []
+    s.runs.checked = []
     // Whatever it read before was in another talk, or before a pause in which anything may have changed.
     s.chat.seen = []
     s.chat.top = .None

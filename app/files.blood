@@ -434,11 +434,13 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.stay(i)
             s.show(i, mut c)
             s.changed(i, move content)
+            s.run_waits("${s.tabs[i].name} changed on the disk, too. Choose first which one counts.")
         }
         .NotSaved { tab, why } => {
             let .Some(i) = s.tab_of(tab) else { return }
             s.stay(i)
             s.tell("${s.tabs[i].name} was not saved", "$why Your text is still here.")
+            s.run_waits("${s.tabs[i].name} was not saved. $why")
         }
         .Changed { tab, content } => if s.tab_of(tab) is .Some(i) { if !s.tabs[i].saving { s.changed(i, move content) } }
         .Made { no, rel, dir } => if no == s.no {
@@ -471,6 +473,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .NotDone { what, why, rel } => {
             s.tell(what, why)
+            if !rel.is_empty() { s.run_waits("$what. $why") }
             for i in 0..s.tabs.len() { if s.tabs[i].moving && project.rel_of(s.root, s.tabs[i].path) == .Some(rel.clone()) { s.landed(i) } }
         }
         .Touched { no, rels, gone } => if no == s.no {

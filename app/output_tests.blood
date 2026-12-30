@@ -1,0 +1,55 @@
+/// What programs print, as text.
+namespace scarlet
+
+/// Everything washed that comes in these pieces.
+priv fn washed(pieces: Vec<Vec<u8>>) -> str {
+    let w = Wash {}
+    let p = Printed {}
+    for x in pieces { p.add(w.feed(x)) }
+    p.add(w.end())
+    p.text()
+}
+priv fn washed_words(words: str) -> str { washed([std.bytes.of_str(words)]) }
+
+test "colours, titles, bells and other orders for a terminal are no text" {
+    assert washed_words("\u{1b}[31mred\u{1b}[0m and \u{1b}[1;38;5;12mbold\u{1b}[m") == "red and bold"
+    assert washed_words("\u{1b}]0;a title\u{7}one\u{1b}]8;;http://x\u{1b}\\two\u{7}\u{1b}(B\u{1b}7\u{1b}[2K") == "onetwo"
+    assert washed_words("tab\tstays\r\nline\r\n") == "tab\tstays\nline\n"
+    // A line that is written again and again is there once, and so is a letter.
+    assert washed_words("start\n10%\r50%\r100%\ndone\r\n") == "start\n100%\ndone\n" && washed_words("abc\u{8}\u{8}xy") == "axy"
+}
+
+test "it doesn't matter where the pieces are cut, also inside a letter" (seed: u64, mut t: std.Tape) {
+    let all = std.bytes.of_str("é\u{1b}[32m中文 🎉\r\nab\rcd\u{1b}]0;x\u{1b}\\ü\n")
+    all.push(0xe4)
+    let pieces: Vec<Vec<u8>> = [[]]
+    for b in all {
+        if t.pick(3) == 0 { pieces.push([]) }
+        let last = pieces.len() - 1
+        pieces[last].push(b)
+    }
+    assert washed(pieces) == "é中文 🎉\ncdü\n\u{fffd}"
+}
+
+test "of a loud program the beginning and the end are kept, with a word about what is missing" {
+    let p = Printed {}
+    for i in 0u64..100_000 { p.add("line $i\n") }
+    let told = p.told()
+    assert told.len() < 25_000 && told.starts_with("line 0\nline 1\n") && told.ends_with("\nline 99999\n") && p.last() == "line 99999"
+    let rows = told.split("\n")
+    let at = for i in 0..rows.len() { if rows[i].starts_with("[") { break i } } else { 0u64 }
+    let (before, after) = (std.num.parse_u64(rows[at - 1][5..]) ?? 0, std.num.parse_u64(rows[at + 1][5..]) ?? 0)
+    assert rows[at] == "[${after - before - 1} lines left out here]"
+    assert p.text().len() < 500_000 && p.text().contains("left out here")
+    // One endless line, and one that is short.
+    let q = Printed {}
+    for _ in 0..1000u64 { q.add("é".repeat(1000)) }
+    assert q.told().len() < 25_000 && q.told().contains("bytes left out here") && !q.told().contains("\u{fffd}") && q.last().len() <= 400
+    let r = Printed {}
+    r.add("just this")
+    assert r.told() == "just this" && r.text() == "just this" && r.last() == "just this" && Printed {}.last() == "" && Printed {}.told() == ""
+    // A progress line after a mountain of text goes on in its place.
+    p.add("10%\r20%")
+    p.add("\r30%")
+    assert p.text().ends_with("line 99999\n30%")
+}

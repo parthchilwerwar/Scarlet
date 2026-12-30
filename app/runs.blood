@@ -1,26 +1,410 @@
-/// Commands that the agent wants to run, and what the language servers find wrong with its work. Nothing runs before the person
-/// said yes to exactly these words.
+/// Commands that the agent wants to run. Nothing runs before the person said yes to exactly these words, now or once for this
+/// project. What waits for a yes besides, changes or texts that aren't saved, can be answered with the same press.
 namespace scarlet
 
 pub struct Runs {
     /// For the thread that runs them.
     pub asks: Vec<RunAsk> = []
+    /// What runs without a question: the full path of a project and the command, letter for letter. Kept in the app's own folder.
+    pub always: Vec<(str, str)> = []
+    /// Counts the commands.
+    pub no: u64 = 0
+    pub now: Option<RunNow> = .None
+    /// What the last ones printed, by the places of their messages and steps in the talk.
+    pub outs: Vec<(u64, u64, str)> = []
+    /// The one whose output is being read while it runs, or 0.
+    pub reading: u64 = 0
+    /// Counts what the servers are waited for. See `app/checks.blood`.
+    pub turn: u64 = 0
+    pub look: Option<Looking> = .None
+    pub check: Option<Checking> = .None
+    /// How often the agent was sent back with new problems since the person asked.
+    pub rounds: u64 = 0
+    /// What came of the checks, by the places of the replies, and whether all is well.
+    pub checked: Vec<(u64, str, bool)> = []
+}
+/// So many outputs can be read in full; of older ones there is what the agent got.
+const OUTS_MOST: u64 = 30
+
+/// The command that the agent waits for.
+pub struct RunNow {
+    pub no: u64
+    /// The places of its message and of its step in the talk.
+    pub said: u64
+    pub nth: u64
+    pub command: str
+    pub why: str
+    /// In seconds.
+    pub limit: u64
+    pub stage: RunStage = .Asked
+    /// Why it didn't begin although the person said yes.
+    pub trouble: str = ""
+    /// What wasn't in the files when it began, for the agent.
+    pub without: str = ""
+    /// What it printed last.
+    pub line: str = ""
+}
+@derive(Copy, Eq, Show)
+pub enum RunStage {
+    Asked
+    /// The yes is there, and what belongs to it is being saved.
+    Saving
+    Running
+    /// The person stopped it, and its last words are still to come.
+    Leaving
 }
 
 pub enum RunMsg {
+    /// The person's word on the command with this number.
+    Answer(u64, RunWay)
+    /// All that the step printed, by its message and its place in there.
+    Read { said: u64, nth: u64 }
+    /// Asks again before this runs in the open project.
+    Forget(str)
     Heard(RunNews)
+    /// A server had time enough.
+    Late(u64)
+}
+@derive(Copy, Eq, Show)
+pub enum RunWay {
+    /// With the files as they are.
+    Yes
+    /// Everything proposed is accepted and everything saved first.
+    Whole
+    Always
+    No
 }
 
-/// What the thread is asked for, and what it tells.
-pub enum RunAsk { Stop }
-pub enum RunNews { Nothing }
+/// What the thread is asked for.
+pub enum RunAsk {
+    /// `limit` in seconds.
+    Start { no: u64, dir: str, command: str, limit: u64 }
+    Stop
+    /// All that was printed so far.
+    Tell
+}
+pub enum RunNews {
+    /// What it printed last.
+    Last { no: u64, line: str }
+    All { no: u64, out: Printed }
+    /// `ms`: how long it took.
+    Over { no: u64, end: RunEnd, ms: u64, out: Printed }
+}
+@derive(Eq, Show)
+pub enum RunEnd {
+    Code(u8)
+    /// By a signal with this number.
+    Killed(u8)
+    /// Its time was up.
+    Late
+    Stopped
+    /// It didn't begin.
+    NotRun(str)
+}
 
-fn State.on_run(mut _s: State, move m: RunMsg, mut _c: ui.Cmds<Msg>) {
-    match move m { .Heard(_) => {} }
+fn State.on_run(mut s: State, move m: RunMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Answer(no, way) => s.answer_run(no, way)
+        .Read { said, nth } => s.read_output(said, nth)
+        .Forget(command) => {
+            let root = s.root.clone()
+            s.runs.always.retain { x => !(x.0 == root && x.1 == command) }
+            s.keep_commands()
+        }
+        .Heard(n) => s.heard_run(move n)
+        .Late(no) => s.too_late(no, mut c)
+    }
 }
 
 /// The step `nth` of the reply wants to run something, or to know the problems.
-fn State.take_run(mut _s: State, mut step: agent.Step, _nth: u64, _want: agent.Want) { step.refuse(.Odd, "") }
+fn State.take_run(mut s: State, mut step: agent.Step, nth: u64, want: agent.Want) {
+    let (command, why, limit) = match want {
+        .Run { command, why, limit } => (command.clone(), why.clone(), limit)
+        .Problems { .. } => {
+            s.take_look(mut step, nth, want)
+            return
+        }
+        _ => {
+            step.refuse(.Odd, "")
+            return
+        }
+    }
+    // Windows' shell would run the first line and forget the others.
+    if std.path.host_flavor() is .Windows && command.contains("\n") {
+        step.refuse(.Lines, "")
+        return
+    }
+    let said = s.chat.talk.said.len() - 1
+    // A reply that was asked for again takes the place of the old one.
+    s.runs.outs.retain { x => x.0 < said || (x.0 == said && x.1 < nth) }
+    s.runs.no += 1
+    let r = RunNow { no: s.runs.no, said, nth, command: command.clone(), why, limit }
+    let free = s.runs.always.contains((s.root.clone(), command.clone())) && s.count_all_proposed() == 0 && s.not_saved().is_empty()
+    s.runs.now = .Some(r)
+    step.did = "${if free { "Running" } else { "Wants to run" }} ${agent.in_marks(command)}"
+    if free { s.start_run() }
+}
+
+/// How many yeses all proposals together take.
+pub fn State.count_all_proposed(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.tabs { n += t.count_proposed() }
+    n
+}
+/// The files with text that isn't saved.
+priv fn State.not_saved(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.tabs { if t.is_unsaved() && !t.path.is_empty() { out.push(project.rel_of(s.root, t.path) ?? t.name.clone()) } }
+    out
+}
+priv fn and_so_on(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 0 { return "" }
+    if n == 1 { return names[0].clone() }
+    if n > 4 { return "${names[0]}, ${names[1]}, ${names[2]} and ${n - 3} more" }
+    let most = names.clone()
+    most.truncate(n - 1)
+    "${std.text.join(most, ", ")} and ${names[n - 1]}"
+}
 
 /// What the person is asked right now.
-fn State.run_plea(_s: State) -> Option<Plea> { .None }
+fn State.run_plea(s: State) -> Option<Plea> {
+    let .Some(r) = s.runs.now else { return .None }
+    if !(r.stage is .Asked) { return .None }
+    let (n, mine) = (s.count_all_proposed(), s.not_saved())
+    let words: Vec<str> = []
+    if !r.trouble.is_empty() { words.push(r.trouble.clone()) }
+    if !r.why.is_empty() { words.push("The agent says: “${r.why}”") }
+    if n > 0 {
+        words.push("${if n == 1 { "A proposed change waits" } else { "$n proposed changes wait" }} for your answer. The command sees only what is saved.")
+        let gone = s.to_go()
+        if !gone.is_empty() { words.push("To accept all of them deletes ${and_so_on(gone)}.") }
+        if !mine.is_empty() { words.push("Your own edits in ${and_so_on(mine)} are saved with them.") }
+    } else if !mine.is_empty() { words.push("${if mine.len() == 1 { "${mine[0]} has edits that aren't" } else { "Edits in ${and_so_on(mine)} aren't" }} saved. The command sees only what is saved.") }
+    let ways: Vec<PleaWay> = if n > 0 { [
+        PleaWay { name: "Accept ${agent.count_of(n, "change")}, save and run", msg: .Run(.Answer(r.no, .Whole)), main: true }
+        PleaWay { name: "Run without ${if n == 1 { "it" } else { "them" }}", msg: .Run(.Answer(r.no, .Yes)) }
+    ] } else if !mine.is_empty() { [
+        PleaWay { name: "Save and run", msg: .Run(.Answer(r.no, .Whole)), main: true }
+        PleaWay { name: "Run without saving", msg: .Run(.Answer(r.no, .Yes)) }
+    ] } else { [
+        PleaWay { name: "Run", msg: .Run(.Answer(r.no, .Yes)), main: true }
+        PleaWay { name: "Always run this here", msg: .Run(.Answer(r.no, .Always)) }
+    ] }
+    ways.push(PleaWay { name: "Don't run", msg: .Run(.Answer(r.no, .No)) })
+    .Some(Plea { sign: .Terminal, title: "Run this command?", code: r.command.clone(), words: std.text.join(words, "\n"), choices: ways })
+}
+
+priv fn State.answer_run(mut s: State, no: u64, way: RunWay) {
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    // The word was about another command, or was given already.
+    if r.no != no || !(r.stage is .Asked) {
+        s.runs.now = .Some(r)
+        return
+    }
+    r.trouble = ""
+    match way {
+        .No => {
+            s.end_step(r.said, r.nth, "The person doesn't want this to run. Don't try it again, also not in other words. Go on without it, or ask what they would rather have.", "Not run: ${agent.in_marks(r.command)}", true)
+            return
+        }
+        .Whole => {
+            r.stage = .Saving
+            s.runs.now = .Some(r)
+            // What belongs to it goes on after this message, in `tend_runs`.
+            s.decide_all(true)
+            return
+        }
+        .Always => {
+            s.runs.always.push((s.root.clone(), r.command.clone()))
+            s.keep_commands()
+        }
+        .Yes => {}
+    }
+    s.runs.now = .Some(r)
+    s.start_run()
+}
+priv fn State.start_run(mut s: State) {
+    let (n, mine) = (s.count_all_proposed(), s.not_saved())
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    r.stage = .Running
+    if n > 0 { r.without = "Your ${if n == 1 { "proposed change was" } else { "$n proposed changes were" }} not in the files: the person hasn't accepted ${if n == 1 { "it" } else { "them" }} yet. " }
+    if !mine.is_empty() { r.without.push("Edits of the person in ${and_so_on(mine)} aren't saved and were not in the files either. ") }
+    s.runs.asks.push(.Start { no: r.no, dir: s.root.clone(), command: r.command.clone(), limit: r.limit })
+    s.chat.talk.said[r.said].steps[r.nth].did = "Running ${agent.in_marks(r.command)}"
+    s.runs.now = .Some(r)
+}
+
+/// After the yes: waits until everything is on the disk, and runs the command then.
+fn State.tend_runs(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.tend_checks(mut c)
+    if !(s.runs.now is .Some(r) && r.stage is .Saving) { return }
+    let waits = false
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].moving {
+            waits = true
+            continue
+        }
+        if s.tabs[i].clash.is_some() && s.tabs[i].doc.is_changed() {
+            s.run_waits("${s.tabs[i].name} changed on the disk, too. Choose first which one counts.")
+            return
+        }
+        if s.tabs[i].doc.is_changed() && !s.tabs[i].saving { s.save(i, false) }
+        if s.tabs[i].saving { waits = true }
+    }
+    if !waits { s.start_run() }
+}
+/// What was to happen before it couldn't be done, so the person is asked once more.
+fn State.run_waits(mut s: State, why: str) {
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    if r.stage is .Saving {
+        r.stage = .Asked
+        r.trouble = "It didn't run yet. $why"
+    }
+    s.runs.now = .Some(r)
+}
+
+/// The person stops the agent.
+fn State.stop_run(mut s: State) {
+    s.runs.look = .None
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    if r.stage is .Running {
+        s.runs.asks.push(.Stop)
+        r.stage = .Leaving
+        s.finish_step(r.said, r.nth, "The person stopped it before it ended.", "Stopped ${agent.in_marks(r.command)}", true)
+        s.runs.now = .Some(r)
+    } else if !(r.stage is .Leaving) { s.finish_step(r.said, r.nth, "Not run: the person stopped you.", "Not run: ${agent.in_marks(r.command)}", true) } else { s.runs.now = .Some(r) }
+}
+
+priv fn State.finish_step(mut s: State, said: u64, nth: u64, result: str, did: str, refused: bool) {
+    if said >= s.chat.talk.said.len() || nth >= s.chat.talk.said[said].steps.len() { return }
+    let step = s.chat.talk.said[said].steps[nth].clone()
+    step.finish(result, did, refused)
+    step.out = false
+    s.chat.talk.said[said].steps[nth] = step
+}
+/// The step is done, and the agent goes on.
+fn State.end_step(mut s: State, said: u64, nth: u64, result: str, did: str, refused: bool = false) {
+    s.finish_step(said, nth, result, did, refused)
+    if s.chat.busy && said + 1 == s.chat.talk.said.len() { s.take_steps() }
+}
+
+// What the thread tells
+
+priv fn State.heard_run(mut s: State, move n: RunNews) {
+    let .Some(r) = std.mem.take(mut s.runs.now) else { return }
+    let no = match n { .Last { no: x, .. } | .All { no: x, .. } | .Over { no: x, .. } => x }
+    if r.no != no {
+        s.runs.now = .Some(r)
+        return
+    }
+    match move n {
+        .Last { line: x, .. } => {
+            r.line = x
+            if s.runs.reading == no { if s.sheet.is_some() { s.runs.asks.push(.Tell) } else { s.runs.reading = 0 } }
+        }
+        .All { out, .. } => s.show_output(r.command, out.text(), true)
+        .Over { end, ms, out, .. } => {
+            let all = out.text()
+            if s.runs.reading == no { s.show_output(r.command, all, true) }
+            s.runs.reading = 0
+            s.runs.outs.push((r.said, r.nth, all))
+            while s.runs.outs.len() > OUTS_MOST { let _ = s.runs.outs.remove(0) ?? break }
+            // It may have changed any file.
+            s.look_at("")
+            s.look_git()
+            if r.stage is .Leaving { return }
+            let took = time_words(ms)
+            let name = agent.in_marks(r.command)
+            let (told, did) = match end {
+                .Code(0) => ("Exit code 0 after $took.", "Ran $name in $took")
+                .Code(x) => ("Exit code $x after $took.", "Ran $name in $took: exit code $x")
+                .Killed(x) => ("It was ended by signal $x after $took.", "Ran $name: ended by signal $x after $took")
+                .Late => ("It hadn't ended after $took and was stopped. If it needs longer, ask for more seconds, ${agent.LIMIT_MOST} at most. A server or a watcher never ends: tell the person to start it in the terminal.", "Ran $name: stopped after $took")
+                .Stopped => ("It was stopped after $took.", "Stopped $name")
+                .NotRun(why) => ("It couldn't be started. $why", "Not run: $name. $why")
+            }
+            let printed = out.told()
+            if !(end is .NotRun(_)) { told = "$told ${r.without}${if printed.trim().is_empty() { "It printed nothing." } else { "\n${agent.told_as("what it printed", printed)}" }}" }
+            s.end_step(r.said, r.nth, told, did, !(end is .Code(0)))
+            return
+        }
+    }
+    s.runs.now = .Some(r)
+}
+/// 0.4 s, 12 s, 3 min 5 s
+fn time_words(ms: u64) -> str {
+    if ms < 9950 { return "${(ms + 50) / 1000}.${(ms + 50) / 100 % 10} s" }
+    let secs = (ms + 500) / 1000
+    if secs < 60 { "$secs s" } else if secs % 60 == 0 { "${secs / 60} min" } else { "${secs / 60} min ${secs % 60} s" }
+}
+
+// Reading what it printed
+
+/// What the command of the step `nth` printed last, while it runs.
+pub fn State.run_line(s: State, said: u64, nth: u64) -> str {
+    let .Some(r) = s.runs.now else { return "" }
+    if r.said == said && r.nth == nth && r.stage is .Running { r.line.clone() } else { "" }
+}
+/// Whether there is anything to read about this step.
+pub fn State.has_output(s: State, said: u64, nth: u64) -> bool {
+    let t = s.chat.talk.said[said].steps[nth]
+    if t.name != "run_command" { return false }
+    if s.runs.now is .Some(r) { if r.said == said && r.nth == nth { return r.stage is .Running } }
+    t.done
+}
+priv fn State.read_output(mut s: State, said: u64, nth: u64) {
+    if said >= s.chat.talk.said.len() || nth >= s.chat.talk.said[said].steps.len() { return }
+    let .Run { command, .. } = s.chat.talk.said[said].steps[nth].want() else { return }
+    s.hush()
+    if s.runs.now is .Some(r) { if r.said == said && r.nth == nth {
+        if !(r.stage is .Running) { return }
+        s.runs.reading = r.no
+        s.runs.asks.push(.Tell)
+        s.show_output(command, r.line)
+        return
+    } }
+    for (a, b, x) in s.runs.outs { if a == said && b == nth {
+        s.show_output(command, x)
+        return
+    } }
+    s.show_output(command, s.chat.talk.said[said].steps[nth].result)
+}
+/// Opens it at its end, where most of the news is. `more`: it was open already and has grown, and stays where the person reads.
+priv fn State.show_output(mut s: State, command: str, words: str, more: bool = false) {
+    let title = "What ${agent.in_marks(command)} printed"
+    let x = Sheet { title: title.clone(), rows: rows_in("$command\n\n${if words.trim().is_empty() { "Nothing so far." } else { words }}") }
+    let end = std.f32.max(x.rows.len().to_f32() * SHEET_ROW - s.sheet_h(), 0.0)
+    x.top = end
+    if more {
+        let .Some(was) = s.sheet else { return }
+        if was.title != title { return }
+        if was.top < was.rows.len().to_f32() * SHEET_ROW - s.sheet_h() - 1.0 { x.top = was.top }
+    }
+    s.sheet = .Some(x)
+}
+
+// What runs without a question
+
+@derive(std.Json)
+struct Allowed { folder: str, command: str }
+
+/// The commands that run without a question in the open project.
+pub fn State.allowed_commands(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for (root, x) in s.runs.always { if root == s.root && !s.root.is_empty() { out.push(x.clone()) } }
+    out
+}
+priv fn State.keep_commands(mut s: State) {
+    if s.shelf.is_empty() { return }
+    let all: str = ""
+    for (root, x) in s.runs.always { all.push("${std.json.encode(Allowed { folder: root.clone(), command: x.clone() })}\n") }
+    s.jobs.push(.Keep { path: project.in_dir(s.shelf, "commands"), text: all })
+}
+/// Takes what was kept in the app's folder. A line that can't be read is left out.
+fn State.bring_commands(mut s: State, kept: str) {
+    for l in kept.split("\n") { if std.Result.ok(try std.json.decode<Allowed>(l)) is .Some(x) {
+        let one = (x.folder, x.command)
+        if !s.runs.always.contains(one) { s.runs.always.push(one) }
+    } }
+}
