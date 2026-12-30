@@ -14,9 +14,15 @@ on:
         description: Rounds of the comparison
         type: string
         default: "7"
+      older:
+        description: Numbers of earlier runs, whose Scarlet is timed beside this one
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  # To fetch what an earlier run made.
+  actions: read
 
 # A comparison takes more than an hour: it has a group of its own, so that it and a normal run don't stop each other.
 concurrency:
@@ -131,6 +137,28 @@ jobs:
         env:
           PICTURES_IN_LOG: "1"
         run: ./tools/try-windows.ps1 dist\Scarlet\scarlet.exe tried
+
+      # Drawn by the processor, so the numbers say little about a PC with a graphics card. What counts is one beside the other.
+      - name: How long a picture takes
+        if: ${{ !cancelled() && !inputs.compare }}
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLDER: ${{ inputs.older }}
+        run: |
+          $all = [ordered]@{ "this one" = "dist\Scarlet\scarlet.exe" }
+          foreach ($run in $env:OLDER -split '\D+' | Where-Object { $_ }) {
+            gh run download $run --repo $env:GITHUB_REPOSITORY --name scarlet-windows-x86_64 --dir "$env:RUNNER_TEMP\older\$run"
+            if ($LASTEXITCODE -ne 0) { throw "Run $run has no Scarlet any more." }
+            $all["run $run"] = "$env:RUNNER_TEMP\older\$run\scarlet.exe"
+          }
+          foreach ($round in 1..$(if ($all.Count -gt 1) { 3 } else { 1 })) {
+            foreach ($name in $all.Keys) {
+              $p = Start-Process $all[$name] -ArgumentList "--speed" -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\speed.txt"
+              "$name, exit code $($p.ExitCode)"
+              Get-Content "$env:RUNNER_TEMP\speed.txt"
+            }
+          }
 
       - name: Pictures of that
         if: ${{ !cancelled() && !inputs.compare }}
