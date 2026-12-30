@@ -7,20 +7,21 @@ const BOX_ROWS: u64 = 9
 
 fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     look.flows.check(mut v)
-    let low = ask_h(mut v, s, w) + changed_h(s) + plea_h(mut v, s, w)
+    let low = ask_h(mut v, s, w) + changed_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
             title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
             icon(mut v, look, "talks", .History, "Earlier chats", .MenuOpen { x: s.w - MENU_W - 8.0, y: 40.0, of: .Talks })
             icon(mut v, look, "new", .Plus, "New chat", .Chat(.New))
         }
-        if s.chat.talk.said.is_empty() {
+        if s.chat.talk.said.is_empty() && s.h - 42.0 - low < IDEAS_FROM { v.space() } else if s.chat.talk.said.is_empty() {
             let who = s.who()
             empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, "${if who.is_some() { "It follows your instructions. " } else { "" }}It reads this project only, and changes nothing without your Accept.") { v =>
-                if who is .Some(p) { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } else { pill(mut v, look, "new", "New agent", .Crew(.New), .Some(.Plus)) }
+                if who is .Some(p) { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } else { draw_ideas(mut v, look, s, s.h - 42.0 - low) }
             }
         } else { draw_talk(mut v, look, s, w, s.h - 42.0 - low) }
         draw_plea(mut v, look, s, w)
+        draw_check(mut v, look, s, w)
         draw_changed(mut v, look, s, w)
         draw_box(mut v, look, s, w)
     }
@@ -30,7 +31,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 
 /// Something in the talk that can be pressed: at `x`, `y` of it.
 @derive(Copy)
-priv enum Deed { Code(u64), Reply(u64), Retry, SetKey, Sign(Sign, u32) }
+priv enum Deed { Code(u64), Reply(u64), Retry, SetKey, Sign(Sign, u32), Helper(u64, u64) }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
     let room = w - SIDE_PAD * 2.0
@@ -59,6 +60,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Code(id) => icon(mut v, look, "copy", if ch.copied == id { .Check } else { .Copy }, if ch.copied == id { "Copied" } else { "Copy code" }, .Chat(.CopyCode(id)), 26.0, 14.0)
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
+                    .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
                     .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))
                 }
@@ -103,12 +105,12 @@ priv fn step_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
 priv fn steps_h(mut v: ui.View<Msg>, x: agent.Said, room: f32) -> f32 {
     if x.steps.is_empty() { return 0.0 }
     let h: f32 = if x.text.is_empty() { 0.0 } else { 8.0 }
-    for t in x.steps { h += std.num.max(rows_of(mut v, t.did, room - 26.0, step_font()).len(), 1).to_f32() * STEP_ROW + 6.0 }
+    for k in 0..x.steps.len() { h += if is_helper(x.steps[k]) { crowd_h(x.steps, k) } else { std.num.max(rows_of(mut v, x.steps[k].did, room - 26.0, step_font()).len(), 1).to_f32() * STEP_ROW + 6.0 } }
     h
 }
 priv fn sign_of(t: agent.Step) -> Sign {
     if t.refused { return .Warning }
-    match t.name { "list_files" => .Folder, "read_file" => .File, "search" => .Search, "propose_edit" => .Pencil, _ => .Command }
+    match t.name { "list_files" => .Folder, "read_file" => .File, "search" => .Search, "propose_edit" => .Pencil, "propose_agent" => .Spark, _ => .Command }
 }
 priv fn retries(s: State, x: agent.Said) -> bool { !s.chat.busy && !(x.end is .Failed(.Full | .Enough)) && s.chat.talk.said[s.chat.talk.said.len() - 1] == x }
 priv fn trouble_h(mut v: ui.View<Msg>, s: State, x: agent.Said, why: str, room: f32) -> f32 {
@@ -153,7 +155,14 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     }
     if x.mine { return }
     if !x.steps.is_empty() && !x.text.is_empty() { y += 8.0 }
-    for t in x.steps {
+    for k in 0..x.steps.len() {
+        let t = x.steps[k]
+        if is_helper(t) {
+            let tall = crowd_h(x.steps, k)
+            if tall > 0.0 && y < h && y + tall > 0.0 { paint_crowd(mut v, x, i, k, left, y, room, h, mut deeds) }
+            y += tall
+            continue
+        }
         let rows = rows_of(mut v, t.did, room - 26.0, step_font())
         // What still waits for the ones before it says nothing yet.
         if y >= 0.0 && y < h { deeds.push((.Sign(sign_of(t), if t.refused { AMBER } else if t.done { DIM } else { FAINT }), left, y + 1.0)) }
@@ -263,15 +272,17 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, gs[i], room)) } }
             }
             if !rows.is_empty() { gap(mut v, "g", 2.0) }
-            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: "Ask anything, @ adds a file", label: "Ask the agent" })
+            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.has_plan() { "What should be different?" } else if s.team.plan { "What should change? A plan comes first" } else { "Ask anything, @ adds a file" }, label: "Ask the agent" })
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
-                // Beside them are the sign before and the button after.
-                draw_choosers(mut v, look, s, room - 28.0 - 88.0 - 16.0)
+                // Beside them are the sign and the switch before, and the button after.
+                let short = room < 380.0
+                draw_plan_switch(mut v, s, short)
+                draw_choosers(mut v, look, s, room - 28.0 - (if short { 48.0 + 40.0 } else { 80.0 + 88.0 }) - 16.0)
                 v.space()
                 let waits = ch.words.text().trim().is_empty() || ch.chips.any { x => x.waiting }
-                if ch.busy { pill(mut v, look, "stop", "Stop", .Chat(.Stop), .Some(.Stop)) } else { pill(mut v, look, "send", "Send", .Chat(.Send), .Some(.Send), if waits { .Resting } else { .Main }) }
+                if short { draw_send(mut v, look, ch.busy, waits) } else if ch.busy { pill(mut v, look, "stop", "Stop", .Chat(.Stop), .Some(.Stop)) } else { pill(mut v, look, "send", "Send", .Chat(.Send), .Some(.Send), if waits { .Resting } else { .Main }) }
             }
         }
         draw_size(mut v, s, w)
@@ -380,6 +391,7 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
                 .Enter => if form && word { .Send(.Crew(.Save)) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
                 .Tab if form && keep => .Send(.Crew(.To(.Model)))
+                .Tab if keep => .Send(.Team(.Plan))
                 .Space => if word { .Pass } else { .Send(.Typed(" ")) }
                 .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
                 .Delete => .Send(.Delete(if word { .Word } else { .Char }))

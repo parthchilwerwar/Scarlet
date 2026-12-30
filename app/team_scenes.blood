@@ -1,0 +1,76 @@
+/// The team at work in the made-up project, for tests and pictures.
+namespace scarlet
+
+const PLANNED: str = "The sizes come out unsorted, so the list is sorted **before** it is printed.\n\n1. `src/scan.rs`: `list` gives back a `Vec<Entry>`, so nothing has to change there.\n2. `src/main.rs`: make `files` mutable and call `files.sort_by_key(|f| f.size)`.\n3. `src/main.rs`: walk over the files themselves, for the loop leaves out the last one.\n\n**Checked** with `cargo test`, and by hand in an empty folder.\n\nNot sure: the largest first, or the smallest?"
+const REPORTED: str = "**src/main.rs:6** leaves out the last file: `0..files.len() - 1` ends one too early.\n\n- With an empty folder `files.len() - 1` goes below 0 and the program panics.\n\nNothing else in `src/` walks over an index."
+
+priv fn a_helper(name: str, orders: str, task: str) -> agent.Step {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("name", name)
+    w.field_str("instructions", orders)
+    w.field_str("task", task)
+    w.end_object()
+    a_step("start_helper", w.finish())
+}
+
+fn team_scene(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.tabs[0].path = "/made-up/src/main.rs"
+    s.tabs[1].path = "/made-up/Cargo.toml"
+    s.chat.service.model = "qwen3"
+    s.typing = false
+    s.chat.writing = true
+    match name {
+        "helpers" | "helped" => {
+            s.now = 1_000_000
+            s.chat.words = text.Doc.new("Is this ready for others to use? Look at everything.")
+            on(mut s, .Chat(.Send), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 1, text: "Three of them look at different sides of it." })), mut c)
+            on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [
+                a_helper("Bug finder", "You find bugs.", "Look for bugs in src.")
+                a_helper("Reader of the manual", "You compare what is written with what is done.", "Does README.md tell the truth?")
+                a_helper("Tester", "You look at tests.", "Which cases have no test?")
+            ] })), mut c)
+            for nth in 0u64..3 { on(mut s, .Team(.Heard(.Begun { no: 1, nth })), mut c) }
+            on(mut s, .Team(.Heard(.Beat { no: 1, nth: 0, beat: .Looks { looks: 7, now: "Reading src/scan.rs" } })), mut c)
+            on(mut s, .Team(.Heard(.Beat { no: 1, nth: 1, beat: .Looks { looks: 2, now: "Looking for “--sorted”" } })), mut c)
+            for (nth, into) in [(0u64, 14_200u64), (1, 3_100), (2, 5_400)] { on(mut s, .Team(.Heard(.Beat { no: 1, nth, beat: .Used(agent.Used { into, out: 210 }) })), mut c) }
+            s.now += 12_400
+            on(mut s, .Team(.Heard(.Helped { no: 1, nth: 2, report: agent.Report { text: "There are **no tests** at all, so nothing shows that the sizes are right.", looked: ["Listed 4 files", "Looked for “#[test]”: 0 places in 0 files"], model: "qwen3" } })), mut c)
+            if name == "helped" {
+                s.now += 9_000
+                on(mut s, .Team(.Heard(.Helped { no: 1, nth: 0, report: agent.Report { text: REPORTED, looked: ["Listed 4 files", "Read src/main.rs", "Read src/scan.rs", "Looked for “len() - 1”: 1 place in 1 file"], model: "qwen3" } })), mut c)
+                on(mut s, .Team(.Heard(.Helped { no: 1, nth: 1, report: agent.Report { trouble: .Some(.Busy(20)), looked: ["Read README.md"], model: "qwen3" } })), mut c)
+                on(mut s, .Chat(.Heard(.Words { no: 2, text: "Not yet. The loop in `main.rs` leaves out the last file, and there are no tests." })), mut c)
+                on(mut s, .Chat(.Heard(.Done { no: 2, end: .Whole })), mut c)
+                on(mut s, .Team(.Read { i: 1, nth: 0 }), mut c)
+            }
+        }
+        "plan" => {
+            on(mut s, .Team(.Plan), mut c)
+            s.chat.words = text.Doc.new("Sort the files by size.")
+            on(mut s, .Chat(.Send), mut c)
+            on(mut s, .Chat(.Heard(.Words { no: 1, text: PLANNED })), mut c)
+            on(mut s, .Chat(.Heard(.Done { no: 1, end: .Whole })), mut c)
+        }
+        "checking" | "checked" | "clean" => {
+            on(mut s, .Team(.Check(.File)), mut c)
+            on(mut s, .Team(.Heard(.Beat { no: 1, nth: 0, beat: .Looks { looks: 3, now: "Reading src/scan.rs" } })), mut c)
+            on(mut s, .Team(.Heard(.Beat { no: 1, nth: 0, beat: .Used(agent.Used { into: 8_300, out: 400 }) })), mut c)
+            if name != "checking" {
+                let found: Vec<agent.Finding> = [
+                    agent.Finding { rel: "src/main.rs", line: 6, quote: "    for i in 0..files.len() - 1 {", wrong: "The last file is never printed: the range already ends before its end. With an empty folder the program panics.", sure: .High }
+                    agent.Finding { rel: "src/scan.rs", line: 31, quote: "let size = meta.len() as u32;", wrong: "A file of 4 GB or more is shown with a size that is far too small.", sure: .Low }
+                ]
+                on(mut s, .Team(.Heard(.Checked { no: 1, checked: agent.Checked { found: if name == "clean" { [] } else { found }, lost: if name == "clean" { 0 } else { 1 }, report: agent.Report { model: "qwen3", looked: ["Read src/scan.rs"] } } })), mut c)
+            }
+        }
+        "wish" => {
+            on(mut s, .Crew(.New), mut c)
+            on(mut s, .Crew(.Wish("Look over my SQL and say which queries will be slow")), mut c)
+            on(mut s, .Crew(.Write), mut c)
+        }
+        _ => {}
+    }
+}

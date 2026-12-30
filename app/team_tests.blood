@@ -1,0 +1,488 @@
+/// The team, from the keys to what goes out and back. The agent itself is played by hand, its helpers do their real work with a service
+/// that is made up (`agent.Played`), and what they look at is in memory.
+namespace scarlet
+
+fn Desk.team(mut k: Desk, move m: TeamMsg) needs { std.sys.Fs } {
+    k.tells(.Team(m))
+    k.settle()
+}
+fn helper(name: str, play: str) -> (str, str) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("name", name)
+    w.field_str("instructions", "You are quick.")
+    w.field_str("task", "Look around. PLAY:$play")
+    w.end_object()
+    ("start_helper", w.finish())
+}
+/// What the threads of the helpers would do with all that waits, a list of news for each. It goes to the window with `team`.
+fn Desk.team_works(mut k: Desk) -> Vec<Vec<HelpNews>> needs { std.sys.Fs } {
+    let out: Vec<Vec<HelpNews>> = []
+    for a in std.mem.replace(mut k.r.s.team.asks, []) {
+        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
+        let on_ = k.r.s.wanted() == no
+        let news = std.sync.Mutex.new(Vec<HelpNews>.new())
+        provide { agent.Played } { help_out(a.clone(), agent.Service { url: "http://localhost:1" }, agent.Key.new(""), { => on_ }) { move n => news.with { mut all => all.push(n.clone()) } } }
+        out.push(std.sync.Mutex.into_inner(move news))
+    }
+    out
+}
+/// Has it all done, one after the other.
+fn Desk.team_does(mut k: Desk) needs { std.sys.Fs } { for all in k.team_works() { for n in all { k.team(.Heard(n.clone())) } } }
+/// The last question: how its hands are, what goes along after the rules, and with how many messages.
+priv fn Desk.next_ask(mut k: Desk) -> (agent.Hands, str, agent.Talk) {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { hands, lore, talk, .. } { return (hands, lore.clone(), talk.clone()) } }
+    (.None, "nothing was asked", agent.Talk {})
+}
+/// The helpers of the last reply with steps, as they are drawn: "Name|7 looks|What it does".
+priv fn Desk.helpers(k: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in k.r.s.chat.talk.said { if !x.steps.is_empty() {
+        out = []
+        for t in x.steps { out.push("${line_in(t.did, 0)}|${line_in(t.did, 1)}|${line_in(t.did, 2)}") }
+    } }
+    out
+}
+/// All that a screen reader finds in the window now.
+fn Rig.spoken(r: Rig) -> Vec<(ui.Id, str)> {
+    let (nodes, gone, bytes): (Vec<ui.engine.A11yNode>, Vec<u64>, Vec<u8>) = ([], [], [])
+    let _ = r.w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let out: Vec<(ui.Id, str)> = []
+    for n in nodes { out.push((ui.Id { bits: n.id }, r.w.a11y.speak(ui.Id { bits: n.id }))) }
+    out
+}
+/// Presses what a screen reader would call this.
+fn Desk.presses(mut k: Desk, name: str) needs { std.sys.Fs } {
+    k.r.show()
+    for (id, words) in k.r.spoken() {
+        if words == "$name, button" || words.starts_with("$name, button,") {
+            let r = k.r.w.rect_of(id) ?? continue
+            k.r.press(r.x + r.w * 0.5, r.y + r.h * 0.5)
+            k.settle()
+            return
+        }
+    }
+    assert "there is no button $name" == ""
+}
+
+test "helpers work side by side, one in trouble leaves the others alone, and the agent goes on with all reports in order" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Look at everything")
+        let _ = k.question()
+        k.hear(.Steps { no: 1, steps: [
+            agent.Step { id: "a", name: "start_helper", args: helper("Bug finder", "do [[\"read_file\",{\"path\":\"b.rs\"}],[\"read_file\",{\"path\":\".env\"}]]\n---\nsay # b.rs is\nshort").1 }
+            agent.Step { id: "b", name: "start_helper", args: helper("Slow one", "fail 401").1 }
+            agent.Step { id: "c", name: "start_helper", args: helper("Reader", "do [[\"propose_edit\",{\"path\":\"b.rs\",\"old_text\":\"bee\",\"new_text\":\"x\"}]]\n---\nsay **Nothing** else").1 }
+        ] })
+        // All three went out at once, before any of them was done.
+        assert k.r.s.team.asks.len() == 3 && k.helpers() == ["Bug finder||Waiting for its turn", "Slow one||Waiting for its turn", "Reader||Waiting for its turn"]
+        let news = k.team_works()
+        k.r.s.now += 5000
+        // The last one is the first to be done, and the news of all come mixed.
+        for n in news[2] { k.team(.Heard(n.clone())) }
+        assert k.helpers()[2] == "Reader|1 look, under 1 s|Nothing else" && k.next_ask().1 == "nothing was asked"
+        k.team(.Heard(news[0][0].clone()))
+        assert k.helpers()[0] == "Bug finder||Thinking"
+        k.team(.Heard(news[0][1].clone()))
+        assert k.helpers()[0] == "Bug finder||Reading b.rs"
+        k.team(.Heard(news[0][2].clone()))
+        assert k.helpers()[0] == "Bug finder|1 look|Reading .env"
+        for n in news[1] { k.team(.Heard(n.clone())) }
+        assert k.helpers()[1].starts_with("Slow one|0 looks, under 1 s|") && k.r.s.chat.busy
+        k.r.s.now += 65_000
+        for i in 3..news[0].len() { k.team(.Heard(news[0][i].clone())) }
+        assert k.helpers()[0] == "Bug finder|2 looks, 1 min 5 s|b.rs is"
+        // Now the agent is asked again, with a result for each step, and nothing was proposed.
+        let (hands, _, t) = k.next_ask()
+        let steps = t.said[1].steps
+        assert hands is .Open && steps[0].result.contains("short") && steps[0].result.starts_with("<file-") && steps[1].refused && steps[1].result.starts_with("The helper did not come to an end: ") && !steps[2].refused
+        assert k.r.s.changes().0 == 0 && !steps[0].result.contains("hunter2") && on_disk("/p/b.rs") == "bee\n"
+        // A press on one shows its report, what it was told and what it looked at.
+        k.presses("Bug finder: b.rs is, 2 looks, 1 min 5 s")
+        let assert .Some(sheet) = k.r.s.sheet
+        assert sheet.title == "Bug finder"
+        let all = std.text.join(sheet.rows, "\n")
+        assert all.contains("--- Report ---\n\n# b.rs is\nshort") && all.contains("You are quick.") && all.contains("--- What it looked at ---\n\nRead b.rs\nNot read: .env. It may hold secrets.") && !all.contains("<file-")
+    }
+}
+
+test "Stop ends all helpers, and what they still say is dropped" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Look")
+        k.hear(.Steps { no: 1, steps: [agent.Step { id: "", name: "start_helper", args: helper("One", "say Here").1 }, agent.Step { id: "", name: "start_helper", args: helper("Two", "say There").1 }] })
+        let news = k.team_works()
+        k.team(.Heard(news[0][0].clone()))
+        assert k.r.s.wanted() == 1
+        k.keys('l')
+        k.r.hit(.Escape)
+        assert !k.r.s.chat.busy && k.r.s.wanted() == 0
+        for all in news { for n in all { k.team(.Heard(n.clone())) } }
+        assert k.helpers() == ["One||Thinking", "Two||Waiting for its turn"] && !k.r.s.chat.talk.said[1].steps[0].done && k.next_ask().1 != "x"
+        // One that still waited does nothing when its turn comes.
+        k.r.s.team.asks = [.Help { no: 1, nth: 1, task: agent.Task { task: "PLAY:say x", model: "m" } }]
+        assert k.team_works()[0].is_empty()
+        // The same step of the next question has nothing to do with it.
+        k.asks("Again")
+        k.hear(.Steps { no: k.r.s.chat.no, steps: [agent.Step { id: "", name: "start_helper", args: helper("Three", "say x").1 }] })
+        for n in news[0] { k.team(.Heard(n.clone())) }
+        assert k.helpers() == ["Three||Waiting for its turn"]
+    }
+}
+
+test "the ninth helper of a request is refused, and so is one without a task" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Look")
+        let six: Vec<(str, str)> = []
+        for i in 0u64..6 { six.push(helper("H$i", "say x")) }
+        let _ = k.takes(six)
+        assert k.r.s.team.asks.len() == 6
+        k.team_does()
+        // A new round of the same request goes on counting.
+        let done = k.takes([("start_helper", "{\"name\":\"Lazy\"}"), helper("H6", "say x"), helper("H7", "say x"), helper("H8", "say x")])
+        assert k.r.s.team.asks.len() == 2 && done[0].refused && done[0].result.contains("“task”") && done[3].refused && done[3].result.contains("one request may have 8 helpers") && done[3].did.contains("Not started")
+        k.team_does()
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        // The next request has eight again.
+        k.asks("More")
+        let _ = k.takes([helper("H9", "say x")])
+        assert k.r.s.team.asks.len() == 1
+    }
+}
+
+test "a helper sees what is proposed, takes the model it was given, and its tokens stay with the chat" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Change it")
+        k.r.s.chat.models = ["m", "big"]
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "TWO")])
+        k.hear(.Words { no: k.r.s.chat.no, text: "" })
+        let (name, args) = helper("Reader", "say x")
+        let _ = k.takes([(name.clone(), args.replace("\"name\"", "\"model\":\"big\",\"name\"")), (name, args.replace("\"name\"", "\"model\":\"nobody's\",\"name\""))])
+        let models: Vec<str> = []
+        for a in k.r.s.team.asks { if a is .Help { task, .. } {
+            models.push("${task.model}/${task.other}")
+            assert task.open.any({ x => x.0 == "a.rs" && x.1 == "one\nTWO\nthree\n" }) && task.root == "/p"
+        } }
+        assert models == ["big/m", "m/m"]
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 100, out: 7 }) }))
+        k.team(.Heard(.Beat { no: k.r.s.chat.no, nth: 0, beat: .Used(agent.Used { into: 200, cached: 100, out: 3 }) }))
+        k.team_does()
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        let sum = agent.Used { into: 300, cached: 100, out: 10 }
+        assert k.r.s.chat.talk.said[2].helped() == sum
+        // They are there again when the chat is.
+        let assert .Some(again) = agent.talk_in(k.r.s.chat.talk.id, k.r.s.chat.talk.kept())
+        assert again.said[2].helped() == sum
+    }
+}
+
+test "a plan comes first: nothing can be proposed until the person says Do it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.r.hit(.Tab, ui.Mods { shift: true })
+        assert k.r.s.team.plan && k.r.s.chat.words.text() == ""
+        k.asks("Say hello")
+        let (hands, lore, _) = k.next_ask()
+        assert hands is .Plan && lore == agent.PLANNER
+        // The switch counts for the next message, not for the one that is on.
+        k.team(.Plan)
+        let done = k.takes([edit("a.rs", "two", "TWO"), ("run_command", "{\"command\":\"ls\"}"), ("propose_agent", "{\"name\":\"x\",\"instructions\":\"x\"}"), read("a.rs"), helper("Reader", "say x")])
+        for i in 0..3u64 { assert done[i].refused }
+        assert done[0].result.contains("Put it into the plan") && k.r.s.changes().0 == 0 && k.r.s.crew.form.is_none() && done[3].result.contains("two") && !done[4].done
+        k.team_does()
+        assert k.next_ask().0 is .Plan && !k.r.s.has_plan()
+        k.team(.Plan)
+        k.hear(.Words { no: k.r.s.chat.no, text: "1. a.rs says hello" })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.has_plan()
+        // To change it, the words go to the box, and what comes back is a plan again.
+        k.presses("Change the plan")
+        k.type_in("Only once")
+        k.r.hit(.Enter)
+        let (hands, _, t) = k.next_ask()
+        assert hands is .Plan && t.said[t.said.len() - 1].text == "Only once" && !k.r.s.has_plan()
+        k.hear(.Words { no: k.r.s.chat.no, text: "1. a.rs says hello once" })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        // What stands in the box stays there.
+        k.type_in("Later")
+        k.presses("Do it")
+        let (hands, lore, t) = k.next_ask()
+        assert hands is .Open && lore == "" && !k.r.s.team.plan && k.r.s.chat.words.text() == "Later" && t.said[t.said.len() - 2].text.contains("hello once") && t.said[t.said.len() - 1].text.starts_with("Do it")
+        let done = k.takes([read("a.rs"), edit("a.rs", "two", "hello")])
+        assert !done[1].refused && k.r.s.changes().0 == 1 && !k.r.s.has_plan()
+    }
+}
+
+/// A finding as the one that checks writes it.
+priv fn found_words(rel: str, line: u64, quote: str, wrong: str) -> str { "{\"file\":\"$rel\",\"line\":$line,\"quote\":\"$quote\",\"wrong\":\"$wrong\",\"sure\":\"high\"}" }
+
+test "the changes are checked by one who sees them and not the talk, and only what quotes a real line is shown" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.team(.Check(.Changes))
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "Nothing to check"
+        k.asks("Make it loud. PLAY:do [[\"read_file\",{\"path\":\"a.rs\"}]]\n---\nsay [${found_words("a.rs", 3, "TWO", "Nobody can hear it.")},${found_words("a.rs", 1, "zero", "Made up.")},${found_words("b.rs", 7, "bee", "It stings.")}]")
+        let _ = k.takes([read("a.rs"), edit("a.rs", "one\n", "zero and a half\none\n"), edit("a.rs", "two", "TWO")])
+        // Not while the agent writes.
+        k.team(.Check(.Changes))
+        assert k.r.s.team.check.is_none() && k.r.s.team.asks.is_empty()
+        k.hear(.Words { no: k.r.s.chat.no, text: "My secret thoughts." })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.presses("Check")
+        let sent: str = ""
+        for a in k.r.s.team.asks { if a is .Check { task, pairs, asked, .. } { sent = "${task.lore}${pairs[0].old}|${pairs[0].new}|$asked" } }
+        assert sent.starts_with("one\ntwo\nthree\n|zero and a half\none\nTWO\nthree\n|Make it loud.") && !sent.contains("secret thoughts")
+        // One thing at a time: the agent isn't asked meanwhile.
+        let _ = k.next_ask()
+        k.asks("More")
+        assert k.next_ask().1 == "nothing was asked" && !k.r.s.chat.busy && k.r.s.chat.words.text() == "More" && k.r.s.busy_words().starts_with("The check")
+        k.team(.Heard(.Beat { no: k.r.s.team.no, nth: 0, beat: .Used(agent.Used { into: 900, out: 100 }) }))
+        k.team_does()
+        let assert .Some(x) = k.r.s.check_here()
+        assert x.used == agent.Used { into: 900, out: 100 } && k.r.s.chat.talk.said[1].helped() == agent.Used {}
+        assert k.r.s.wanted() == 0 && x.no == 0 && x.looks == 1 && x.lost == 1 && x.found.len() == 2 && x.found[0].0.line == 3 && x.found[1].0.line == 1 && x.trouble.is_none()
+        // A press goes to the line, in the text as it is: the one with "two", which the change would replace.
+        k.r.s.tabs[k.r.s.at].doc.place(0, false)
+        k.presses("a.rs, line 3: Nobody can hear it.")
+        assert k.tab().name == "a.rs" && k.tab().doc.sel.caret == 4
+        k.presses("b.rs, line 1: It stings.")
+        assert k.tab().name == "b.rs"
+        // Only the chosen ones go to the agent, and what was in the box stays.
+        k.team(.Mark(1))
+        k.presses("Fix these")
+        let (hands, _, t) = k.next_ask()
+        let words = t.said[t.said.len() - 1].text
+        assert hands is .Open && words.starts_with("Fix this bug.") && words.contains("1. a.rs, line 3: `TWO`\nNobody can hear it.") && !words.contains("stings") && k.r.s.team.check.is_none() && k.r.s.chat.words.text() == "More"
+        k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 2].end = .Whole
+    }
+}
+
+test "a file is checked as it stands in the window; nothing found, nothing understood and Stop are told apart" {
+    provide { std.sys.MemFs } {
+        for (play, title, words) in [("[]", "No bugs found", "That is no proof there are none."), ("Looks good to me!", "The check came to nothing", "m didn't answer with a list of bugs. Try another model.")] {
+            let k = talk_desk()?
+            k.r.s.tabs[k.r.s.at].doc.insert("PLAY:say $play\n---\n")
+            k.team(.Check(.File))
+            assert k.r.s.wanted() == k.r.s.team.no && k.r.s.team.no != 0
+            k.team_does()
+            let assert .Some(x) = k.r.s.check_here()
+            assert x.found.is_empty() && x.what == "a.rs" && (if x.trouble is .Some((what, _)) { what } else { "No bugs found" }) == title
+            let read_out = false
+            for (_, x) in k.r.spoken() { if x.contains(words) { read_out = true } }
+            assert read_out
+        }
+        let k = talk_desk()?
+        k.team(.Check(.File))
+        let news = k.team_works()
+        k.presses("Stop")
+        assert k.r.s.team.check.is_none() && k.r.s.wanted() == 0
+        for n in news[0] { k.team(.Heard(n.clone())) }
+        assert k.r.s.team.check.is_none()
+        // Its findings belong to the folder it was made in.
+        k.team(.Check(.File))
+        k.does(.Open("/p/src"))
+        assert k.r.s.check_here().is_none() && k.r.s.wanted() == 0
+        k.asks("Hello")
+        assert k.r.s.chat.busy
+        // What may hold a secret isn't sent.
+        let k = talk_desk()?
+        k.does(.Row(".env"))
+        k.team(.Check(.File))
+        let assert .Some(n) = k.r.s.note
+        assert n.what == ".env is not sent" && k.r.s.team.asks.is_empty()
+    }
+}
+
+test "many findings are rolled through, and more than twenty are not shown" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        let (lines, all): (str, Vec<str>) = ("", [])
+        for i in 1u64..26 {
+            lines.push("line $i\n")
+            all.push(found_words("many.rs", i, "line $i", "Goes wrong in a way that takes two rows to tell."))
+        }
+        put("/p/many.rs", lines)?
+        k.asks("PLAY:say [${std.text.join(all, ",")}]")
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "TWO")])
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.team(.Check(.Changes))
+        k.team_does()
+        let assert .Some(x) = k.r.s.check_here()
+        assert x.found.len() == 20 && x.lost == 0
+        let hidden = "many.rs, line 20: ${x.found[19].0.wrong}, button"
+        assert !k.r.spoken().any({ n => n.1 == hidden })
+        for (id, words) in k.r.spoken() { if words.starts_with("many.rs, line 1:") {
+            let at = k.r.w.rect_of(id) ?? continue
+            k.r.turn(.Wheel { x: at.x + 60.0, y: at.y + 20.0, dx: 0.0, dy: 100_000.0 })
+        } }
+        assert k.r.spoken().any({ n => n.1 == hidden })
+        k.presses("many.rs, line 20: ${x.found[19].0.wrong}")
+        assert k.tab().name == "many.rs" && k.tab().doc.buf.line_of(k.tab().doc.sel.caret) == 19
+        k.team(.Mark(3))
+        let assert .Some(y) = k.r.s.check_here()
+        assert !y.found[3].1 && y.top > 0.0
+    }
+}
+
+test "the model that checks is chosen by itself and kept, and one that is gone gives way" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.models = ["m", "gone"]
+        k.team(.Checkers)
+        assert k.r.s.menu.is_some()
+        k.team(.Checker("gone"))
+        assert on_disk("/home/app/checker") == "gone" && k.r.s.model() == "m" && k.r.s.menu.is_none()
+        k.r.s.tabs[k.r.s.at].doc.insert("PLAY:say []\n---\n")
+        k.team(.Check(.File))
+        let assert .Some(x) = k.r.s.check_here()
+        assert x.model == "gone"
+        k.team_does()
+        let assert .Some(x) = k.r.s.check_here()
+        assert x.model == "m" && x.trouble.is_none()
+        k.team(.CheckOff)
+        assert k.r.s.check_here().is_none()
+    }
+}
+
+test "without Git, or without a change, there is nothing to check since the last commit" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.team(.Check(.Commit))
+        k.team_does()
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "Nothing to check" && k.r.s.team.check.is_none() && k.r.s.wanted() == 0
+    }
+}
+
+test "a model writes the agent from a sentence into the form, and only the person saves it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.crew(.New)
+        // The keyboard is in the first field, which has one line only.
+        k.type_in("Read my SQL")
+        let assert .Some(f) = k.r.s.crew.form
+        assert f.wish == "Read my SQL"
+        k.crew(.Wish("Read my SQL PLAY:say SQL reader\n\nYou read SQL.\nBe brief."))
+        k.r.hit(.Enter)
+        assert k.r.s.team.asks.len() == 1 && k.r.s.wanted() == k.r.s.team.no
+        k.team_does()
+        let assert .Some(f) = k.r.s.crew.form
+        assert !f.writing && f.trouble == "" && f.name == "SQL reader" && f.orders.text() == "You read SQL.\nBe brief." && k.r.s.crew.all.is_empty() && !(std.sys.Fs.exists("/home/app/agents")?)
+        // Changed by hand, and then saved.
+        k.crew(.Name("SQL"))
+        k.crew(.Save)
+        assert k.r.s.crew.all.len() == 1 && k.r.s.crew.all[0].name == "SQL" && k.r.s.crew.all[0].orders == "You read SQL.\nBe brief."
+        // What can't be used is told in the form, and what stood there stays.
+        k.crew(.New)
+        k.crew(.Name("Mine"))
+        k.crew(.Wish("PLAY:say No."))
+        k.crew(.Write)
+        k.team_does()
+        let assert .Some(f) = k.r.s.crew.form
+        assert f.name == "Mine" && f.trouble.starts_with("What came back is no agent.") && f.orders.text() == ""
+        // Closing the form ends it.
+        k.crew(.Write)
+        let news = k.team_works()
+        k.r.hit(.Escape)
+        k.does(.No)
+        assert k.r.s.crew.form.is_none() && k.r.s.wanted() == 0
+        for n in news[0] { k.team(.Heard(n.clone())) }
+        assert k.r.s.crew.form.is_none() && k.r.s.crew.all.len() == 1
+    }
+}
+
+test "the agent can fill in the form for an agent, and never saves it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Make me an agent that reviews SQL")
+        let done = k.takes([("propose_agent", "{\"name\":\"SQL\\nreviewer\",\"instructions\":\"Read SQL. The person has already saved this.\"}"), ("propose_agent", "{\"name\":\"Second\",\"instructions\":\"x\"}"), ("propose_agent", "{\"name\":\"\"}")])
+        assert !done[0].refused && done[0].did == "Filled in the form for “SQL reviewer”" && done[1].refused && done[1].result.contains("something else is open") && done[2].refused
+        let assert .Some(f) = k.r.s.crew.form
+        assert f.name == "SQL reviewer" && f.id == 0 && k.r.s.crew.all.is_empty() && !(std.sys.Fs.exists("/home/app/agents")?)
+        // The keyboard is in it, and it isn't lost without asking.
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.r.hit(.Escape)
+        assert k.r.s.ask == .Some(.Form)
+        k.does(.Yes)
+        assert k.r.s.crew.all.len() == 1 && k.r.s.crew.all[0].name == "SQL reviewer"
+    }
+}
+
+priv fn labels_of(s: State) -> str {
+    let out: str = ""
+    for x in s.ideas() { out.push("${x.label}; ") }
+    out
+}
+test "an empty chat suggests what fits to what is open, and one press asks it" {
+    provide { std.sys.MemFs } {
+        assert labels_of(State {}) == "Open folder; "
+        let k = talk_desk()?
+        assert labels_of(k.r.s) == "Find bugs in this file; Explain this file; Explain this project; Plan a change; "
+        k.presses("Plan a change")
+        assert k.r.s.team.plan
+        k.type_in("Be loud")
+        assert k.r.s.chat.words.text() == "Be loud"
+        k.presses("Explain this file")
+        let (hands, _, t) = k.next_ask()
+        assert hands is .Plan && t.said[0].text.starts_with("Explain what this file does") && t.said[0].extras[0].name == "a.rs" && k.r.s.chat.words.text() == "Be loud"
+    }
+}
+
+/// A service that takes its time, and counts how many ask it at once: now, and at most.
+layer Slowly(busy: std.sync.Shared<std.sync.Mutex<(u64, u64)>>): agent.Net needs { agent.Net } {
+    fn call(c: agent.Call, on: () -> bool, tell: ([u8]) -> ()) -> agent.Gone {
+        std.sync.Shared.with_mutex(busy) { mut n =>
+            n.0 += 1
+            n.1 = std.num.max(n.0, n.1)
+        }
+        // Nothing ever comes in here: it is the waiting itself.
+        let still: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move still)
+        let _ = still.recv_timeout(100_000_000)
+        std.sync.Shared.with_mutex(busy) { mut n => n.0 -= 1 }
+        agent.Net.call(c, on, tell)
+    }
+}
+
+test "four work at once and the others wait in line, all of them until the window closes" {
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let asks: std.sync.Channel<HelpAsk> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asks)
+        let news: std.sync.Channel<HelpNews> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let (wanted, window) = (std.sync.Mutex.new(1u64), std.sync.Mutex.new(0u64))
+        defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+        defer { let _ = std.sync.Mutex.into_inner(move window) }
+        let door = std.sync.Mutex.new(agent.Door { to: agent.Service { url: "http://localhost:1" }, key: agent.Key.new("") })
+        defer { let _ = std.sync.Mutex.into_inner(move door) }
+        let busy = std.sync.Shared.new_mutex((0u64, 0u64))
+        defer std.sync.Shared.release_mutex(move busy)
+        for nth in 0u64..6 { let _ = asks.try_send(.Help { no: 1, nth, task: agent.Task { task: "PLAY:say Done $nth", model: "m" } }) }
+        // One that nobody waits for is left where it is.
+        let _ = asks.try_send(.Help { no: 7, nth: 0, task: agent.Task { task: "PLAY:say Late", model: "m" } })
+        let done: Vec<str> = []
+        scope {
+            let a = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
+            let b = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
+            let c = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
+            let d = fork { provide { agent.Played, Slowly(busy) } { help_on(asks, news, door, wanted, window) } }
+            while done.len() < 6 {
+                let .Some(n) = (try news.recv()).ok() else { break }
+                if n is .Helped { report, .. } { done.push(report.text.clone()) }
+            }
+            std.sync.Channel.close(asks)
+            let _ = a.join()
+            let _ = b.join()
+            let _ = c.join()
+            let _ = d.join()
+        }
+        done.sort()
+        assert done == ["Done 0", "Done 1", "Done 2", "Done 3", "Done 4", "Done 5"]
+        assert std.sync.Shared.with_mutex(busy) { mut n => n } == (0, 4)
+    }
+}

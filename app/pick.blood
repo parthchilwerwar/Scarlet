@@ -68,6 +68,8 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Choose who answers", msg: .Crew(.Menu) }
         Command { name: "Choose the model", msg: .Chat(.Models) }
         Command { name: "Earlier chats", msg: .MenuOpen { x: s.w, y: 40.0, of: .Talks } }
+        Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }
+        Command { name: "Choose the model that checks", msg: .Team(.Checkers) }
         Command { name: "New agent", msg: .Crew(.New) }
         Command { name: "Set the key", msg: .Key(.Open) }
         Command { name: "Quit", msg: .Files(.Leave) }
@@ -89,6 +91,9 @@ pub fn commands(s: State) -> Vec<Command> {
         } }
     }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
+    if s.has_tab() && !s.root.is_empty() { out.push(Command { name: "Check this file", msg: .Team(.Check(.File)) }) }
+    if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
+    if changed > 0 { out.push(Command { name: "Check the changes", msg: .Team(.Check(.Changes)) }) }
     if changed > 0 {
         for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), ("Accept all changes", ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
@@ -123,6 +128,7 @@ pub fn key_of(name: str) -> str {
         "Hide the files" | "Show the files" => "Ctrl+B"
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
         "Ask the agent" => "Ctrl+L"
+        "Plan first" | "Don't plan first" => "Shift+Tab"
         "Hide the terminals" | "Show the terminals" => "Ctrl+`"
         "New terminal" => "Ctrl+Shift+`"
         "List the changes" | "Back to the files" => "Ctrl+Shift+G"

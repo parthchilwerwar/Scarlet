@@ -287,7 +287,7 @@ priv fn State.tab_beside(mut s: State, path: str) -> u64 {
 // A change to some lines, with Ctrl+K
 
 /// The question that may still be answered; 0 for none.
-pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { 0 } }
+pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { s.team_wants() } }
 /// The tab whose lines are being changed right now.
 priv fn State.quick_at(s: State) -> Option<u64> {
     for i in 0..s.tabs.len() { if s.tabs[i].quick is .Some(q) { if q.no != 0 { return .Some(i) } } }
@@ -331,7 +331,7 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
         .Send => {
             let .Some(q) = std.mem.take(mut s.tabs[i].quick) else { return }
             if q.no == 0 && !q.words.trim().is_empty() {
-                if s.chat.busy { q.trouble = .Some(("The agent is busy", "Wait for its reply, or stop it.")) } else if q.span is .Some((a, z)) { if !s.tabs[i].is_free((a, z)) { q.trouble = .Some(("There is a proposed change in these lines", "Accept or reject it first.")) } else {
+                if s.chat.busy || s.team_wants() != 0 { q.trouble = .Some(("The agent is busy", "Wait for its reply, or stop it.")) } else if q.span is .Some((a, z)) { if !s.tabs[i].is_free((a, z)) { q.trouble = .Some(("There is a proposed change in these lines", "Accept or reject it first.")) } else {
                     s.chat.no += 1
                     q.no = s.chat.no
                     q.reply = ""

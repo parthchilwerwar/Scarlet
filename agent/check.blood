@@ -1,0 +1,206 @@
+/// The check: a helper with a fresh mind looks for bugs in what somebody else wrote. A model that looks for bugs finds some, also where
+/// there are none, so every finding has to quote its line, and one whose line isn't in the file is thrown away here.
+namespace scarlet.agent
+
+/// How the one that checks works. It is a helper like any other, with these instructions.
+pub const CHECKER: str = "You look for bugs in code that somebody else wrote. You know the code, not what its writer thought. Look for real bugs only: wrong results, crashes, data that is lost or gets where it shouldn't, things that go wrong when they happen at the same time, callers that no longer fit. Not style, names, missing tests or comments, and not what could be nicer. Follow every suspicion through the project with your tools until you can say with which input, or after which steps, something goes wrong. If you can't say that, leave it out. Finding nothing is a good answer.\n\nInstead of a report answer with one fenced block of JSON and nothing around it: a list, the worst first, 10 at most, [] when there is nothing. Each entry is {\"file\": \"src/main.rs\", \"line\": 12, \"quote\": \"the whole line, letter for letter\", \"wrong\": \"what goes wrong, and with which input, in one or two sentences\", \"sure\": \"high\", \"medium\" or \"low\"}. A program looks up every quote and throws away what isn't in the file. If something is missing, quote the line beside which it belongs. In a list of changes every line begins with a sign and its number in the file as it is now; those are not part of the quote."
+
+@derive(Copy, Eq, Show)
+pub enum Sure { High, Medium, Low }
+
+/// Lines are counted from 1, in the text as the one that checked saw it.
+@derive(Eq, Show)
+pub struct Finding { pub rel: str, pub line: u64, pub quote: str, pub wrong: str, pub sure: Sure = .Medium }
+
+pub struct Checked {
+    pub found: Vec<Finding> = []
+    /// So many were thrown away, for what they quote isn't there.
+    pub lost: u64 = 0
+    /// What came back is no list.
+    pub odd: bool = false
+    /// Files that changed but were too much to send. They could still be read.
+    pub skipped: Vec<str> = []
+    pub report: Report
+}
+
+/// More are not shown, whatever was said about the number.
+const FINDINGS_MOST: u64 = 20
+
+/// The list in the answer. None when there is none.
+pub fn findings_in(reply: str) -> Option<Vec<Finding>> {
+    // In a fenced block, or simply there with words around it.
+    for text in [code_in(reply), reply.clone()] {
+        let from = text.find("[") ?? continue
+        let to = text.rfind("]") ?? continue
+        if to < from { continue }
+        if read_list(text[from..to + 1]) is .Some(all) { return .Some(all) }
+    }
+    .None
+}
+priv fn read_list(json: str) -> Option<Vec<Finding>> {
+    let out: Vec<Finding> = []
+    let whole = (try {
+        let left = std.json.Cursor.new(std.bytes.of_str(json))
+        if !(left.kind()? is .Array) { return .None }
+        while left.next_elem()? is .Some(x) {
+            if !(x.kind()? is .Object) { return .None }
+            // One that isn't whole is no reason to lose the others.
+            let rel = place_in(x.opt_str("file")? ?? "") ?? ""
+            let quote = x.opt_str("quote")? ?? ""
+            let wrong = std.text.join(std.text.split_whitespace(x.opt_str("wrong")? ?? ""), " ")
+            let sure: Sure = match (x.opt_str("sure")? ?? "").lower() { "high" => .High, "low" => .Low, _ => .Medium }
+            if !wrong.is_empty() { out.push(Finding { rel, line: number(x, "line")?, quote, wrong, sure }) }
+        }
+    }).ok().is_some()
+    if whole { .Some(out) } else { .None }
+}
+
+/// Where the quoted line stands, counted from 1: the place nearest to `near`. Spaces at its ends don't count.
+pub fn line_with(text: str, quote: str, near: u64) -> Option<u64> {
+    let want: str = ""
+    for l in quote.split("\n") { if want.is_empty() { want = l.trim().clone() } }
+    // A bracket alone stands in every file and proves nothing.
+    if !says_something(want) { return .None }
+    let best: Option<u64> = .None
+    let (n, at) = (0u64, 0u64)
+    while at <= text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        n += 1
+        if text[at..end].trim() == want {
+            let far = if n > near { n - near } else { near - n }
+            let so_far = if best is .Some(b) { if b > near { b - near } else { near - b } } else { std.u64.MAX }
+            if far < so_far { best = .Some(n) }
+        }
+        at = end + 1
+    }
+    best
+}
+/// There is a letter or a digit in it.
+fn says_something(l: str) -> bool {
+    for c in std.bytes.of_str(l) { if c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return true } }
+    false
+}
+/// Keeps what quotes a line that is there, and says where. `text_of` gives the text of a file, if it may be seen.
+pub fn proven(all: Vec<Finding>, text_of: (str) -> Option<str>) -> (Vec<Finding>, u64) {
+    let (out, lost): (Vec<Finding>, u64) = ([], 0)
+    for f in all {
+        let at: Option<u64> = if text_of(f.rel) is .Some(t) { line_with(t, f.quote, f.line) } else { .None }
+        if at is .Some(line) {
+            // Said twice it is still one.
+            if out.len() < FINDINGS_MOST && !out.any({ x => x.rel == f.rel && x.line == line }) { out.push(Finding { line, ..f.clone() }) }
+        } else { lost += 1 }
+    }
+    (out, lost)
+}
+
+/// Has the task done and looks after what it says. None when nobody wants it any more.
+pub fn check(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) -> ()) -> Option<Checked> needs { Net, std.sys.Fs } {
+    let r = help(t, to, key, on, tell)?
+    if r.trouble.is_some() { return .Some(Checked { report: r }) }
+    let .Some(all) = findings_in(r.text) else { return .Some(Checked { odd: true, report: r }) }
+    let (found, lost) = proven(all) { rel =>
+        for (name, words) in t.open { if name == rel { return .Some(words.clone()) } }
+        for x in t.extras { if x.name == rel && x.from == 0 { return .Some(x.text.clone()) } }
+        if rel.is_empty() || barred(t.root, rel, t.given).is_some() { return .None }
+        match text_of(scarlet.project.content_of(scarlet.project.join(t.root, rel))) {
+            .Ok(x) => .Some(x)
+            .Err(_) => .None
+        }
+    }
+    .Some(Checked { found, lost, report: r })
+}
+
+// What is checked
+
+/// A file before and after.
+pub struct Pair { pub rel: str, pub old: str, pub new: str, pub gone: bool = false }
+
+/// So many lines that stayed are shown around a change, and so many bytes of changes go along.
+const AROUND_CHANGE: u64 = 4
+const CHANGES_ALL: u64 = 200_000
+
+/// What changed in a file, each line with its sign and its number in the new text.
+pub fn change_words(p: Pair) -> str {
+    let out = "--- ${p.rel}\n"
+    if p.gone { return "$out(this file was deleted)\n" }
+    let (was, now) = (p.old.replace("\r\n", "\n"), p.new.replace("\r\n", "\n"))
+    let bs = scarlet.text.blocks_between(was, now)
+    let (at, line) = (0u64, 1u64)
+    for i in 0..bs.len() + 1 {
+        let end = if i < bs.len() { bs[i].from } else { was.len() }
+        let same = rows_in_text(was[at..end].clone())
+        let n = same.len()
+        let head = if i == 0 { 0 } else { AROUND_CHANGE }
+        let tail = if i == bs.len() { 0 } else { AROUND_CHANGE }
+        let left_out = false
+        for k in 0..n {
+            if k < head || k + tail >= n { out.push("  ${line + k}  ${same[k]}\n") } else if !left_out {
+                out.push("  ...\n")
+                left_out = true
+            }
+        }
+        line += n
+        if i == bs.len() { break }
+        for l in rows_in_text(was[bs[i].from..bs[i].to].clone()) { out.push("-    $l\n") }
+        for l in rows_in_text(bs[i].text) {
+            out.push("+ $line  $l\n")
+            line += 1
+        }
+        at = bs[i].to
+    }
+    out
+}
+priv fn rows_in_text(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.is_empty() { return out }
+    for l in (if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t.clone() }).split("\n") { out.push(l.clone()) }
+    out
+}
+/// All changes as one text, and the files that no longer fitted in.
+pub fn changes_words(all: Vec<Pair>) -> (str, Vec<str>) {
+    let (out, skipped): (str, Vec<str>) = ("", [])
+    for p in all {
+        let x = change_words(p)
+        if out.len() + x.len() > CHANGES_ALL { skipped.push(p.rel.clone()) } else { out.push("$x\n") }
+    }
+    (std.text.trim(out), skipped)
+}
+/// The task that has these changes checked; `asked` is what the person had asked for.
+pub fn check_changes(move t: Task, all: Vec<Pair>, asked: str) -> (Task, Vec<str>) {
+    let (words, skipped) = changes_words(all)
+    let out = "Look for bugs in the changes above, and in what they break elsewhere."
+    if !asked.trim().is_empty() { out.push(" The person had asked for this:\n\n${asked.trim()}") }
+    if !skipped.is_empty() { out.push("\n\nThese files changed too, but were too long to show. Read them: ${std.text.join(skipped, ", ")}") }
+    (Task { name: "a checker", orders: CHECKER.clone(), task: out, extras: [Extra { name: "the changes", text: words }], ..t }, skipped)
+}
+/// The task that has a whole file checked.
+pub fn check_file(move t: Task, rel: str, text: str) -> Task { Task { name: "a checker", orders: CHECKER.clone(), task: "Look for bugs in the file $rel above. It is part of the open project.", extras: [Extra { name: rel.clone(), text: text.replace("\r\n", "\n") }], ..t } }
+
+/// What isn't as it was at the last commit, with the texts of `open` instead of those on the disk. None without a commit.
+/// What may hold a secret, or lies outside the open folder, is left out.
+pub fn since_commit(root: str, open: Vec<(str, str)>, given: Vec<str>) -> Option<Vec<Pair>> needs { std.sys.Fs } {
+    let now = scarlet.project.state_of(root)?
+    if now.first { return .None }
+    let eye = scarlet.project.Eye.new()
+    let rels: Vec<str> = []
+    for x in now.changes { rels.push(x.rel.clone()) }
+    // Changed here, but not saved yet.
+    for (rel, _) in open { if !rels.contains(rel) { rels.push(rel.clone()) } }
+    let out: Vec<Pair> = []
+    for rel in rels {
+        if rel.starts_with("../") || (is_secret(rel) && !given.contains(rel)) { continue }
+        let here = for (name, words) in open { if name == rel { break Option.Some(words.clone()) } } else { .None }
+        match barred(root, rel, given) {
+            .None => if here.is_none() { if text_of(scarlet.project.content_of(scarlet.project.join(root, rel))) is .Ok(x) { here = .Some(x) } else { continue } }
+            // Taken away since then, or not written yet.
+            .Some(.NotThere) => {}
+            _ => continue
+        }
+        let was = eye.at_commit(root, rel)
+        let gone = here.is_none()
+        if gone && was.is_none() { continue }
+        let (old, new) = (was ?? "", here ?? "")
+        if old.replace("\r\n", "\n") != new.replace("\r\n", "\n") || gone { out.push(Pair { rel: rel.clone(), old, new, gone }) }
+    }
+    .Some(out)
+}

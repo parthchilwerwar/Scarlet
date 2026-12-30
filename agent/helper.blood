@@ -1,0 +1,207 @@
+/// A helper: an agent that another one makes for one task. It looks into the project and comes back with a report, and that is all:
+/// what it may do is decided here, whatever it was told. The loop needs no window and no thread of its own.
+namespace scarlet.agent
+
+/// So many looks one helper may take, and so many helpers one request may have.
+pub const LOOKS_MOST: u64 = 30
+pub const HELPERS_MOST: u64 = 8
+/// No more of a report is given to the agent that asked for it.
+const REPORT_MOST: u64 = 30_000
+
+/// What every helper is told after the rules. It is the same for all of them, and so are their tools: a service that remembers how a
+/// question begins has to read that part only once. What each one is for comes with the first message.
+const HELPER: str = "You are a helper: another agent works for the person and made you for one task, which comes with the first message. You look and report. You can't propose changes, run anything or ask the person: say in your report what should be changed or tried instead. Look only as far as the task needs, and ask for several looks at once where you can. Then answer with a short report and nothing around it: what you found, each thing with its file and line, the most important first, and what you could not find out. Only your last message is read."
+
+/// What the agent is told while it makes a plan.
+pub const PLANNER: str = "The person wants a plan before anything is changed. Look into the project until you know what has to be done. You can only look now; when the person says yes to the plan, you get the tools to carry it out. End with the plan, in Markdown: a sentence or two on what will be done, then the steps in their order as a numbered list, each with the files it is about and what changes in them, then how the result will be checked, and last what you are not sure about. Keep it as short as the work allows, and don't write the changes out. If something is open that only the person can decide, ask that instead of guessing."
+
+/// Turns a sentence into an agent for the person to keep.
+pub const WRITER: str = "Write the instructions for an agent that helps a person with their code. The person says in their own words what it should do. The agent can read the project and propose changes that the person accepts or rejects; it can't do anything beyond that, so don't promise more. Write to the agent as \"you\": what it is for, what it looks at first, how it works, what it leaves alone, and how its answer should look. Be concrete, use plain words and at most 200 of them, and take nothing in that the person didn't mean. Answer in the language of the person, with a name for the agent of one to three words on the first line, then an empty line, then the instructions, and nothing else."
+
+/// Everything that a helper starts with. It knows nothing else of the talk.
+pub struct Task {
+    pub name: str = ""
+    pub orders: str = ""
+    pub task: str
+    /// Texts that go with the task.
+    pub extras: Vec<Extra> = []
+    /// The model that shall do it, and the one that does it when the service doesn't have that one.
+    pub model: str
+    pub other: str = ""
+    /// `.Reads`, or `.None` for one that only writes something.
+    pub hands: Hands = .Reads
+    /// What the project says about itself.
+    pub lore: str = ""
+    pub root: str = ""
+    /// Texts that count instead of those on the disk, and files that the person added to the chat.
+    pub open: Vec<(str, str)> = []
+    pub given: Vec<str> = []
+}
+
+pub struct Report {
+    pub text: str = ""
+    /// What it looked at, a line for each.
+    pub looked: Vec<str> = []
+    pub trouble: Option<Trouble> = .None
+    /// Its model can't use tools, so it has seen nothing but what it was given.
+    pub blind: bool = false
+    /// The model that did it.
+    pub model: str = ""
+}
+
+/// How it goes, while it does.
+pub enum Beat {
+    /// The model that answers, when nobody had chosen one.
+    Model(str)
+    /// So many looks are done, and this is the next.
+    Looks { looks: u64, now: str }
+    Used(Used)
+}
+
+/// The first message: who it is, and what it shall do.
+fn opening(t: Task) -> str {
+    let who = if t.orders.trim().is_empty() { "" } else { "You are ${t.name}. This is how you work:\n\n${t.orders.trim()}\n\nYour task:\n\n" }
+    "$who${t.task.trim()}"
+}
+
+/// Does the task, however many looks that takes. None when nobody wants it any more.
+pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) -> ()) -> Option<Report> needs { Net, std.sys.Fs } {
+    let looks_too = t.hands is .Reads
+    let lore = if !looks_too { t.lore.clone() } else if t.lore.is_empty() { HELPER.clone() } else { "$HELPER\n\n${t.lore}" }
+    let talk = Talk { said: [Said { mine: true, text: opening(t), extras: t.extras.clone() }] }
+    let out = Report { model: t.model.clone() }
+    let mine = tools(t.hands)
+    let l = Look { no: 0, nth: 0, root: t.root.clone(), want: .Not(.Odd, ""), open: t.open.clone(), given: t.given.clone() }
+    // It was told that there are no more looks.
+    let last = false
+    loop {
+        let text: str = ""
+        let steps: Vec<Step> = []
+        let end: End = .Open
+        answer(.Say { no: 0, talk: talk.clone(), model: out.model.clone(), hands: t.hands, lore: lore.clone() }, to, key, on) { move n =>
+            match move n {
+                .Model { name, .. } => {
+                    out.model = name.clone()
+                    tell(.Model(name))
+                }
+                .Words { text: x, .. } => text.push(x)
+                .Steps { steps: x, .. } => {
+                    steps = x
+                    end = .Whole
+                }
+                .Used { used, .. } => tell(.Used(used))
+                .Plain { .. } => out.blind = looks_too
+                .Done { end: x, .. } => end = x
+                _ => {}
+            }
+        }
+        if !on() || end is .Stopped { return .None }
+        if end is .Failed(.NoModel(_)) && !t.other.is_empty() && out.model != t.other {
+            out.model = t.other.clone()
+            continue
+        }
+        if steps.is_empty() || last {
+            out.text = text.trim().clone()
+            if end is .Failed(x) { out.trouble = .Some(x) } else if !steps.is_empty() { out.trouble = .Some(.Enough) } else if out.text.is_empty() { out.trouble = .Some(.Missed) }
+            return .Some(out)
+        }
+        for i in 0..steps.len() {
+            let step = steps[i].clone()
+            let want = step.want()
+            if out.looked.len() >= LOOKS_MOST {
+                step.finish("Not done: you may look $LOOKS_MOST times, and that is used up. Write your report now, from what you know.", "", true)
+                steps[i] = step
+                last = true
+                continue
+            }
+            // Whatever it asks for, only what is among its tools is done.
+            if mine.any({ x => x.name == step.name }) {
+                tell(.Looks { looks: out.looked.len(), now: want.doing() })
+                l.want = want
+                steps[i] = (look(l, move step, on) ?? return .None).step
+            } else {
+                step.finish("Refused: you can only look. Say in your report what should be done.", "Refused to ${in_marks(step.name)}: a helper only looks", true)
+                steps[i] = step
+            }
+            out.looked.push(steps[i].did.clone())
+        }
+        tell(.Looks { looks: out.looked.len(), now: "Thinking" })
+        talk.said.push(Said { mine: false, text, steps })
+    }
+}
+
+/// The report as the agent reads it that asked for it. `why` is what went wrong, if something did.
+pub fn Report.told(r: Report, name: str, why: str) -> str {
+    let out: str = ""
+    if r.blind { out.push("This helper saw nothing of the project: its model can't use tools.\n\n") }
+    if !why.is_empty() { out.push("The helper did not come to an end: $why${if r.text.is_empty() { "" } else { " This is how far it came:" }}\n\n") }
+    if !r.text.is_empty() {
+        let cut = r.text.len() > REPORT_MOST
+        out.push(tagged(Extra { name: "report of $name", text: if cut { r.text[0..r.text.floor_char_boundary(REPORT_MOST)].clone() } else { r.text.clone() } }, false))
+        if cut { out.push("The report was longer than this.") }
+    }
+    std.text.trim(out)
+}
+/// The same without the tags, for the person.
+pub fn untagged(told: str) -> str {
+    let out: Vec<str> = []
+    for l in told.split("\n") { if !(l.starts_with("<file-") || l.starts_with("</file-")) { out.push(l.clone()) } }
+    std.text.trim(std.text.join(out, "\n"))
+}
+/// The first words of a report, without the marks of Markdown.
+pub fn first_words(text: str) -> str {
+    for l in text.split("\n") {
+        let w = l.trim()
+        while w.starts_with("#") || w.starts_with("*") || w.starts_with("-") || w.starts_with(">") || w.starts_with(" ") { w = w[1..].clone() }
+        w = w.replace("**", "").replace("`", "").trim()
+        if says_something(w) { return w[0..w.floor_char_boundary(300)].clone() }
+    }
+    ""
+}
+
+/// The tokens that the helpers of this reply took, besides those of the reply itself.
+pub fn Said.helped(x: Said) -> Used {
+    let n = Used {}
+    for s in x.steps { n.add(s.used) }
+    n
+}
+/// How many helpers the last question has started, up to the step `nth` of the last reply.
+pub fn Talk.helpers(t: Talk, nth: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.said.len() {
+        let x = t.said[i]
+        if x.mine { n = 0 }
+        for k in 0..x.steps.len() { if x.steps[k].name == "start_helper" && !x.steps[k].refused && (i + 1 < t.said.len() || k < nth) { n += 1 } }
+    }
+    n
+}
+
+/// A name that fits on a line, made of whatever came.
+fn helper_name(name: str) -> str {
+    let n = Persona { id: 0, name: name.clone(), orders: "" }.tidy().name
+    if n.is_empty() { "Helper" } else { n }
+}
+
+/// The name and the instructions in what a model wrote for `WRITER`. None when there is nothing to use.
+pub fn agent_in(reply: str) -> Option<(str, str)> {
+    let text = if reply.trim().starts_with("```") { code_in(reply) } else { reply.replace("\r\n", "\n") }
+    let lines = text.trim().split("\n")
+    let name = lines[0].trim().replace("*", "").replace("\"", "").replace("`", "")
+    while name.starts_with("#") || name.starts_with(" ") { name = name[1..].clone() }
+    if name.lower().starts_with("name:") { name = name[5..].clone() }
+    // A whole sentence there is no name.
+    if lines.len() < 2 || name.trim().is_empty() || name.len() > 80 { return .None }
+    let rest = std.text.trim(std.text.join(lines[1..].to_vec(), "\n"))
+    if rest.lower().starts_with("instructions:") { rest = std.text.trim(rest[13..]) }
+    if rest.is_empty() || rest.len() > ORDERS_MOST { return .None }
+    .Some((helper_name(name), rest))
+}
+
+// What the agent is told about them
+
+priv fn helper_tool() -> Tool {
+    Tool { name: "start_helper", about: "Makes a helper for one task: an agent of your own that looks into the project and comes back with a report. You make it up as the work needs it. It can list, read and search files, and nothing else; it knows nothing of this chat, only what you write here. Ask for several in one reply and they work side by side. Worth it when many places have to be looked through at once, or when a second pair of eyes should look at something with a fresh mind. Not worth it for what you can find yourself with a few looks, for each one costs the person as much as you do. Never give two of them the same question. $HELPERS_MOST for one request at most.", takes: "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"What it is, in one to three words the person understands, like Bug finder\"},\"instructions\":{\"type\":\"string\",\"description\":\"Who it is and how it shall work: what it looks for, what it leaves out, what its report has to say\"},\"task\":{\"type\":\"string\",\"description\":\"Exactly what it shall find out, with the names of files and all else it needs to know\"},\"model\":{\"type\":\"string\",\"description\":\"Another model of the same service. Leave it out unless the person asked for one.\"}},\"required\":[\"name\",\"instructions\",\"task\"]}" }
+}
+priv fn agent_tool() -> Tool {
+    Tool { name: "propose_agent", about: "Fills in the form for an agent that the person can keep and choose later. Only when the person asks for an agent to keep. They see the form, can change it, and save it or not.", takes: "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"One to three words, like SQL reviewer\"},\"instructions\":{\"type\":\"string\",\"description\":\"What it does and how, written to the agent as you\"}},\"required\":[\"name\",\"instructions\"]}" }
+}

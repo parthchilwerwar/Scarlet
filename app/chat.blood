@@ -55,7 +55,7 @@ pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
 /// What the agent may do with the next question, after `used` steps.
 pub fn State.hands(s: State, used: u64) -> agent.Hands {
-    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else if s.team.plan { .Plan } else { .Open }
+    if s.root.is_empty() || (!s.chat.plain.is_empty() && s.chat.plain == s.model()) { .None } else if used >= agent.STEPS_MOST { .Closed } else if s.plans() { .Plan } else { .Open }
 }
 
 pub enum ChatMsg {
@@ -144,7 +144,7 @@ priv fn State.here_extra(s: State) -> Option<agent.Extra> {
 pub fn State.outgoing(s: State) -> (u64, u64) {
     let files = s.chat.chips.len()
     let h = s.hands(0)
-    let n = agent.rules(h, s.who(), s.lore.words).len() + agent.tools_weight(h) + s.chat.past + s.chat.words.buf.len()
+    let n = agent.rules(h, s.who(), s.lore_now()).len() + agent.tools_weight(h) + s.chat.past + s.chat.words.buf.len()
     for x in s.chat.chips { n += x.extra.text.len() + 60 }
     if s.has_tab() {
         let d = s.tabs[s.at].doc
@@ -297,7 +297,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Show => {
             let t = if s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0 { s.chat.talk.clone() } else { s.next_talk() }
             s.hush()
-            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore.words)) })
+            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now())) })
         }
         .Read { title, text: x } => {
             s.hush()
@@ -308,7 +308,10 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             x.top = std.f32.clamp(x.top + dy, 0.0, std.f32.max(x.rows.len().to_f32() * SHEET_ROW - s.sheet_h(), 0.0))
             s.sheet = .Some(x)
         }
-        .Heard(n) => s.heard_reply(move n)
+        .Heard(n) => {
+            s.heard_reply(move n)
+            s.form_came(mut c)
+        }
     }
 }
 
@@ -450,9 +453,9 @@ fn State.taken(mut s: State, rel: str, move content: project.Content) {
     s.tell("$rel was not added", why)
 }
 
-priv fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
+fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     if s.wanted() != 0 && !s.chat.busy {
-        s.tell("One thing at a time", "A change to some lines is still being written. Wait for it, or close its box.")
+        s.tell("One thing at a time", s.busy_words())
         return
     }
     if s.chat.busy || s.chat.words.text().trim().is_empty() { return }
@@ -484,7 +487,8 @@ priv fn State.question(mut s: State) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
-    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who(), lore: s.lore.words.clone() })
+    s.team_begins()
+    s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: s.hands(s.chat.talk.used()), by: s.who(), lore: s.lore_now() })
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
     s.chat.parts.push(agent.Parts.new())
     s.weigh()
@@ -512,7 +516,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         .Models { names, trouble } => {
             s.chat.models = names
             if trouble is .Some(t) {
-                if s.menu is .Some(m) { if m.of is .Models | .Kinds { s.menu = .None } }
+                if s.menu is .Some(m) { if m.of is .Models | .Kinds | .Checkers { s.menu = .None } }
                 let (what, why) = t.words(s.chat.service)
                 s.tell(what, why)
             }
@@ -569,7 +573,7 @@ fn State.take_steps(mut s: State) {
             return
         }
         if waits && !want.is_apart() { return }
-        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else {
+        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else if s.is_barred(want) { refuse_in_plan(mut step) } else {
             step.did = want.doing()
             match want {
                 .Not(r, rel) => step.refuse(r, rel)
@@ -578,6 +582,7 @@ fn State.take_steps(mut s: State) {
                 .Run { .. } | .Problems { .. } => s.take_run(mut step, nth, want)
                 .Helper { .. } => s.take_helper(mut step, nth, want)
                 .Skill { .. } => s.take_skill(mut step, nth, want)
+                .Agent { .. } => s.take_agent(mut step, want)
                 _ => s.chat.asks.push(.See { step: step.clone(), look: agent.Look { no: s.chat.no, nth, root: s.root.clone(), want: want.clone(), given: s.chat.talk.given(), open: s.unwritten(want) } })
             }
         }
@@ -593,7 +598,7 @@ fn State.take_steps(mut s: State) {
     s.question()
 }
 /// The texts that count instead of what is on the disk. For a search only those that differ from it.
-priv fn State.unwritten(s: State, want: agent.Want) -> Vec<(str, str)> {
+fn State.unwritten(s: State, want: agent.Want) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for t in s.tabs {
         let .Some(rel) = project.rel_of(s.root, t.path) else { continue }

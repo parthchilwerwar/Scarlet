@@ -1,8 +1,52 @@
-/// The threads of the helpers. Each does one task after the other, and all of them take from one list.
+/// The threads of the helpers. Each does one task after the other, and all of them take from one list, so that four work at once and the
+/// others wait in line.
 namespace scarlet
 
 const HELPERS: u64 = 4
 
-fn help_on(asks: std.sync.Channel<HelpAsk>, _news: std.sync.Channel<HelpNews>, _door: std.sync.Mutex<agent.Door>, _wanted: std.sync.Mutex<u64>, _window: std.sync.Mutex<u64>) needs { Bell, agent.Net, std.sys.Fs } {
-    loop { let .Some(_) = (try asks.recv()).ok() else { return } }
+fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, std.sys.Fs } {
+    loop {
+        let .Some(a) = (try asks.recv()).ok() else { return }
+        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
+        // The service and its key may have been changed since the last one.
+        let at = door.with { mut d => d.clone() }
+        help_out(a, at.to, at.key, { => !asks.is_closed() && wanted.with { mut w => w } == no }) { move n =>
+            let _ = news.try_send(move n)
+            wake(window)
+        }
+    }
+}
+/// Does one of them, and tells how it goes. What nobody waits for any more is left, and nothing is told about it.
+fn help_out(move a: HelpAsk, to: agent.Service, key: agent.Key, on_: () -> bool, tell: (move HelpNews) -> ()) needs { agent.Net, std.sys.Fs } {
+    if !on_() { return }
+    match move a {
+        .Help { no, nth, task } => {
+            tell(.Begun { no, nth })
+            if agent.help(task, to, key, on_, { move b => tell(.Beat { no, nth, beat: b }) }) is .Some(report) { tell(.Helped { no, nth, report }) }
+        }
+        .Check { no, of, task, pairs, asked } => {
+            let skipped: Vec<str> = []
+            if of is .Commit {
+                let .Some(all) = agent.since_commit(task.root, task.open, task.given) else {
+                    tell(.NoCheck { no, why: "There is no commit to compare with." })
+                    return
+                }
+                pairs = all
+                if pairs.is_empty() {
+                    tell(.NoCheck { no, why: "Nothing has changed since the last commit." })
+                    return
+                }
+            }
+            if !pairs.is_empty() {
+                let (t, more) = agent.check_changes(task, pairs, asked)
+                task = t
+                skipped = more
+            }
+            if agent.check(task, to, key, on_, { move b => tell(.Beat { no, nth: 0, beat: b }) }) is .Some(x) {
+                x.skipped = skipped
+                tell(.Checked { no, checked: x })
+            }
+        }
+        .Write { no, task } => if agent.help(task, to, key, on_, { move b => tell(.Beat { no, nth: 0, beat: b }) }) is .Some(report) { tell(.Written { no, report }) }
+    }
 }
