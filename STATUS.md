@@ -20,7 +20,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Extra 1, 2. Light behind the editor, Instrument Serif | done on Linux. Titles made smaller as the person asked: 17, 20, 21 and 28 pt (`title` and `empty` in the kit). Red light or one for each language: not answered yet | a test counts the contrast of every code colour on the brightest place: 4.5 or more; pictures of all screens, of 900x600 and of text scrolled sideways looked at; our share of a frame is as before (middle 0.5 ms, 99 of 100 within 0.9 ms while scrolling) |
 | Extra 3. Own agents | done on Linux | 7 more tests, one with an agent that is told to ignore the rules: every refusal stays, nothing is on the disk before Accept and Ctrl+S. Real window driven: made one with keys only, asked it, accepted one of its changes, saved; the file was untouched until then |
 
-| Extra 4. Comparison with VS Code | done on Linux | `docs/compare-vscode.md`, seven rounds with `tools/compare.py` |
+| Extra 4. Comparison with VS Code, for 1.5 with Zed and Cursor too | done on Linux and on GitHub's Windows, **not on a PC with a graphics card** | `docs/compare.md`, seven rounds each with `tools/compare.py` and `tools/compare-windows.ps1`; pictures looked at |
 | 12. Release | begun; the rest needs a PC with Windows | Key: a box that hides it, one key for each address, the Credential Manager (`native/keys_windows.c`; a test writes, changes, reads and forgets one on Windows). Names and states for screen readers: a test goes over 24 screens. Menus with the arrow keys; every command by name. 100, 150 and 200 percent looked at in the real window. First start without folder and key looked at. Icon: an S of flowing blood on black, as the person asked, in nine sizes (`tools/icon.js`; seen in the taskbar of Windows). README. 185 tests |
 
 ### Version 1.5
@@ -31,7 +31,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | C. Team | done on Linux and on GitHub's Windows with a made-up service | four helpers side by side 2.3 s, one after the other 10.0 s (made-up service); plan, "Do it", check, findings that quote a line that isn't there are left out |
 | D. Settings page | done on Linux and on GitHub's Windows; there the key went into the Credential Manager and out again | a key goes only to its own address, and into no file, command line or project (`tools/key-check.sh`) |
 | E. Guests, and projects made for Claude Code | done on Linux and on GitHub's Windows with a made-up guest; the real Claude Code on Linux only | the real Claude Code 2.1.358 with claude-agent-acp 0.120.1 in the real window on Linux, closed off from the rest of the computer, against a made-up service: a message, a change shown in the file and accepted, a command refused, Escape, closing |
-| F. Two reviews | 40 findings, 11 of them serious; all repaired but one, which stays as it is and is told below (Commands: a key in a variable) | each finding has a test |
+| F. Three reviews | 51 findings; all repaired but one, which stays as it is and is told below (Commands: a key in a variable). 455 tests | each finding has a test |
 
 ## Windows
 - Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
@@ -67,13 +67,13 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Key, names, menus | 7.17 MB | 0.49 MB |
 | Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
-| **1.5** | **8.61 MB; on Windows 8.90 MB** | 0.49 MB |
+| **1.5** | **8.63 MB; on Windows 8.93 MB** | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
-**1.5 added 1.36 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
+**1.5 added 1.38 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 

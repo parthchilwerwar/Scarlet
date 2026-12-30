@@ -199,7 +199,7 @@ A language server can run code from the folder it works in, so the first start i
 
 ## How it is built
 
-Scarlet is one native program, about 34,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
+Scarlet is one native program, about 35,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
 Windows and Vulkan on Linux.
 
 | Part | Built with |
@@ -249,17 +249,27 @@ Every push to `main` is checked, tested and built on Windows, and a script then 
 
 ## Size and speed
 
-| | Scarlet 0.1 | VS Code 1.151 |
-|---|---|---|
-| Size on disk | **17 MB** (about 8 MB on Windows) | 1,000 MB |
-| Start, until the code is on the screen | **0.26 s** | 1.73 s |
-| Open a file of 1.3 million lines | **0.12 s** | 0.90 s |
-| Memory with one small file open | **156 MB** | 1,282 MB |
-| Processes | **1** | 11 |
+Scarlet 1.5 beside Zed and VS Code on the same Windows computer, with the same files. The middle of seven rounds:
 
-Both were measured on the same Linux computer in the cloud, drawing with the processor; the middle of seven rounds. On Linux, 9.3 MB of
-Scarlet's size is a graphics library; Windows brings its own. The two have different goals: VS Code offers extensions, a debugger and remote work,
-Scarlet is about being small and quick. [All numbers and how they were measured](docs/compare-vscode.md).
+| | Scarlet 1.5 | Zed 1.33 | VS Code 1.151 |
+|---|---|---|---|
+| Download | **4.9 MB** | 71 MB | 262 MB |
+| Size on disk | **9.6 MB** | 296 MB | 1,018 MB |
+| Start, until the code is on the screen | **0.48 s** | **0.51 s** | 1.81 s |
+| Open a file of 150,000 lines | 0.11 s | **0.09 s** | 0.42 s |
+| Open a file of 1.3 million lines | **0.18 s** | **0.19 s** | 1.03 s |
+| Memory with one small file open | 93 MB | **54 MB** | 968 MB |
+| Memory with all three files open | **155 MB** | 2,139 MB | 1,088 MB |
+| From a key to its letter, small file | 66 ms | 51 ms | **35 ms** |
+| From a key to its letter, 1.3 million lines | 67 ms | 1,430 ms | **34 ms** |
+
+Bold is the best of a row, twice where two are level. This was a computer from GitHub that draws with its processor. Zed is made for a graphics card, so
+expect it to be quicker on a PC that has one. On Linux, Scarlet starts in 0.24 s, Zed in 0.46 s and VS Code in 2.01 s.
+
+Cursor asks for an account before it opens a file, so only its first page was measured: 4.3 s to get there, 1,417 MB of memory, 781 MB on disk.
+
+The four have different goals: the others offer extensions, a debugger and work on other computers, Scarlet is about being small and quick.
+[All numbers, how they were measured, and how to repeat it](docs/compare.md).
 
 ## Contributing
 

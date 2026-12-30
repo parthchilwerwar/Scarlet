@@ -1,6 +1,6 @@
 # Scarlet beside Zed, Cursor and VS Code
 
-**A draft: the method is ready, nothing has been measured yet.** Until then `docs/compare-vscode.md` holds the older numbers for VS Code on Linux.
+Measured on 30 December 2026 with Scarlet 1.5: start, opening files, typing, memory and size, on Windows and on Linux.
 
 We make Scarlet, so read this as what it is: a comparison by one of the four. Everything that is needed to repeat it is here and in `tools/`.
 
@@ -10,38 +10,66 @@ On a computer that GitHub lends (`windows-2025`), **without a graphics card. Zed
 which it says itself is not supported. Its numbers here are not what a person with an ordinary PC sees.** The same holds, less strongly, for the others:
 all of them would draw with a graphics card if there were one.
 
+The computer: AMD EPYC 7763, four processors, 17 GB, Windows Server 2025, the virus scanner's real-time protection off. The middle of seven rounds, in brackets the lowest and the highest.
+**Bold** is the best of a row, and what can't be told apart from it because the rounds overlap.
+
 | | Scarlet | Zed | VS Code | VS Code without AI and extensions |
 |---|---|---|---|---|
-| Version | | | | |
-| Start, until the text of the file is on the screen | | | | |
-| Open a file of 150,000 lines (5.4 MB) | | | | |
-| Open a file of 1,300,000 lines (49 MB) | | | | |
-| Typing in the small file: middle, and 95 of 100 keys within | | | | |
-| Typing in the largest: middle, and 95 of 100 keys within | | | | |
-| Memory with one small file open | | | | |
-| Memory with all three files open | | | | |
-| Processes | | | | |
-| Processor used while nothing happens, in parts of one processor | | | | |
-| Download | | | | |
-| Size on disk | | | | |
+| Version | 1.5 | 1.33.0 | 1.151.1 | 1.151.1 |
+| Start, until the text of the file is on the screen | **479 ms** (449 to 515) | **510 ms** (433 to 546) | 1,813 ms (1,791 to 2,123) | 1,484 ms (1,447 to 1,825) |
+| Open a file of 150,000 lines (5.4 MB) | 114 ms (114 to 143) | **93 ms** (63 to 101) | 421 ms (386 to 438) | 338 ms (306 to 557) |
+| Open a file of 1,300,000 lines (49 MB) | **179 ms** (162 to 386) | **186 ms** (174 to 240) | 1,027 ms (994 to 1,108) | 979 ms (964 to 1,188) |
+| Typing in the small file: middle, and 95 of 100 keys within | 66 ms, 88 ms | 51 ms, 64 ms | **35 ms**, 46 ms | **34 ms**, 45 ms |
+| Typing in the largest: middle, and 95 of 100 keys within | 67 ms, 90 ms | 1,430 ms, 1,664 ms | **34 ms**, 45 ms | **34 ms**, 45 ms |
+| Memory with one small file open | 93 MB | **54 MB** | 968 MB | 891 MB |
+| Memory with all three files open | **155 MB** | 2,139 MB | 1,088 MB | 1,052 MB |
+| Processes | 1 | 2 | 10 | 10 |
+| Processor used while nothing happens, in parts of one processor | **0 %** | 4 % | 1 % | 1 % |
+| Download | **4.9 MB** | 71.2 MB | 261.9 MB | 261.9 MB |
+| Size on disk | **9.6 MB** | 296 MB | 1,018 MB | 1,018 MB |
+
+- **Scarlet leads** in size, in memory once large files are open, and with VS Code beside it in starting and opening files, by three to six times.
+- **Zed and Scarlet are level** in starting and with the largest file. Zed opens the middle file sooner, types quicker in a small file and takes less memory with one.
+- **VS Code types quickest.** Scarlet draws its whole window anew for each letter, and that takes time without a graphics card.
 
 **Cursor** (since late 2026 "Grok Build"; the package is still called `cursor`) shows no file before one has signed in with an account, and offers no way past
 that. We made no account. So it can't stand in the table above. What could be measured of it is another thing:
 
 | | Cursor |
 |---|---|
-| Version | |
-| Start, until the page that asks for an account is on the screen | |
-| Memory at that page, and processes | |
-| Download | |
-| Size on disk | |
+| Version | 3.36.19 |
+| Start, until the page that asks for an account is on the screen | 4,262 ms (4,188 to 4,360) |
+| Memory at that page, and processes | 1,417 MB (1,325 to 1,448), 13 |
+| Download | 182.7 MB |
+| Size on disk | 781 MB |
 | Text on the screen, opening files, typing, memory with files | not measured: needs an account |
+
+Every single time: [`compare-windows.json`](compare-windows.json). The log and the pictures: [the run on GitHub](https://github.com/parthchilwerwar/Scarlet/actions/runs/52800498149), as long as GitHub keeps them.
 
 ## On Linux
 
-On a computer in the cloud, on a pretend screen, also without a graphics card. The same warning about Zed holds here.
+On a computer in the cloud with a pretend screen, also without a graphics card. The same warning about Zed holds here. The computer: Intel Xeon at 2.80 GHz,
+four processors, 16 GB, Ubuntu 24.04. The middle of seven rounds, in brackets the lowest and the highest, bold as above.
 
-*(the same two tables)*
+| | Scarlet | Zed | VS Code | VS Code without AI and extensions |
+|---|---|---|---|---|
+| Version | 1.5 | 1.33.0 | 1.151.1 | 1.151.1 |
+| Start, until the text of the file is on the screen | **236 ms** (213 to 294) | 461 ms (417 to 561) | 2,005 ms (1,800 to 2,156) | 1,522 ms (1,375 to 1,591) |
+| The same, when the system has to read the program from the disk | **295 ms** (266 to 335) | 685 ms (573 to 873) | 2,189 ms (1,888 to 2,304) | 1,699 ms (1,484 to 1,973) |
+| Open a file of 150,000 lines (5.4 MB) | **38 ms** (33 to 48) | 71 ms (56 to 86) | 490 ms (368 to 550) | 442 ms (279 to 465) |
+| Open a file of 1,300,000 lines (49 MB) | **132 ms** (124 to 148) | 235 ms (210 to 270) | 1,124 ms (1,056 to 1,235) | 1,067 ms (921 to 1,243) |
+| Typing in the small file: middle, and 95 of 100 keys within | 19 ms, 25 ms | 21 ms, 29 ms | **12 ms**, 20 ms | **11 ms**, 19 ms |
+| Typing in the largest: middle, and 95 of 100 keys within | 17 ms, 22 ms | 1,302 ms, 1,664 ms | **11 ms**, 17 ms | **10 ms**, 15 ms |
+| Memory with one small file open | **163 MB** | 298 MB | 1,306 MB | 1,215 MB |
+| Memory with all three files open | **234 MB** | 2,374 MB | 1,314 MB | 1,261 MB |
+| Processes | 1 | 2 | 11 | 11 |
+| Processor used while nothing happens, in parts of one processor | 6 % | 5 % | 2 % | **1 %** |
+| Size on disk | **18.5 MB**, of which 9.3 MB are a library for drawing that Windows has itself | 259 MB | 1,000 MB | 1,000 MB |
+
+**Cursor** 3.36.19 is at the page that asks for an account after 3,894 ms (3,210 to 4,406). It takes 1,706 MB (1,505 to 1,726) there in 14 processes, and 762 MB on the disk.
+The rest was not measured: it needs an account.
+
+Every single time: [`compare-linux.json`](compare-linux.json).
 
 ## What the numbers don't say
 
@@ -104,6 +132,6 @@ It installs the others with winget and takes keyboard and screen for more than a
 | Cursor 3.36.19, `cursor_3.36.19_amd64.deb` | downloads.cursor.com/aptrepo | `06aeab06e8e72cfdede68f68f3694bf18a3b9ab94364b943042350b34523d37c` |
 | Zed 1.33.0, `zed-linux-x86_64.tar.gz` | cloud.zed.dev, stable | `6faf1458d6b77315b9db8d1e5d2ce8d38bf0b0ed31b70d546abc040760da3eba` |
 
-Those for Windows are in the log of the run, with address and checksum.
+Those for Windows are in `docs/compare-windows.json`, with address and checksum.
 
 *Cursor's terms (1.5 vii) allow giving results to others only with everything needed to repeat the test. That is why the scripts, versions, settings and checksums are here.*
