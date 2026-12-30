@@ -9,7 +9,7 @@ pub layer Played: Net {
         let (part, model) = part_of(c.body)
         let piece = std.json.Writer.new()
         if model == "gone" || part.starts_with("fail ") {
-            tell("HTTP/1.1 ${if model == "gone" { "404" } else { part[5..].trim() }} No\r\n\r\n{}")
+            tell("HTTP/1.1 ${if model == "gone" { "404" } else { part[5..].trim() }} No\r\n\r\n{\"error\":{\"message\":\"${if model == "gone" { "model not found" } else { "no" }}\"}}")
             return .Ended
         }
         piece.begin_object()
@@ -114,8 +114,10 @@ test "what a helper was told is the first message, and everything before that is
     let other = Task { name: "Reader", orders: "Read.", task: "All of it.", model: "m" }
     let bodies: Vec<str> = []
     for x in [t, other] { bodies.push(body_of(Talk { said: [Said { mine: true, text: opening(x) }] }, "m", .Reads, .None, HELPER)) }
+    // What is behind it is the same, too, wherever a format puts the tools.
     let at = bodies[0].find("You are Bug finder")?
-    assert bodies[0][0..at] == bodies[1][0..at] && bodies[0][bodies[0].find("\"tools\"")?..] == bodies[1][bodies[1].find("\"tools\"")?..]
+    let (a, b) = (bodies[0][at..].clone(), bodies[1][at..].clone())
+    assert bodies[0][0..at] == bodies[1][0..at] && a[a.find("In src.")? + 7..] == b[b.find("All of it.")? + 10..]
     // Only looks are among its tools.
     let names: str = ""
     for x in tools(.Reads) { names.push("${x.name} ") }
