@@ -139,9 +139,11 @@ test "each address has its own key, and the store isn't asked about a service th
     }
 }
 
+priv fn keyring_at(tool: str) -> std.sync.Shared<std.sync.Mutex<project.Tools>> { std.sync.Shared.new_mutex(project.Tools { all: [("secret-tool", if tool.is_empty() { [] } else { [tool.clone()] })] }) }
+
 test "the Credential Manager of Windows keeps a key, changes it, gives it back and forgets it" {
     if !std.os.windows() { return }
-    provide { WinKeys, std.sys.Host } { provide { Vault("", []) } {
+    provide { WinKeys, std.sys.Host } { provide { Vault(keyring_at(""), []) } {
         // A name of its own, so that nobody's key is touched.
         let url = "https://scarlet-test-of-its-own.invalid/v1"
         assert agent.stored_key(url).is_empty()
@@ -163,7 +165,7 @@ test "the keyring of Linux keeps a key, and no command line ever holds it" {
             c.args = ["tools/fake-keyring.sh", tool.clone()]
             std.sys.Process.run(c)?
             let url = "https://api.example.com/v1"
-            provide { WinKeys, Vault(tool.clone(), ["PATH=/usr/bin:/bin"]) } {
+            provide { WinKeys, Vault(keyring_at(tool), ["PATH=/usr/bin:/bin"]) } {
                 assert agent.stored_key(url).is_empty()
                 assert agent.keep_key(agent.Key.new("sk-first"), url) == .Stored
                 assert agent.keep_key(agent.Key.new("sk-second"), url) == .Stored
@@ -181,7 +183,7 @@ test "the keyring of Linux keeps a key, and no command line ever holds it" {
             assert called.contains("store --label=Scarlet:api.example.com application scarlet name Scarlet:api.example.com") && called.contains("lookup application") && called.contains("clear application")
             assert !called.contains("sk-") && !std.sys.Fs.read_text("$d/around")?.contains("sk-")
             // Without the program the key counts until the window closes.
-            provide { WinKeys, Vault("$d/nothing", []) } { assert agent.keep_key(agent.Key.new("sk-1"), url) == .ForNow }
+            provide { WinKeys, Vault(keyring_at("$d/nothing"), []) } { assert agent.keep_key(agent.Key.new("sk-1"), url) == .ForNow }
         }?
     }
 }

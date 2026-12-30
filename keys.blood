@@ -21,8 +21,9 @@ const KEYRING_NS: u64 = 30_000_000_000
 
 /// Does one thing with the keyring. A key goes in through the program's standard input and comes out of its standard output:
 /// what stands on its command line, everyone may know. When it says no without a word there was nothing by that name.
-priv fn keyring(tool: str, what: str, name: str, secret: [u8], env: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { agent.SafeError } {
+priv fn keyring(tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, what: str, name: str, secret: [u8], env: Vec<str>) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { agent.SafeError } {
     if !(std.os.target() is .Linux) { fail .NoStore }
+    let .Some(tool) = tools.with_mutex({ mut t => t.clone() }).place("secret-tool") else { fail .NoStore }
     let cmd = std.sys.command(tool)
     cmd.args = [what.clone()]
     if what == "store" { cmd.args.push("--label=$name") }
@@ -39,11 +40,11 @@ priv fn keyring(tool: str, what: str, name: str, secret: [u8], env: Vec<str>) ->
     std.bytes.of_str(out.stdout).clone()
 }
 
-/// `tool` is the program for the keyring, and `env` what it gets to see: `env_without_key`.
-layer Vault(move tool: str, move env: Vec<str>): agent.Safe needs { WinKeys, std.sys.Process } {
+/// `tools` knows where the program for the keyring is, and `env` is what it gets to see: `env_without_key`.
+layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env: Vec<str>): agent.Safe needs { WinKeys, std.sys.Process, std.sys.Fs } {
     fn get(name: str) -> Vec<u8> fails { agent.SafeError } {
         if !(std.os.target() is .Windows) {
-            let out = keyring(tool, "lookup", name, [], env)?
+            let out = keyring(tools, "lookup", name, [], env)?
             if out.is_empty() { fail .NotThere }
             return out
         }
@@ -58,7 +59,7 @@ layer Vault(move tool: str, move env: Vec<str>): agent.Safe needs { WinKeys, std
     fn put(name: str, secret: [u8]) fails { agent.SafeError } {
         if secret.is_empty() || secret.len() > KEY_MOST { fail .Refused }
         if !(std.os.target() is .Windows) {
-            let _ = keyring(tool, "store", name, secret, env)?
+            let _ = keyring(tools, "store", name, secret, env)?
             return
         }
         let r = WinKeys.write_key(name, secret)
@@ -66,7 +67,7 @@ layer Vault(move tool: str, move env: Vec<str>): agent.Safe needs { WinKeys, std
     }
     fn forget(name: str) fails { agent.SafeError } {
         if !(std.os.target() is .Windows) {
-            let _ = keyring(tool, "clear", name, [], env)?
+            let _ = keyring(tools, "clear", name, [], env)?
             return
         }
         let r = WinKeys.delete_key(name)

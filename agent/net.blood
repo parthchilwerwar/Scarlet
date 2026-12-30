@@ -75,16 +75,17 @@ const LOOK_NS: u64 = 40_000_000
 /// curl's number for a line that is too long for it, before it asked anything: 100 KB until version 8.2, and 10 MB since then.
 const LONG_LINE: u8 = 26
 
-/// `env` is what curl gets to see: `env_without_key`.
-pub layer Curl(move env: Vec<str>): Net needs { std.sys.Process } {
+/// `env` is what curl gets to see: `env_without_key`. `tools` knows where it is.
+pub layer Curl(move env: Vec<str>, move tools: std.sync.Shared<std.sync.Mutex<scarlet.project.Tools>>): Net needs { std.sys.Process, std.sys.Fs } {
     fn call(c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone {
-        let gone = run_curl(env, c, false, on, tell)
+        let .Some(curl) = tools.with_mutex({ mut t => t.clone() }).place("curl") else { return .NoCurl }
+        let gone = run_curl(curl, env, c, false, on, tell)
         // What follows the settings may have any length. It isn't the first choice only because the other way is the older one.
-        if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(env, c, true, on, tell) } else { gone }
+        if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(curl, env, c, true, on, tell) } else { gone }
     }
 }
-priv fn run_curl(env: Vec<str>, c: Call, loose: bool, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
-    let cmd = std.sys.command("curl")
+priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
+    let cmd = std.sys.command(curl)
     // The first says that settings of the person's own, which may write a log, don't count.
     cmd.args = ["--disable", "--config", "-"]
     cmd.env = .Some(env.clone())

@@ -1,0 +1,59 @@
+/// Whose curl, keyring and Git are started: the system's, never one that came with the project.
+namespace scarlet.project
+
+priv fn made_program(path: str, words: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir_of(path) ?? "")?
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\n$words\n"))?
+    let c = std.sys.command("chmod")
+    c.args = ["+x", path.clone()]
+    let _ = std.sys.Process.run(c)?
+}
+
+test "a program is taken from a place that is named in full, and never from the open folder" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            for at in ["p/bin", "p/node_modules/.bin", "own", "usr"] { made_program("$d/$at/curl", "echo $at")? }
+            std.sys.Fs.write("$d/p/a.txt", [])?
+            // A folder on PATH that is a link into the project, and one whose program is.
+            std.sys.Fs.symlink("$d/p/bin", "$d/linked")?
+            std.sys.Fs.make_dir_all("$d/links")?
+            std.sys.Fs.symlink("$d/p/bin/curl", "$d/links/curl")?
+            std.sys.Fs.symlink("$d/p", "$d/other-name")?
+            let env: Vec<str> = ["HOME=/", "PATH=./node_modules/.bin::bin:$d/p/bin:$d/linked:$d/links:$d/none:$d/own:$d/usr"]
+            let t = tools_here(["curl", "secret-tool"], env)
+            assert t.place("secret-tool").is_none() && t.place("git").is_none()
+            // Before a folder is open, it is the first one there is. One that is found by where we are never counts.
+            assert t.place("curl") == .Some("$d/p/bin/curl")
+            for root in ["$d/p", "$d/p/bin", "$d/other-name", "$d/p/a.txt"] {
+                t.roots = ["", root.clone()]
+                assert t.place("curl") == .Some("$d/own/curl")
+            }
+            t.roots = ["$d/own", "$d/p"]
+            assert t.place("curl") == .Some("$d/usr/curl")
+            t.roots = [d.clone()]
+            assert t.place("curl").is_none()
+            // A name that only begins the same is another folder.
+            t.roots = ["$d/ow"]
+            assert t.place("curl") == .Some("$d/p/bin/curl")
+        }?
+    }
+}
+
+test "Git out of the project isn't started" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            made_program("$d/p/bin/git", "echo it ran > $d/ran")?
+            std.sys.Fs.write("$d/p/a.txt", std.bytes.of_str("a\n"))?
+            let env: Vec<str> = []
+            for x in who() { env.push(if x.starts_with("PATH=") { "PATH=bin:$d/p/bin:${x[5..]}" } else { x.clone() }) }
+            assert act("$d/p", .Stage(["a.txt"]), env) != "" && !(std.sys.Fs.exists("$d/ran") ?? true)
+            assert act("$d/p", .Stage(["a.txt"]), ["PATH=$d/p/bin"]) == "Is Git installed? It wasn't found."
+            // From another folder's sight it is a program like others.
+            assert act("$d", .Stage(["p/a.txt"]), ["PATH=$d/p/bin"]) == "Is Git installed? It wasn't found."
+            std.sys.Fs.make_dir_all("$d/q")?
+            assert act("$d/q", .Stage(["b"]), ["PATH=$d/p/bin"]) == "" && std.sys.Fs.exists("$d/ran")?
+        }?
+    }
+}

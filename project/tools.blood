@@ -1,0 +1,48 @@
+/// Programs of the system that Scarlet starts without a question, as curl, which is given the key. Each is looked for once, in the
+/// folders that PATH names in full. One that lies in the open folder came with the project, and is never taken.
+namespace scarlet.project
+
+pub struct Tools {
+    /// The open folder, and the one that is being opened. That may be a file: then its folder is meant.
+    pub roots: Vec<str> = []
+    /// Each with all the places where it is, in the order of PATH.
+    pub all: Vec<(str, Vec<str>)> = []
+}
+pub fn tools_here(names: Vec<str>, env: Vec<str>) -> Tools needs { std.sys.Fs } {
+    let t = Tools {}
+    for n in names { t.all.push((n.clone(), places_of(n, env))) }
+    t
+}
+/// The first place of it that isn't in the project.
+pub fn Tools.place(t: Tools, name: str) -> Option<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    for r in t.roots {
+        let file = (try std.sys.Fs.stat(r)).ok().map({ move x => x.kind is .File }) ?? false
+        roots.push(if file { dir_of(r) ?? r.clone() } else { r.clone() })
+    }
+    for (n, places) in t.all { if n == name { for p in places { if !roots.any({ r => is_inside(r, p) }) { return .Some(p.clone()) } } } }
+    .None
+}
+
+priv fn places_of(name: str, env: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let out: Vec<str> = []
+    for x in env { if x.starts_with("PATH=") || (flavor is .Windows && x.upper().starts_with("PATH=")) {
+        for dir in std.path.split_paths_in(flavor, x[5..].clone()) {
+            // What isn't named in full depends on where we are, and is left out by `which`.
+            let here = provide { std.sys.Env.Fixed(map_of(["PATH=$dir"])) } { std.sys.which(name, .BinaryOnly) }
+            if here is .Some(p) { if !out.contains(p) { out.push(p) } }
+        }
+    } }
+    out
+}
+/// Whether something lies in the folder `root`, by its name or by a link.
+pub fn is_inside(root: str, path: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    let flavor = std.path.host_flavor()
+    if std.path.is_under_in(flavor, path, root) { return true }
+    let real = std.sys.Fs.resolve(root) ?? root.clone()
+    let there = [std.sys.Fs.resolve(path) ?? path.clone(), std.sys.Fs.resolve(dir_of(path) ?? path) ?? path.clone()]
+    for p in there { if p == real || std.path.is_under_in(flavor, p, real) { return true } }
+    false
+}

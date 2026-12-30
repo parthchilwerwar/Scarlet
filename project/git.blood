@@ -212,9 +212,12 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 /// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
 fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
+    let tools = tools_here(["git"], env)
+    tools.roots = [root.clone()]
+    let .Some(program) = tools.place("git") else { return "Is Git installed? It wasn't found." }
     let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
     for args in words_for(deed, first) {
-        let c = std.sys.command("git")
+        let c = std.sys.command(program)
         c.args = args.clone()
         c.cwd = root.clone()
         // Nobody is there to answer a question. And a repository is found by where we are, whatever the surroundings say.
@@ -230,7 +233,7 @@ fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.
                 let said = std.text.trim(if output.stderr.trim().is_empty() { output.stdout } else { output.stderr })
                 if said.is_empty() { "It ended without a word." } else if said.len() > 600 { "${said[0..said.floor_char_boundary(600)]}…" } else { said }
             }
-            std.sys.IoError { kind, .. } => if kind is .NotFound { "Is Git installed? It wasn't found." } else { why(kind) }
+            std.sys.IoError { kind, .. } => why(kind)
         }
         if !why.is_empty() { return why }
     }

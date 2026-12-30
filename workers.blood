@@ -157,10 +157,13 @@ const CALM_NS: u64 = 20_000_000
 /// A program in a terminal.
 struct Slot { id: u64, session: ui.terminal.LocalSession, since: std.time.Timer, ended: bool = false }
 
-/// The shell to start, with what it is told: the first of these that is there.
-fn shells_here() -> Vec<(str, Vec<str>)> needs { std.sys.Env } {
-    if std.os.windows() { return [("pwsh.exe", ["-NoLogo"]), ("powershell.exe", ["-NoLogo"]), ("cmd.exe", [])] }
+/// The shell to start, with what it is told: the first of these that is there and doesn't come from the open folder.
+fn shells_here(env: Vec<str>) -> Vec<(str, Vec<str>)> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<(str, Vec<str>)> = []
+    if std.os.windows() {
+        for (_, places) in project.tools_here(["pwsh.exe", "powershell.exe", "cmd.exe"], env).all { for p in places { out.push((p.clone(), if p.lower().ends_with("cmd.exe") { [] } else { ["-NoLogo"] })) } }
+        return out
+    }
     if std.sys.Env.var_non_empty("SHELL") is .Some(x) { out.push((x, [])) }
     out.push(("/bin/bash", []))
     out.push(("/bin/sh", []))
@@ -170,7 +173,7 @@ fn shells_here() -> Vec<(str, Vec<str>)> needs { std.sys.Env } {
 fn home_dir() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "." }
 
 /// Has the programs of all terminals. They end with it, and all that they started in their terminals.
-fn shells_on(asks: std.sync.Channel<ShellAsk>, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, pty.PtySys, std.os.Libc, std.sys.Clock } {
+fn shells_on(asks: std.sync.Channel<ShellAsk>, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let slots: Vec<Slot> = []
     let calm: u64 = 0
     loop {
@@ -211,11 +214,12 @@ priv fn end_slot(mut slots: Vec<Slot>, i: u64) needs { pty.PtySys, std.os.Libc }
 }
 
 /// A shell that takes nothing any more has ended, and `hear_shell` is the one to notice.
-priv fn shell_does(mut slots: Vec<Slot>, move a: ShellAsk, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+priv fn shell_does(mut slots: Vec<Slot>, move a: ShellAsk, news: std.sync.Channel<ShellNews>, shells: Vec<(str, Vec<str>)>, home: str, hide: Vec<str>) needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     match move a {
         .Start { id, dir, rows, cols } => {
             let size = dots().grid_for(cols.to_f32(), rows.to_f32())
             for (program, args) in shells {
+                if project.is_inside(dir, program) { continue }
                 let session = try { ui.terminal.LocalSession.spawn_with_env(program, args, if dir.is_empty() { home } else { dir }, size, [], .None, hide.clone())? } catch { std.sys.IoError { .. } => continue }
                 let _ = news.try_send(.Began { id, name: shell_name(program) })
                 slots.push(Slot { id, session: move session, since: std.time.Timer.start() })

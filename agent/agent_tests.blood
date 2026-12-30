@@ -15,12 +15,14 @@ priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wi
     server.abort()
     out
 }
+/// Where curl is, on this computer.
+fn curl_here() -> std.sync.Shared<std.sync.Mutex<scarlet.project.Tools>> needs { std.sys.Env, std.sys.Fs } { std.sync.Shared.new_mutex(scarlet.project.tools_here(["curl"], env_without_key())) }
 /// What a service that is there tells. A second of waiting takes a millisecond here.
 fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let out = Told {}
     let seen = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move seen) }
-    provide { Curl(env_without_key()) } {
+    provide { Curl(env_without_key(), curl_here()) } {
         answer_with(a, to, Key.new(key), 1_000_000, { => seen.with { mut n => n } < most }) { move n =>
             match move n {
                 .Locked { .. } | .Tested { .. } => {}
