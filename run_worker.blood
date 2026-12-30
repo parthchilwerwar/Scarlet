@@ -1,7 +1,151 @@
-/// The thread that runs the commands which the person allowed.
+/// The thread that runs the commands which the person allowed, one after the other.
 namespace scarlet
 
+/// How often it looks whether the command shall still run, and how often it tells the last line.
+const RUN_LOOK_NS: u64 = 20_000_000
+const RUN_TELL_NS: u64 = 100_000_000
+/// When the shell has ended, what it left behind may go on printing for so long: with a pause, and without one.
+const LEFT_QUIET_NS: u64 = 150_000_000
+const LEFT_LOUD_NS: u64 = 2_000_000_000
+
 /// `env` is what a command gets to see: everything but the key.
-fn run_on(asks: std.sync.Channel<RunAsk>, _news: std.sync.Channel<RunNews>, _env: Vec<str>, _window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    loop { let .Some(_) = (try asks.recv()).ok() else { return } }
+fn run_on(asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let next: Option<RunAsk> = .None
+    let nth: u64 = 0
+    loop {
+        let a = std.mem.take(mut next) ?? ((try asks.recv()).ok() ?? return)
+        // Whatever else is asked is about a command that has ended.
+        if a is .Start { no, dir, command, limit } {
+            nth += 1
+            next = run_one(no, dir, command, limit, "$no-$nth-${std.sys.Clock.now()}", asks, news, env, window)
+        }
+        if asks.is_closed() { return }
+    }
+}
+
+/// The command as the system's shell takes it. `mark` tells everything that it starts from the programs of others.
+priv fn shell_line(command: str, dir: str, env: Vec<str>, mark: str) -> std.sys.Command {
+    let windows = std.path.host_flavor() is .Windows
+    let own: Vec<str> = ["SCARLET_RUN=$mark", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "PYTHONUNBUFFERED=1"]
+    // Its shell looks for programs in the folder where it is, before all others. And Python writes for a terminal of the last century.
+    if windows { for x in ["NoDefaultCurrentDirectoryInExePath=1", "PYTHONIOENCODING=utf-8"] { own.push(x.clone()) } }
+    let all: Vec<str> = []
+    for x in env { if !own.any({ y => x.upper().starts_with(y[0..(std.text.find(y, "=") ?? 0) + 1].upper()) }) { all.push(x.clone()) } }
+    for x in own { all.push(x.clone()) }
+    // Of the environment it only wants to know where the shell is. The first command makes it print UTF-8.
+    let c = provide { std.sys.Env.Fixed(env_map(env)) } { std.sys.shell_command(if windows { "chcp 65001>nul & $command" } else { command }) }
+    c.cwd = dir.clone()
+    c.env = .Some(all)
+    c
+}
+priv fn env_map(env: Vec<str>) -> std.sys.EnvMap {
+    let out: Vec<(str, str)> = []
+    for x in env {
+        let n = std.text.find(x, "=") ?? 0
+        if n > 0 { out.push((x[0..n].clone(), x[n + 1..].clone())) }
+    }
+    std.sys.EnvMap.from(out) ?? std.sys.EnvMap.empty()
+}
+
+/// Runs it to its end, or to an end. Answers what was asked meanwhile, if that was another command.
+priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) -> Option<RunAsk> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let since = std.time.Timer.start()
+    // Nobody is there to answer a question, so there is nothing to read. Both kinds of output come as one, in their order.
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let started = try { std.Result<std.sys.IoChild, str>.Ok(std.sys.spawn_io(shell_line(command, dir, env, mark), how)?) } catch { std.sys.IoError { kind, .. } => .Err(project.why(kind)) }
+    let child = match move started {
+        .Ok(c) => c
+        .Err(why) => {
+            let _ = news.try_send(.Over { no, end: .NotRun(why), ms: 0, out: Printed {} })
+            wake(window)
+            return .None
+        }
+    }
+    let (wash, out) = (Wash {}, Printed {})
+    let next: Option<RunAsk> = .None
+    let end: RunEnd = .Stopped
+    let left: Option<(std.sys.Exit, u64)> = .None
+    // What it printed last, and when that was told.
+    let (told, told_at) = ("", 0u64)
+    let open = true
+    loop {
+        let now = since.elapsed_ns()
+        if asks.is_closed() { break }
+        match asks.try_recv() {
+            .Ok(.Stop) => break
+            .Ok(.Tell) => {
+                let _ = news.try_send(.All { no, out: out.clone() })
+                wake(window)
+            }
+            .Ok(a) => {
+                next = .Some(a)
+                break
+            }
+            .Err(_) => {}
+        }
+        if left.is_none() { if (child.try_wait() ?? .None) is .Some(x) { left = .Some((x, now)) } }
+        if left is .Some((x, at)) { if !open || now - at > LEFT_LOUD_NS {
+            end = ended(x)
+            break
+        } } else if now > limit * 1_000_000_000 {
+            end = .Late
+            break
+        }
+        if now - told_at >= RUN_TELL_NS {
+            let l = out.last()
+            if l != told {
+                told = l
+                told_at = now
+                let _ = news.try_send(.Last { no, line: told.clone() })
+                wake(window)
+            }
+        }
+        if !open {
+            let _ = child.wait_within(RUN_LOOK_NS) ?? .None
+            continue
+        }
+        let got = std.bytes.Bytes.new()
+        let quiet = false
+        let n = try { child.read_stdout_within(mut got, if left.is_some() { LEFT_QUIET_NS } else { RUN_LOOK_NS })? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                quiet = true
+                0
+            }
+            std.sys.IoError { .. } => 0
+        }
+        // Something that it left behind still holds its output, and says nothing.
+        if quiet && left.is_some() { open = false } else if !quiet && n == 0 { open = false }
+        if n > 0 { out.add(wash.feed(got.view_of())) }
+    }
+    out.add(wash.end())
+    // Everything that it started ends with it, also what went on behind it.
+    child.abort()
+    if !sweep(mark) { out.add("\nSome of what it started may still be running.\n") }
+    let _ = news.try_send(.Over { no, end, ms: since.elapsed_ms(), out })
+    wake(window)
+    next
+}
+priv fn ended(x: std.sys.Exit) -> RunEnd {
+    match x {
+        .Code { code } => .Code(code)
+        .Signal { number } => .Killed(number)
+        .Unknown => .Code(255)
+    }
+}
+
+/// On Linux a program can leave the group it was started in. The mark in its environment stays. False if one was found and couldn't be ended.
+priv fn sweep(mark: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return true }
+    let ids: Vec<str> = []
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        if (std.num.parse_u64(e.name) ?? 0) == 0 { continue }
+        let env = std.Result.ok(try std.sys.Fs.read("/proc/${e.name}/environ")) ?? continue
+        if std.bytes.rfind(env, std.bytes.of_str("SCARLET_RUN=$mark")).is_some() { ids.push(e.name.clone()) }
+    }
+    if ids.is_empty() { return true }
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", "kill -9 \"$$@\"", "kill"]
+    for x in ids { c.args.push(x.clone()) }
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    done.is_some()
 }

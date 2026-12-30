@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Talks to the fake service with a made-up key, and looks for that key everywhere it must not be: in the command line of every
 # program, in what the programs we start are given, in what the app prints, in its own folder and in the project. A terminal, a hook
-# that Git runs at a commit, a language server and a made-up keyring write down what they are given, too.
+# that Git runs at a commit, a language server, a command of the agent and a made-up keyring write down what they are given, too.
 # tools/key-check.sh      (needs ./scarlet, git, Xvfb and xdotool; Linux only)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -70,6 +70,9 @@ talk "$key-wrong" good wrong
 PATH="$dir/bin:$PATH" SCARLET_AI_KEY=$key XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" SETTLE=2 bash tools/drive.sh "$dir/commit.png" 1280x800 -- \
     "key ctrl+shift+g" "sleep 0.5" "mousemove 226 148 click 1" "sleep 1" "mousemove 100 59 click 1" "type first" "key Return" "sleep 1" \
     "key ctrl+p" "type main.rs" "key Return" "sleep 1.5" "key ctrl+grave" "sleep 1.5" "type env > $dir/state/shell" "key Return" "sleep 1" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
+# A command of the agent, after a press on "Run".
+SCARLET_AI_URL=$(cat "$dir/url") SCARLET_AI_KEY=$key SCARLET_AI_MODEL=steps XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" bash tools/drive.sh "$dir/run.png" 1280x800 -- \
+    "key ctrl+l" "type {\"steps\": [[[\"run_command\", {\"command\": \"env > $dir/state/command\", \"why\": \"To look.\"}]]]}" "key Return" "sleep 2" "mousemove 992 616 click 1" "sleep 2" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
 # On the page of settings: a service of its own with its key, which is typed from a file. Then a test, Save, and a question; and after
 # another start one more, for which the key has to come out of the keyring.
 mkdir -p "$dir/ring" "$dir/state2" && cp tools/fake-keyring.sh "$dir/ring/secret-tool"
@@ -84,7 +87,7 @@ seen=$(sort -u "$dir/curls" 2>/dev/null | grep -c '^curl ' || true)
 kept=$(find "$dir/state" -name '*.jsonl' | wc -l)
 echo "In $(wc -c < "$dir/passes") looks curl was seen $seen times; $kept talks were kept; what is left is in $dir"
 [ "$seen" -ge 3 ] && [ "$kept" -ge 1 ] || { echo "The check didn't reach the service, so it says nothing."; exit 1; }
-[ -s "$dir/state/hook" ] && [ -s "$dir/state/shell" ] && [ -s "$dir/state/server" ] && [ -s "$dir/state/server-heard" ] || { echo "The hook, the terminal or the server didn't write anything, so that part says nothing."; exit 1; }
+[ -s "$dir/state/hook" ] && [ -s "$dir/state/shell" ] && [ -s "$dir/state/server" ] && [ -s "$dir/state/server-heard" ] && [ -s "$dir/state/command" ] || { echo "The hook, the terminal, the command or the server didn't write anything, so that part says nothing."; exit 1; }
 # The model "locked" answers with the key only: once with the one just typed, once with the one out of the keyring.
 [ -s "$dir/state2/scarlet/settings.json" ] && [ "$(cat "$dir"/ring/kept-*)" = "$key" ] && [ "$(cat "$dir"/state2/scarlet/chats/*/*.jsonl | grep -c 'Here is')" -eq 2 ] ||
     { echo "The page of settings didn't keep the service and its key, or the key didn't come back, so that part says nothing."; exit 1; }

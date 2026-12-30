@@ -1,5 +1,6 @@
-/// What the agent can ask Scarlet to do: look into the open project, and propose a change. Every step is checked here before
-/// anything happens. Nothing in this file can write to the disk, and nothing that a step does can either.
+/// What the agent can ask Scarlet to do: look into the open project, propose a change, and ask for a command to be run. Every step
+/// is checked before anything happens. Nothing in this file can write to the disk or run something, and no step does either: what
+/// it asks for happens after the person said yes.
 namespace scarlet.agent
 
 /// Something the agent asked for, and what came of it.
@@ -33,7 +34,17 @@ pub fn Step.refuse(mut s: Step, r: Refusal, rel: str) {
     let (told, why) = r.words(rel)
     // Where it wanted to go should be seen.
     let name = if r is .Outside && !rel.is_empty() { rel.clone() } else { short_name(rel) }
-    s.finish(told, "${if s.name == "propose_edit" { "No change to $name" } else { "Not read: $name" }}. $why", true)
+    // Only who may change files has the tool for new ones.
+    let more = if s.name == "propose_edit" && r is .NotThere { " A new file is made with propose_file." } else { "" }
+    s.finish("$told$more", "${match s.name {
+        "propose_edit" => "No change to $name"
+        "propose_file" => "Not made: $name"
+        "propose_delete" => "Not deleted: $name"
+        "propose_move" => "Not renamed: $name"
+        "run_command" => "Not run"
+        "problems" => "Not looked at: $name"
+        _ => "Not read: $name"
+    }}. $why", true)
 }
 priv fn short_name(rel: str) -> str { if rel.is_empty() { "a file" } else { scarlet.project.name_of(rel) } }
 
@@ -49,8 +60,8 @@ pub enum Want {
     Make { rel: str, text: str }
     Remove { rel: str }
     Move { rel: str, to: str }
-    /// A command, exactly as it is run, and what it is for.
-    Run { command: str, why: str }
+    /// A command, exactly as it is run, and what it is for. It may take so many seconds.
+    Run { command: str, why: str, limit: u64 = LIMIT }
     /// What the language server finds wrong; in all open files when `rel` is "".
     Problems { rel: str }
     /// Another agent, made by this one for one task. It only looks.
@@ -72,6 +83,10 @@ pub enum Refusal {
     /// A link leads there, and may lead anywhere.
     Link
     NotThere
+    /// Something is there already.
+    There
+    /// No file can be there: a name that some systems don't allow, or another way to write one that is there.
+    Name
     Folder
     NotText
     TooLarge
@@ -86,6 +101,10 @@ pub enum Refusal {
     Many(u64)
     NoOld
     Same
+    /// A command that holds something which can't be seen, or none at all.
+    Unseen
+    /// This system's shell takes one line only.
+    Lines
     /// The step can't be understood.
     Odd
     /// All steps of the request are used up.
@@ -99,7 +118,9 @@ pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
         .Secret => ("Refused: $rel may hold a key or a password. Only the person can add it to the chat.", "It may hold secrets.")
         .Hidden => ("Refused: Git leaves $rel out, so it isn't shown to you. Only the person can add it to the chat.", "Git leaves it out.")
         .Link => ("Refused: $rel is a link, and links are not followed.", "It is a link.")
-        .NotThere => ("There is no file $rel. New files can't be made with this tool: the person has to make it first.", "There is no such file.")
+        .NotThere => ("There is no file $rel. list_files tells which there are.", "There is no such file.")
+        .There => ("Refused: $rel is there already. To change a file, read it and use propose_edit.", "It is there already.")
+        .Name => ("Refused: $rel can't be the place of a file here. Write folders exactly as list_files does, and leave out what some systems don't allow in names.", "No file can have that name here.")
         .Folder => ("$rel is a folder. Use list_files.", "It is a folder.")
         .NotText => ("$rel is not a text file.", "It is not text.")
         .TooLarge => ("$rel is too large for this.", "It is too large.")
@@ -110,6 +131,8 @@ pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
         .Many(n) => ("Refused: old_text is in $rel $n times. Give more lines around it, so that it is there only once.", "The old text is there $n times.")
         .NoOld => ("Refused: old_text is empty. Give the exact lines that shall be replaced.", "It didn't say what to replace.")
         .Same => ("Refused: new_text is the same as old_text.", "Nothing would change.")
+        .Unseen => ("Refused: the command holds characters that the person couldn't see, like tabs, escapes, special spaces or marks that turn the direction of writing. Write it with plain letters, spaces and line breaks.", "The command holds something that can't be shown.")
+        .Lines => ("Refused: on this system a command is one line. Join the parts with &&.", "Here a command has to be one line.")
         .Odd => ("The arguments can't be read. They have to be JSON with the fields of the tool.", "The step can't be understood.")
         .Enough => ("Not done: one request may take $STEPS_MOST steps, and they are used up. Say what you found so far.", "One request may take $STEPS_MOST steps.")
     }
@@ -146,10 +169,50 @@ pub fn Step.want(s: Step) -> Want {
             }
             "read_file" => if !whole { out = .Read { rel, from: number(c, "from_line")?, to: number(c, "to_line")? } }
             "propose_edit" => if !whole { if c.opt_str("old_text")? is .Some(old) { if c.opt_str("new_text")? is .Some(new) { out = .Edit { rel, old, new } } } }
+            "propose_file" => if !whole { if c.opt_str("text")? is .Some(text) { out = .Make { rel, text } } }
+            "propose_delete" => if !whole { out = .Remove { rel } }
+            "propose_move" => {
+                let to = c.opt_str("to")? ?? ""
+                let .Some(there) = place_in(to) else { return .Not(.Outside, to) }
+                if !whole && !there.is_empty() { out = .Move { rel, to: there } }
+            }
+            "run_command" => {
+                let command = std.text.trim(c.opt_str("command")? ?? "")
+                let n = number(c, "seconds")?
+                out = if is_unseen(command) { .Not(.Unseen, "") } else { .Run { command, why: seen_words(c.opt_str("why")? ?? ""), limit: if n == 0 { LIMIT } else { std.num.min(n, LIMIT_MOST) } } }
+            }
+            "problems" => out = .Problems { rel }
             _ => {}
         }
     }).ok()
     out
+}
+
+/// So many seconds a command may take when the agent doesn't say, and at most.
+pub const LIMIT: u64 = 120
+pub const LIMIT_MOST: u64 = 600
+
+/// Whether something in the command wouldn't be seen, or would make it look like another one.
+pub fn is_unseen(command: str) -> bool {
+    for c in command.chars() { if c != '\n' && hides(c) { return true } }
+    command.is_empty()
+}
+/// Not a letter, a mark or a plain space: it steers, turns the direction, or leaves no trace.
+priv fn hides(c: u32) -> bool {
+    for (a, z) in HIDDEN { if c >= a && c <= z { return true } }
+    false
+}
+const HIDDEN: [(u32, u32); 28] = [
+    (0, 0x1f), (0x7f, 0xa0), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f),
+    (0x115f, 0x1160), (0x1680, 0x1680), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x2000, 0x200f), (0x2028, 0x202f), (0x205f, 0x206f), (0x2800, 0x2800),
+    (0x3000, 0x3000), (0x3164, 0x3164), (0xe000, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x110bd, 0x110bd),
+    (0x13430, 0x1345f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0x10ffff),
+]
+/// Words of the agent's own for the person, on one line and not too long.
+priv fn seen_words(words: str) -> str {
+    let out: str = ""
+    for c in words.chars() { if out.len() < 300 { if hides(c) { out.push(" ") } else { out.push_char(c) } } }
+    std.text.join(std.text.split_whitespace(out), " ")
 }
 /// Some models write numbers as words.
 priv fn number(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
@@ -178,7 +241,7 @@ pub fn Want.doing(w: Want) -> str {
 pub fn Want.is_apart(w: Want) -> bool { w is .List { .. } | .Read { .. } | .Search { .. } | .Helper { .. } }
 fn place_words(folder: str) -> str { if folder.is_empty() { "" } else { " in $folder" } }
 /// Words that somebody else wrote, on one line and not too long.
-fn in_marks(words: str) -> str {
+pub fn in_marks(words: str) -> str {
     let w = std.text.join(std.text.split_whitespace(words), " ")
     if w.len() <= 60 { return "“$w”" }
     let at: u64 = 60
@@ -255,8 +318,16 @@ pub fn tools(h: Hands) -> Vec<Tool> {
     ]
     if h is .Reads | .Plan { return out }
     out.push(Tool { name: "propose_edit", about: "Proposes a change to a file that you have read. The person sees it as a diff and accepts or rejects it; the file on the disk stays as it is.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs\"},\"old_text\":{\"type\":\"string\",\"description\":\"The exact text to replace, letter for letter, with enough lines around it that it is in the file only once.\"},\"new_text\":{\"type\":\"string\",\"description\":\"The text to put in its place.\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}" })
+    for x in [
+        Tool { name: "propose_file", about: "Proposes a new file with its whole text. The person sees it as a diff, and it is on the disk only after they accepted and saved it.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Where it shall be, like src/new.rs. Folders that aren't there are made.\"},\"text\":{\"type\":\"string\",\"description\":\"All that shall be in it.\"}},\"required\":[\"path\",\"text\"]}" }
+        Tool { name: "propose_delete", about: "Proposes to delete a file. It goes only when the person accepts.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/old.rs. No folders.\"}},\"required\":[\"path\"]}" }
+        Tool { name: "propose_move", about: "Proposes to give a file another name or place. Until the person accepts, it stays where it is.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file as it is now, like src/old.rs\"},\"to\":{\"type\":\"string\",\"description\":\"Where it shall be, from the project's folder on, like src/new.rs\"}},\"required\":[\"path\",\"to\"]}" }
+        Tool { name: "run_command", about: "Runs one command in the project's folder with ${if on_windows() { "cmd.exe" } else { "sh" }}, and gives you its exit code and what it printed. The person sees the command and decides whether it runs. Use it to build, to test and to look at results. It gets no input, so nothing that asks questions. Servers and watchers never end: tell the person to start those in the terminal. Files are not made or changed with it: propose those, for they can be reviewed.", takes: "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Exactly what is run\"},\"why\":{\"type\":\"string\",\"description\":\"What it is for, in a few words for the person\"},\"seconds\":{\"type\":\"integer\",\"description\":\"How long it may take. 120 if you leave it out, 600 at most.\"}},\"required\":[\"command\",\"why\"]}" }
+        Tool { name: "problems", about: "What the language servers find wrong in a file, or in all open files: errors and warnings with their lines, your proposals not counted. Quicker than a build.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs. Leave it out for all open files.\"}}}" }
+    ] { out.push(x.clone()) }
     out
 }
+priv fn on_windows() -> bool { std.path.host_flavor() is .Windows }
 /// Bytes that the tools add to what is sent.
 pub fn tools_weight(h: Hands) -> u64 {
     let n: u64 = 0

@@ -16,6 +16,7 @@ The model's name says what happens:
   long      400, too much to read                     sad       an error in the middle of a stream
   echo      says back what it was sent, and whether a key came with it
   helper    lists the files, reads src/main.rs and README.md, proposes a change to each, and says so
+            asked about calc.py, it proposes tests for it and runs them, puts right what they find, and runs them again
   steps     asks for what the message says: {"steps": [[["read_file", {"path": "a.rs"}]], ...]}, a list for each round
   loop      asks for the files again and again, until it may not        stubborn  also when it may not
   notools   400 when there are tools        lines     the lines it was given last, with a comment behind each
@@ -572,6 +573,24 @@ class Fake(BaseHTTPRequestHandler):
             v.think("Let me see.")
             time.sleep(0.1)
             v.say("Thought about it.")
+        elif m == "helper" and ("calc.py" in q["messages"][last]["content"] or "/new problems" in q["messages"][last]["content"]):
+            test = "import unittest\n\nfrom calc import mean\n\n\nclass Mean(unittest.TestCase):\n    def test_of_three(self):\n        self.assertEqual(mean([1, 2, 3]), 2)\n"
+            run = ("run_command", {"command": "python3 -m unittest -v tests.test_calc", "why": "To see whether the tests pass."})
+            if "/new problems" in q["messages"][last]["content"]:
+                v.say("I heard: " + q["messages"][last]["content"])
+            elif rounds == 0:
+                v.phase = "commentary"
+                v.say("I'll read it first.")
+                return v.ask([("read_file", {"path": "calc.py"})])
+            elif rounds == 1:
+                v.phase = "commentary"
+                return v.ask([("propose_file", {"path": "tests/test_calc.py", "text": test}), run])
+            elif rounds == 2 and "Exit code 1" in results[-1]:
+                v.phase = "commentary"
+                v.say("The mean divides by one too few.")
+                return v.ask([("propose_edit", {"path": "calc.py", "old_text": "(len(xs) - 1)", "new_text": "len(xs)"}), run])
+            else:
+                v.say("All tests pass now." if "Exit code 0" in results[-1] else "It didn't work out: " + results[-1])
         elif m == "helper":
             plan = [
                 [("list_files", {})],
@@ -586,6 +605,8 @@ class Fake(BaseHTTPRequestHandler):
                     v.say("I'll look at the project first.")
                 return v.ask(plan[rounds])
             v.say("The loop left out the last file. I proposed `0..files.len()` and a line with the number of files.")
+        elif m == "steps" and "/new problems" in q["messages"][last]["content"]:
+            v.say("I heard: " + q["messages"][last]["content"])
         elif m == "newer" and '{"steps"' not in q["messages"][last]["content"]:
             v.ask([("list_files", {})])
         elif m in ("steps", "newer", "deep", "signed"):

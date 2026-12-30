@@ -122,7 +122,7 @@ pub fn able(x: project.Stand) -> Option<project.Can> { match x { .Reading(c) | .
 
 /// The server for the open file; None when there can't be one.
 pub fn State.server_here(s: State) -> Option<u64> { if s.has_tab() && !s.root.is_empty() { s.tabs[s.at].server() } else { .None } }
-priv fn Tab.server(t: Tab) -> Option<u64> {
+fn Tab.server(t: Tab) -> Option<u64> {
     if !(t.page is .Text) || t.path.is_empty() || !t.ghost.is_empty() || t.doc.buf.len() > project.SERVED_MOST { return .None }
     let .Some(l) = project.lang_of(t.name) else { return .None }
     .Some(nth_of(l))
@@ -332,7 +332,8 @@ priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c
             s.serve.all[k].stand = x
             if !is_up(s.serve.all[k].stand) { for i in 0..s.tabs.len() { if s.tabs[i].server() == .Some(k) { s.tabs[i].put_faults([]) } } }
         }
-        .Faults { tab, rev, pulled, faults } => if s.tab_of(tab) is .Some(i) { if s.tabs[i].doc.rev() == rev {
+        .Faults { tab, rev, pulled, faults } => if !s.check_hears(tab, rev, pulled, faults) && s.tab_of(tab) is .Some(i) { if s.tabs[i].doc.rev() == rev {
+            s.tabs[i].judged = s.tabs[i].given.clone()
             let all: Vec<(bool, project.Fault)> = []
             for (p, x) in s.tabs[i].faults { if p != pulled { all.push((p, x.clone())) } }
             for x in faults { all.push((pulled, x.clone())) }

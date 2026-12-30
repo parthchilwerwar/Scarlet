@@ -149,7 +149,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
     v.stack_ix(id, ui.Box { w: px(p.w), h: px(30.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(if held { 0.17 } else { 0.12 }) } else { clear() }), clip_children: true }) }) { v =>
         let hot = v.hover_within(v.scope_id())
         unseen(mut v, "b", t.name, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(clear()) }, .Tab(i))
-        chosen(mut v, on, if t.gone { "deleted on disk" } else if t.clash.is_some() { "changed on disk" } else if !t.blocks.is_empty() { "changes to review" } else if t.is_unsaved() { "not saved" } else { "" })
+        chosen(mut v, on, if t.gone { "deleted on disk" } else if t.clash.is_some() { "changed on disk" } else if t.fate is .Goes { "to be deleted" } else if t.is_proposed() { "changes to review" } else if t.is_unsaved() { "not saved" } else { "" })
         let start = (i - p.first).to_f32() * (p.w + TAB_GAP)
         v.on_input { move e => match e.kind {
             .Down { button: .Left, .. } => .Send(.Files(.Hold(.Some(id))))
@@ -159,7 +159,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
             _ => .Pass
         } }
         v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
-            sign(mut v, look, "i", if t.gone || t.clash.is_some() { .Warning } else if !t.blocks.is_empty() { .Spark } else { .File }, 16.0, 14.0, if t.gone || t.clash.is_some() { AMBER } else if on { TEXT } else { FAINT })
+            sign(mut v, look, "i", if t.gone || t.clash.is_some() { .Warning } else if t.fate is .Goes { .Trash } else if t.is_proposed() { .Spark } else { .File }, 16.0, 14.0, if t.gone || t.clash.is_some() { AMBER } else if on { TEXT } else { FAINT })
             line(mut v, "n", t.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
             v.stack("x", ui.Box { w: px(22.0), h: px(22.0) }) { v =>
                 if hot || !t.is_unsaved() {
