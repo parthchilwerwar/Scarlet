@@ -638,8 +638,8 @@ class Fake(BaseHTTPRequestHandler):
             here = os.name == "nt"
             plan = [
                 [("propose_file", {"path": "notes/note.txt", "text": "from the agent नमस्ते\n"}), ("run_command", {"command": "type notes\\note.txt" if here else "cat notes/note.txt", "why": "To see whether it is there."})],
-                [("run_command", {"command": "echo again", "why": "To say it once more."})],
-                [("run_command", {"command": "echo again", "why": "To say it once more."})],
+                [("run_command", {"command": "echo again äé नमस्ते", "why": "To say it once more."})],
+                [("run_command", {"command": "echo again äé नमस्ते", "why": "To say it once more."})],
                 [("run_command", {"command": "ping -n 300 127.0.0.1>waits.txt" if here else "sleep 300", "seconds": 600, "why": "To wait for a long time."})],
             ]
             if rounds < len(plan):

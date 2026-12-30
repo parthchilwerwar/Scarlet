@@ -28,16 +28,21 @@ priv fn shell_line(command: str, dir: str, env: Vec<str>, mark: str) -> std.sys.
     let windows = std.path.host_flavor() is .Windows
     let own: Vec<str> = ["SCARLET_RUN=$mark", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "PYTHONUNBUFFERED=1"]
     // Its shell looks for programs in the folder where it is, before all others. And Python writes for a terminal of the last century.
-    if windows { for x in ["NoDefaultCurrentDirectoryInExePath=1", "PYTHONIOENCODING=utf-8"] { own.push(x.clone()) } }
+    if windows { for x in ["NoDefaultCurrentDirectoryInExePath=1", "PYTHONIOENCODING=utf-8", "SCARLET_LINE=$command"] { own.push(x.clone()) } }
     let all: Vec<str> = []
     for x in env { if !own.any({ y => x.upper().starts_with(y[0..(std.text.find(y, "=") ?? 0) + 1].upper()) }) { all.push(x.clone()) } }
     for x in own { all.push(x.clone()) }
-    // Of the environment it only wants to know where the shell is. The first command makes it print UTF-8.
-    let c = provide { std.sys.Env.Fixed(env_map(env)) } { std.sys.shell_command(if windows { "chcp 65001>nul & $command" } else { command }) }
+    // Of the environment it only wants to know where the shell is.
+    let c = provide { std.sys.Env.Fixed(env_map(env)) } { std.sys.shell_command(command) }
+    if windows { c.raw_win_args = .Some(in_utf8(c.program)) }
     c.cwd = dir.clone()
     c.env = .Some(all)
     c
 }
+/// What `cmd` is told, so that `echo` and `dir` print UTF-8. It looks only at its start which letters its console takes, so one
+/// sets them and a second one does the work. The command goes to that one in a variable, which `!` puts in after the line was
+/// taken apart: so nothing in it is read twice.
+priv fn in_utf8(cmd: str) -> str { "/d /v:on /s /c \"chcp 65001>nul & \"$cmd\" /d /s /c \"!SCARLET_LINE!\"\"" }
 priv fn env_map(env: Vec<str>) -> std.sys.EnvMap {
     let out: Vec<(str, str)> = []
     for x in env {
