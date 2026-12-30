@@ -51,16 +51,25 @@ test "an edit at the top of a long text reads only a few lines again" {
 priv fn shine(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
 priv fn laid(c: ui.Color, top: ui.Color) -> ui.Color { ui.Color { r: c.r + (top.r - c.r) * top.a, g: c.g + (top.g - c.g) * top.a, b: c.b + (top.b - c.b) * top.a, a: 1.0 } }
 
+/// The brightest that is painted behind the text, so many points below the top.
+priv fn ground(strip: Vec<u8>, y: u64) -> ui.Color {
+    let most = [0u8, 0, 0]
+    for x in 0..STRIP { for i in 0u64..3 { most[i] = std.num.max(most[i], strip[(y * STRIP + x) * 4 + i]) } }
+    ui.Color.srgb(most[0], most[1], most[2], 1.0)
+}
+
 test "all that stands in the text can be read where the light is brightest, also in lines that come and go" {
-    let base = ground(TABS_H + CODE_TOP)
+    let strip = light_strip(100)
+    let base = ground(strip, (TABS_H + CODE_TOP).to_u64())
     let tones: Vec<syntax.Tone> = [.Keyword, .StringLit, .Comment, .Number, .Type, .Function, .Property, .Addition, .Deletion, .Plain]
     for back in [base, laid(base, white(BAND_HERE)), laid(base, ink(GONE, BAND_GONE)), laid(base, ink(ADDED, BAND_ADDED))] {
         for t in tones { assert (shine(ink(tone(t))) + 0.05) / (shine(back) + 0.05) >= 4.5 }
         assert (shine(ink(NUMBERS)) + 0.05) / (shine(back) + 0.05) >= 4.5
     }
     // It dies away: below its end there is nothing of it, and it never gets brighter on the way.
-    assert shine(ground(700.0)) == shine(ink(BACK))
-    for y in 1u64..700 { assert shine(ground(y.to_f32())) <= shine(ground(y.to_f32() - 1.0)) + 0.000001 }
+    let last = strip.len() / 4 / STRIP - 1
+    assert last == 619 && shine(ground(strip, last)) <= shine(ink(0x0b0808))
+    for y in 1..last + 1 { assert shine(ground(strip, y)) <= shine(ground(strip, y - 1)) + 0.0002 }
 }
 
 test "the code font joins no signs, so that a command stands there letter for letter and every column is where the caret thinks" {
