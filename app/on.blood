@@ -133,8 +133,8 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Blink => {
             s.beats += 1
-            if s.beats >= BEATS || s.fresh { s.lit = true } else { s.lit = !s.lit }
-            s.fresh = false
+            s.lit = s.beats >= BEATS || !s.lit
+            s.beat_due = s.clock + BEAT
         }
         .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
         .Tab(i) => {
@@ -158,12 +158,14 @@ fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
     if s.key.is_some() { c.focus(key_id()) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
-/// The caret shows, from now for a whole beat.
+/// The caret shows, from now for a whole beat. So while somebody types, no picture is made for the caret alone, which the next letter would wait for.
 fn State.wake(mut s: State) {
     s.lit = true
-    s.fresh = true
+    s.beat_due = s.clock + BEAT
     s.beats = 0
 }
+/// In nanoseconds.
+const BEAT: u64 = 530_000_000
 /// After so many beats without a key the caret stays lit. Every beat paints the window, and an editor that nobody touches should cost nothing.
 const BEATS: u32 = 20
 fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) || s.chat.writing) && s.beats < BEATS }
