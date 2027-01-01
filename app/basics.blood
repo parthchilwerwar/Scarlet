@@ -2,19 +2,108 @@
 namespace scarlet
 
 pub struct Basics {
-    /// What is written in the box for a line, while it is open.
-    pub line: Option<str> = .None
+    /// The box that goes to a line, while it is open.
+    pub line: Option<LineBox> = .None
 }
 
+/// What is written in the box for a line, and where the text stood before: Escape goes back there.
+pub struct LineBox { pub words: str = "", pub tab: u64, pub sel: text.Sel, pub top: f64, pub left: f32 }
+
+/// A line and a place in it, as people count: both begin with 1.
+@derive(Copy, Eq, Show)
+pub struct LineCol { pub line: u64 = 1, pub col: u64 = 1 }
+
 pub enum BasicMsg {
-    /// The box that goes to a line.
+    /// The box that goes to a line: opened, written in, taken, left.
     LineOpen
+    LineText(str)
+    LineTake
     Close
 }
 
-fn State.on_basic(mut s: State, move m: BasicMsg, mut _c: ui.Cmds<Msg>) {
+fn line_box_id() -> ui.Id { ui.key("window").child("to-line").child("panel").child("in").child("q").child("f") }
+
+fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
     match m {
-        .LineOpen => if s.has_tab() { s.basics.line = .Some("") }
-        .Close => s.basics.line = .None
+        .LineOpen => if s.has_tab() {
+            let t = s.tabs[s.at]
+            if !(t.page is .Text | .Large(_)) { return }
+            s.menu = .None
+            s.hush()
+            // Pressed again it stays as it is, and still knows where it came from.
+            if s.line_box().is_none() { s.basics.line = .Some(LineBox { tab: t.id, sel: t.doc.sel, top: t.top, left: t.left }) }
+            c.focus(line_box_id())
+        }
+        .LineText(words) => if std.mem.take(mut s.basics.line) is .Some(b) {
+            b.words = words
+            let (tab, to) = (b.tab, line_asked(b.words))
+            s.basics.line = .Some(b)
+            // Seen while it is written. What is no line shows the place from before.
+            if s.tab_of(tab) is .Some(i) { if to is .Some(x) { s.to_line(i, x) } else { s.line_back() } }
+            s.wake()
+        }
+        .LineTake => if s.basics.line is .Some(b) {
+            if line_asked(b.words).is_none() && !b.words.trim().is_empty() { return }
+            s.basics.line = .None
+            c.focus(code_id())
+        }
+        .Close => if s.basics.line.is_some() {
+            s.line_back()
+            s.basics.line = .None
+            c.focus(code_id())
+        }
     }
+}
+
+/// The box for a line, if it is about the open tab.
+fn State.line_box(s: State) -> Option<view LineBox> {
+    let .Some(b) = s.basics.line else { return .None }
+    if s.has_tab() && s.tabs[s.at].id == b.tab { .Some(b) } else { .None }
+}
+/// The text stands as it did before the box was opened.
+priv fn State.line_back(mut s: State) {
+    let .Some(b) = s.basics.line else { return }
+    let (tab, sel, top, left) = (b.tab, b.sel, b.top, b.left)
+    let .Some(i) = s.tab_of(tab) else { return }
+    s.tabs[i].doc.select(sel)
+    s.tabs[i].top = top
+    s.tabs[i].left = left
+}
+
+/// `120` or `120:8`. Lines and columns begin with 1, so 0 is the first one, too.
+pub fn line_asked(words: str) -> Option<LineCol> {
+    let parts = words.trim().split(":")
+    if parts.len() > 2 { return .None }
+    let line = number_in(parts[0]) ?? return .None
+    // While the second number isn't there yet the first one counts.
+    let col = if parts.len() < 2 || parts[1].is_empty() { 1u64 } else { number_in(parts[1]) ?? return .None }
+    .Some(LineCol { line: std.num.max(line, 1), col: std.num.max(col, 1) })
+}
+/// Only figures. One too large for a number is the largest there is.
+priv fn number_in(words: str) -> Option<u64> {
+    if words.is_empty() { return .None }
+    for i in 0..words.len() { if words.byte(i) < '0' || words.byte(i) > '9' { return .None } }
+    .Some(std.num.parse_u64(words) ?? std.u64.MAX)
+}
+
+/// The name and the place in `main.rs:120` or `main.rs:120:8`, as programs write where something is wrong, also with one more `:` behind it.
+pub fn name_and_line(words: str) -> (str, Option<LineCol>) {
+    let t = words.trim()
+    let end = if t.ends_with(":") { t.len() - 1 } else { t.len() }
+    let (from, n) = (end, 0u64)
+    while from > 0 && (t.byte(from - 1) >= '0' && t.byte(from - 1) <= '9' || (t.byte(from - 1) == ':' && n < 2)) {
+        from -= 1
+        if t.byte(from) == ':' { n += 1 }
+    }
+    // Not the figures of a name, as in `v2:120`.
+    while from < end && t.byte(from) != ':' { from += 1 }
+    if from == end { return (words.clone(), .None) }
+    let .Some(x) = line_asked(t[from + 1..end]) else { return (words.clone(), .None) }
+    (t[0..from].clone(), .Some(x))
+}
+
+/// Puts the caret of the tab in place `i` there, or as near as the text goes.
+fn State.to_line(mut s: State, i: u64, x: LineCol) {
+    let at = s.tabs[i].doc.buf.nth_of_line(std.num.min(x.line, s.tabs[i].doc.buf.lines()) - 1, x.col - 1)
+    s.choose(i, at, at)
 }

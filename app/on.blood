@@ -123,12 +123,17 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.guest.typing.is_some() { s.guest.typing = .None } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
-            } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
+            } else if s.naming.is_some() { s.naming = .None } else if s.line_box().is_some() {
+                s.on_basic(.Close, mut c)
+                return
+            } else { s.find = .None }
             s.go_home(mut c)
         }
         .Typing(on) => {
             s.typing = on
             if on { s.home = .Code }
+            // The box for a line is done once somebody goes on in the text.
+            if on { s.basics.line = .None }
             s.wake()
         }
         .Blink => {

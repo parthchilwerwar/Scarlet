@@ -1,4 +1,34 @@
 /// The boxes of the basics.
 namespace scarlet
 
-fn draw_basics(mut _v: ui.View<Msg>, _look: Look, _s: State) {}
+fn draw_basics(mut v: ui.View<Msg>, look: Look, s: State) { if s.line_box() is .Some(b) { draw_line_box(mut v, look, s, b) } }
+
+const LINE_W: f32 = 320.0
+
+/// The box that goes to a line, in the corner where things are found; under that bar while it is there.
+priv fn draw_line_box(mut v: ui.View<Msg>, look: Look, s: State, b: LineBox) {
+    let w = std.f32.min(LINE_W, s.mid_w() - 24.0)
+    let n = s.tabs[s.at].doc.buf.lines()
+    let told = if b.words.trim().is_empty() { "1 to $n" } else if line_asked(b.words) is .Some(x) { if x.line > n { "The last is $n" } else { "" } } else { "Such as 120 or 120:8" }
+    float(mut v, "to-line", s.width_of(.Files) + s.mid_w() - w - 16.0, TABS_H + 6.0 + (if s.find.is_some() { 50.0 } else { 0.0 }), w, 44.0) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+            field(mut v, look, "q", "Line, or line:column", b.words, .None, { mut v =>
+                v.on_key(.Enter, ui.Mods {}, .Basic(.LineTake))
+                v.on_key(.Escape, ui.Mods {}, .Basic(.Close))
+            }) { move t => .Basic(.LineText(t)) }
+            if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if b.words.trim().is_empty() { DIM } else { AMBER })) }
+            icon(mut v, look, "x", .Close, "Close", .Basic(.Close), 26.0, 14.0)
+        }
+    }
+}
+
+/// Where the caret is, in the status bar. A press goes to another line.
+fn draw_position(mut v: ui.View<Msg>, words: str) {
+    let hot = v.hover_within(v.scope_id().child("at"))
+    v.row("at", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
+        v.on_click(.Basic(.LineOpen))
+        word(mut v, "t", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+    }
+    v.describe_label("Go to line, $words")
+    tip(mut v, "Go to line", hot)
+}

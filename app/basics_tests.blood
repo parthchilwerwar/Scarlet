@@ -1,0 +1,100 @@
+/// The basics of every editor, with real keys: going to a line, replacing, several cursors, the size of everything, long lines.
+namespace scarlet
+
+/// A letter at a time, as fingers do it.
+priv fn Rig.types(mut r: Rig, words: str) { for c in words.chars() {
+    let one: str = ""
+    std.text.push_char(mut one, c)
+    r.turn(.Commit { text: one })
+} }
+priv fn counted(n: u64) -> str {
+    let out: str = ""
+    for i in 1..n + 1 { out.push("line $i\n") }
+    out
+}
+
+// Going to a line
+
+test "Ctrl+G goes to a line while it is written, Enter stays there, Escape goes back" {
+    let r = rig_of(counted(500))
+    r.hit(.Right)
+    r.turn(.Wheel { x: 500.0, y: 300.0, dy: 440.0 })
+    let was = (r.sel(), r.s.tabs[0].top)
+    r.ctrl('g')
+    assert r.s.line_box().is_some() && !r.s.typing
+    r.types("32")
+    assert r.sel() == text.Sel.at(r.s.tabs[0].doc.buf.line_start(31))
+    r.types("0:3")
+    assert r.sel() == text.Sel.at(r.s.tabs[0].doc.buf.line_start(319) + 2)
+    let y = r.s.tabs[0].y_of(319)
+    assert y > 0.0 && y < r.s.code_h()
+    r.hit(.Escape)
+    assert r.s.line_box().is_none() && r.s.typing && (r.sel(), r.s.tabs[0].top) == was
+    r.ctrl('g')
+    r.types("7")
+    r.hit(.Enter)
+    assert r.s.line_box().is_none() && r.s.typing
+    r.types("x")
+    assert r.s.tabs[0].doc.buf.line(6) == "xline 7"
+}
+
+test "a line past the end is the last one, and what is no line changes nothing" {
+    let r = rig_of("one\ntwo\nthree")
+    r.hit(.Down)
+    r.ctrl('g')
+    r.types("99999999999999999999999999")
+    assert r.sel() == text.Sel.at(8)
+    r.types("x")
+    assert r.sel() == text.Sel.at(4)
+    // It waits for something that it understands.
+    r.hit(.Enter)
+    assert r.s.line_box().is_some() && r.words() == "one\ntwo\nthree"
+    r.hit(.Escape)
+    assert r.s.line_box().is_none() && r.sel() == text.Sel.at(4)
+    r.ctrl('g')
+    r.types("0:99")
+    assert r.sel() == text.Sel.at(3)
+    // A press in the text goes on from there.
+    r.press(r.s.width_of(.Files) + 56.0 + CELL * 2.2, TABS_H + CODE_TOP + 4.0)
+    assert r.s.line_box().is_none() && r.sel() == text.Sel.at(2) && r.s.typing
+    // Nothing is open: nothing to go to.
+    let none = rig(State {})
+    none.ctrl('g')
+    assert none.s.basics.line.is_none()
+}
+
+test "a name with a line behind it" {
+    assert name_and_line("main.rs") == ("main.rs", .None) && name_and_line("") == ("", .None)
+    assert name_and_line("main.rs:12") == ("main.rs", .Some(LineCol { line: 12 }))
+    assert name_and_line(" src/main.rs:12:5: ") == ("src/main.rs", .Some(LineCol { line: 12, col: 5 }))
+    assert name_and_line("v2:120") == ("v2", .Some(LineCol { line: 120 })) && name_and_line(":7") == ("", .Some(LineCol { line: 7 }))
+    assert name_and_line("v2") == ("v2", .None) && name_and_line("2024") == ("2024", .None)
+    assert name_and_line("a:b") == ("a:b", .None)
+    // While it is written.
+    assert name_and_line("main.rs:") == ("main.rs:", .None) && name_and_line("main.rs:12:").1 == .Some(LineCol { line: 12 })
+}
+
+test "Ctrl+P goes to a line of the file, open or not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for n in ["/p/a.rs", "/p/b.rs"] { std.sys.Fs.write(n, std.bytes.of_str("one\n\ttwo é three\nend\n"))? }
+        let k = Desk { r: rig(State {}), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.does(.Row("a.rs"))
+        k.r.s.names = ["a.rs", "b.rs"]
+        k.r.ctrl('p')
+        k.r.types("b.rs:2:8")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.tab().name == "b.rs" && k.tab().doc.buf.slice(0, k.tab().doc.sel.caret) == "one\n\ttwo é "
+        // The open one, by its name or without.
+        k.r.ctrl('p')
+        k.r.types("b:3")
+        k.r.hit(.Enter)
+        assert k.r.s.tabs.len() == 2 && k.tab().doc.buf.line_of(k.tab().doc.sel.caret) == 2
+        k.r.ctrl('p')
+        k.r.types(":1:2")
+        k.r.hit(.Enter)
+        assert k.tab().name == "b.rs" && k.tab().doc.sel == text.Sel.at(1)
+    }
+}

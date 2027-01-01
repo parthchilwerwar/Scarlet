@@ -31,7 +31,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None, pub line: Option<LineCol> = .None }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -233,6 +233,7 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
             if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.choose(i, from, place.caret) }
         }
         if place.point is .Some(p) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_point(i, p) } }
+        if place.line is .Some(x) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_line(i, x) } }
         return
     }
     s.next_id += 1
@@ -524,6 +525,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].page = .Text
             if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
             if s.tabs[i].place.point is .Some(p) { s.to_point(i, p) }
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
@@ -532,6 +534,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].doc.locked = true
             s.tabs[i].page = .Large(len)
             s.tabs[i].known = .Some(stamp)
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
         }
         .Binary { len, stamp } => {
             s.tabs[i].page = .Binary(len)
