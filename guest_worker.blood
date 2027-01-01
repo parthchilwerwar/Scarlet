@@ -20,12 +20,20 @@ fn tend_guests(asks: std.sync.Channel<GuestAsk>, door: std.sync.Mutex<agent.Door
     }
 }
 
+/// So often, 20 ms apart, it is seen whether a guest that got a yes writes the file itself.
+const OWN_LOOKS: u64 = 10
+priv fn wait_for_own(a: GuestAsk) needs { std.sys.Fs, std.sys.Clock } {
+    if a is .Fetch { root, rel, hope: .Some(x), .. } { for _ in 0u64..OWN_LOOKS {
+        if project.content_of(project.join(root, rel)) is .Text { stamp, .. } { if stamp == x { return } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    } }
+}
 /// What needs no guest.
 priv fn small_ask(a: GuestAsk, env: Vec<str>, home: str, tell: (GuestNews) -> ()) needs { std.sys.Fs } {
     match a {
         .Look(root) => tell(.Here(project.guests_here(root, env, home)))
         .Find { own, root } => if project.guest_program("own", own, root, env, home) is .Ok((p, _)) { tell(.Found { own: own.clone(), path: p.path.clone() }) }
-        .Fetch { q, root, rel } => {
+        .Fetch { q, root, rel, .. } => {
             let path = project.join(root, rel)
             // Before the look for links, so that one that comes in between isn't taken for the way there.
             let at = project.whereabouts(root, rel)
@@ -82,7 +90,10 @@ priv fn host_guest(b: GuestStart, asks: std.sync.Channel<GuestAsk>, door: std.sy
                         let (text, trouble) = part_of_file(root, rel, line, limit, open, given)
                         c.take(.Text { q, text, trouble })
                     }
-                    .Look(_) | .Find { .. } | .Fetch { .. } | .Lore { .. } | .Skill { .. } => small_ask(a, env, home, tell)
+                    .Look(_) | .Find { .. } | .Fetch { .. } | .Lore { .. } | .Skill { .. } => {
+                        wait_for_own(a)
+                        small_ask(a, env, home, tell)
+                    }
                     .Begin(_) | .End => next = .Some(a.clone())
                 }
             }

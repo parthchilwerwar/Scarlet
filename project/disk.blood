@@ -370,7 +370,8 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     if !anyway {
         let now = content_of(to)
         let fits = match now {
-            .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp)
+            // Somebody else may have written the same.
+            .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp) || stamp == stamp_of(text)
             // Deleted by somebody: saving brings it back, which loses nothing.
             .Gone => true
             .Failed(w) => return .NotSaved { tab, why: w.clone() }

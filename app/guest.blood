@@ -66,6 +66,8 @@ pub struct Guest {
     pub pleas: Vec<GuestPlea> = []
     /// Files that are being written for it: its question, the tab, and whether it is what it sent.
     priv saves: Vec<(u64, u64, bool)> = []
+    /// What the person has just said yes to, by its place in the project: to write exactly that needs no second yes.
+    allowed: Vec<(str, project.GuestDiff)> = []
 }
 
 pub enum GuestMsg {
@@ -105,8 +107,8 @@ pub enum GuestAsk {
     Tell { run: u64, what: project.GuestTell }
     /// It wants to read a file. `open` is the text in the window, which counts.
     Read { run: u64, q: u64, root: str, rel: str, line: u64, limit: u64, open: Option<str>, given: Vec<str> }
-    /// The file that a question is about.
-    Fetch { q: u64, root: str, rel: str }
+    /// The file that a question is about. With `hope` it is looked at again for a moment, until it holds that: the guest may be writing it itself.
+    Fetch { q: u64, root: str, rel: str, hope: Option<project.Stamp> = .None }
     /// What does the project say about itself? Before the person trusts it only which files there are.
     Lore { root: str, trusted: bool }
     Skill { nth: u64, no: u64, root: str, skill: agent.Skill, args: str }
@@ -569,12 +571,14 @@ priv fn State.guest_says(mut s: State, no: u64, move says: project.GuestSays, mu
                 return
             }
             s.guest_thought()
+            let hope: Option<project.Stamp> = if s.guest.allowed.any({ a => a.0 == rel }) { .Some(project.stamp_of(x)) } else { .None }
             s.guest.pleas.push(GuestPlea { q, act: project.Act { id: "", title: "Write $rel", kind: "edit" }, rel: rel.clone(), text: .Some(x), waiting: true })
-            s.guest.asks.push(.Fetch { q, root: s.root.clone(), rel })
+            s.guest.asks.push(.Fetch { q, root: s.root.clone(), rel, hope })
         }
         .Never(q) => s.drop_plea(q)
         .Done(why) => if live {
             s.guest_thought()
+            s.guest.allowed = []
             s.end_reply(match why { "" => .Whole, "cancelled" => .Stopped, "max_tokens" => .Failed(.Full), "max_turn_requests" => .Failed(.Guest { name: s.guest_called(), why: "It took as many steps as it allows itself. Ask it to go on." }), "refusal" => .Failed(.Guest { name: s.guest_called(), why: "It doesn't want to answer this." }), _ => .Whole })
         }
         .Failed(why) => if s.chat.busy { s.end_reply(.Failed(.Guest { name: s.guest_called(), why })) } else { s.tell("${s.guest_called()} had a problem", why) }
@@ -618,8 +622,7 @@ const WORDS_MOST: u64 = 200_000
 priv fn State.guest_act(mut s: State, a: project.Act) {
     s.guest_thought()
     let done = a.state is .Done | .Failed
-    let did = if a.title.is_empty() { a.kind.clone() } else { a.title.clone() }
-    did = agent.seen(did)
+    let did = agent.seen(s.short_act(a))
     let (more, less) = (0u64, 0u64)
     for d in a.diffs { for b in text.blocks_between(d.old, d.new) {
         more += b.come()
@@ -655,6 +658,7 @@ priv fn State.drop_plea(mut s: State, q: u64) {
 priv fn State.drop_pleas(mut s: State) {
     for p in std.mem.replace(mut s.guest.pleas, []) { s.unshow(p.q) }
     s.guest.saves = []
+    s.guest.allowed = []
 }
 priv fn State.unshow(mut s: State, q: u64) {
     for i in 0..s.tabs.len() { if s.tabs[i].guest == q && q != 0 {
@@ -734,6 +738,19 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
     let bars = if barred.is_none() && writes && content is .Gone { bad_new_name(p.rel) } else { barred }
     let bar = if bars is .Some(r) { r.words(p.rel).0 } else { match content { .Text { .. } | .Gone => "", other => if agent.text_of(other) is .Err(r) { r.words(p.rel).0 } else { "" } } }
     let path = project.join(s.root, p.rel)
+    // The same change as the person has just said yes to is no new question.
+    let agreed = false
+    if bar.is_empty() { if p.text is .Some(x) {
+        let there: Option<str> = if content is .Text { text: t, .. } { .Some(t.clone()) } else { .None }
+        let now = there ?? ""
+        let own = if s.tab_at(path) is .Some(i) { s.tabs[i].page is .Text && s.tabs[i].doc.text() != now } else { false }
+        agreed = !own && s.is_allowed_write(p.rel, now, x)
+        if agreed && there == .Some(x.clone()) {
+            s.tell_guest(.Wrote { q, trouble: "" })
+            s.drop_plea(q)
+            return
+        }
+    } }
     let i = s.tab_at(path) ?? s.tab_beside(path, spot)
     let trouble = bar
     if trouble.is_empty() {
@@ -746,7 +763,10 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
             s.guest.pleas[k].shown = s.card_code(s.guest.pleas[k].act).words
         }
     }
-    if trouble.is_empty() { return }
+    if trouble.is_empty() {
+        if agreed { s.answer_guest(q, "yes") }
+        return
+    }
     if s.tabs[i].page is .Waiting { let _ = s.tabs.remove(i) ?? return }
     if writes {
         s.tell_guest(.Wrote { q, trouble })
@@ -771,6 +791,7 @@ priv fn State.answer_guest(mut s: State, q: u64, option: str) {
     }
     let p = s.guest.pleas.remove(k) ?? return
     if p.text.is_none() {
+        if p.choices.any({ x => x.id == option && !is_no(x.kind) }) { s.note_allowed(p.act) }
         // Only what it offered.
         s.tell_guest(.Choose { q, option: if p.choices.any({ x => x.id == option }) { option.clone() } else { "" } })
         s.unshow(q)
@@ -894,7 +915,8 @@ priv fn State.card_rows_beside(s: State, a: project.Act) -> Vec<str> {
             "cwd" => !a.command.is_empty() && s.is_open_folder(x)
             _ => false
         }
-        if !there { rows.push("${agent.seen(name, "")}: ${if x.is_empty() { "\"\"" } else { agent.seen(x, "") }}") }
+        if there { continue }
+        if s.patch_row(a, name, x) is .Some(l) { if !l.is_empty() { rows.push(l) } } else { rows.push(field_words(name, x)) }
     }
     for p in a.paths { if !a.diffs.any({ d => d.path == p }) && !a.given.any({ g => g.1 == p && g.0 != "cwd" }) { rows.push("File: ${s.place_shown(p)}") } }
     let long: Vec<(str, str)> = if titled { [("All of its name before", a.before.clone())] } else { [("All of its name", a.whole.clone()), ("All of its name before", a.before.clone()), ("All that is said of it", a.words.clone())] }
@@ -909,7 +931,7 @@ priv fn State.runs_where(s: State, a: project.Act) -> str {
     if place.is_empty() { "" } else if s.is_open_folder(place) { ", in ${s.folder}" } else { ", not in ${s.folder} but in ${agent.as_said(place)}" }
 }
 /// A guest's path as the person knows it, and with nothing in it that isn't seen.
-priv fn State.place_shown(s: State, path: str) -> str { agent.seen(agent.guest_place(s.root, path).ok() ?? path.clone(), "") }
+fn State.place_shown(s: State, path: str) -> str { agent.seen(agent.guest_place(s.root, path).ok() ?? path.clone(), "") }
 
 /// A change as lines with a sign before each.
 priv fn diff_words(d: project.GuestDiff) -> str {

@@ -1,0 +1,103 @@
+/// A change written as other programs write it: lines with a sign before each, in parts that begin with `@@`. Read strictly: whatever
+/// isn't understood to its last letter is no patch, so that nobody leaves out what it says.
+namespace scarlet.text
+
+/// A line of a patch with its own end: kept (' '), taken out ('-') or put in ('+').
+@derive(Eq, Show)
+pub struct PatchRow { pub sign: u8, pub words: str }
+/// Lines that follow one another. `from` counts from 1, in the text before.
+@derive(Eq, Show)
+pub struct PatchPart { pub from: u64, pub old: u64, pub rows: Vec<PatchRow> }
+@derive(Eq, Show)
+pub struct Patch { pub names: Vec<str> = [], pub parts: Vec<PatchPart> = [] }
+
+/// The patch of one file.
+pub fn patch_in(words: str) -> Option<Patch> {
+    let out = Patch {}
+    let rows = words.split("\n")
+    let n = rows.len()
+    // What ends with a line end has nothing behind it.
+    if n > 0 { if rows[n - 1].is_empty() { n -= 1 } }
+    let i: u64 = 0
+    while i < n {
+        let l = rows[i].clone()
+        if l.starts_with("@@ ") { break }
+        let name = if l.starts_with("Index: ") { l[7..].clone() } else if l.starts_with("--- ") || l.starts_with("+++ ") { l[4..].clone() } else {
+            if l.is_empty() || !std.bytes.of_str(l).all({ b => b == '=' }) { return .None }
+            i += 1
+            continue
+        }
+        // Some have the time behind a tab.
+        out.names.push(name.split("\t")[0].trim().clone())
+        i += 1
+    }
+    while i < n {
+        let (from, old, new) = part_head(rows[i])?
+        i += 1
+        let part = PatchPart { from, old, rows: [] }
+        while old > 0 || new > 0 {
+            if i >= n { return .None }
+            let l = rows[i].clone()
+            let sign: u8 = if l.is_empty() { ' ' } else { l.byte(0) }
+            if !(sign == ' ' || sign == '-' || sign == '+') { return .None }
+            if sign != '+' {
+                if old == 0 { return .None }
+                old -= 1
+            }
+            if sign != '-' {
+                if new == 0 { return .None }
+                new -= 1
+            }
+            i += 1
+            let bare = if i < n { rows[i].starts_with("\\ No newline") } else { false }
+            part.rows.push(PatchRow { sign, words: "${if l.is_empty() { "" } else { l[1..] }}${if bare { "" } else { "\n" }}" })
+            if bare { i += 1 }
+        }
+        out.parts.push(part)
+    }
+    if out.parts.is_empty() { .None } else { .Some(out) }
+}
+/// "@@ -7,5 +7,6 @@": where it begins, and how many lines there are before and after. Words behind it aren't understood.
+priv fn part_head(l: str) -> Option<(u64, u64, u64)> {
+    let l = l.trim_end().clone()
+    if l.len() < 8 || !l.starts_with("@@ -") || !l.ends_with(" @@") { return .None }
+    let mid = l[4..l.len() - 3].clone()
+    let in_ = mid.split(" +")
+    if in_.len() != 2 { return .None }
+    let (a, b) = (in_[0].split(","), in_[1].split(","))
+    if a.len() > 2 || b.len() > 2 { return .None }
+    let _ = number_in(b[0])?
+    .Some((number_in(a[0])?, if a.len() == 2 { number_in(a[1])? } else { 1 }, if b.len() == 2 { number_in(b[1])? } else { 1 }))
+}
+
+priv fn number_in(x: str) -> Option<u64> { (try std.num.parse_u64(x)).ok() }
+
+/// The text with the patch in it. None when it isn't made for exactly this text.
+pub fn patched(old: str, p: Patch) -> Option<str> {
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    while from < old.len() {
+        let z = std.num.min(std.bytes.find_byte(old, from, old.len(), '\n') + 1, old.len())
+        lines.push(old[from..z].clone())
+        from = z
+    }
+    let out: str = ""
+    let at: u64 = 0
+    for part in p.parts {
+        // One that takes nothing away is named by the line before it.
+        let to = if part.old == 0 { part.from } else if part.from == 0 { return .None } else { part.from - 1 }
+        if to < at || to > lines.len() { return .None }
+        for k in at..to { out.push(lines[k]) }
+        at = to
+        for r in part.rows {
+            if r.sign != '+' {
+                if at >= lines.len() { return .None }
+                if lines[at] != r.words { return .None }
+                at += 1
+            }
+            if r.sign != '-' { out.push(r.words) }
+        }
+    }
+    for k in at..lines.len() { out.push(lines[k]) }
+    .Some(out)
+}

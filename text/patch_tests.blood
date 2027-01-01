@@ -1,0 +1,30 @@
+/// Changes as other programs write them.
+namespace scarlet.text
+
+const SOME: str = "Index: /p/prices.py\n===================================================================\n--- /p/prices.py\n+++ /p/prices.py\n@@ -2,3 +2,4 @@\n two\n-three\n+3\n+and a half\n four\n"
+
+test "a patch is read to its last letter, and put into exactly the text it was made for" {
+    let assert .Some(p) = patch_in(SOME)
+    assert p.names == ["/p/prices.py", "/p/prices.py", "/p/prices.py"] && p.parts.len() == 1 && p.parts[0].from == 2 && p.parts[0].rows.len() == 5
+    assert patched("one\ntwo\nthree\nfour\nfive\n", p) == .Some("one\ntwo\n3\nand a half\nfour\nfive\n")
+    // Another text, or the same lines at another place.
+    assert patched("one\ntwo\nthree \nfour\n", p).is_none() && patched("two\nthree\nfour\n", p).is_none() && patched("", p).is_none()
+}
+test "new files, emptied ones, and texts that don't end with a line end" {
+    let assert .Some(p) = patch_in("--- /dev/null\n+++ a.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n")
+    assert patched("", p) == .Some("a\nb\n")
+    let assert .Some(p) = patch_in("@@ -1,2 +0,0 @@\n-a\n-b\n")
+    assert patched("a\nb\n", p) == .Some("")
+    let assert .Some(p) = patch_in("@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n")
+    assert patched("a\nb", p) == .Some("a\nc") && patched("a\nb\n", p).is_none()
+    let assert .Some(p) = patch_in("@@ -1 +1 @@\n-a\r\n+b\r\n")
+    assert patched("a\r\n", p) == .Some("b\r\n")
+    // Put in behind line 1, and two parts.
+    let assert .Some(p) = patch_in("@@ -1,0 +2,1 @@\n+x\n@@ -3,1 +4,1 @@\n-c\n+C\n")
+    assert patched("a\nb\nc\n", p) == .Some("a\nx\nb\nC\n")
+}
+test "what isn't understood is no patch" {
+    for x in ["", "hello", "@@ -1,2 +1,2 @@\n a\n", "@@ -1 +1 @@ fn main\n-a\n+b\n", "@@ -1 +1 @@\n-a\n+b\n+c\n", "delete everything\n@@ -1 +1 @@\n-a\n+b\n", "@@ -1 +1 @@\n-a\n+b\nIndex: other\n@@ -1 +1 @@\n-a\n+b\n", "@@ -x +1 @@\n-a\n+b\n", "--- a\n+++ b\n"] {
+        assert patch_in(x).is_none() || "read" == x
+    }
+}
