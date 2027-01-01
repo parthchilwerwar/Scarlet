@@ -129,6 +129,17 @@ test "a push to a fork leaves alone where the branch is pulled from" {
             // An address instead of a name may have a password in it, and isn't shown.
             p.git("a", ["config", "remote.pushDefault", "https://me:secret@127.0.0.1:8159/x.git"])
             assert p.stands(mut e) == "main origin/main +1 -0 ? origin"
+            p.git("a", ["config", "branch.main.remote", "https://me:secret@127.0.0.1:8159/x.git"])
+            assert p.stands(mut e) == "main"
+            // A branch that is pulled from nowhere, and is there already with other commits.
+            p.git("a", ["config", "--unset", "remote.pushDefault"])
+            p.git("a", ["config", "--unset", "branch.main.remote"])
+            p.git("a", ["config", "--unset", "branch.main.merge"])
+            p.git("a", ["reset", "-q", "--hard", "HEAD~1"])
+            p.commits("b", "b.txt", "b")?
+            p.git("b", ["push", "-q", "origin", "HEAD:refs/heads/main", "--force"])
+            p.commits("a", "a.txt", "a")?
+            assert p.does(.Push { remote: "origin", name: "main" }) == "no: origin/main has commits that aren't here. Nothing was pushed. To get them, in a terminal: git pull origin main."
         }?
     }
 }

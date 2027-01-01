@@ -169,6 +169,14 @@ test "another folder waits for a new name, and a new name doesn't wait for ever"
         g.key(.F { n: 2 })
         g.writes("Circle")
         g.key(.Enter)
+        // It can't be: then that is what is told, and nobody goes anywhere.
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str("class Ring { }\n"))?
+        g.k.r.hit(.Enter)
+        g.k.tells(.Files(.Open("/q")))
+        g.works()
+        assert g.k.r.s.root == "/p" && g.list().contains("Nothing was renamed. b.ts was changed since.")
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str("export const नाम = 1;\nexport class Ring {}\n"))?
+        g.key(.Enter)
         // First the name, for it is being written. What it changed in the open file isn't saved, so that is asked.
         g.k.r.hit(.Enter)
         g.k.tells(.Files(.Open("/q")))

@@ -539,7 +539,9 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .Fetched { path, text: x } => s.heard_talk(path, x)
         .Mended { no, q, back, why } => if no == s.no {
             s.mended(q, back, why)
-            if s.serve.mending.is_none() && s.ask.is_none() { if std.mem.take(mut s.then) is .Some(x) { s.leave(x, mut c) } }
+            if s.serve.mending.is_some() || s.ask.is_some() { return }
+            // Somebody wanted to leave meanwhile. What went wrong is read first.
+            if std.mem.take(mut s.then) is .Some(x) { if s.note is .Some(n) { if n.fine { s.leave(x, mut c) } } }
         }
     }
 }
