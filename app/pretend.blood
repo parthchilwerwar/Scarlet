@@ -115,6 +115,16 @@ priv fn scene_of(name: str) -> State {
                 on(mut s, .Typed("/"), mut c)
             }
         }
+        // Only what matters of a reply: looks and long code are one line each.
+        "quiet" => {
+            s.chat.service.model = "llama3.2"
+            s.settings.prefs.conceal = true
+            let looks: Vec<agent.Step> = []
+            for (tool, did) in [("read_file", "Read src/main.rs"), ("read_file", "Read src/scan.rs"), ("search", "Searched for files.len"), ("propose_edit", "Proposed a change to src/main.rs")] { looks.push(agent.Step { done: true, did: did.clone(), ..a_step(tool.clone(), "{}") }) }
+            let code = ""
+            for _ in 0u64..3 { code.push("for f in &files {\n    total += f.size;\n    println!(\"{} {}\", f.name, f.size);\n}\n") }
+            s.put_talk(agent.Talk { said: [agent.Said { mine: true, text: "Why does it skip the last file?" }, agent.Said { mine: false, text: "I'll look at it first.", steps: looks }, agent.Said { mine: false, text: "The loop stops **one file too early**. All of it:\n\n```rust\n$code```\n\nNothing else has to change." }], ..s.chat.talk.clone() })
+        }
         "queue" => {
             s = scene_of("chat")
             s.queue.all = [Letter { id: 1, words: "Then write a test for it" }, Letter { id: 2, words: "And say in the README how it is used", plan: true }]

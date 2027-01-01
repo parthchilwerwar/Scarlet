@@ -36,7 +36,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 
 /// Something in the talk that can be pressed: at `x`, `y` of it.
 @derive(Copy)
-priv enum Deed {
+enum Deed {
     Code(u64)
     Reply(u64)
     Retry
@@ -45,6 +45,10 @@ priv enum Deed {
     Helper(u64, u64)
     /// The step `nth` of the message `said` printed something, which can be read: over so many points of width and height.
     Output { said: u64, nth: u64, w: f32, h: f32 }
+    /// A block of code that is one line, or can be again; and the line in place of the steps that only look.
+    Folded(u64, u64, f32)
+    Fold(u64, u64)
+    Looks(u64, f32)
 }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
@@ -75,6 +79,9 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
                     .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
+                    .Folded(i, k, long) => pressed_row(mut v, "Show this code: ${folded_name(s, i, k)}", .Chat(.TurnCode(i, k)), long, FOLD_H)
+                    .Fold(i, k) => icon(mut v, look, "fold", .ChevronUp, "Make it one line", .Chat(.TurnCode(i, k)), 26.0, 14.0)
+                    .Looks(i, long) => pressed_row(mut v, if s.looks_of(i) is .Some((words, open)) { "$words: ${if open { "hide" } else { "show" }} the steps" } else { "" }, .Chat(.TurnSteps(i)), long, STEP_ROW + 4.0)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
                     .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))
                     .Output { said, nth, w: long, h: tall } => {
@@ -110,7 +117,7 @@ priv fn said_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, room: f32) -> 
     if by_itself(x).is_some() { return STEP_ROW + 6.0 + (if i + 1 < s.chat.talk.said.len() && s.chat.talk.said[i + 1].text.is_empty() { 0.0 } else { 8.0 }) }
     let in_ = if x.mine { room - CARD_PAD * 2.0 } else { room }
     let h: f32 = 0.0
-    for k in 0..ps.all.len() { h += over(ps, k) + height_of(mut v, look, ps.all[k], in_) }
+    for k in 0..ps.all.len() { h += over(ps, k) + part_h(mut v, look, s, i, k, in_) }
     if x.mine { return h + 20.0 + (if labels(x).is_empty() { 0.0 } else { labels(x).len().to_f32() * 20.0 + 4.0 }) + 16.0 }
     h += steps_h(mut v, s, i, x, room)
     let checked = if s.check_row(i).is_some() { STEP_ROW + 14.0 } else { 0.0 }
@@ -129,12 +136,14 @@ priv fn labels(x: agent.Said) -> Vec<str> {
     out
 }
 /// The steps of a reply, each with its sign: a row or more.
-priv const STEP_ROW: f32 = 18.0
-priv fn step_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
+const STEP_ROW: f32 = 18.0
+fn step_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
 priv fn steps_h(mut v: ui.View<Msg>, s: State, i: u64, x: agent.Said, room: f32) -> f32 {
     if x.steps.is_empty() { return 0.0 }
     let h: f32 = if x.text.is_empty() { 0.0 } else { 8.0 }
-    for k in 0..x.steps.len() { h += if is_helper(x.steps[k]) { crowd_h(x.steps, k) } else { std.num.max(rows_of(mut v, x.steps[k].did, room - 26.0, step_font()).len(), 1).to_f32() * STEP_ROW + (if s.run_line(i, k).is_empty() { 0.0 } else { STEP_ROW }) + 6.0 } }
+    if s.looks_of(i).is_some() { h += STEP_ROW + 6.0 }
+    let fewer = s.hides_looks(i)
+    for k in 0..x.steps.len() { h += if fewer && is_look(x.steps[k]) { 0.0 } else if is_helper(x.steps[k]) { crowd_h(x.steps, k) } else { std.num.max(rows_of(mut v, x.steps[k].did, room - 26.0, step_font()).len(), 1).to_f32() * STEP_ROW + (if s.run_line(i, k).is_empty() { 0.0 } else { STEP_ROW }) + 6.0 } }
     h
 }
 priv fn sign_of(t: agent.Step) -> Sign {
@@ -186,9 +195,9 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     for k in 0..ps.all.len() {
         let p = ps.all[k]
         y += over(ps, k)
-        let tall = height_of(mut v, look, p, in_)
+        let tall = part_h(mut v, look, s, i, k, in_)
         if y < h && y + tall > 0.0 {
-            if p.kind is .Code(lang) {
+            if is_folded(mut v, look, s, i, k, in_) { paint_folded(mut v, s, i, k, left + p.depth.to_f32() * 18.0, y, in_ - p.depth.to_f32() * 18.0, mut deeds) } else if p.kind is .Code(lang) {
                 let set_in = left + p.depth.to_f32() * 18.0
                 let wide_ = in_ - p.depth.to_f32() * 18.0
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y, w: wide_, h: tall }, fill: ink(RAISED), radius: 10.0 })
@@ -197,15 +206,24 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
                 let head = std.f32.min(std.f32.max(y, 0.0), y + tall - CODE_HEAD)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y: head, w: wide_, h: CODE_HEAD }, fill: ink(RAISED), radius: 10.0 })
                 let _ = v.paint_text(if lang.is_empty() { "code" } else { lang }, ui.PaintText { at: ui.Rect { x: set_in + 12.0, y: head + 6.0, w: wide_ - 60.0, h: 18.0 }, color: ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) })
-                if head >= 0.0 && head + CODE_HEAD < h { deeds.push((.Code(p.id), set_in + wide_ - 32.0, head + 2.0)) }
+                if head >= 0.0 && head + CODE_HEAD < h {
+                    deeds.push((.Code(p.id), set_in + wide_ - 32.0, head + 2.0))
+                    if s.conceals() && s.chat.opened.code.contains((i, k)) { deeds.push((.Fold(i, k), set_in + wide_ - 60.0, head + 2.0)) }
+                }
             } else { paint_flow(mut v, look, p.id, left, y, h) }
         }
         y += tall
     }
     if x.mine { return }
     if !x.steps.is_empty() && !x.text.is_empty() { y += 8.0 }
+    if s.looks_of(i) is .Some((words, open)) {
+        paint_looks(mut v, words, open, i, left, y, in_, h, mut deeds)
+        y += STEP_ROW + 6.0
+    }
+    let fewer = s.hides_looks(i)
     for k in 0..x.steps.len() {
         let t = x.steps[k]
+        if fewer && is_look(t) { continue }
         if is_helper(t) {
             let tall = crowd_h(x.steps, k)
             if tall > 0.0 && y < h && y + tall > 0.0 { paint_crowd(mut v, x, i, k, left, y, room, h, mut deeds) }

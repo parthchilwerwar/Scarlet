@@ -1,0 +1,122 @@
+/// The quiet talk: what is folded, what never is, and that one press opens a single one.
+namespace scarlet
+
+priv const LONG: str = "Here it is:\n\n```rust\n// Sums.\nfn sum(all: &[u64]) -> u64 {\n    let mut n = 0;\n    for x in all {\n        n += x;\n    }\n    n\n}\n```\n\nAnd short:\n\n```sh\nls\n```\n"
+
+priv fn Desk.reads_it(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.hear(.Words { no: k.r.s.chat.no, text: words.clone() })
+    k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+    k.r.show()
+}
+priv fn Desk.has_button(k: Desk, name: str) -> bool { k.r.spoken().any({ x => x.1.starts_with("$name, button") }) }
+priv fn Desk.shown_words(k: Desk) -> str {
+    let out = ""
+    for p in k.r.s.chat.parts[k.r.s.chat.parts.len() - 1].all {
+        for r in p.runs { out.push(r.text) }
+        out.push("|")
+    }
+    out
+}
+
+test "long code is one line with its name, short code stays, and one press opens a single one" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Write it")
+        k.reads_it(LONG)
+        assert !k.has_button("Show this code: rust, 8 lines")
+        k.r.ctrl_shift('e')
+        k.r.show()
+        assert k.r.s.conceals() && k.has_button("Show this code: rust, 8 lines")
+        let n: u64 = 0
+        for x in k.r.spoken() { if x.1.starts_with("Copy code, button") { n += 1 } }
+        assert n == 1
+        k.presses("Show this code: rust, 8 lines")
+        k.r.show()
+        assert !k.has_button("Show this code: rust, 8 lines") && k.has_button("Make it one line")
+        k.presses("Make it one line")
+        k.r.show()
+        assert k.has_button("Show this code: rust, 8 lines")
+        k.r.ctrl_shift('e')
+        k.r.show()
+        assert !k.has_button("Show this code: rust, 8 lines") && !k.r.s.conceals()
+    }
+}
+
+test "code that was opened while it comes in stays open" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(k.r.s.with_conceal(true))
+        k.asks("Write it")
+        let cut = (LONG.find("n += x") ?? 0) + 20
+        k.hear(.Words { no: k.r.s.chat.no, text: LONG[0..cut].clone() })
+        k.r.show()
+        k.presses("Show this code: rust, 7 lines")
+        k.hear(.Words { no: k.r.s.chat.no, text: LONG[cut..].clone() })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.r.show()
+        assert k.has_button("Make it one line")
+    }
+}
+
+test "the steps that only look are one line over all that follow each other, and what changes or runs is always seen" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(k.r.s.with_conceal(true))
+        k.asks("Do it")
+        let _ = k.takes([read("a.rs"), read("b.rs")])
+        k.r.show()
+        assert k.has_button("Read 2 files: show the steps")
+        let _ = k.takes([("search", "{\"words\":\"bee\"}"), read(".env"), edit("a.rs", "two", "TWO")])
+        k.r.show()
+        assert k.has_button("Read 3 files, searched once, 1 came to nothing: show the steps")
+        // The proposal is no look, in whichever message it stands.
+        assert k.r.s.hides_looks(1) && k.r.s.hides_looks(2) && k.r.s.looks_of(2).is_none() && !is_look(k.r.s.chat.talk.said[2].steps[2])
+        k.presses("Read 3 files, searched once, 1 came to nothing: show the steps")
+        k.r.show()
+        assert k.has_button("Read 3 files, searched once, 1 came to nothing: hide the steps") && !k.r.s.hides_looks(2)
+        // Words between them begin a new list, and a single look says more by itself.
+        k.hear(.Words { no: k.r.s.chat.no, text: "Now this." })
+        let _ = k.takes([read("a.rs")])
+        k.r.show()
+        assert k.r.s.looks_of(3).is_none() && !k.r.s.hides_looks(3)
+    }
+}
+
+test "no sign of Markdown or HTML is left in the quiet talk, also while words come in, and what is meant stays" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(k.r.s.with_conceal(true))
+        k.asks("Say it")
+        let all = "It is **very bold** and `a * b`.\n\n<details>\n<summary>More</summary>\nHidden <b>here</b><!-- no -->\n</details>\n\nA Vec<T> of 2 ** 3, and **kwargs.<br>Done `now"
+        // Cut anywhere, no half sign is ever seen.
+        for cut in 0..all.len() + 1 { if all.is_char_boundary(cut) {
+            let (p, next) = (agent.Parts.quiet(true), 0u64)
+            p.grow(all[0..cut], mut next)
+            let words = ""
+            for x in p.all { for r in x.runs { words.push("${r.text}|") } }
+            if words.contains("**v") || words.contains("**|") && cut < 100 || words.contains("`") || words.contains("<det") && cut > 60 { assert all[0..cut] == words }
+        } }
+        k.reads_it(all)
+        let w = k.shown_words()
+        assert w.contains("It is very bold and a * b.") && w.contains("More\nHidden here") && w.contains("A Vec<T> of 2 ** 3, and **kwargs.\nDone `now") && !w.contains("details")
+        k.tells(k.r.s.with_conceal(false))
+        assert k.shown_words().contains("<summary>") && agent.unmarked("`x` is **never** closed, see **kwargs") == "x is never closed, see **kwargs"
+    }
+}
+
+test "what asks for a yes shows everything, folded talk or not" {
+    provide { std.sys.MemFs } {
+        let shown = Vec.new<str>()
+        for quiet in [false, true] {
+            let k = talk_desk()?
+            k.tells(k.r.s.with_conceal(quiet))
+            k.asks("Run it")
+            let long = ""
+            for i in 0u64..12 { long.push("echo line $i\n") }
+            let _ = k.takes([a_run(long.trim())])
+            k.r.show()
+            shown.push(k.asked().0.clone())
+        }
+        assert shown[0] == shown[1] && shown[1].contains("echo line 11")
+    }
+}

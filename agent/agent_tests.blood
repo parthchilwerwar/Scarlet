@@ -258,6 +258,22 @@ test "a reply that grows ends as if it had come at once" (seed: u64, mut t: std.
     for i in 0..p.all.len() { assert Part { id: 0, ..p.all[i].clone() } == Part { id: 0, ..q.all[i].clone() } }
 }
 
+test "without signs, a reply that grows ends as if it had come at once" (seed: u64, mut t: std.Tape) {
+    let all = "$REPLY\n\nThen **more** and `code`, `half\n\n<div>in</div>\n\n**open"
+    let p = Parts.quiet(true)
+    let (next, at) = (0u64, 0u64)
+    while at < all.len() {
+        at = std.num.min(at + 1 + t.pick(30), all.len())
+        while !all.is_char_boundary(at) { at += 1 }
+        p.grow(all[0..at], mut next)
+    }
+    p.grow(all, mut next, true)
+    let q = Parts.quiet(true)
+    q.grow(all, mut next, true)
+    assert p.all.len() == q.all.len()
+    for i in 0..p.all.len() { assert Part { id: 0, ..p.all[i].clone() } == Part { id: 0, ..q.all[i].clone() } }
+}
+
 /// No network at all, for what must not need it.
 pub layer NoNet: Net { fn call(_c: Call, _on: () -> bool, _tell: ([u8]) -> ()) -> Gone { .NoCurl } }
 

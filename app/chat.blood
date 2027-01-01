@@ -66,6 +66,8 @@ pub struct Chat {
     /// The talk as it was kept the last time.
     priv rows: agent.Rows = agent.Rows.new()
     pub asks: Vec<agent.Ask> = []
+    /// What was opened although only what matters is shown.
+    pub opened: Opened = Opened {}
 }
 pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
@@ -110,6 +112,9 @@ pub enum ChatMsg {
     Open(str)
     /// All that would be sent now, as a text to read.
     Show
+    /// Opens, or folds away, one block of code (its message, and its place in it), or the steps that only look from message `i` on.
+    TurnCode(u64, u64)
+    TurnSteps(u64)
     /// Any other text to read in full.
     Read { title: str, text: str }
     Turn(f32)
@@ -374,6 +379,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now())) })
         }
         .Read { title, text: x } => s.read_words(title, x)
+        .TurnCode(i, k) => s.turn_code(i, k)
+        .TurnSteps(i) => s.turn_steps(i)
         .Turn(dy) => {
             let .Some(x) = std.mem.take(mut s.sheet) else { return }
             x.top = std.f32.clamp(x.top + dy, 0.0, std.f32.max(x.rows.len().to_f32() * SHEET_ROW - s.sheet_h(), 0.0))
@@ -541,7 +548,7 @@ fn State.question(mut s: State) {
         if fits { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now() }) }
     }
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
-    s.chat.parts.push(agent.Parts.new())
+    s.chat.parts.push(agent.Parts.quiet(s.conceals()))
     if fits { s.keep_talk() } else { s.end_reply(.Failed(.TooLong)) }
 }
 /// Ends the reply at once; what came so far stays.
@@ -555,6 +562,7 @@ fn State.end_reply(mut s: State, move how: agent.End) {
     if !(how is .Whole) { s.rest_queue() }
     s.chat.busy = false
     s.chat.thinks = false
+    s.settle_parts()
     let n = s.chat.talk.said.len()
     s.chat.talk.said[n - 1].end = how
     s.chat.waits = 0
@@ -611,6 +619,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
                 s.end_reply(.Failed(.Enough))
                 return
             }
+            s.settle_parts()
             s.chat.talk.said[last - 1].steps = steps
             s.take_steps()
         }
@@ -727,12 +736,13 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
     s.chat.parts = []
     for x in t.said {
         if x.mine { s.chat.parts.push(said_parts(x, mut s.chat.next)) } else {
-            let p = agent.Parts.new()
+            let p = agent.Parts.quiet(s.conceals())
             p.grow(x.text, mut s.chat.next)
             s.chat.parts.push(p)
         }
     }
     s.chat.talk = t
+    s.chat.opened = Opened {}
     s.runs.outs = []
     s.runs.checked = []
     // Whatever it read before was in another talk, or before a pause in which anything may have changed.
