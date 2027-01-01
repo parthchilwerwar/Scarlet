@@ -315,6 +315,7 @@ priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
 /// Goes to another folder or ends the program, once nothing is left to lose.
 priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
     s.then = .Some(then)
+    s.last = ""
     for t in s.tabs {
         if t.is_unsaved() && !t.saving {
             s.ask(.All, mut c)
@@ -366,6 +367,7 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
                     }
                 }
             } else {
+                if s.then is .Some(.Quit) { s.last = s.kept(true) }
                 s.tabs.retain { t => !t.is_unsaved() || t.saving }
                 s.at = std.num.min(s.at, std.num.max(s.tabs.len(), 1) - 1)
             }

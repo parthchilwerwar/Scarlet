@@ -382,6 +382,30 @@ test "tabs: Ctrl+Tab, pulling one along, and one that is far to the right" {
     }
 }
 
+test "a file whose changes were not saved at the end is open again at the next start" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.does(.Row("b.rs"))
+        k.type_in("y")
+        k.does(.Leave)
+        k.does(.No)
+        assert k.r.s.ending && k.names() == "a.rs " && on_disk("/p/b.rs") == "two\n"
+        let next = Desk { r: rig(State {}), d: project.Disk {} }
+        let c = ui.Cmds.new<Msg>()
+        assert next.r.s.bring_back(k.r.s.last, mut c)
+        next.settle()
+        assert next.names() == "a.rs b.rs " && next.r.s.at == 1 && next.text() == "two\n"
+        // Somebody who stays after all, and ends it later with everything saved, finds what was open then.
+        next.type_in("y")
+        next.does(.Leave)
+        next.r.hit(.Escape)
+        next.keys('s')
+        next.does(.Leave)
+        assert next.r.s.ending && next.r.s.last.is_empty()
+    }
+}
+
 test "the folder and the tabs come back at the next start" {
     provide { std.sys.MemFs } {
         let k = desk()?
