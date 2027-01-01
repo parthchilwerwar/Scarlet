@@ -79,7 +79,7 @@ pub enum News {
     Removed { no: u64, rel: str }
     /// `rel` is what it was about, if that was a file or a folder of the open one.
     NotDone { what: str, why: str, rel: str = "" }
-    Taken { no: u64, rel: str, content: Content }
+    Taken { no: u64, rel: str, content: Content, stands: Standing }
     Heads { dir: str, heads: Vec<(str, str)> }
     /// What a file that every window writes holds now. Or it was not reached.
     Shared { path: str, text: str }
@@ -179,10 +179,16 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 out
             }
         }
-        .Take { no, rel } => if no != d.no { [] } else { [News.Taken { no, content: content_of(join(d.root, rel)), rel }] }
+        .Take { no, rel } => if no != d.no { [] } else { [d.take(no, rel)] }
         .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
     }
+}
+
+/// A file for a message. What isn't one of the project, or leads out of it, isn't read.
+priv fn Disk.take(d: Disk, no: u64, rel: str) -> News needs { std.sys.Fs } {
+    let stands = standing(d.root, rel)
+    News.Taken { no, content: if stands is .File | .Hidden { content_of(join(d.root, rel)) } else { .Gone }, rel: rel.clone(), stands }
 }
 
 /// Whether Git leaves the file out, itself or with a folder around it.

@@ -480,7 +480,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 if s.mark_seen(rel) is .Some(m) { s.saw(now, m) }
                 s.landed(i)
             }
-            if s.row == from { s.row = to }
+            if s.row == from { s.row = to.clone() }
+            s.mentions_renamed(from, to)
         }
         .Removed { no, rel } => if no == s.no {
             // It was asked, and answered; but nobody was asked about text that isn't saved.
@@ -493,6 +494,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 }
             }
             s.look_at(rel)
+            s.mentions_removed(rel)
         }
         .NotDone { what, why, rel } => {
             s.tell(what, why)
@@ -505,10 +507,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
+            s.mentions_touched(rels)
             s.touched_for_servers(rels, gone)
             s.look_git()
         }
-        .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
+        .Taken { no, rel, content, stands } => if no == s.no { s.taken(rel, stands, move content, mut c) }
         .Heads { dir, heads } => if !s.heard_crew(dir, heads) { s.heard_heads(dir, heads) }
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)

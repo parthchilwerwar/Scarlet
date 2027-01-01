@@ -3,7 +3,7 @@ namespace scarlet.agent
 
 /// Words of one look.
 @derive(Eq, Show)
-pub struct Run { pub text: str, pub bold: bool = false, pub em: bool = false, pub code: bool = false, pub gone: bool = false, pub link: bool = false }
+pub struct Run { pub text: str, pub bold: bool = false, pub em: bool = false, pub code: bool = false, pub gone: bool = false, pub link: bool = false, pub mark: bool = false }
 
 @derive(Eq, Show)
 pub enum Kind {
@@ -41,6 +41,21 @@ pub struct Parts {
 pub fn Parts.new() -> Parts { Parts {} }
 /// One part, as it is written.
 pub fn Parts.plain(words: str, id: u64) -> Parts { Parts { all: [Part { id, kind: .Words, runs: [Run { text: words.clone() }] }] } }
+/// The same for a message of the person, with marks where it names one of the `files` that went with it.
+pub fn Parts.said(words: str, files: Vec<str>, id: u64) -> Parts {
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    let spaced: Vec<str> = []
+    for f in files { if f.contains(" ") { spaced.push(f.clone()) } }
+    for m in mentions(words, spaced, { n => !(file_called(n, files) is .Nobody) }) {
+        if file_called(m.name, files) is .Nobody { continue }
+        if m.from > at { runs.push(Run { text: words[at..m.from].clone() }) }
+        runs.push(Run { text: words[m.from..m.to].clone(), mark: true })
+        at = m.to
+    }
+    if at < words.len() || runs.is_empty() { runs.push(Run { text: words[at..].clone() }) }
+    Parts { all: [Part { id, kind: .Words, runs }] }
+}
 
 /// Makes the parts right for `text`, of which only the end is new. `next` numbers them.
 pub fn Parts.grow(mut p: Parts, text: str, mut next: u64) {

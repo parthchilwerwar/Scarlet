@@ -5,6 +5,8 @@ namespace scarlet
 pub struct Chip {
     pub extra: agent.Extra
     pub pasted: bool = false
+    /// It goes because the message names it.
+    pub named: bool = false
     /// The file is still being read.
     pub waiting: bool = false
 }
@@ -17,6 +19,8 @@ pub struct Hint {
     /// Commands after a `/` in place of files after an `@`, each with what it is about.
     pub slash: bool = false
     pub about: Vec<str> = []
+    /// The file whose whole name stands there already.
+    pub whole: str = ""
 }
 
 pub struct Chat {
@@ -31,6 +35,8 @@ pub struct Chat {
     /// The open file whose chip was taken away.
     pub without: str = ""
     pub hint: Option<Hint> = .None
+    /// The files that the message names.
+    pub named: Names = Names {}
     /// The box has the keyboard.
     pub writing: bool = false
     /// The pointer went down in the box and is still held.
@@ -85,10 +91,12 @@ pub enum ChatMsg {
     /// Takes away what goes with the message: the open file, or a chip.
     NotHere
     Drop(u64)
+    /// This file, or this name that no file has, stays in the message only as a word.
+    Unname(str)
     HintMove(i64)
     HintTake(u64)
     HintOff
-    /// An `@` where the caret is.
+    /// An `@` where the caret is, or away with it.
     AddFile
     /// The talk is scrolled; `most` is as far as it goes.
     Roll { dy: f32, most: f32 }
@@ -130,7 +138,7 @@ pub fn State.here_file(s: State) -> Here {
     let t = s.tabs[s.at]
     let .Some(rel) = project.rel_of(s.root, t.path) else { return .Nothing }
     if !(t.page is .Text) || rel == s.chat.without { return .Nothing }
-    for x in s.chat.chips { if x.extra.name == rel { return .Nothing } }
+    if t.doc.sel.is_empty() { for x in s.chat.chips { if x.extra.name == rel && x.extra.from == 0 { return .Nothing } } }
     if t.at.hidden || agent.is_secret(rel) { return .Kept(rel) }
     let sel = t.doc.sel
     if sel.to() - sel.from() > EXTRA_MOST || (sel.is_empty() && t.doc.buf.len() > EXTRA_MOST) { return .TooLarge(rel) }
@@ -208,7 +216,7 @@ priv fn State.next_talk(s: State) -> agent.Talk {
     for x in s.chat.chips {
         let e = x.extra.clone()
         // An open file goes as it is now.
-        if !x.pasted { for t in s.tabs { if project.rel_of(s.root, t.path) == .Some(e.name.clone()) && t.page is .Text { e.text = t.proposed() } } }
+        if !x.pasted && e.from == 0 { for t in s.tabs { if project.rel_of(s.root, t.path) == .Some(e.name.clone()) && t.page is .Text { e.text = t.proposed() } } }
         extras.push(e)
     }
     let t = s.chat.talk.clone()
@@ -231,6 +239,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.wake()
             if !on {
                 s.composing = ""
+                s.chat.named.shut = if s.chat.hint is .Some(h) { if h.slash { 0 } else { s.now } } else { 0 }
                 s.chat.hint = .None
             }
         }
@@ -239,7 +248,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             d.place(at, keep)
             s.put_words(d)
             s.wake()
-            s.hinted()
+            s.hinted(false)
         }
         .PutWord(at) => {
             let d = s.take_words()
@@ -291,7 +300,11 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             c.focus(ask_id())
         }
         .Drop(i) => {
-            if i < s.chat.chips.len() { let _ = s.chat.chips.remove(i) ?? return }
+            if i < s.chat.chips.len() { if s.chat.chips[i].named { s.unname(s.chat.chips[i].extra.name.clone()) } else { let _ = s.chat.chips.remove(i) ?? return } }
+            c.focus(ask_id())
+        }
+        .Unname(name) => {
+            s.unname(name)
             c.focus(ask_id())
         }
         .HintMove(by) => {
@@ -306,11 +319,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         }
         .HintOff => s.chat.hint = .None
         .AddFile => {
-            let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
-            let at = d.sel.from()
-            d.insert(if at > 0 && !(d.buf.byte(at - 1) == ' ' || d.buf.byte(at - 1) == '\n') { " @" } else { "@" })
-            s.chat.words = d
-            s.hinted()
+            s.press_at()
             c.focus(ask_id())
         }
         .Roll { dy, most } => {
@@ -433,72 +442,28 @@ fn State.write_ask(mut s: State, m: Msg) {
     }
     s.put_words(d)
     s.wake()
-    if !(m is .Copy | .Paste | .Composing(_)) { s.hinted() }
+    if !(m is .Copy | .Paste | .Composing(_)) { s.hinted(m is .Typed(_) | .Backspace(_) | .Delete(_)) }
 }
 
-/// Looks whether the caret stands in an `@` with the beginning of a file's name after it.
-fn State.hinted(mut s: State) {
-    let had = s.chat.hint.is_some()
-    let was = if s.chat.hint is .Some(h) { if h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
-    s.chat.hint = .None
-    let sel = s.chat.words.sel
-    if !sel.is_empty() || s.root.is_empty() || s.crew.form.is_some() { return }
-    if s.slash_hint() is .Some(h) {
-        s.chat.hint = .Some(h)
-        return
-    }
-    let b = s.chat.words.buf
-    let from = b.snap(sel.caret - std.num.min(sel.caret, 120))
-    let before = b.slice(from, sel.caret)
-    let at = (try before.rfind("@")).ok() ?? return
-    let q = before[at + 1..].clone()
-    if q.contains(" ") || q.contains("\n") { return }
-    // An `@` inside a word is part of an address.
-    if at > 0 { if !(before.byte(at - 1) == ' ' || before.byte(at - 1) == '\n' || before.byte(at - 1) == '(') { return } }
-    let items: Vec<str> = []
-    if q.is_empty() {
-        for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { if items.len() < HINTS { items.push(rel) } } }
-        for n in s.names { if items.len() < HINTS && !items.contains(n) { items.push(n.clone()) } }
-    } else {
-        let m = fuzzy.Matcher.new(.Smart)
-        for x in m.rank_lines(q, s.names, HINTS, .Fuzzy) { items.push(s.names[x.index].clone()) }
-    }
-    if !had { s.asks.push(.Names { no: s.no, root: s.root.clone() }) }
-    // The chosen one stays chosen when only the list came anew.
-    let i = for k in 0..items.len() { if items[k] == was { break k } } else { 0u64 }
-    s.chat.hint = .Some(Hint { from: from + at, items, at: i })
+/// After a change of the message: what it names, and the list for the `@` or the `/` at the caret. `opens`: somebody wrote.
+fn State.hinted(mut s: State, opens: bool = true) {
+    let was = std.mem.take(mut s.chat.hint)
+    if s.crew.form.is_some() { return }
+    s.mentions_wait()
+    s.tend_mentions()
+    if !s.chat.words.sel.is_empty() || s.root.is_empty() { return }
+    let slash = s.slash_hint(was)
+    s.chat.hint = if slash.is_some() { slash } else { s.mention_hint(was, opens) }
 }
 priv fn State.take_hint(mut s: State, i: u64) {
     let .Some(h) = std.mem.take(mut s.chat.hint) else { return }
     if i >= h.items.len() { return }
-    let rel = h.items[i].clone()
-    let end = s.chat.words.sel.caret
-    s.chat.words.select(text.Sel { anchor: h.from, caret: end })
-    if h.slash {
-        s.chat.words.insert("$rel ")
+    if !h.slash {
+        s.take_mention(h, h.items[i])
         return
     }
-    s.chat.words.insert("")
-    for x in s.chat.chips { if x.extra.name == rel { return } }
-    s.chat.chips.push(Chip { waiting: true, extra: agent.Extra { name: rel.clone(), text: "" } })
-    s.jobs.push(.Take { no: s.no, rel })
-}
-/// The file for a chip was read.
-fn State.taken(mut s: State, rel: str, move content: project.Content) {
-    let i = for k in 0..s.chat.chips.len() { if s.chat.chips[k].waiting && s.chat.chips[k].extra.name == rel { break k } } else { return }
-    let why = match move content {
-        .Text { text: t, .. } => if t.len() > EXTRA_MOST { "It is larger than 200 KB. Open it, and choose the part that matters." } else {
-            s.chat.chips[i].extra.text = t
-            s.chat.chips[i].waiting = false
-            return
-        }
-        .Large { .. } => "It is larger than 200 KB. Open it, and choose the part that matters."
-        .Binary { .. } => "It is not text."
-        .Gone => "It is no longer there."
-        .Failed(x) => x
-    }
-    let _ = s.chat.chips.remove(i) ?? return
-    s.tell("$rel was not added", why)
+    s.chat.words.select(text.Sel { anchor: h.from, caret: s.chat.words.sel.caret })
+    s.chat.words.insert("${h.items[i]} ")
 }
 
 fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
@@ -509,6 +474,7 @@ fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     // The reply is there, and only the servers still look at it.
     if s.runs.check.is_some() && !s.chat.words.text().trim().is_empty() { s.stop() }
     if s.chat.busy || s.chat.words.text().trim().is_empty() { return }
+    if !s.mentions_ready() { return }
     for x in s.chat.chips { if x.waiting { return } }
     if !s.guest_may_hear() || !s.slash_ready() { return }
     let t = s.next_talk()
@@ -524,11 +490,13 @@ fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     for e in t.said[t.said.len() - 1].extras {
         if e.from == 0 { s.saw(e.name, agent.mark_of(e.text)) } else if s.tab_at(project.join(s.root, e.name)) is .Some(i) { s.saw(e.name, agent.mark_of(s.tabs[i].proposed())) }
     }
+    s.chat.parts.push(said_parts(t.said[t.said.len() - 1], mut s.chat.next))
     s.chat.talk = t
-    s.chat.parts.push(plain_parts(mine, mut s.chat.next))
     s.chat.words = text.Doc.new("")
     s.chat.chips = []
     s.chat.hint = .None
+    s.tend_mentions()
+    if s.note is .Some(n) { if n.what == WAITS { s.note = .None } }
     s.composing = ""
     s.chat.top = .None
     s.runs.rounds = 0
@@ -711,10 +679,12 @@ fn title_of(words: str) -> str {
     let cut = (try l[0..at].rfind(" ")).ok() ?? at
     "${l[0..if cut > 30 { cut } else { at }]}…"
 }
-/// What a person wrote is shown as it was written.
-priv fn plain_parts(words: str, mut next: u64) -> agent.Parts {
+/// What a person wrote is shown as it was written, with a mark for each file that it names.
+priv fn said_parts(x: agent.Said, mut next: u64) -> agent.Parts {
     next += 1
-    agent.Parts.plain(words, next)
+    let files: Vec<str> = []
+    for e in x.extras { if !e.is_command() { files.push(e.name.clone()) } }
+    agent.Parts.said(x.text, files, next)
 }
 
 // Talks are kept in the app's own folder, one file for each
@@ -733,7 +703,7 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
     s.guest_leaves()
     s.chat.parts = []
     for x in t.said {
-        if x.mine { s.chat.parts.push(plain_parts(x.text, mut s.chat.next)) } else {
+        if x.mine { s.chat.parts.push(said_parts(x, mut s.chat.next)) } else {
             let p = agent.Parts.new()
             p.grow(x.text, mut s.chat.next)
             s.chat.parts.push(p)
@@ -755,6 +725,8 @@ fn State.chat_for(mut s: State) {
     s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
     s.chat.chips = []
     s.chat.hint = .None
+    s.chat.named = Names {}
+    s.tend_mentions()
     s.chat.without = ""
     s.chat.earlier = []
     s.chat.dir = ""
