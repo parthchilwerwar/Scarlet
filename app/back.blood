@@ -226,8 +226,9 @@ fn State.fate_yes(mut s: State, i: u64) {
     let mute = s.is_mute(rel)
     match s.tabs[i].fate {
         .Goes => {
-            let was: str = if s.tabs[i].page is .Large(_) { "" } else if s.tabs[i].known is .Some(k) { if k.len > project.BACK_FILE { "" } else { "${k.len}-${k.hash}" } } else { "" }
-            if !s.tabs[i].is_unsaved() && s.tabs[i].page is .Text { if project.key_of(s.tabs[i].doc.text()) == was { let _ = s.hold_text(s.tabs[i].doc.text(), mute) } }
+            let last = if s.tabs[i].gone { s.tabs[i].base } else { s.tabs[i].known }
+            let was: str = if s.tabs[i].page is .Large(_) { "" } else if last is .Some(k) { if k.len > project.BACK_FILE { "" } else { "${k.len}-${k.hash}" } } else { "" }
+            if (!s.tabs[i].is_unsaved() || s.tabs[i].gone) && s.tabs[i].page is .Text { if project.key_of(s.tabs[i].doc.text()) == was { let _ = s.hold_text(s.tabs[i].doc.text(), mute) } }
             s.add_turn(Turned { rel, act: "went", was, mute })
         }
         .Moves(to) => s.add_turn(Turned { rel, act: "moved", to: to.clone(), mute })
