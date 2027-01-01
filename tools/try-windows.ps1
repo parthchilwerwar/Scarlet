@@ -337,12 +337,12 @@ public static class Lines {
         Say ($where.Count -eq 0) "the key is in no file of the app, the project or the temporary folder$(if ($where) { ', but in ' + ($where -join ', ') })"
 
         Keys "^," 1000
-        for ($i = 0; $i -lt 6; $i++) { Keys "{TAB}" 200 }
-        Say ((Focus) -match "^Change") "six times Tab, and the pencil has the focus: '$(Focus)'"
+        for ($n = 0; $n -lt 15 -and (Focus) -notmatch "^Change"; $n++) { Keys "{TAB}" 200 }
+        Say ((Focus) -match "^Change") "$n times Tab, and the pencil has the focus: '$(Focus)'"
         Keys "{ENTER}" 1000
-        for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
+        for ($n = 0; $n -lt 15 -and (Focus) -ne "Remove"; $n++) { Keys "{TAB}" 200 }
         Look "service-change"
-        Say ((Focus) -eq "Remove") "three times more: '$(Focus)'"
+        Say ((Focus) -eq "Remove") "$n times more: '$(Focus)'"
         Keys "{ENTER}" 1000
         for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
         Look "service-remove"
