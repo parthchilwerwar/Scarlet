@@ -1,0 +1,20 @@
+namespace scarlet.project
+
+test "a repository that leads to another computer is known before anything there is touched" {
+    for x in ["//server/share", "\\\\server\\share", " \"\\\\\\\\server\\\\x\"", "\\\\?\\UNC\\server\\share", "/\\server/x"] { assert is_far(x) }
+    for x in ["", "/", "/home/a", "C:\\a", "C:/a", "../a", "\\\\?\\C:\\a", "a//b"] { assert !is_far(x) }
+    for (path, words, far) in [
+        ("/p/.git", "gitdir: //server/x\n", true), ("/p/.git", "gitdir: ../q/.git/worktrees/p\n", false), ("/p/.git/commondir", "\\\\server\\x\n", true), ("/p/.git/commondir", "../..\n", false)
+        ("/p/.git/config", "[core]\n\tbare = false\n[include]\n\tpath = //server/x\n", true), ("/p/.git/config", "[core]\n\tworktree = \\\\\\\\server\\\\x\n", true)
+        ("/p/.git/config", "[remote \"origin\"]\n\turl = //server/x.git\n\tpushurl = //server/y.git\n", false), ("/p/.git/config.worktree", "[core] excludesFile = \"//server/x\"\n", true)
+        ("/p/.git/objects/info/alternates", "/home/b/objects\n//server/objects\n", true), ("/p/.git/HEAD", "ref: //server\n", false)
+    ] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/p/src")?
+            if dir_of(path) is .Some(d) { std.sys.Fs.make_dir_all(d)? }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(words))?
+            assert leads_far("/p/src") == far && leads_far("/p") == far
+        }
+    }
+    provide { std.sys.MemFs } { assert !leads_far("/nothing/here") }
+}
