@@ -1,0 +1,49 @@
+/// When a reply says that something is left for the agent to do, and when it doesn't.
+namespace scarlet.agent
+
+test "a reply that leaves work for after the yes says so in many ways" {
+    for x in [
+        "I proposed a fix for `discount`. Please accept it, then I'll run the tests."
+        "Once you accept the change, I’ll run `cargo test` to make sure it works."
+        "The change is ready.\n\n**Next:** run the tests"
+        "Next: cargo test"
+        "After you approve this, I will continue with step 2."
+        "Please accept the change so that I can run the tests."
+        "I can run the tests after you've accepted the change."
+        "I couldn't run the tests yet, because the change isn't accepted."
+        "Let me know once it is accepted and I'll verify the build."
+        "- Changed a.rs\n- Changed b.rs\n\nI'll now run the linter."
+        "Once these are approved, the next step is to build it."
+    ] { assert left_in(x).is_some() || "not seen" == x }
+}
+
+test "a reply that is done, asks, or leaves it to the person is left alone" {
+    for x in [
+        ""
+        "Done. The tests now pass."
+        "I changed `discount` in prices.py. It divided by 10 instead of 100."
+        "You can run the tests with `npm test` after you accept the change."
+        "Accept the change and run `npm test` to see whether it works."
+        "Would you like me to run the tests?"
+        "I can also add a test if you want."
+        "Let me know if you need anything else."
+        "Next: nothing"
+        "Next: you could add a test."
+        "```\n// I'll run the tests once you accept\n```\nThat is the comment."
+        "I haven't run the tests."
+        "I won't run anything."
+        "What changed: the truncated text is kept now."
+        "Nothing else is left to do."
+    ] { assert left_in(x).is_none() || "seen in" == x }
+}
+
+test "what is left of a plan counts only while one is carried out" {
+    let x = "Steps 1 and 2 are done. Remaining: step 3, the page of settings."
+    assert left_in(x).is_none() && left_in(x, true).is_some()
+    assert left_in("All steps are done, nothing is left to do.", true).is_none() && left_in("No remaining steps.", true).is_none()
+}
+
+test "the sentence itself comes back, as it was written" {
+    assert left_in("I fixed it. Once you accept, I'll run `cargo test`. Thanks!") == .Some("Once you accept, I'll run `cargo test`.")
+    assert !(Extra { name: GOES_ON, text: "" }).is_command() && !(Extra { name: DECIDED, text: "" }).is_command() && (Extra { name: "/review", text: "" }).is_command()
+}

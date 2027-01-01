@@ -204,6 +204,7 @@ priv fn State.around(s: State, h: agent.Hands) -> u64 { agent.rules(h, s.who(), 
 /// The talk with the message that is being written.
 priv fn State.next_talk(s: State) -> agent.Talk {
     let extras: Vec<agent.Extra> = []
+    if s.decided_extra() is .Some(e) { extras.push(e) }
     if s.here_extra() is .Some(e) { extras.push(e) }
     for x in s.chat.chips {
         let e = x.extra.clone()
@@ -525,6 +526,7 @@ fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
         if e.from == 0 { s.saw(e.name, agent.mark_of(e.text)) } else if s.tab_at(project.join(s.root, e.name)) is .Some(i) { s.saw(e.name, agent.mark_of(s.tabs[i].proposed())) }
     }
     s.chat.talk = t
+    s.told_decisions()
     s.chat.parts.push(plain_parts(mine, mut s.chat.next))
     s.chat.words = text.Doc.new("")
     s.chat.chips = []

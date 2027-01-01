@@ -1,0 +1,206 @@
+/// What the person decided about the agent's proposals, until the agent knows it. When the last one is decided and something is left
+/// to do, the agent goes on by itself; otherwise it is told with the person's next message.
+namespace scarlet
+
+/// What became of something that was proposed.
+@derive(Copy, Eq, Show)
+pub enum Ruling {
+    Yes
+    No
+    /// Nobody decided: its lines were edited, or its file was closed.
+    Gone
+}
+/// What was proposed.
+@derive(Eq, Show)
+pub enum Matter {
+    /// Some lines: where they stood, counted from 1, and the first of the old and of the new ones.
+    Lines { line: u64, old: str, new: str }
+    New
+    Goes
+    Moves(str)
+}
+pub struct Decision {
+    pub rel: str
+    pub of: Matter
+    pub how: Ruling
+    /// What the person said about it.
+    pub why: str = ""
+}
+
+pub struct Decisions {
+    /// The chat that proposed all of it.
+    pub talk: str = ""
+    /// What the agent hasn't been told yet, in the order in which it was decided.
+    pub all: Vec<Decision> = []
+    /// Something was decided since it was last looked at whether the agent goes on.
+    pub fresh: bool = false
+    /// So often the agent went on by itself since the person last wrote.
+    pub times: u64 = 0
+}
+/// After that it waits for the person's own words. Every round needs somebody who decides, so this is a second lock.
+const ONWARD_MOST: u64 = 8
+/// So many are told one by one.
+const DECISIONS_TOLD: u64 = 40
+
+/// The agent of the open chat proposed something for this file.
+priv fn State.proposed_here(s: State, rel: str) -> bool {
+    if s.chat.talk.id.is_empty() || s.has_guest() { return false }
+    for x in s.chat.talk.said { for t in x.steps { if t.done && !t.refused && t.name.starts_with("propose_") {
+        let mine = match t.want() {
+            .Edit { rel: r, .. } | .Make { rel: r, .. } | .Remove { rel: r } => r == rel
+            .Move { rel: r, to } => r == rel || to == rel
+            _ => false
+        }
+        if mine { return true }
+    } } }
+    false
+}
+priv fn State.decided(mut s: State, rel: str, of: Matter, how: Ruling) {
+    if s.decisions.talk != s.chat.talk.id { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
+    s.decisions.all.push(Decision { rel: rel.clone(), of: of.clone(), how })
+    s.decisions.fresh = true
+}
+/// The person's word on the changes of the tab `i` that `which` names, before they go into its text, or away.
+fn State.note_lines(mut s: State, i: u64, how: Ruling, which: (u64) -> bool) {
+    if s.tabs[i].guest != 0 { return }
+    let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
+    if !s.proposed_here(rel) { return }
+    let b = s.tabs[i].doc.buf
+    let all: Vec<Matter> = []
+    for k in 0..s.tabs[i].blocks.len() { if which(k) {
+        let x = s.tabs[i].blocks[k]
+        all.push(.Lines { line: b.line_of(x.from) + 1, old: first_line(b.slice(x.from, x.to)), new: first_line(x.text) })
+    } }
+    for m in all { s.decided(rel, m, how) }
+}
+/// The same about the file itself.
+fn State.note_fate(mut s: State, i: u64, how: Ruling) {
+    if s.tabs[i].guest != 0 { return }
+    let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
+    let of: Matter = match s.tabs[i].fate { .Stays => return, .New => .New, .Goes => .Goes, .Moves(to) => .Moves(to.clone()) }
+    if s.proposed_here(rel) { s.decided(rel, of, how) }
+}
+/// So many changes of a tab are gone, because the person wrote in their lines.
+fn State.note_dropped(mut s: State, i: u64, n: u64) {
+    let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
+    if s.proposed_here(rel) { for _ in 0..n { s.decided(rel, .Lines { line: 0, old: "", new: "" }, .Gone) } }
+}
+/// Its file is closed, and what was proposed there goes with it.
+fn State.note_closed(mut s: State, i: u64) {
+    if !s.tabs[i].is_proposed() { return }
+    s.note_lines(i, .Gone) { _k => true }
+    s.note_fate(i, .Gone)
+}
+priv fn first_line(x: str) -> str {
+    for l in x.split("\n") { if !l.trim().is_empty() {
+        let l = l.trim()
+        return if l.len() > 120 { "${l[0..l.floor_char_boundary(120)]}…" } else { l.clone() }
+    } }
+    ""
+}
+
+/// The proposals that wait for an answer, of the agent and of Ctrl+K. Those of a guest are its own.
+fn State.is_reviewing(s: State) -> bool { s.tabs.any { t => t.guest == 0 && (t.is_proposed() || t.moving) } }
+/// Something was decided that the agent of the open chat doesn't know.
+pub fn State.has_decided(s: State) -> bool { !s.decisions.all.is_empty() && s.decisions.talk == s.chat.talk.id && !s.has_guest() }
+
+/// After every message: goes on when everything is decided and something is left.
+fn State.tend_decisions(mut s: State) {
+    if !s.decisions.fresh || s.chat.busy || s.is_reviewing() || s.wanted() != 0 || s.ending { return }
+    s.decisions.fresh = false
+    let n = s.chat.talk.said.len()
+    if !s.has_decided() || n == 0 || !s.settings.prefs.go_on || s.decisions.times >= ONWARD_MOST { return }
+    let last = s.chat.talk.said[n - 1]
+    // Stopped, or broken off: then the person says how it goes on.
+    if last.mine || !(last.end is .Whole) { return }
+    let said_why = s.decisions.all.any { d => !d.why.is_empty() }
+    let taken = s.decisions.all.any { d => d.how is .Yes }
+    if !said_why && !(taken && agent.left_in(last.text, s.does_plan()).is_some()) { return }
+    s.go_onward()
+}
+/// The last words of the person were the yes to a plan.
+priv fn State.does_plan(s: State) -> bool {
+    let n = s.chat.talk.said.len()
+    while n > 0 {
+        n -= 1
+        let x = s.chat.talk.said[n]
+        if x.mine && !x.is_scarlets() { return x.text.starts_with(DO_THE_PLAN) }
+    }
+    false
+}
+/// Tells the agent what was decided, and has it go on.
+fn State.go_onward(mut s: State) {
+    if !s.has_decided() || s.chat.busy || s.chat.talk.said.is_empty() { return }
+    s.chat.talk.said.push(agent.Said { mine: true, text: agent.GO_ON_WORDS, extras: [agent.Extra { name: agent.GOES_ON, text: s.decision_words() }] })
+    s.chat.parts.push(agent.Parts.new())
+    s.decisions.all = []
+    s.decisions.fresh = false
+    s.decisions.times += 1
+    s.runs.rounds = 0
+    s.question()
+}
+/// What goes along with the person's next message.
+fn State.decided_extra(s: State) -> Option<agent.Extra> { if s.has_decided() { .Some(agent.Extra { name: agent.DECIDED, text: s.decision_words() }) } else { .None } }
+/// The person wrote: what was decided went along, and the agent may go on by itself again.
+fn State.told_decisions(mut s: State) { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
+
+/// By its name, whether or not it would do so by itself.
+fn State.decision_commands(s: State) -> Vec<Command> { if s.has_decided() && !s.chat.busy { [Command { name: "Have the agent go on", msg: .Review(.GoOn) }] } else { [] } }
+
+/// How many were accepted, rejected and lost: "accepted 2 changes, rejected 1".
+priv fn tally(all: Vec<Decision>) -> str {
+    let (yes, no, gone) = (0u64, 0u64, 0u64)
+    for d in all { if !(d.of is .New && all.any({ x => x.rel == d.rel && x.of is .Lines { .. } })) { match d.how { .Yes => yes += 1, .No => no += 1, .Gone => gone += 1 } } }
+    let out: str = ""
+    for (n, what) in [(yes, "accepted"), (no, "rejected"), (gone, "lost")] { if n > 0 { out.push("${if out.is_empty() { "" } else { ", " }}$what ${if out.is_empty() { agent.count_of(n, "change") } else { "$n" }}") } }
+    out
+}
+/// All of it, for the agent. The first line is what the person sees of it.
+priv fn State.decision_words(s: State) -> str {
+    let all = s.decisions.all
+    let out = "The person has decided about what you proposed: ${tally(all)}.\n"
+    let rows: Vec<str> = []
+    for d in all {
+        // Of a new file that was taken or left as a whole its lines need no words.
+        if d.of is .Lines { .. } && d.why.is_empty() { if all.any({ x => x.rel == d.rel && x.of is .New && x.how == d.how }) { continue } }
+        // Accepted lines of one file are one row: there is nothing to do about them.
+        let l = match d.of {
+            .Lines { .. } if d.how is .Yes => {
+                let n: u64 = 0
+                for x in all { if x.rel == d.rel && x.how is .Yes && x.of is .Lines { .. } { n += 1 } }
+                "accepted: ${agent.count_of(n, "change")} in ${d.rel}"
+            }
+            .Lines { line: 0, .. } => "${ruled_words(d.how)}: a change in ${d.rel}"
+            .Lines { line: at, old, new } => "${ruled_words(d.how)}: ${d.rel}, line $at${if old.is_empty() { "" } else { ", ${agent.in_marks(old)}" }}${if new.is_empty() { ", which was to go" } else if old.is_empty() { ", where ${agent.in_marks(new)} was to come" } else { " to ${agent.in_marks(new)}" }}"
+            .New => "${ruled_words(d.how)}: the new file ${d.rel}"
+            .Goes => "${ruled_words(d.how)}: to delete ${d.rel}${if d.how is .Yes && s.tab_at(project.join(s.root, d.rel)).is_some() { ". But the file is still there: it couldn't be deleted" } else { "" }}"
+            .Moves(to) => "${ruled_words(d.how)}: to rename ${d.rel} to $to${if d.how is .Yes && s.tab_at(project.join(s.root, d.rel)).is_some() { ". But the file still has its old name: it couldn't be renamed" } else { "" }}"
+        }
+        if !d.why.is_empty() { l.push("\n  The person says about it: ${d.why.trim()}") }
+        if !rows.contains(l) { rows.push(l) }
+    }
+    for k in 0..std.num.min(rows.len(), DECISIONS_TOLD) { out.push("- ${rows[k]}\n") }
+    if rows.len() > DECISIONS_TOLD { out.push("- and ${rows.len() - DECISIONS_TOLD} more\n") }
+    // What was undone, or written since, is for the agent to read again.
+    let (other, loose) = (Vec<str>.new(), Vec<str>.new())
+    for d in all {
+        let .Some(i) = s.tab_at(project.join(s.root, if d.of is .Moves(to) { to } else { d.rel })) else { continue }
+        let t = s.tabs[i]
+        if !(t.page is .Text) { continue }
+        if s.mark_seen(d.rel) is .Some(m) { if m != agent.mark_of(t.proposed()) && !other.contains(d.rel) { other.push(d.rel.clone()) } }
+        if t.is_unsaved() && !loose.contains(d.rel) { loose.push(d.rel.clone()) }
+    }
+    if !other.is_empty() { out.push("Not as you last saw ${if other.len() == 1 { "it" } else { "them" }}: ${std.text.join(other, ", ")}. Read ${if other.len() == 1 { "it" } else { "them" }} again before you change anything there.\n") }
+    if !loose.is_empty() { out.push("Not saved to the disk yet: ${std.text.join(loose, ", ")}. With run_command the person is asked to save first.\n") }
+    if all.any({ d => d.how is .No && d.why.is_empty() }) { out.push("Don't propose again what was rejected without a word, unless you are asked for it.\n") }
+    out.trim_end().clone()
+}
+priv fn ruled_words(how: Ruling) -> str { match how { .Yes => "accepted", .No => "rejected", .Gone => "no longer there, for its lines were edited or its file was closed" } }
+
+/// What stands in the talk instead of the message with which the agent goes on.
+fn onward_row(x: agent.Said) -> Option<str> {
+    if !x.mine || x.extras.len() != 1 || x.extras[0].name != agent.GOES_ON { return .None }
+    let first = x.extras[0].text.split("\n")[0].clone()
+    let at = (try first.find(": ")).ok() ?? return .Some("You have decided, so it goes on")
+    .Some("You ${first[at + 2..first.len() - 1]}. It goes on")
+}
