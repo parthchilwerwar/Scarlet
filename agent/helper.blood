@@ -34,6 +34,8 @@ pub struct Task {
     pub room: u64 = 0
     /// `.Reads`, or `.None` for one that only writes something.
     pub hands: Hands = .Reads
+    /// The tools that the person switched off.
+    pub bounds: Bounds = Bounds {}
     /// What the project says about itself.
     pub lore: str = ""
     pub root: str = ""
@@ -75,14 +77,16 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
     let lore = if !looks_too { t.lore.clone() } else if t.lore.is_empty() { HELPER.clone() } else { "$HELPER\n\n${t.lore}" }
     let talk = Talk { said: [Said { mine: true, text: opening(t), extras: t.extras.clone() }] }
     let out = Report { model: t.model.clone() }
-    let (mine, way) = (tools(t.hands), to.clone())
+    let (mine, way) = (tools(t.hands, t.bounds), to.clone())
     let l = Look { no: 0, nth: 0, root: t.root.clone(), want: .Not(.Odd, ""), open: t.open.clone(), given: t.given.clone() }
-    // Bytes that go along with every question.
-    let rest = rules(t.hands, .None, lore).len() + tools_weight(t.hands)
     // It was told that there are no more looks.
     let last = false
     let room = if t.room > 0 { t.room } else { way.room }
     loop {
+        let bounds = Bounds { tight: is_tight(room), ..t.bounds }
+        l.most = look_for(if room > 0 { room } else { room_for(way) })
+        // Bytes that go along with every question.
+        let rest = rules(t.hands, .None, lore, bounds).len() + tools_weight(t.hands, bounds)
         // Long ones go on without the oldest of what they saw.
         let _ = talk.make_room(room, rest)
         if !talk.fits(room, rest) {
@@ -93,7 +97,7 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
         let steps: Vec<Step> = []
         let end: End = .Open
         let (thoughts, spent, anew) = (Thoughts {}, Used {}, false)
-        answer(.Say { no: 0, talk: talk.clone(), model: out.model.clone(), hands: t.hands, lore: lore.clone() }, way.clone(), key, on) { move n =>
+        answer(.Say { no: 0, talk: talk.clone(), model: out.model.clone(), hands: t.hands, lore: lore.clone(), bounds }, way.clone(), key, on) { move n =>
             match move n {
                 .Model { name, .. } => {
                     out.model = name.clone()

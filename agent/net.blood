@@ -130,7 +130,7 @@ pub enum Ask {
     /// `by` is the agent of the person's own that answers, if it is one.
     /// `lore` is what the project says about itself.
     /// With `size`, which is what is known by now, a service at home is asked first how much it can read.
-    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "", size: Option<Size> = .None }
+    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "", size: Option<Size> = .None, bounds: Bounds = Bounds {} }
     /// Looks into the project for a step.
     See { look: Look, step: Step }
     /// The text of a file that isn't open, for a change to it.
@@ -200,7 +200,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known, url: to.url.clone() })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t), url: to.url.clone() })
         }
-        .Say { no, talk, model, hands, by, lore, size } => {
+        .Say { no, talk, model, hands, by, lore, size, bounds } => {
             if model.is_empty() {
                 match look_for_models(to, key, on) {
                     .Ok(known) => {
@@ -235,7 +235,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             } }
             let (tries, bare) = (0u64, false)
             loop {
-                let q = asking(talk, model, hands, by, lore, way, bare)
+                let q = asking(talk, model, hands, by, lore, way, bare, bounds)
                 if at.by is .LlamaCpp && way.wire is .Chat && q.body.starts_with("{") { q.body = "{\"return_progress\":true,${q.body[1..]}" }
                 let (r, thought, read) = (Reader { wire: way.wire }, false, Pace {})
                 let gone = Net.call(Call { url: "${at_root(way.url)}${q.path}", key: Key { words: key.words.clone() }, body: q.body.clone(), wire: way.wire }, on) { bytes =>
@@ -287,7 +287,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                 } }
                 // It says how much it can read. Less than was thought: then the question is made anew for that.
                 if end is .Failed(.TooLong) {
-                    if learned(at, way, model, r.room_told(), r.asked, talk.tokens(rules(hands, by, lore).len() + tools_weight(hands))) is .Some(x) {
+                    if learned(at, way, model, r.room_told(), r.asked, talk.tokens(rules(hands, by, lore, bounds).len() + tools_weight(hands, bounds))) is .Some(x) {
                         tell(.Sized { no, size: x })
                         tell(.Anew { no })
                         return
@@ -295,7 +295,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                 }
                 if !text.is_empty() { tell(.Words { no, text }) }
                 if r.used != (Used {}) { tell(.Used { no, used: r.used }) }
-                if cut_short(r.used.into, turns(talk, hands, by, lore)) is .Some(sent) { tell(.Sized { no, size: Size { url: way.url.clone(), model: model.clone(), by: at.by, told: at.told, able: at.able, room: r.used.into, read: r.used.into, sent } }) }
+                if cut_short(r.used.into, turns(talk, hands, by, lore, bounds)) is .Some(sent) { tell(.Sized { no, size: Size { url: way.url.clone(), model: model.clone(), by: at.by, told: at.told, able: at.able, room: r.used.into, read: r.used.into, sent } }) }
                 if end is .Whole {
                     let thoughts = r.thoughts_of(of_whom(way, model), q.mark)
                     if !thoughts.all.is_empty() { tell(.Kept { no, thoughts }) }

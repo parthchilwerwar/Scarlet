@@ -9,6 +9,9 @@ pub struct Extra {
     pub from: u64 = 0
     pub to: u64 = 0
     pub text: str
+    /// The person took it out of the chat: only that is told of it. Or it stays whatever happens.
+    pub gone: bool = false
+    pub pin: bool = false
 }
 
 /// Whether it is the text of a command that the person typed, like /review, and no file.
@@ -113,7 +116,8 @@ pub fn Talk.cost(t: Talk) -> u64 {
 /// The files that the person added themself, by their place in the project.
 pub fn Talk.given(t: Talk) -> Vec<str> {
     let out: Vec<str> = []
-    for x in t.said { for e in x.extras { if !out.contains(e.name) { out.push(e.name.clone()) } } }
+    // What the person took out again is theirs again, too.
+    for x in t.said { for e in x.extras { if !e.gone && !out.contains(e.name) { out.push(e.name.clone()) } } }
     out
 }
 
@@ -222,9 +226,9 @@ pub fn Rows.words(r: Rows) -> str { "${std.text.join(r.lines, "\n")}\n" }
 priv fn Said.mark(x: Said) -> u64 {
     let m = marked("${x.mine} ${x.end is .Whole} ${x.end is .Failed(.Full)} ${x.end is .Failed(_)} ${x.used} ${x.cost} ${x.extras.len()} ${x.steps.len()} ${x.thoughts.all.len()}", 1)
     m = marked(x.text, m)
-    for e in x.extras { m = marked(e.text, marked("${e.name} ${e.from} ${e.to}", m)) }
+    for e in x.extras { m = marked(e.text, marked("${e.name} ${e.from} ${e.to} ${e.gone} ${e.pin}", m)) }
     for s in x.steps {
-        m = marked("${s.done} ${s.refused} ${s.out} ${s.id} ${s.name}", m)
+        m = marked("${s.done} ${s.refused} ${s.out} ${s.id} ${s.name} ${s.gone} ${s.pin} ${s.most}", m)
         m = marked(s.did, marked(s.result, marked(s.args, m)))
     }
     m = marked("${x.thoughts.of} ${x.thoughts.before}", m)

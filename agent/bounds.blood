@@ -1,0 +1,59 @@
+/// What makes the tools fewer and the rules shorter: what the person switched off, and a model that can read only little.
+namespace scarlet.agent
+
+/// Every tool there is, each with a bit of `Bounds.off`. The order stays as it is; new ones come at the end.
+pub const TOOLS: [str; 12] = ["list_files", "read_file", "search", "problems", "use_skill", "start_helper", "propose_agent", "propose_edit", "propose_file", "propose_delete", "propose_move", "run_command"]
+
+@derive(Copy, Eq, Show)
+pub struct Bounds {
+    /// Little room: short rules and short words about the tools.
+    pub tight: bool = false
+    /// The tools that the person switched off.
+    pub off: u64 = 0
+}
+priv fn bit_of(name: str) -> u64 {
+    for i in 0..TOOLS.len() { if TOOLS[i] == name { return 1 << i } }
+    0
+}
+pub fn Bounds.is_off(b: Bounds, name: str) -> bool { b.off & bit_of(name) != 0 }
+pub fn Bounds.without(b: Bounds, name: str) -> Bounds { Bounds { off: b.off | bit_of(name), ..b } }
+
+/// The same tools for a model with little room, in as few words as they can do with. What is not in here it doesn't get.
+const SHORT: [(str, str, str); 10] = [
+    ("list_files", "Lists the files of the project, or of one folder.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}")
+    ("read_file", "Reads a file, or some lines of it.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"from_line\":{\"type\":\"integer\"},\"to_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}")
+    ("search", "Finds the lines that hold exactly these words.", "{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"words\"]}")
+    ("problems", "Errors and warnings of the language servers, without your proposals.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}")
+    ("propose_edit", "Proposes a change to a file that you have read. The person accepts or rejects it.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\",\"description\":\"Lines copied exactly from the file, enough of them to be there only once\"},\"new_text\":{\"type\":\"string\",\"description\":\"What stands there instead\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}")
+    ("propose_file", "Proposes a new file with its whole text.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"]}")
+    ("propose_delete", "Proposes to delete a file.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}")
+    ("propose_move", "Proposes another name or place for a file.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"path\",\"to\"]}")
+    ("run_command", "Runs one command in the project's folder, if the person says yes, and gives what it printed. Not for changing files.", "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"why\":{\"type\":\"string\"},\"seconds\":{\"type\":\"integer\"}},\"required\":[\"command\",\"why\"]}")
+    ("use_skill", "The project's own instructions for a kind of work, by a name from its list.", "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}")
+]
+/// Those of `all` that there are within these bounds.
+fn Bounds.among(b: Bounds, all: Vec<Tool>) -> Vec<Tool> {
+    if b == (Bounds {}) { return all.clone() }
+    let out: Vec<Tool> = []
+    for t in all {
+        if b.is_off(t.name) { continue }
+        if !b.tight {
+            out.push(t.clone())
+            continue
+        }
+        for (name, about, takes) in SHORT { if name == t.name { out.push(Tool { name: name.clone(), about: about.clone(), takes: takes.clone() }) } }
+    }
+    out
+}
+
+/// The rules for a model with little room. Every promise of the long ones is in here too, and only the advice is shorter.
+fn short_ways(names: Vec<str>) -> str {
+    let out = "\n"
+    let (reads, seeks) = (names.contains("read_file"), names.contains("search"))
+    if reads || seeks || names.contains("list_files") { out.push("\n- Look first, and don't guess. You can't read much at once${if reads && seeks { ": search, then read only the lines you need" } else { "" }}.") }
+    if !changes(names) && !names.contains("run_command") { return "$out\n- You can't change files or run anything. Name files and lines, so that others can go on from what you say." }
+    if changes(names) { out.push("\n- Read a file before you change it. Change only what was asked for, with the tools: a proposal changes nothing by itself, the person accepts or rejects it.") }
+    if names.contains("run_command") { out.push("\n- Test with run_command. The person decides about every command, and it doesn't see proposals that still wait.") }
+    out.push("\n- Never say that something works or was tested when you didn't see it.\n- End with a line or two: what you changed, and what is still open.")
+    out
+}

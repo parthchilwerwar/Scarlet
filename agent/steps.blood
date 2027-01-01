@@ -20,6 +20,10 @@ pub struct Step {
     pub out: bool = false
     /// The tokens it took by itself, when a helper did it. Those of the reply around it are not in here.
     pub used: Used = Used {}
+    /// What becomes of the result when the talk is sent: nothing of it goes, only so many bytes of it, or it stays whatever happens.
+    pub gone: bool = false
+    pub most: u64 = 0
+    pub pin: bool = false
 }
 
 /// So many steps one request may take.
@@ -76,7 +80,7 @@ pub enum Want {
     Not(Refusal, str)
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Refusal {
     /// The path leads out of the project.
     Outside
@@ -102,6 +106,8 @@ pub enum Refusal {
     Torn
     /// The old text isn't in the file, or so many times.
     Missing
+    /// The closest lines, as they really are.
+    Near { from: u64, to: u64, words: str }
     Many(u64)
     NoOld
     Same
@@ -137,6 +143,7 @@ pub fn Refusal.words(r: Refusal, rel: str) -> (str, str) {
         .Changed => ("Refused: $rel changed since you read it. Read it again, then propose the change anew.", "It changed since the agent read it.")
         .Torn => ("Refused: $rel changed on the disk while it was being edited. The person has to choose first which one counts.", "It changed on the disk, too.")
         .Missing => ("Refused: old_text is not in $rel. It has to be there letter for letter, spaces and line ends included. Read the file again.", "The old text is not in the file.")
+        .Near { from, to, words } => ("Refused: old_text is not in $rel. It has to be there letter for letter. The closest lines are these, exactly as they are. Copy old_text from them, without the tags:\n${tagged(Extra { name: rel.clone(), from, to, text: words.clone() }, false).trim()}", "The old text is not in the file.")
         .Many(n) => ("Refused: old_text is in $rel $n times. Give more lines around it, so that it is there only once.", "The old text is there $n times.")
         .NoOld => ("Refused: old_text is empty. Give the exact lines that shall be replaced.", "It didn't say what to replace.")
         .Same => ("Refused: new_text is the same as old_text.", "Nothing would change.")
@@ -327,14 +334,17 @@ pub fn as_said(words: str) -> str {
 }
 
 /// `whole` with `new` in the place of `old`, which has to be in it exactly once. Line ends don't count, for models write "\n"
-/// only; the file keeps its own.
-pub fn replaced(whole: str, old: str, new: str) -> std.Result<str, Refusal> {
+/// only; the file keeps its own. When it isn't there letter for letter, the one place that is clearly meant counts.
+pub fn replaced(whole: str, old: str, new: str) -> std.Result<str, Refusal> { swapped_in(whole, old, new, true) }
+/// The same, but letter for letter: what a guest will do with its own tools.
+pub fn replaced_exactly(whole: str, old: str, new: str) -> std.Result<str, Refusal> { swapped_in(whole, old, new, false) }
+priv fn swapped_in(whole: str, old: str, new: str, near: bool) -> std.Result<str, Refusal> {
     let (o, n) = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"))
     if o == n { return .Err(.Same) }
     if o.is_empty() { return if whole.is_empty() { .Ok(n) } else { .Err(.NoOld) } }
     let pairs = whole.contains("\r\n")
     let text = if pairs { whole.replace("\r\n", "\n") } else { whole.clone() }
-    let from = text.find_from(o, 0) ?? return .Err(.Missing)
+    let Some(from) = (try text.find_from(o, 0)).ok() else { return if near { match near_place(text, o, n) { .Ok(p) => .Ok(spliced(whole, pairs, text, p.from, p.to, p.words)), .Err(r) => .Err(r) } } else { .Err(.Missing) } }
     // Also those that begin inside another one: "aa" is in "aaa" twice.
     let (times, at) = (1u64, from)
     while times < 1000 {
@@ -343,9 +353,13 @@ pub fn replaced(whole: str, old: str, new: str) -> std.Result<str, Refusal> {
         times += 1
     }
     if times > 1 { return .Err(.Many(times)) }
-    if !pairs { return .Ok("${text[0..from]}$n${text[from + o.len()..]}") }
+    .Ok(spliced(whole, pairs, text, from, from + o.len(), n))
+}
+/// `whole` with `n` for what stands between two places of `text`, which is the same without "\r\n".
+priv fn spliced(whole: str, pairs: bool, text: str, from: u64, to: u64, n: str) -> str {
+    if !pairs { return "${text[0..from]}$n${text[to..]}" }
     let mostly = std.bytes.count_byte(std.bytes.of_str(whole), '\r') * 2 >= std.bytes.count_byte(std.bytes.of_str(whole), '\n')
-    .Ok("${whole[0..with_pairs(whole, from)]}${if mostly { n.replace("\n", "\r\n") } else { n }}${whole[with_pairs(whole, from + o.len())..]}")
+    "${whole[0..with_pairs(whole, from)]}${if mostly { n.replace("\n", "\r\n") } else { n }}${whole[with_pairs(whole, to)..]}"
 }
 /// Where byte `at` of the text lies in the one that still has its "\r\n".
 priv fn with_pairs(whole: str, at: u64) -> u64 {
@@ -386,7 +400,8 @@ priv fn joined_lines(ls: Vec<str>) -> str {
 pub struct Tool { pub name: str, pub about: str, pub takes: str }
 
 /// The tools there are for these hands. All of them are listed here, and `Step.want` reads what is done with them.
-pub fn tools(h: Hands) -> Vec<Tool> {
+pub fn tools(h: Hands, b: Bounds = Bounds {}) -> Vec<Tool> { b.among(all_tools(h)) }
+priv fn all_tools(h: Hands) -> Vec<Tool> {
     if h is .None | .Lines { return [] }
     let out = [
         Tool { name: "list_files", about: "The files of the open project, or of one folder in it.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A folder of the project, like src. Leave it out for all files.\"}}}" }
@@ -414,8 +429,8 @@ pub fn tools(h: Hands) -> Vec<Tool> {
 priv fn problems_tool() -> Tool { Tool { name: "problems", about: "What the language servers find wrong in a file, or in all open files: errors and warnings with their lines, your proposals not counted. Quicker than a build.", takes: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file, like src/main.rs. Leave it out for all open files.\"}}}" } }
 priv fn on_windows() -> bool { std.path.host_flavor() is .Windows }
 /// Bytes that the tools add to what is sent.
-pub fn tools_weight(h: Hands) -> u64 {
+pub fn tools_weight(h: Hands, b: Bounds = Bounds {}) -> u64 {
     let n: u64 = 0
-    for t in tools(h) { n += t.name.len() + t.about.len() + t.takes.len() + 80 }
+    for t in tools(h, b) { n += t.name.len() + t.about.len() + t.takes.len() + 80 }
     n
 }
