@@ -7,9 +7,17 @@ const HELPERS: u64 = 4
 fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, agent.Safe, std.sys.Fs } {
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
-        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
+        // No service has a part in this.
+        if a is .Map { root } {
+            if agent.map_of(root, { => !asks.is_closed() }) is .Some(map) {
+                let _ = news.try_send(.Mapped { root: root.clone(), map })
+                wake(window)
+            }
+            continue
+        }
+        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n, .Map { .. } => 0 }
         // The window says which service it is. Its key is only found here.
-        let to = match a { .Help { task, .. } | .Check { task, .. } | .Write { task, .. } => task.to.clone() }
+        let to = match a { .Help { task, .. } | .Check { task, .. } | .Write { task, .. } => task.to.clone(), .Map { .. } => continue }
         let at = door.with { mut d => d.clone() }
         let key = at.key_for(to)
         help_out(a, to, key, { => !asks.is_closed() && wanted.with { mut w => w } == no }) { move n =>
@@ -22,6 +30,7 @@ fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, do
 fn help_out(move a: HelpAsk, to: agent.Service, key: agent.Key, on_: () -> bool, tell: (move HelpNews) -> ()) needs { agent.Net, std.sys.Fs } {
     if !on_() { return }
     match move a {
+        .Map { .. } => {}
         .Help { no, nth, task } => {
             tell(.Begun { no, nth })
             if agent.help(task, to, key, on_, { move b => tell(.Beat { no, nth, beat: b }) }) is .Some(report) { tell(.Helped { no, nth, report }) }

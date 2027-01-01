@@ -243,3 +243,14 @@ test "a helper that looks at much goes on without the oldest of it, and says whe
         assert x.trouble == .Some(.TooLong) && x.looked.is_empty()
     }
 }
+
+test "a helper that has used up what it may cost writes its report at once" {
+    provide { std.sys.MemFs } {
+        small_project()?
+        let t = small_task("do [[\"list_files\",{}]]\n---\nsay That is all.")
+        for (most, looked) in [(0u64, "Listed 2 files"), (100_000, "Listed 2 files"), (300, "")] {
+            let assert .Some(x) = helped(Task { tokens_most: most, ..t.clone() }).0
+            assert x.text == "That is all." && x.trouble.is_none() && std.text.join(x.looked, "") == looked
+        }
+    }
+}

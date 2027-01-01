@@ -16,46 +16,53 @@ fn draw_room(mut v: ui.View<Msg>, look: Look, s: State) {
     float(mut v, "room", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 10.0, right: 24.0, bottom: 0.0 } }) { v =>
             v.row("head", ui.Box { h: px(40.0), gap: 8.0, align: .Center }) { v =>
-                title(mut v, "t", "What the model reads", .Fill, FORM_PT)
+                title(mut v, "t", if r.brief.is_some() { "Make the chat shorter" } else { "What the model reads" }, .Fill, FORM_PT)
                 icon(mut v, look, "x", .Close, "Close", .Room(.Close))
             }
-            let (big, why) = s.room_words()
-            let price = s.in_use().price
-            v.row("sum", ui.Box { h: px(24.0), align: .Center }) { v =>
-                line(mut v, "n", big, .Fill, type_of(15.0, HALF, TEXT))
-                if price.into > 0 { word(mut v, "m", "${money(price.of(agent.Used { into: r.all }))} at most for each question", type_of(12.5, REGULAR, DIM)) }
-            }
-            line(mut v, "why", why, .Fill, type_of(12.5, REGULAR, FAINT))
-            gap(mut v, "g", 10.0)
-            draw_room_bar(mut v, s, room)
-            gap(mut v, "g2", 8.0)
-            v.row("key", ui.Box { h: px(20.0), gap: 14.0, align: .Center }) { v =>
-                for i in 0..r.sums.len() {
-                    let (k, n) = r.sums[i]
-                    v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
-                        dot(mut v, sort_ink(k))
-                        word(mut v, "t", "${k.name()} ${short(n)}", type_of(12.0, REGULAR, DIM))
-                    }
-                }
-            }
-            gap(mut v, "g3", 8.0)
-            divider(mut v, "l")
-            let fit = s.room_fit()
-            let end = std.num.min(r.first + fit, r.rows.len())
-            v.col("list", ui.Box { h: px(fit.to_f32() * ROOM_ROW + 6.0), pad: ui.Insets.xy(0.0, 3.0) }) { v => for i in r.first..end { draw_room_row(mut v, look, s, r.rows[i], i, room) } }
-            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Room(.Further(if dy > 0.0 { 1 } else { -1 }))) } else { .Pass } }
-            divider(mut v, "l2")
-            v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
-                if r.rows.len() > fit {
-                    word(mut v, "part", "${r.first + 1} to $end of ${r.rows.len()}", type_of(12.0, REGULAR, FAINT))
-                    icon(mut v, look, "up", .ChevronUp, "Further up", .Room(.Further(-1)), 24.0, 12.0)
-                    icon(mut v, look, "down", .ChevronDown, "Further down", .Room(.Further(1)), 24.0, 12.0)
-                }
-                v.space()
-                pill(mut v, look, "all", "Read all of it", .Chat(.Show))
-            }
+            if r.brief is .Some(b) { draw_shorter(mut v, look, s, b, w) } else { draw_rows(mut v, look, s, room) }
         }
         v.describe_dialog()
+    }
+}
+/// How much there is, the bar, and everything by itself.
+priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+    let r = s.room
+    let (big, why) = s.room_words()
+    let price = s.in_use().price
+    v.row("sum", ui.Box { h: px(24.0), align: .Center }) { v =>
+        line(mut v, "n", big, .Fill, type_of(15.0, HALF, TEXT))
+        if price.into > 0 { word(mut v, "m", "${money(price.of(agent.Used { into: r.all }))} at most each time it is read", type_of(12.5, REGULAR, DIM)) }
+    }
+    line(mut v, "why", why, .Fill, type_of(12.5, REGULAR, FAINT))
+    gap(mut v, "g", 10.0)
+    draw_room_bar(mut v, s, room)
+    gap(mut v, "g2", 8.0)
+    v.row("key", ui.Box { h: px(20.0), gap: 14.0, align: .Center }) { v =>
+        for i in 0..r.sums.len() {
+            let (k, n) = r.sums[i]
+            v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
+                dot(mut v, sort_ink(k))
+                word(mut v, "t", "${k.name()} ${short(n)}", type_of(12.0, REGULAR, DIM))
+            }
+        }
+    }
+    gap(mut v, "g3", 8.0)
+    divider(mut v, "l")
+    let fit = s.room_fit()
+    let end = std.num.min(r.first + fit, r.rows.len())
+    v.col("list", ui.Box { h: px(fit.to_f32() * ROOM_ROW + 6.0), pad: ui.Insets.xy(0.0, 3.0) }) { v => for i in r.first..end { draw_room_row(mut v, look, s, r.rows[i], i, room) } }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Room(.Further(if dy > 0.0 { 1 } else { -1 }))) } else { .Pass } }
+    divider(mut v, "l2")
+    draw_chat_limit(mut v, s)
+    v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
+        if r.rows.len() > fit {
+            word(mut v, "part", "${r.first + 1} to $end of ${r.rows.len()}", type_of(12.0, REGULAR, FAINT))
+            icon(mut v, look, "up", .ChevronUp, "Further up", .Room(.Further(-1)), 24.0, 12.0)
+            icon(mut v, look, "down", .ChevronDown, "Further down", .Room(.Further(1)), 24.0, 12.0)
+        }
+        v.space()
+        pill(mut v, look, "all", "Read all of it", .Chat(.Show))
+        if !s.chat.talk.said.is_empty() { pill(mut v, look, "less", "Make it shorter", .Room(.Compact(""))) }
     }
 }
 /// Numbers stand one under the other.
@@ -80,9 +87,10 @@ priv fn draw_room_bar(mut v: ui.View<Msg>, s: State, w: f32) {
 priv fn draw_room_row(mut v: ui.View<Msg>, look: Look, s: State, x: RoomRow, i: u64, w: f32) {
     let price = s.in_use().price
     let movable = !(x.spot is .Nowhere)
+    let is_summary = x.name == agent.SUMMARY_NAME && !movable
     v.row("r$i", ui.Box { h: px(ROOM_ROW), gap: 2.0, align: .Center }) { v =>
         v.row("s", ui.Box { h: px(ROOM_ROW - 2.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, false) }) { v =>
-            v.on_click(.Room(.Look(x.sort, x.name.clone(), x.spot)))
+            v.on_click(if is_summary { .Room(.Edit) } else { .Room(.Look(x.sort, x.name.clone(), x.spot)) })
             dot(mut v, if x.gone { 0x3a3235 } else { sort_ink(x.sort) })
             line(mut v, "n", x.name, .Fill, type_of(13.0, REGULAR, if x.gone { FAINT } else { TEXT }))
             if x.gone { word(mut v, "g", "Not sent", type_of(12.0, REGULAR, FAINT)) } else {
@@ -92,6 +100,7 @@ priv fn draw_room_row(mut v: ui.View<Msg>, look: Look, s: State, x: RoomRow, i: 
         }
         v.on_key(.Down, ui.Mods {}, .Room(.To(std.num.min(i + 1, s.room.rows.len() - 1))))
         v.on_key(.Up, ui.Mods {}, .Room(.To(if i > 0 { i - 1 } else { 0 })))
+        if is_summary { v.on_key(.Delete, ui.Mods {}, .Room(.Whole)) }
         if movable {
             v.on_key(.Delete, ui.Mods {}, .Room(if x.gone { .Back(x.spot) } else { .Out(x.spot) }))
             v.on_key(.Backspace, ui.Mods {}, .Room(if x.gone { .Back(x.spot) } else { .Out(x.spot) }))
@@ -105,7 +114,10 @@ priv fn draw_room_row(mut v: ui.View<Msg>, look: Look, s: State, x: RoomRow, i: 
         } else if movable {
             if is_unsent(s, x.spot) { v.spacer("p", px(28.0), px(28.0)) } else { icon(mut v, look, "p", .Pin, if x.pin { "${x.name} stays. Let it go when room is needed" } else { "Keep ${x.name}, also when room is needed" }, .Room(.Pin(x.spot)), 28.0, 14.0, x.pin) }
             icon(mut v, look, "o", .Close, "Don't send ${x.name}", .Room(.Out(x.spot)), 28.0, 12.0)
-        } else { v.spacer("o", px(58.0), px(28.0)) }
+        } else {
+            v.spacer("p", px(28.0), px(28.0))
+            if is_summary { icon(mut v, look, "o", .Undo, "Send the whole chat again", .Room(.Whole), 28.0, 14.0) } else { v.spacer("o", px(28.0), px(28.0)) }
+        }
     }
 }
 /// It goes with the message that is being written.
@@ -123,4 +135,30 @@ fn draw_fullness(mut v: ui.View<Msg>, s: State) -> f32 {
     }
     v.spacer("fg", px(8.0), px(4.0))
     32.0
+}
+
+/// The summary for the beginning of the talk: while it is written, and then to be read and changed.
+priv fn draw_shorter(mut v: ui.View<Msg>, look: Look, s: State, b: Shorter, w: f32) {
+    let n = s.shorter_rows()
+    v.key(.Enter, ui.Mods { cmd: true }, .Room(.Take))
+    line(mut v, "n", if b.done { "${short(b.was)} tokens become about ${short(b.now)}" } else if b.trouble is .Some((what, _)) { what.clone() } else { "${if s.model().is_empty() { "The model" } else { s.model() }} writes a summary${b.part_words()}" }, px(w - 48.0), type_of(15.0, HALF, TEXT))
+    gap(mut v, "g", 4.0)
+    lines(mut v, "why", if b.trouble is .Some((_, why)) { "$why Nothing was changed." } else if b.old { "This goes to the model instead of the beginning of this chat. You can change it here." } else { "It will go to the model instead of the beginning of this chat. Read it and change what is wrong. The chat itself stays as it is, and you can go back." }, type_of(12.5, REGULAR, DIM))
+    gap(mut v, "g2", 10.0)
+    let room = w - 48.0 - 18.0
+    v.col("paper", ui.Box { h: px(n.to_f32() * BOX_ROW + 16.0), pad: ui.Insets.xy(9.0, 8.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(if b.done { 0.08 } else { 0.03 })), border_w: 1.0, border: .Some(white(if b.done && s.chat.writing { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
+        if b.done {
+            draw_words(mut v, look, s, b.draft, room, Paper { least: n, most: n, x: (s.w - w) * 0.5 + 33.0, y: (s.h - s.room_h()) * 0.5 + 134.0, hint: "What the model has to know of this chat", label: "Summary of the chat", form: true, top: b.top, free: b.free })
+        } else if b.trouble.is_none() { line(mut v, "wait", s.waiting(), .Fill, type_of(13.0, REGULAR, FAINT)) }
+    }
+    gap(mut v, "g3", 12.0)
+    if b.old { gap(mut v, "k0", 34.0) } else {
+        field(mut v, look, "keep", "What has to stay in it. Enter writes it once more", b.keep, .None, { mut v => v.on_key(.Enter, ui.Mods {}, .Room(.Compact(b.keep.clone()))) }) { move x => .Room(.Keep(x)) }
+    }
+    v.space()
+    v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
+        line(mut v, "where", "Written by ${if agent.is_here(s.chat.service.url) { "the model on this computer" } else { agent.host_of(s.chat.service.url) }}", .Fill, type_of(12.0, REGULAR, FAINT))
+        pill(mut v, look, "no", if b.done { "Don't use it" } else { "Cancel" }, .Room(.Drop))
+        if b.trouble.is_some() { pill(mut v, look, "again", "Try again", .Room(.Compact(b.keep.clone())), .None, .Main) } else { pill(mut v, look, "yes", "Use it", .Room(.Take), .None, if b.done && !b.draft.text().trim().is_empty() { .Main } else { .Resting }) }
+    }
 }

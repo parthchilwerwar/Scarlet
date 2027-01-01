@@ -15,6 +15,18 @@ pub struct Room {
     pub first: u64 = 0
     /// What the rows were made of.
     priv mark: u64 = 0
+    /// A summary for the beginning of the talk: being written, or there to be read.
+    pub brief: Option<Shorter> = .None
+    /// It has just been finished, and hasn't got the keyboard yet.
+    priv came: bool = false
+    /// Which tools the agent has.
+    pub tools: Tools = Tools {}
+    /// What the task has cost, and what it may.
+    pub budget: Budget = Budget {}
+    /// The files of the project, for the beginning of the talk.
+    pub map: MapHere = MapHere {}
+    /// The talk had so many messages when it was made shorter by itself; 0 for not at all.
+    pub again: u64 = 0
 }
 @derive(Eq, Show)
 pub struct RoomRow { pub sort: agent.Sort, pub name: str, pub tokens: u64, pub spot: agent.Spot = .Nowhere, pub gone: bool = false, pub pin: bool = false }
@@ -32,6 +44,16 @@ pub enum RoomMsg {
     Pin(agent.Spot)
     /// The talk is made shorter; the words say what has to stay in it.
     Compact(str)
+    /// The summary counts from now on, or it doesn't. The one that counts is opened again, or the whole talk goes out again.
+    Take
+    Drop
+    Edit
+    Whole
+    Scroll(u64)
+    /// What has to stay in it, as it is written.
+    Keep(str)
+    Tools(ToolsMsg)
+    Budget(BudgetMsg)
 }
 
 const ROOM_W: f32 = 660.0
@@ -40,16 +62,19 @@ const ROOM_ROWS: u64 = 10
 /// What stands above the list, and below it.
 const ROOM_TOP: f32 = 158.0
 const ROOM_FOOT: f32 = 52.0
+/// The row with the limit for a task.
+const ROOM_LIMIT: f32 = 36.0
 /// So many rows are seen at once.
 fn State.room_fit(s: State) -> u64 {
     let most = std.num.min(std.num.max(s.room.rows.len(), 4), ROOM_ROWS)
-    std.num.min(std.num.max(((s.h - 40.0 - ROOM_TOP - ROOM_FOOT) / ROOM_ROW).to_u64(), 2), most)
+    std.num.min(std.num.max(((s.h - 40.0 - ROOM_TOP - ROOM_LIMIT - ROOM_FOOT) / ROOM_ROW).to_u64(), 2), most)
 }
-fn State.room_h(s: State) -> f32 { s.room_fit().to_f32() * ROOM_ROW + ROOM_TOP + ROOM_FOOT }
+fn State.room_h(s: State) -> f32 { if s.room.brief.is_some() { return s.shorter_rows().to_f32() * BOX_ROW + SHORTER_REST }
+    s.room_fit().to_f32() * ROOM_ROW + ROOM_TOP + ROOM_LIMIT + ROOM_FOOT }
 fn room_row_id(i: u64) -> ui.Id { ui.key("window").child("room").child("panel").child("in").child("list").child("r$i").child("s") }
 
-fn State.on_room(mut s: State, move m: RoomMsg, mut c: ui.Cmds<Msg>) {
-    match move m {
+fn State.on_room(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
+    match m {
         .Open => {
             if s.ask.is_some() || s.key.is_some() || s.crew.form.is_some() { return }
             // A guest keeps its memory to itself. What goes to it can be read.
@@ -68,6 +93,12 @@ fn State.on_room(mut s: State, move m: RoomMsg, mut c: ui.Cmds<Msg>) {
             c.focus(room_row_id(0))
         }
         .Close => {
+            // First the summary, and then the page. One that is there waits until the page is opened again.
+            if s.room.brief is .Some(b) { if !b.done || b.old {
+                s.drop_shorter()
+                c.focus(room_row_id(0))
+                return
+            } }
             s.room.open = false
             s.room.rows = []
             s.go_home(mut c)
@@ -94,7 +125,9 @@ fn State.on_room(mut s: State, move m: RoomMsg, mut c: ui.Cmds<Msg>) {
         // Otherwise it would be the first to go when room is needed again.
         .Back(spot) => s.change_spot(spot, false, true)
         .Pin(spot) => s.change_spot(spot, false, !s.is_pinned(spot))
-        .Compact(_) => {}
+        .Compact(_) | .Take | .Drop | .Edit | .Whole | .Scroll(_) | .Keep(_) => s.on_shorter(m, mut c)
+        .Tools(x) => s.on_tools(x)
+        .Budget(x) => s.on_budget(x)
     }
 }
 priv fn State.is_pinned(s: State, at: agent.Spot) -> bool {
@@ -230,4 +263,4 @@ fn more_room(x: agent.Size) -> str {
     }
 }
 /// What makes the tools fewer and the rules shorter for the next question.
-fn State.bounds(s: State) -> agent.Bounds { agent.Bounds { tight: agent.is_tight(s.in_use().room) } }
+fn State.bounds(s: State) -> agent.Bounds { agent.Bounds { tight: agent.is_tight(s.in_use().room), ..s.tools_off() } }

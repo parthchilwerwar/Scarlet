@@ -42,6 +42,9 @@ pub struct Task {
     /// Texts that count instead of those on the disk, and files that the person added to the chat.
     pub open: Vec<(str, str)> = []
     pub given: Vec<str> = []
+    /// What it may take, in millionths of a dollar and in tokens; 0 for no limit. Then it has to write its report.
+    pub cost_most: u64 = 0
+    pub tokens_most: u64 = 0
 }
 
 pub struct Report {
@@ -81,6 +84,7 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
     let l = Look { no: 0, nth: 0, root: t.root.clone(), want: .Not(.Odd, ""), open: t.open.clone(), given: t.given.clone() }
     // It was told that there are no more looks.
     let last = false
+    let (cost, taken) = (0u64, 0u64)
     let room = if t.room > 0 { t.room } else { way.room }
     loop {
         let bounds = Bounds { tight: is_tight(room), ..t.bounds }
@@ -137,9 +141,20 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
             if end is .Failed(x) { out.trouble = .Some(x) } else if !steps.is_empty() { out.trouble = .Some(.Enough) } else if out.text.is_empty() { out.trouble = .Some(.Missed) }
             return .Some(out)
         }
+        // Not every service counts.
+        if spent.into == 0 { spent = Used { into: talk.tokens(rest), out: tokens(text.len()) } }
+        cost += t.to.price.of(spent)
+        taken += spent.into + spent.out
+        let dear = (t.cost_most > 0 && cost >= t.cost_most) || (t.tokens_most > 0 && taken >= t.tokens_most)
         for i in 0..steps.len() {
             let step = steps[i].clone()
             let want = step.want()
+            if dear {
+                step.finish("Not done: what the person allowed this to cost is used up. Write your report now, from what you know.", "", true)
+                steps[i] = step
+                last = true
+                continue
+            }
             if out.looked.len() >= LOOKS_MOST {
                 step.finish("Not done: you may look $LOOKS_MOST times, and that is used up. Write your report now, from what you know.", "", true)
                 steps[i] = step

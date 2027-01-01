@@ -37,11 +37,13 @@ pub struct Share {
 pub struct Brief { pub upto: u64 = 0, pub words: str = "" }
 /// The first message that still goes out as it is.
 pub fn Talk.begins(t: Talk) -> u64 { if t.briefs.is_empty() { 0 } else { std.num.min(t.briefs[t.briefs.len() - 1].upto, t.said.len()) } }
+/// A summary that also tells of messages that are gone now is gone with them.
+pub fn Talk.shed(mut t: Talk) { while !t.briefs.is_empty() { if t.briefs[t.briefs.len() - 1].upto <= t.said.len() { return } else { let _ = t.briefs.pop() ?? Brief {} } } }
 /// The summary that goes out for those before it, and what the person pinned in them.
 fn Talk.before(t: Talk) -> Vec<Share> {
     if t.briefs.is_empty() { return [] }
     let b = t.briefs[t.briefs.len() - 1]
-    let out: Vec<Share> = [Share { kind: .Talk, name: "Summary of what came before", words: "This chat was long, so its beginning is not sent any more. Here is a summary of it. What it says about the project may have changed since: read a file again before you change it.\n\n${tagged(Extra { name: "summary", text: b.words.clone() }, false)}" }]
+    let out: Vec<Share> = [Share { kind: .Talk, name: SUMMARY_NAME.clone(), words: "This chat was long, so its beginning is not sent any more. Here is a summary of it. What it says about the project may have changed since: read a file again before you change it.\n\n${tagged(Extra { name: "summary", text: b.words.clone() }, false)}" }]
     for i in 0..std.num.min(b.upto, t.said.len()) {
         let x = t.said[i]
         for k in 0..x.extras.len() { if x.extras[k].pin && !x.extras[k].gone { out.push(Share { kind: .Files, name: x.extras[k].label(), words: tagged(x.extras[k], false), spot: .Extra { said: i, nth: k }, pin: true }) } }

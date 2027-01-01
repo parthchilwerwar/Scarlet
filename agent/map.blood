@@ -1,0 +1,246 @@
+/// A map of the project for the beginning of a talk: its files, with the names in them that other files use most. Scarlet makes it by
+/// itself on a worker, so that the agent needn't ask where things are. What Git leaves out and what may hold a secret isn't in it.
+namespace scarlet.agent
+
+@derive(Eq, Show)
+pub struct MapRow { pub rel: str, pub names: str = "", pub rank: u64 = 0 }
+@derive(Eq, Show)
+pub struct ProjectMap {
+    /// The files that matter most, by their place in the tree.
+    pub rows: Vec<MapRow> = []
+    /// So many there are in all, and in each folder at the top.
+    pub files: u64 = 0
+    pub folders: Vec<(str, u64)> = []
+}
+
+/// The map is at most so long, for a model that can read much.
+const MAP_MOST: u64 = 6_000
+/// Into so many files it looks, so many of each folder, and so many bytes of all.
+const MAP_LOOKS: u64 = 400
+const MAP_OF_FOLDER: u64 = 40
+const MAP_FILE: u64 = 200_000
+const MAP_BYTES: u64 = 12_000_000
+const MAP_ROWS: u64 = 200
+const MAP_NAMES: u64 = 8
+
+const MAP_HEAD: str = "This map of the project was made when the chat began. It names the most important files with the functions and types in them that are used most, and it is not complete."
+const MAP_FOOT: str = "Use it to find your way. Before you rely on what is in a file, read it or ask for it."
+
+const CODE_ENDS: [str; 47] = ["rs", "blood", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "cs", "rb", "php", "scala", "dart", "lua", "ex", "exs", "erl", "hs", "ml", "zig", "nim", "jl", "r", "sh", "bash", "sql", "vue", "svelte", "proto", "fs", "clj", "pl"]
+const C_ENDS: [str; 9] = ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm"]
+const ASIDE: [str; 28] = ["test", "tests", "spec", "specs", "__tests__", "example", "examples", "sample", "samples", "bench", "benches", "benchmarks", "doc", "docs", "vendor", "third_party", "thirdparty", "external", "dist", "build", "out", "generated", "gen", "migrations", "fixtures", "testdata", "scripts", "tools"]
+const AHEAD: [str; 9] = ["src", "lib", "app", "core", "pkg", "internal", "cmd", "server", "client"]
+const FIRSTS: [str; 8] = ["main", "index", "app", "mod", "lib", "server", "cli", "init"]
+
+/// How good a place a file has for the map, without a look into it; 0 for none at all.
+fn place_rank(rel: str) -> u64 {
+    let low = std.text.ascii_lower_str(rel)
+    let parts = low.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dot = for i in 0..name.len() { if name.byte(name.len() - 1 - i) == '.' { break name.len() - 1 - i } } else { return 0 }
+    let end = name[dot + 1..].clone()
+    if !CODE_ENDS.any({ x => x == end }) { return 0 }
+    for x in [".min.", ".d.ts", ".pb.", "_pb2", ".g.dart", ".generated.", ".bundle."] { if name.contains(x) { return 0 } }
+    let n: u64 = 200 - std.num.min(parts.len() * 12, 100)
+    for i in 0..parts.len() - 1 {
+        if ASIDE.any({ x => x == parts[i] }) { n -= std.num.min(50, n - 1) } else if AHEAD.any({ x => x == parts[i] }) { n += 10 }
+    }
+    let stem = name[0..dot].clone()
+    if stem.contains("test") || stem.contains("spec") { n -= std.num.min(50, n - 1) } else if FIRSTS.any({ x => x == stem }) { n += 15 }
+    n
+}
+priv fn folder_of(rel: str) -> str { scarlet.project.dir_of(rel) ?? "" }
+
+/// Looks through the project. None when nobody wants it any more.
+pub fn map_of(root: str, on: () -> bool) -> Option<ProjectMap> needs { std.sys.Fs } {
+    let all: Vec<(u64, str)> = []
+    let files: u64 = 0
+    let tops: Vec<(str, u64)> = []
+    let whole = scarlet.project.walk(root, on) { rel, _path =>
+        if is_secret(rel) { return true }
+        files += 1
+        let cut = std.bytes.find_byte(rel, 0, rel.len(), '/')
+        // They come in the order of the tree, so a folder comes at once.
+        if cut < rel.len() { if !tops.is_empty() && tops[tops.len() - 1].0 == rel[0..cut] { tops[tops.len() - 1].1 += 1 } else { tops.push((rel[0..cut].clone(), 1)) } }
+        let n = place_rank(rel)
+        if n > 0 { all.push((n, rel.clone())) }
+        true
+    }
+    if !whole { return .None }
+    let best = std.mem.replace(mut all, [])
+    best.sort_by_key { x => (1_000 - x.0, x.1.clone()) }
+    let looked = read_best(root, move best, on)
+    let rows = ranked(move looked, on)
+    if !on() { return .None }
+    let folders = std.mem.replace(mut tops, [])
+    folders.sort_by_key { x => (std.u64.MAX - x.1, x.0.clone()) }
+    folders.truncate(8)
+    .Some(ProjectMap { rows, files, folders })
+}
+/// The texts of the files with the best places, but not all of them from one folder.
+priv fn read_best(root: str, move all: Vec<(u64, str)>, on: () -> bool) -> Vec<(u64, str, str)> needs { std.sys.Fs } {
+    let seen: std.Map<str, u64> = std.Map.new()
+    let looked: Vec<(u64, str, str)> = []
+    let bytes: u64 = 0
+    for (n, rel) in all {
+        if looked.len() >= MAP_LOOKS || bytes >= MAP_BYTES || !on() { break }
+        let at = seen.ensure(folder_of(rel), 0)
+        if seen.values_view()[at] >= MAP_OF_FOLDER { continue }
+        let path = scarlet.project.join(root, rel)
+        let st = std.Result.ok(try std.sys.Fs.stat(path)) ?? continue
+        if st.len == 0 || st.len > MAP_FILE { continue }
+        let read = std.Result.ok(try std.sys.Fs.read(path)) ?? continue
+        let words = std.Result.ok(try std.bytes.to_str(read)) ?? continue
+        if words.contains("\0") { continue }
+        seen.insert(folder_of(rel), seen.values_view()[at] + 1)
+        bytes += words.len()
+        looked.push((n, rel.clone(), words))
+    }
+    looked
+}
+/// What each of them names, and how many of the others use that name.
+priv fn ranked(move looked: Vec<(u64, str, str)>, on: () -> bool) -> Vec<MapRow> {
+    let names: Vec<Vec<str>> = []
+    let uses: std.Map<str, (u64, u64)> = std.Map.new()
+    for (_, rel, words) in looked {
+        let here = defined_in(words, rel)
+        for x in here { let _ = uses.ensure(last_of(x), (0u64, 0u64)) }
+        names.push(here)
+    }
+    for i in 0..looked.len() {
+        if i % 16 == 0 && !on() { break }
+        count_uses(looked[i].2, i + 1, mut uses)
+    }
+    let rows: Vec<MapRow> = []
+    for i in 0..looked.len() {
+        let best: Vec<(u64, u64)> = []
+        for k in 0..names[i].len() { best.push((1_000_000 - std.num.min((uses.lookup_str(last_of(names[i][k])) ?? (0u64, 0u64)).0, 1_000_000), k)) }
+        best.sort()
+        best.truncate(MAP_NAMES)
+        let rank = looked[i].0
+        for (n, _) in best { rank += std.num.min(1_000_000 - n, 30) }
+        best.sort_by_key { x => x.1 }
+        let out: Vec<str> = []
+        for (_, k) in best { out.push(names[i][k].clone()) }
+        rows.push(MapRow { rel: looked[i].1.clone(), names: std.text.join(out, ", "), rank })
+    }
+    rows.sort_by_key { x => (1_000_000 - x.rank, x.rel.clone()) }
+    rows.truncate(MAP_ROWS)
+    rows
+}
+/// `take` of `State.take`: the part that others write.
+priv fn last_of(name: str) -> str {
+    for i in 0..name.len() { if name.byte(name.len() - 1 - i) == '.' { return name[name.len() - i..].clone() } }
+    name.clone()
+}
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' || b >= 128 }
+/// Counts each name once for every text that it stands in. `no` is the number of this text.
+priv fn count_uses(words: str, no: u64, mut uses: std.Map<str, (u64, u64)>) {
+    let b = std.bytes.of_str(words)
+    let i: u64 = 0
+    while i < b.len() {
+        if !is_letter(b[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < b.len() && is_letter(b[i]) { i += 1 }
+        if i - from < 3 || i - from > 60 { continue }
+        if uses.lookup_bytes(b[from..i]) is .Some((n, last)) { if last != no { uses.insert(words[from..i].clone(), (n + 1, no)) } }
+    }
+}
+
+const BEFORE_NAME: [str; 34] = ["pub", "priv", "export", "default", "async", "static", "public", "private", "protected", "internal", "abstract", "final", "sealed", "open", "override", "unsafe", "extern", "inline", "partial", "data", "suspend", "linear", "declare", "const", "virtual", "readonly", "case", "local", "pure", "noinline", "constexpr", "typedef", "mut", "annotation"]
+const NAMING: [str; 24] = ["fn", "func", "fun", "function", "def", "class", "struct", "enum", "trait", "interface", "type", "object", "protocol", "record", "union", "module", "defmodule", "macro_rules", "service", "layer", "message", "actor", "impl_trait", "sub"]
+/// The functions and types that a text names where a line begins, in their order.
+fn defined_in(words: str, rel: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(rel)
+    let is_c = C_ENDS.any({ x => low.ends_with(".$x") })
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(words)
+    let at: u64 = 0
+    while at < b.len() && out.len() < 300 {
+        let end = std.bytes.find_byte(words, at, words.len(), '\n')
+        if is_letter(b[at]) { if name_in_line(words[at..end].clone(), is_c) is .Some(x) { if x.len() >= 3 && x.len() <= 60 && !out.contains(x) { out.push(x) } } }
+        at = end + 1
+    }
+    out
+}
+priv fn name_in_line(l: str, is_c: bool) -> Option<str> {
+    let b = std.bytes.of_str(l)
+    let i: u64 = 0
+    for _ in 0u64..8 {
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '*') { i += 1 }
+        let from = i
+        while i < b.len() && is_letter(b[i]) { i += 1 }
+        let word = l[from..i]
+        if word.is_empty() { break }
+        if NAMING.any({ x => x == word }) {
+            // func (r *Reader) Read
+            while i < b.len() && (b[i] == ' ' || b[i] == '!' || b[i] == '*') { i += 1 }
+            if i < b.len() && b[i] == '(' {
+                i = std.num.min(std.bytes.find_byte(l, i, l.len(), ')') + 1, l.len())
+                while i < b.len() && b[i] == ' ' { i += 1 }
+            }
+            let a = i
+            while i < b.len() && (is_letter(b[i]) || (b[i] == '.' && i > a)) { i += 1 }
+            let name = l[a..i].clone()
+            while name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+            return if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { .None } else { .Some(name) }
+        }
+        if !BEFORE_NAME.any({ x => x == word }) { break }
+        // const add = (a, b) => a + b
+        if word == "const" && l.contains("=>") {
+            while i < b.len() && b[i] == ' ' { i += 1 }
+            let a = i
+            while i < b.len() && is_letter(b[i]) { i += 1 }
+            return if i > a { .Some(l[a..i].clone()) } else { .None }
+        }
+        // pub(crate), extern "C"
+        if i < b.len() && b[i] == '(' { i = std.num.min(std.bytes.find_byte(l, i, l.len(), ')') + 1, l.len()) }
+        while i < b.len() && b[i] == ' ' { i += 1 }
+        if i < b.len() && b[i] == '"' { i = std.num.min(std.bytes.find_byte(l, i + 1, l.len(), '"') + 1, l.len()) }
+    }
+    if !is_c { return .None }
+    // int read_all(int fd) {
+    let open = std.bytes.find_byte(l, 0, l.len(), '(')
+    if open == 0 || open >= l.len() || l.trim_end().ends_with(";") || l.contains("=") { return .None }
+    let to = open
+    while to > 0 && b[to - 1] == ' ' { to -= 1 }
+    let a = to
+    while a > 0 && is_letter(b[a - 1]) { a -= 1 }
+    if a == 0 || a == to { return .None }
+    let name = l[a..to].clone()
+    if name == "if" || name == "while" || name == "for" || name == "switch" || name == "return" || name == "sizeof" || name == "defined" { .None } else { .Some(name) }
+}
+
+/// As much of it as a model with this room gets: about a hundredth and a half of what it can read. "" when that is too little.
+pub fn map_for(m: ProjectMap, room: u64) -> str { map_words(m, std.num.min(room * 6 / 100, MAP_MOST)) }
+fn map_words(m: ProjectMap, most: u64) -> str {
+    if m.rows.is_empty() || most < 500 { return "" }
+    let took: Vec<str> = []
+    let n: u64 = 0
+    let room = most - std.num.min(MAP_HEAD.len() + MAP_FOOT.len() + 160, most)
+    for x in m.rows {
+        let l = "${seen(x.rel, "")}${if x.names.is_empty() { "" } else { ": ${x.names}" }}"
+        if n + l.len() + 1 > room { if n > room / 2 { break } else { continue } }
+        n += l.len() + 1
+        took.push(l)
+    }
+    if took.is_empty() { return "" }
+    took.sort()
+    let more = m.files - std.num.min(took.len(), m.files)
+    if more > 0 {
+        let all: Vec<str> = []
+        for (name, k) in m.folders { if all.len() < 6 && name.len() < 40 { all.push("${seen(name, "")} $k") } }
+        let l = "and ${count_of(more, "more file")}${if all.is_empty() { "" } else { ". Files in the folders at the top: ${std.text.join(all, ", ")}" }}"
+        took.push(if l.len() > 160 { "and ${count_of(more, "more file")}" } else { l })
+    }
+    "$MAP_HEAD\n\n${tagged(Extra { name: "map of the project", text: std.text.join(took, "\n") }, false)}$MAP_FOOT"
+}
+/// The map at the beginning of these words, and what follows it.
+fn without_map(lore: str) -> (str, str) {
+    if !lore.starts_with(MAP_HEAD) { return ("", lore.clone()) }
+    let end = (std.text.find(lore, MAP_FOOT) ?? return ("", lore.clone())) + MAP_FOOT.len()
+    (lore[0..end].clone(), lore[end..].clone())
+}

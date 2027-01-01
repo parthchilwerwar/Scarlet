@@ -1,0 +1,224 @@
+/// A long talk made shorter, from the command to the next question. The service is played by hand.
+namespace scarlet
+
+/// The question that waits to be asked: its number, whether it is for a summary, and the talk in it.
+priv fn Desk.wished(mut k: Desk) -> (u64, bool, agent.Talk) {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { no, talk, hands, .. } { return (no, hands is .Brief, talk.clone()) } }
+    (0, false, agent.Talk {})
+}
+/// A talk with two questions, the first of them with long answers.
+priv fn long_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    for (ask, reply) in [("Sort by size. Never touch lib.rs!", "I sorted it in `list`, and nothing else. ".repeat(300)), ("And a flag?", "It is `--sorted`.")] {
+        k.asks(ask)
+        k.hear(.Words { no: k.r.s.chat.no, text: reply.clone() })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+    }
+    let _ = k.wished()
+    k
+}
+/// The words of the next question, as they would go out.
+priv fn Desk.next_words(k: Desk) -> str {
+    let (t, h) = k.r.s.going_out()
+    let out: str = ""
+    for x in k.r.s.shares_in(t, h) { out.push(x.words) }
+    out
+}
+priv fn Desk.writes(mut k: Desk, words: str, end: agent.End = .Whole) needs { std.sys.Fs } {
+    let no = k.r.s.wanted()
+    let _ = k.wished()
+    if !words.is_empty() { k.hear(.Words { no, text: words.clone() }) }
+    k.hear(.Done { no, end: end.clone() })
+}
+
+test "a summary is written, read, changed and taken, and taking it can be undone" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        k.room(.Compact("the name of the flag"))
+        let (no, brief, t) = k.wished()
+        // What was said last stays as it is.
+        assert brief && no == k.r.s.wanted() && t.said.len() == 1 && t.said[0].text.contains("Never touch lib.rs!") && t.said[0].text.contains("kept for certain: the name of the flag") && !t.said[0].text.contains("And a flag?")
+        assert k.r.s.room.open && !k.r.s.chat.busy
+        // Nothing else can be asked meanwhile, and nothing counts yet.
+        k.hear(.Words { no, text: "## Goal\nSort by size." })
+        k.hear(.Used { no, used: agent.Used { into: 3000, out: 50 } })
+        k.hear(.Words { no: 99, text: "of another" })
+        assert k.r.s.chat.talk.briefs.is_empty() && k.next_words().contains("I sorted it in `list`")
+        k.tells(.Chat(.Heard(.Done { no, end: .Whole })))
+        assert k.r.s.wanted() == 0 && k.r.s.drafting() && k.r.w.focused() == shorter_id()
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.draft.text() == "## Goal\nSort by size." && b.now * 2 < b.was
+        // The person writes in it, and not in the box or the file.
+        k.type_in("Short: ")
+        k.r.hit(.Enter)
+        assert k.r.s.chat.words.text() == "" && k.text() == "one\ntwo\nthree\n" && k.r.s.chat.talk.briefs.is_empty()
+        k.r.hit(.Enter, ui.Mods { cmd: true })
+        k.settle()
+        assert k.r.s.room.brief.is_none() && k.r.s.chat.talk.briefs.len() == 1 && k.r.s.chat.talk.briefs[0] == agent.Brief { upto: 2, words: "Short: \n## Goal\nSort by size." }
+        let w = k.next_words()
+        assert w.contains("Short: \n## Goal") && !w.contains("I sorted it in `list`") && w.contains("And a flag?") && w.contains("It is `--sorted`.")
+        assert k.r.s.room.rows.any({ x => x.name == agent.SUMMARY_NAME })
+        // The chat is as it was, in the window and in its file.
+        let id = k.r.s.chat.talk.id.clone()
+        let assert .Some(x) = agent.talk_in(id, on_disk("${k.r.s.chat.dir}/$id.jsonl"))
+        assert x.said.len() == 4 && x.said[1].text.len() > 9000 && x.briefs.len() == 1 && k.r.s.chat.parts.len() == 4
+        // It is opened again and changed, and then the whole chat goes out again.
+        k.room(.Edit)
+        k.type_in("Very ")
+        k.room(.Take)
+        assert k.r.s.chat.talk.briefs.len() == 1 && k.r.s.chat.talk.briefs[0].words.starts_with("Very Short")
+        k.room(.Whole)
+        assert k.r.s.chat.talk.briefs.is_empty() && k.next_words().contains("I sorted it in `list`")
+    }
+}
+
+test "a summary that isn't wanted, or doesn't come, changes nothing" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        let before = k.r.s.chat.talk.clone()
+        k.room(.Compact(""))
+        k.writes("It is ", .Failed(.Cut))
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.trouble.is_some() && !b.done && k.r.s.wanted() == 0 && k.r.s.chat.talk == before
+        // Once more, as it was asked for.
+        k.room(.Keep("the flag"))
+        k.clicks(ui.key("window").child("room").child("panel").child("in").child("foot").child("again"))
+        let (_, brief, t) = k.wished()
+        assert brief && t.said[0].text.contains("certain: the flag")
+        // An answer without words is none.
+        k.writes("  ")
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.trouble.is_some()
+        k.room(.Compact(""))
+        k.writes("Fine.")
+        k.room(.Drop)
+        assert k.r.s.room.brief.is_none() && k.r.s.room.open
+        assert k.r.s.chat.talk.said == before.said && k.r.s.chat.talk.briefs.is_empty()
+        // Escape stops one that is being written, and only then closes the page.
+        k.room(.Compact(""))
+        assert k.r.s.wanted() != 0
+        k.r.hit(.Escape)
+        assert k.r.s.wanted() == 0 && k.r.s.room.open && k.r.s.room.brief.is_none()
+        k.r.hit(.Escape)
+        assert !k.r.s.room.open
+        // Another chat has nothing to do with it.
+        k.room(.Compact(""))
+        k.room(.Close)
+        k.r.s.put_talk(agent.Talk {})
+        assert k.r.s.room.brief.is_none() && k.r.s.wanted() == 0
+        // A short one isn't made shorter.
+        k.asks("Hi")
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.room(.Compact(""))
+        assert k.r.s.room.brief.is_none() && (if k.r.s.note is .Some(n) { n.what == "This chat is still short" } else { false })
+    }
+}
+
+test "a small model writes it in parts, and a part that is too long for it is halved" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        k.r.s.chat.service.room = 4000
+        k.room(.Compact(""))
+        let (_, brief, t) = k.wished()
+        assert brief && t.said[0].text.len() < 12_000 && !t.said[0].text.contains("summary so far")
+        k.writes("", .Failed(.TooLong))
+        let (_, brief, half) = k.wished()
+        assert brief && half.said[0].text.len() < t.said[0].text.len() / 4 * 3
+        k.writes("First half.")
+        let n: u64 = 1
+        loop {
+            let (_, brief, t) = k.wished()
+            if !brief { break }
+            assert t.said[0].text.contains("summary so far") && t.said[0].text.contains("First half.")
+            k.writes("First half. Second half.")
+            n += 1
+        }
+        assert n >= 2 && k.r.s.drafting()
+        k.room(.Take)
+        assert k.r.s.chat.talk.briefs[0].words == "First half. Second half."
+    }
+}
+
+/// A desk in the middle of a request, with a result that nobody has read, for a model whose room that fills.
+priv fn full_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = long_desk()?
+    k.r.s.chat.service.room = 8000
+    for i in 0u64..3 {
+        k.r.s.chat.talk.said[1].text.push("More and more of it, in part $i. ".repeat(250))
+    }
+    k
+}
+
+test "before the room is full the talk is made shorter by itself, once, and the agent goes on" {
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.asks("Now sort it the other way round.")
+        let (no, brief, t) = k.wished()
+        assert brief && k.r.s.chat.busy && no == k.r.s.wanted() && k.r.s.waiting().starts_with("Making the chat shorter") && t.said[0].text.contains("Sort by size.")
+        k.hear(.Used { no, used: agent.Used { into: 3000, out: 50 } })
+        while k.r.s.room.brief.is_some() { k.writes("They want it sorted.") }
+        let (no, brief, t) = k.wished()
+        assert !brief && no == k.r.s.wanted() && t.briefs.len() == 1 && t.said.len() == 5 && t.begins() == 4 && k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.parts.len() == 6
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "The chat was made shorter"
+        k.hear(.Words { no, text: "Done so." })
+        k.hear(.Done { no, end: .Whole })
+        assert k.r.s.chat.talk.said[5].text == "Done so." && k.r.s.chat.talk.said[5].end is .Whole && !k.r.s.chat.busy
+    }
+}
+
+test "when it is still too much after that, it says so and stops" {
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.asks("This is long. ".repeat(4000))
+        let asked: u64 = 0
+        while k.r.s.chat.busy {
+            let (_, brief, _) = k.wished()
+            if brief { asked += 1 }
+            assert asked < 20
+            k.writes("Short.")
+        }
+        assert k.r.s.chat.talk.briefs.len() == 1 && k.r.s.chat.talk.said[5].end == .Failed(.TooLong) && k.wished().0 == 0
+    }
+}
+
+test "between two steps the person's last words stay, and the result that nobody has read" {
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.r.s.chat.service.room = 0
+        k.asks("Read b.rs and tell me. Never touch it!")
+        let _ = k.wished()
+        // Only now its service says how much it can read.
+        k.r.s.chat.service.room = 8000
+        k.hear(.Steps { no: k.r.s.chat.no, steps: [agent.Step { id: "1", name: "read_file", args: "{\"path\":\"b.rs\"}" }] })
+        k.looks()
+        assert k.r.s.room.brief.is_some()
+        while k.r.s.room.brief.is_some() { k.writes("They want it sorted.") }
+        let (_, brief, t) = k.wished()
+        assert !brief && t.begins() == t.said.len() - 1
+        let w = agent.sent_words(t, .Open)
+        assert w.contains("They want it sorted.")
+        assert w.contains("letter for letter\nRead b.rs and tell me. Never touch it!") && !w.contains("More and more of it") && t.said[t.said.len() - 1].steps[0].result.contains("bee")
+    }
+}
+
+test "what goes wrong while it is made shorter by itself loses nothing, and the switch turns it off" {
+    for how in 0u64..3 {
+        provide { std.sys.MemFs } {
+            let k = full_desk()?
+            let was = k.r.s.chat.talk.said[1].text.clone()
+            k.asks("Now sort it the other way round.")
+            if how == 0 { k.writes("They wa", .Failed(.Cut)) } else if how == 1 { k.r.s.stop() } else { k.writes("") }
+            assert !k.r.s.chat.busy && k.r.s.room.brief.is_none() && k.r.s.chat.talk.briefs.is_empty() && k.r.s.chat.talk.said[1].text == was && k.r.s.chat.talk.said.len() == 6 && !(k.r.s.chat.talk.said[5].end is .Whole | .Open)
+        }
+    }
+    // Nor when nobody says how much fits.
+    for known in [true, false] {
+        provide { std.sys.MemFs } {
+            let k = full_desk()?
+            if known { k.r.s.settings.prefs.compact = false } else { k.r.s.chat.service.room = 0 }
+            k.asks("Now sort it the other way round.")
+            assert !k.wished().1 && k.r.s.room.brief.is_none()
+        }
+    }
+}

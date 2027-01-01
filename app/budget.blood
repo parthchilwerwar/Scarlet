@@ -1,0 +1,146 @@
+/// What a task may cost. Everything that is asked for it counts: the agent's own replies, its helpers, the check and a summary. At the
+/// limit the agent stops between two steps, and goes on when the person says so. A single reply can go over the limit, for what it
+/// takes is known only when it is there.
+namespace scarlet
+
+pub struct Budget {
+    /// What this task has taken since the person's message: millionths of a dollar as far as prices are known, and tokens.
+    pub cost: u64 = 0
+    pub tokens: u64 = 0
+    /// The limits for a task in this chat, when they are others than in the settings; 0 for none.
+    pub own: Option<(u64, u64)> = .None
+    /// So often more than that the person allowed this task, and whether it may go on without a limit.
+    priv more: u64 = 0
+    priv free: bool = false
+    /// How long the question is that went out. A service that doesn't count is counted for like that.
+    asked: u64 = 0
+    /// The agent waits for the person's word about going on.
+    pub held: bool = false
+}
+pub enum BudgetMsg {
+    /// Limits for the tasks in this chat, or those of the settings again.
+    Here(u64, u64)
+    AsSet
+    /// Go on for as much again, or without a limit, or stop here. With the number of the question.
+    More(u64)
+    Free(u64)
+    Stop(u64)
+}
+
+/// The limits for a task in this chat: in millionths of a dollar, and in tokens. 0 is none.
+pub fn State.limits(s: State) -> (u64, u64) {
+    let (cost, tokens) = s.room.budget.own ?? (s.settings.prefs.budget, s.settings.prefs.tokens)
+    // Somebody may have written anything into the file.
+    (if cost == 0 { 0 } else { std.num.clamp(cost, 10_000, LIMIT_MOST) }, if tokens == 0 { 0 } else { std.num.clamp(tokens, 1_000, LIMIT_MOST) })
+}
+const LIMIT_MOST: u64 = 1_000_000_000_000
+/// What there is to choose from, and the one that stands in the settings when it is another.
+const COSTS: [u64; 4] = [0, 500_000, 2_000_000, 10_000_000]
+const TOKENS: [u64; 4] = [0, 500_000, 2_000_000, 10_000_000]
+/// The choices for one of the limits, each with its words and whether it is the one that counts.
+fn limit_ways(all: [u64], now: u64, name: (u64) -> str) -> Vec<(u64, str, bool)> {
+    let out: Vec<(u64, str, bool)> = []
+    for x in all {
+        if now < x && !out.any({ o => o.2 }) && !all.any({ a => a == now }) { out.push((now, name(now), true)) }
+        out.push((x, if x == 0 { "No limit" } else { name(x) }, x == now))
+    }
+    if !out.any({ o => o.2 }) { out.push((now, name(now), true)) }
+    out
+}
+fn many_tokens(n: u64) -> str { if n >= 1_000_000 && n % 1_000_000 == 0 { "${n / 1_000_000}M" } else { short(n) } }
+/// Whether anybody knows what the one that answers costs. What runs at home costs nothing.
+pub fn State.has_price(s: State) -> bool { s.in_use().price.into > 0 }
+
+/// A new message of the person's begins a new task.
+fn State.new_task(mut s: State) { s.room.budget = Budget { own: s.room.budget.own } }
+/// This was used for the task.
+fn State.spend(mut s: State, used: agent.Used, cost: u64) {
+    s.room.budget.cost += cost
+    s.room.budget.tokens += used.into + used.out
+}
+/// The reply of the agent is there. Most services have said what it took.
+fn State.count_reply(mut s: State) {
+    let asked = std.mem.replace(mut s.room.budget.asked, 0)
+    if asked == 0 { return }
+    let x = s.chat.talk.said[s.chat.talk.said.len() - 1]
+    let used = agent.Used { into: asked, out: x.weight() / 4 }
+    s.spend(used, s.in_use().price.of(used))
+}
+/// How much is left for it; 0 when there is no limit, and 1 when nothing is left.
+fn State.left(s: State) -> (u64, u64) {
+    let b = s.room.budget
+    if b.free { return (0, 0) }
+    let (cost, tokens) = s.limits()
+    (left_of(cost * (b.more + 1), b.cost), left_of(tokens * (b.more + 1), b.tokens))
+}
+priv fn left_of(most: u64, spent: u64) -> u64 { if most == 0 { 0 } else { std.num.max(most - std.num.min(spent, most), 1) } }
+/// What the next question takes at least, when the service remembers nothing of it: in millionths of a dollar, and in tokens.
+fn State.to_start(s: State, tokens: u64) -> (u64, u64) { (s.in_use().price.of(agent.Used { into: tokens }), tokens) }
+
+/// Before a question of the task: whether the person has to be asked first. `tokens` is how long the question is.
+fn State.over_budget(mut s: State, tokens: u64) -> bool {
+    s.room.budget.held = false
+    let (cost, most) = s.left()
+    let b = s.room.budget
+    // The first question is asked about when it alone is more than the task may take.
+    let first = b.tokens == 0
+    let (c, n) = if first { s.to_start(tokens) } else { (0u64, 0u64) }
+    if (cost > 0 && (cost == 1 || c > cost)) || (most > 0 && (most == 1 || n > most)) { s.room.budget.held = true }
+    s.room.budget.asked = if s.room.budget.held { 0 } else { tokens }
+    s.room.budget.held
+}
+
+fn State.on_budget(mut s: State, m: BudgetMsg) {
+    match m {
+        .Here(cost, tokens) => s.room.budget.own = .Some((cost, tokens))
+        .AsSet => s.room.budget.own = .None
+        .More(no) | .Free(no) => {
+            if !s.is_held(no) || s.is_too_early(limit_card(no)) { return }
+            if m is .Free(_) { s.room.budget.free = true } else {
+                // As much again, and more often when a single reply or the first question is larger than that.
+                let (c, n) = s.to_start(s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used()))))
+                let first = s.room.budget.tokens == 0
+                loop {
+                    s.room.budget.more += 1
+                    let (cost, tokens) = s.left()
+                    if cost != 1 && tokens != 1 && !(first && ((cost > 0 && c > cost) || (tokens > 0 && n > tokens))) { break }
+                }
+            }
+            s.room.budget.held = false
+            let n = s.chat.talk.said.len()
+            s.chat.talk.said.truncate(n - 1)
+            s.chat.parts.truncate(n - 1)
+            s.question()
+        }
+        .Stop(no) => if s.is_held(no) { s.stop() }
+    }
+}
+priv fn State.is_held(s: State, no: u64) -> bool { s.room.budget.held && s.chat.busy && no == s.chat.no }
+priv fn limit_card(no: u64) -> str { "limit $no" }
+/// A limit or what was used, as it is written. What has no price is counted in tokens.
+priv fn spent_words(cost: u64, tokens: u64) -> str { if cost > 0 { money(cost) } else { "${many_tokens(tokens)} tokens" } }
+
+fn State.limit_plea(s: State) -> Option<Plea> {
+    if !s.is_held(s.chat.no) { return .None }
+    let b = s.room.budget
+    let no = s.chat.no
+    let (cost, tokens) = s.limits()
+    let by_cost = s.left().0 == 1 || (b.tokens == 0 && cost > 0)
+    let limit = if by_cost { money(cost) } else { "${many_tokens(tokens)} tokens" }
+    let (c, n) = s.to_start(s.chat.talk.tokens(s.around(s.hands(0))))
+    let title = if b.tokens == 0 { "This would go over your limit" } else { "This task has reached your limit" }
+    let words = if b.tokens == 0 { "Only to read this question costs up to ${if by_cost { money(c) } else { "${short(n)} tokens" }}, and a task may take $limit." } else { "It has taken ${if by_cost { money(b.cost) } else { "${short(b.tokens)} tokens" }}, with helpers and checks, and the limit for a task is $limit${if b.more > 0 { ", which you have raised" } else { "" }}. What was done so far stays." }
+    .Some(Plea { of: limit_card(no), sign: .Info, title, words: "$words A single reply can go over a limit, for its price is known only when it is there.", choices: [
+        PleaWay { name: "Go on, $limit more", msg: .Room(.Budget(.More(no))), main: true }
+        PleaWay { name: "Go on without a limit", msg: .Room(.Budget(.Free(no))) }
+        PleaWay { name: "Stop here", msg: .Room(.Budget(.Stop(no))), safe: true }
+    ] })
+}
+/// While the agent works: what this task has taken, and what it may take.
+fn State.task_words(s: State) -> str {
+    let b = s.room.budget
+    let limits = s.limits()
+    if b.tokens == 0 { return "" }
+    let (cost, tokens) = if b.free { (0u64, 0u64) } else { (limits.0 * (b.more + 1), limits.1 * (b.more + 1)) }
+    if cost > 0 && b.cost > 0 { " · ${money(b.cost)} of ${money(cost)}" } else if tokens > 0 { " · ${short(b.tokens)} of ${many_tokens(tokens)} tokens" } else if b.cost > 0 { " · ${money(b.cost)} for this" } else { "" }
+}
