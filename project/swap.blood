@@ -42,12 +42,19 @@ pub fn rewrite(root: str, r: Rewrite) -> Rewritten needs { std.sys.Fs } {
     // A link that was put there since may lead anywhere.
     let real = std.Result.ok(try std.sys.Fs.resolve(path)) ?? return left(r, "It is not there any more.")
     if rel_of(root, real) != .Some(r.rel.clone()) { return left(r, "The way to it leads to another place now.") }
+    if is_locked(path) { return left(r, "It can only be read.") }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) }
     if stamp_of(bytes) != r.stamp { return left(r, CHANGED_SINCE) }
     let words = std.Result.ok(try std.bytes.to_str(bytes)) ?? return left(r, "It is not text in UTF-8.")
     let .Some((text, edits)) = rewritten(words, r.edits) else { return left(r, CHANGED_SINCE) }
     if !edits.is_empty() { try { write_over(path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) } }
     .Done { back: Rewrite { rel: r.rel.clone(), stamp: stamp_of(std.bytes.of_str(text)), edits } }
+}
+
+/// Whether nobody may write into the file. Swapping a new one in would work, and is not what whoever locked it wants.
+fn is_locked(path: str) -> bool needs { std.sys.Fs } {
+    let mode = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }
+    mode != 0 && mode & 0o222 == 0
 }
 
 /// Writes a file anew beside the old one and swaps it in, as `std.sys.Fs.write_atomic` does, but who may read, write and run it

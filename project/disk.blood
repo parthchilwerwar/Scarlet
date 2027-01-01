@@ -401,6 +401,8 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.s
 pub fn content_of(path: str, wish: Option<Coding> = .None) -> Content needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     if st.kind is .Dir { return .Failed("It is a folder.") }
+    // Reading a pipe waits until somebody writes into it, and nothing else would be read or saved meanwhile.
+    if !(st.kind is .File) { return .Failed("It is a pipe or a device, which has no text to show.") }
     if st.len > LARGE {
         let head = try { first_of(path, LARGE_SHOWN)? } catch { std.sys.IoError { kind, .. } => return .Failed(why(kind)) }
         let stamp = Stamp { len: st.len, hash: stamp_of(head).hash }
@@ -436,11 +438,12 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     if led is .Some(x) { if now.is_empty() || now != x { return .NotSaved { tab, why: "$ELSEWHERE${if now.is_empty() { "" } else { ": $now" }}. Nothing was written there." } } }
     // The swap would put a file in the place of a link, so it goes to where the link points.
     let to = if now.is_empty() { path.clone() } else { now }
+    if is_locked(to) { return .NotSaved { tab, why: "It can only be read. Allow writing into it, and save again." } }
     if !anyway {
         let now = content_of(to)
         let fits = match now {
             // Somebody else may have written the same.
-            .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp) || stamp == stamp_of(text)
+            .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp) || stamp == stamp_of(bytes)
             // Deleted by somebody: saving brings it back, which loses nothing.
             .Gone => true
             .Failed(w) => return .NotSaved { tab, why: w.clone() }

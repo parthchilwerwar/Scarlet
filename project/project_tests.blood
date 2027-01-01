@@ -8,6 +8,14 @@ layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
     }
     ..
 }
+/// Reading what never ends, or waits for somebody, would stop the test for good.
+layer AskedOnly: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        assert !path.ends_with("/pipe") && !path.ends_with("/zero")
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
 /// A system that refuses the swap, as Windows does while another program has the file open.
 layer HeldFile: std.sys.Fs needs { std.sys.Fs } {
     fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io_of(std.os.EACCES, "") }
@@ -154,6 +162,48 @@ test "a file that somebody else changed is not written over, unless it is asked 
         assert d.work(.Save { tab: 7, path: "/p/README.md", text: "mine", known: .None, anyway: false, point: 3 })[0] is .Clash { .. }
         assert d.work(.Save { tab: 7, path: "/p/README.md", text: "mine", known: known("# p\n"), anyway: true, point: 3 })[0] is .Saved { .. }
         assert std.sys.Fs.read_text("/p/README.md")? == "mine"
+    }
+}
+
+test "a file that somebody turned into another coding isn't turned back without asking, and the same bytes are no clash" {
+    provide { std.sys.MemFs } {
+        a_project()?
+        let d = Disk {}
+        let old: Vec<u8> = [0x63, 0x61, 0x66, 0xe9, 0x0a]
+        std.sys.Fs.write("/p/old.txt", old)?
+        let assert .Text { coding, stamp, .. } = content_of("/p/old.txt")
+        assert coding == .Western
+        std.sys.Fs.write("/p/old.txt", std.bytes.of_str("café au lait\n"))?
+        assert d.work(.Save { tab: 1, path: "/p/old.txt", text: "café au lait\n", known: .Some(stamp), anyway: false, point: 0, coding })[0] is .Clash { .. }
+        assert std.sys.Fs.read_text("/p/old.txt")? == "café au lait\n"
+        let same = coding.write("café au lait\n").ok() ?? []
+        std.sys.Fs.write("/p/old.txt", same)?
+        assert d.work(.Save { tab: 1, path: "/p/old.txt", text: "café au lait\n", known: .Some(stamp), anyway: false, point: 0, coding })[0] is .Saved { .. }
+    }
+}
+
+test "a pipe is not waited for, and a file that can only be read is not written over" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, AskedOnly } {
+        std.r#test.with_temp_dir("odd") { tmp =>
+            let dir = std.sys.Fs.resolve(tmp) ?? tmp.clone()
+            std.sys.Fs.write("$dir/a.txt", std.bytes.of_str("cat\n")) ?? {}
+            shell_does("mkfifo '$dir/pipe'; chmod 444 '$dir/a.txt'; ln -s /dev/zero '$dir/zero'")
+            for n in ["pipe", "zero"] {
+                let assert .Failed(why) = content_of("$dir/$n")
+                assert why.contains("pipe")
+            }
+            let d = Disk {}
+            let known: Option<Stamp> = .Some(stamp_of("cat\n"))
+            for anyway in [false, true] {
+                let assert .NotSaved { why, .. } = d.work(.Save { tab: 1, path: "$dir/a.txt", text: "dog\n", known, anyway, point: 0 })[0]
+                assert why.contains("only be read")
+            }
+            let assert .Left { why, .. } = rewrite(dir, Rewrite { rel: "a.txt", stamp: stamp_of("cat\n"), edits: [scarlet.text.Edit { from: 0, to: 3, text: "dog" }] })
+            assert why == "It can only be read." && (std.sys.Fs.read_text("$dir/a.txt") ?? "") == "cat\n"
+            shell_does("chmod 644 '$dir/a.txt'")
+            assert d.work(.Save { tab: 1, path: "$dir/a.txt", text: "dog\n", known, anyway: false, point: 0 })[0] is .Saved { .. }
+        }?
     }
 }
 
