@@ -8,6 +8,8 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 2. Read `~/refs/blood/skills/blood/SKILL.md`. Blood is weeks old: your training does not know it. Never guess an API.
    Look it up with `blood guide <topic>`, `blood map --sig <name>`, `blood show <name>`, or in `~/refs/blood`.
 3. Read `STATUS.md` if it exists. It says what is done, what is next and what was learned.
+4. Skills for this project are in `.claude/skills`: `scarlet-feature` before writing code, `scarlet-window` to see and press it, `scarlet-bug-hunt` to
+   look for what tests miss.
 
 ## End of every session
 - `blood check`, `blood lint` and `blood test` pass.
@@ -25,6 +27,10 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 - No extension marketplace, collaboration or debugger.
 - Version 1.5 is a code editor and an agent in the style of Claude Code in one: a settings page, services in their own formats, commands
   with permission, helpers that the agent makes for itself, and guests such as Claude Code itself.
+- Version 2.0 is an early beta. It adds what fills the model's room in the open (`/context`, `/compact`), which tools may be used, the way back (`/rewind`), a card
+  of what really happened, commands of the person's own, and the basics that every editor has. It may not become slower or larger than 10 MB for it.
+- What the person chose once stands in `Prefs` (`app/prefs.blood`). A tool can be asked about or switched off; "always" exists for tools that only look and for
+  a command in exactly these words.
 - One agent writes. Helpers only look, plan and check, for several writers at once were slower and dearer in every good test we found.
 
 ## Layers. A layer may only use the ones above it

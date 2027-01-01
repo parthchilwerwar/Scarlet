@@ -2,7 +2,7 @@
 /// in the app's own folder, in one file, without any key. Nothing in an opened project can change them.
 namespace scarlet
 
-const VERSION: str = "1.5"
+const VERSION: str = "2.0 beta"
 const HOME_PAGE: str = "https://github.com/parthchilwerwar/Scarlet"
 
 /// The parts of the page.
@@ -21,7 +21,7 @@ pub struct AtStart { pub files: bool = true, pub agent: bool = true, pub shells:
 
 /// What is in the file. `at` is the service that answers, `effort` how hard models shall think where a service doesn't say.
 @derive(Eq, Show, std.Json)
-pub struct Saved { pub scarlet: u64 = 1, pub at: u64 = 0, pub services: Vec<Owned> = [], pub effort: str = "", pub start: AtStart = AtStart {} }
+pub struct Saved { pub scarlet: u64 = 1, pub at: u64 = 0, pub services: Vec<Owned> = [], pub effort: str = "", pub start: AtStart = AtStart {}, pub prefs: Prefs = Prefs {} }
 
 /// What the environment says: it counts more than the file, for this start. A key counts only together with an address, for otherwise
 /// nobody said whom it is for.
@@ -40,6 +40,7 @@ pub struct Settings {
     pub env: FromEnv = FromEnv {}
     pub effort: str = ""
     pub start: AtStart = AtStart {}
+    pub prefs: Prefs = Prefs {}
     /// One service as it is being set up.
     pub form: Option<Setup> = .None
     /// The first line of a list that is too long for the page.
@@ -131,6 +132,7 @@ pub enum SettingsMsg {
     Save
     ThinkAll(str)
     Start(AtStart)
+    Prefs(Prefs)
     Unallow(str)
     Lore(bool)
     Distrust(str)
@@ -157,6 +159,7 @@ priv fn read_settings(json: str) -> Option<(Saved, u64)> {
     if all.get_view("at") is .Some(v) { x.at = v.as_u64() ?? 0 }
     if all.get_view("effort") is .Some(v) { x.effort = v.as_str() ?? "" }
     if all.get_view("start") is .Some(v) { x.start = (try std.json.decode<AtStart>(v.encode())).ok() ?? AtStart {} }
+    if all.get_view("prefs") is .Some(v) { x.prefs = prefs_in(v.encode()) }
     let unread: u64 = 0
     if all.get_view("services") is .Some(v) {
         if !v.is_array() { return .None }
@@ -220,6 +223,7 @@ priv fn State.adopt(mut s: State, x: Saved, unread: u64) {
     s.settings.mine = x.services.clone()
     s.settings.effort = x.effort.clone()
     s.settings.start = x.start
+    s.settings.prefs = x.prefs.clone()
 }
 /// A file that can't be understood stays beside the new one, for it may be worth mending. In its place comes what this window has,
 /// which is given back.
@@ -231,7 +235,7 @@ priv fn State.set_aside(mut s: State, json: str) -> str {
     s.tell("Your settings could not be read", "The file is damaged. Scarlet ${if s.settings.mine.is_empty() { "starts with fresh settings" } else { "goes on with the settings of this window" }}, and keeps the old file as $name in ${s.shelf}.")
     new
 }
-fn State.settings_words(s: State) -> str { std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start }) }
+fn State.settings_words(s: State) -> str { std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start, prefs: s.settings.prefs.clone() }) }
 fn State.keep_settings(mut s: State) { if !s.settings.newer { s.keep_shared(.Settings) } }
 /// Another window may have changed them, and what else all windows share.
 fn State.look_for_settings(mut s: State) {
@@ -599,6 +603,10 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
         }
         .Start(x) => {
             s.settings.start = x
+            s.keep_settings()
+        }
+        .Prefs(x) => {
+            s.settings.prefs = x
             s.keep_settings()
         }
         .Unallow(x) => s.on_run(.Forget(x), mut c)
