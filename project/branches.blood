@@ -47,11 +47,27 @@ priv fn rebased_branch(r: git.Repo) -> str needs { std.sys.Fs } {
 
 /// Git that only looks. It fetches nothing by itself, and its words are English. A folder may come from anywhere, and a repository that says that it holds
 /// only a part of itself can name a program that fetches the rest: no way to a server is open here, so that looking at a folder never runs anything of it.
+/// Nor is the program asked that knows which files changed: who reads the index asks it. An older Git doesn't know that it may not fetch, and would look for
+/// a password before it finds the way closed: with this number its fetch ends at once. And a repository without a `.git` is none for us, so none for Git.
 fn look_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process } {
     let own = without(env, ["LANGUAGE", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_ALLOW_PROTOCOL"])
     for x in ["LANGUAGE=en", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none"] { own.push(x.clone()) }
-    ask_git(root, args, own)
+    let all: Vec<str> = ONLY_LOOKS.to_vec()
+    for x in args { all.push(x.clone()) }
+    ask_git(root, all, own)
 }
+const ONLY_LOOKS: [str; 6] = ["-c", "core.fsmonitor=false", "-c", "fetch.parallel=-1", "-c", "safe.bareRepository=explicit"]
+/// Git takes the folder itself for a repository when it has these in it, though there is no `.git`. They can lie in any repository that comes from
+/// elsewhere, with settings that name programs: nothing is done in there. The same for the folders above it, up to the one that we mean.
+fn in_a_bare_one(root: str, r: git.Repo) -> bool needs { std.sys.Fs } {
+    let dir = root.clone()
+    while dir.len() > r.root.len() && !dir.is_empty() {
+        if (std.sys.Fs.exists(in_dir(dir, "HEAD")) ?? false) && (std.sys.Fs.exists(in_dir(dir, "objects")) ?? false) && (std.sys.Fs.exists(in_dir(dir, "refs")) ?? false) { return true }
+        dir = dir_of(dir) ?? break
+    }
+    false
+}
+const BARE: str = "This folder is a repository of its own, without a folder for its files. Nothing is done here: open the folder above it, or use a terminal."
 priv fn without(env: Vec<str>, names: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for x in env { if !names.any({ n => x.len() > n.len() && x[0..x.floor_char_boundary(n.len())].upper() == n && x.byte(n.len()) == '=' }) { out.push(x.clone()) } }
@@ -204,6 +220,7 @@ priv fn without_password(l: str) -> str {
 /// Does what concerns branches and servers. `Ok` says what came of it, if there is something to say.
 pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let r = (try git.discover(root)).ok() ?? return .Err("There is no repository here any more.")
+    if in_a_bare_one(root, r) { return .Err(BARE) }
     let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? ""
     match deed {
         // Git itself doesn't make such a name, but what it holds may come from anywhere, and "-f" would be an order.

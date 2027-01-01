@@ -292,7 +292,11 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 /// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
 fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
-    let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
+    let first = false
+    if (try git.discover(root)).ok() is .Some(r) {
+        if in_a_bare_one(root, r) { return BARE }
+        first = head_of(r).is_empty()
+    }
     for args in words_for(deed, first) { if ask_git(root, args, env) is .Err(why) { return if why.is_empty() { "It ended without a word." } else { why.clone() } } }
     ""
 }

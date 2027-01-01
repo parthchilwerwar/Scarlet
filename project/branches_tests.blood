@@ -300,6 +300,40 @@ test "a repository that is only looked at runs nothing of its own" {
             assert p.stands(mut e).starts_with("main origin/main")
             let _ = branches_of(p.a(), p.env)
             assert !std.sys.Fs.exists("$dir/ran")?
+            // The index asks the program that knows which files changed, as soon as it was there once. And an older Git goes to a server before it looks whether it may.
+            p.git("a", ["config", "attr.tree", ""])
+            p.commits("a", "ends.txt", "one\r\ntwo\r\n")?
+            p.git("a", ["update-index", "--fsmonitor"])
+            p.git("a", ["status"])
+            std.sys.Fs.remove("$dir/ran")?
+            for (k, v) in [("fetch.bundleURI", "https://127.0.0.1:1/x"), ("http.sslCert", "none"), ("http.sslCertPasswordProtected", "true"), ("credential.helper", "!touch $dir/ran; false"), ("core.askPass", "touch $dir/ran")] { p.git("a", ["config", k.clone(), v.clone()]) }
+            p.puts("a/.gitattributes", "* text=auto\n")?
+            e = Eye.new()
+            let _ = p.stands(mut e)
+            assert !std.sys.Fs.exists("$dir/ran")?
+            let (old, args) = (p.env.clone(), ONLY_LOOKS.to_vec())
+            old.push("GIT_ALLOW_PROTOCOL=none")
+            for x in ["rev-list", "--count", "main...origin/main", "--"] { args.push(x.clone()) }
+            assert ask_git(p.a(), args, old).is_err() && !std.sys.Fs.exists("$dir/ran")?
+        }?
+    }
+}
+
+test "a folder that is a repository without a .git is left alone: it can lie in any other one" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.git("a", ["init", "-q", "--bare", "sub"])
+            p.git("a/sub", ["config", "core.bare", "false"])
+            p.git("a/sub", ["config", "core.worktree", "."])
+            p.git("a/sub", ["config", "filter.x.clean", "touch $dir/ran; cat"])
+            p.puts("a/sub/.gitattributes", "*.txt filter=x\n")?
+            p.puts("a/sub/new.txt", "new\n")?
+            for d in [Deed.Stage(["new.txt"]), Deed.Unstage(["new.txt"]), Deed.Commit("x")] { assert act("$dir/a/sub", d, p.env) == BARE }
+            assert p.does_in("a/sub", .Make("x")) == "no: $BARE"
+            assert !std.sys.Fs.exists("$dir/ran")?
+            // The one around it goes on as always.
+            assert act(p.a(), .Stage(["one.txt"]), p.env) == ""
         }?
     }
 }
