@@ -29,6 +29,9 @@ pub struct Names {
     shut: u64 = 0
 }
 
+fn Names.chosen(n: Names) -> Vec<str> { n.picked.clone() }
+fn Names.allow(mut n: Names, files: Vec<str>) { n.picked = files.clone() }
+
 /// What the files of the project say to a name. One that is only open, and not on the disk yet, counts as well.
 priv fn State.file_named(s: State, name: str) -> agent.Found {
     let open: Vec<str> = []
@@ -143,23 +146,31 @@ priv fn State.bar(mut s: State, key: str, why: Bar) {
     for i in 0..s.chat.named.marks.len() { if s.chat.named.marks[i].rel == key || (s.chat.named.marks[i].rel.is_empty() && s.chat.named.marks[i].name == key) { s.chat.named.marks[i].bar = .Some(why.clone()) } }
 }
 
+/// The text that goes, or why it can't. `hand`: the person chose this file from the list.
+fn read_for(stands: project.Standing, content: project.Content, hand: bool) -> std.Result<str, Bar> {
+    match stands {
+        .File => {}
+        .Hidden => if !hand { return .Err(.Hidden) }
+        .Folder => return .Err(.Folder)
+        .Link => return .Err(.Link)
+        .Missing | .Shut => return .Err(.Gone)
+    }
+    match content {
+        .Text { text: t, .. } => if t.len() > EXTRA_MOST { .Err(.Large) } else { .Ok(t.clone()) }
+        .Large { .. } => .Err(.Large)
+        .Binary { .. } => .Err(.NotText)
+        .Gone => .Err(.Gone)
+        .Failed(why) => .Err(.Odd(why.clone()))
+    }
+}
 /// What the disk says to a file that is named.
 fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: project.Content, mut c: ui.Cmds<Msg>) {
-    let bar: Option<Bar> = match stands {
-        .File => .None
-        .Folder => .Some(.Folder)
-        .Hidden => if s.chat.named.picked.contains(rel) { .None } else { .Some(.Hidden) }
-        .Link => .Some(.Link)
-        .Missing | .Shut => .Some(.Gone)
+    s.letter_read(rel, stands, content)
+    let hand = s.chat.named.picked.contains(rel)
+    let (words, bar): (str, Option<Bar>) = match read_for(stands, content, hand) {
+        .Ok(t) => (t, .None)
+        .Err(b) => ("", .Some(b))
     }
-    let words: str = ""
-    if bar.is_none() { match move content {
-        .Text { text: t, .. } => if t.len() > EXTRA_MOST { bar = .Some(.Large) } else { words = t }
-        .Large { .. } => bar = .Some(.Large)
-        .Binary { .. } => bar = .Some(.NotText)
-        .Gone => bar = .Some(.Gone)
-        .Failed(x) => bar = .Some(.Odd(x))
-    } }
     if s.chat.named.looking.contains(rel) {
         s.chat.named.looking.retain { x => x != rel }
         if bar is .Some(b) { s.bar(rel, b.clone()) } else if !s.names.contains(rel) {
@@ -168,7 +179,6 @@ fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: p
             s.names_changed()
         }
     }
-    let hand = s.chat.named.picked.contains(rel)
     for i in 0..s.chat.chips.len() { if s.chat.chips[i].waiting && s.chat.chips[i].named && s.chat.chips[i].extra.name == rel {
         if bar is .Some(b) {
             s.bar(rel, b.clone())
@@ -183,7 +193,7 @@ fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: p
 }
 
 /// A sentence for the person.
-priv fn Bar.words(b: Bar, name: str) -> str {
+fn Bar.words(b: Bar, name: str) -> str {
     match b {
         .Large => "$name is larger than 200 KB. Open it, and choose the part that matters."
         .NotText => "$name is not text."

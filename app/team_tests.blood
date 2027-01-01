@@ -256,7 +256,10 @@ test "the changes are checked by one who sees them and not the talk, and only wh
         // One thing at a time: the agent isn't asked meanwhile.
         let _ = k.next_ask()
         k.asks("More")
-        assert k.next_ask().1 == "nothing was asked" && !k.r.s.chat.busy && k.r.s.chat.words.text() == "More" && k.r.s.busy_words().starts_with("The check")
+        assert k.next_ask().1 == "nothing was asked" && !k.r.s.chat.busy && k.r.s.queue.all[0].words == "More" && k.r.s.busy_words().starts_with("The check")
+        k.tells(.Queue(.Edit(k.r.s.queue.all[0].id)))
+        k.tells(.Queue(.Drop(k.r.s.queue.all[0].id)))
+        k.type_in("More")
         k.team(.Heard(.Beat { no: k.r.s.team.no, nth: 0, beat: .Used { used: agent.Used { into: 900, out: 100 }, model: "m" } }))
         k.team_does()
         let assert .Some(x) = k.r.s.check_here()

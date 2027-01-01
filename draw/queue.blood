@@ -1,0 +1,33 @@
+/// The messages that wait, over the box they were written in.
+namespace scarlet
+
+priv const LETTER_ROW: f32 = 30.0
+fn queue_h(s: State) -> f32 { if s.queue.all.is_empty() { 0.0 } else { 12.0 + 32.0 + s.queue_rows().to_f32() * LETTER_ROW + 4.0 } }
+
+fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
+    if s.queue.all.is_empty() { return }
+    let n = s.queue.all.len()
+    let rows = s.queue_rows()
+    let first = std.num.min(s.queue.first, n - std.num.min(rows, n))
+    v.col("queue", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 4.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
+            v.row("head", ui.Box { h: px(32.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+                word(mut v, "n", "${agent.count_of(n, "message")} ${if n == 1 { "waits" } else { "wait" }}", type_of(12.5, HALF, TEXT))
+                line(mut v, "why", s.queue_waits(), .Fill, type_of(12.0, REGULAR, FAINT))
+                if s.queue.rests && s.queue.editing != s.queue.all[0].id { tiny(mut v, "next", if n == 1 { "Send" } else { "Send next" }, "", .Queue(.Next)) }
+            }
+            for i in first..first + rows {
+                let l = s.queue.all[i]
+                let here = l.id == s.queue.editing
+                let words = title_of(l.words)
+                v.row_ix(l.id, ui.Box { h: px(LETTER_ROW), gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: row_style(mut v, here) }) { v =>
+                    line(mut v, "t", words, .Fill, type_of(12.5, MEDIUM, if here { TEXT } else { DIM }))
+                    if l.chips.len() > 0 { word(mut v, "files", "+${l.chips.len()}", type_of(12.0, REGULAR, FAINT)) }
+                    icon(mut v, look, "edit", .Pencil, "Change: $words", if here { .Queue(.EditOff) } else { .Queue(.Edit(l.id)) }, 26.0, 13.0, here)
+                    icon(mut v, look, "x", .Close, "Take out: $words", .Queue(.Drop(l.id)), 26.0, 12.0)
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Queue(.Roll(if dy > 0.0 { 1 } else { -1 }))) } else { .Pass } }
+}

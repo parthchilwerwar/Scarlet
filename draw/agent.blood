@@ -7,7 +7,7 @@ const BOX_ROWS: u64 = 9
 
 fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     look.flows.check(mut v)
-    let low = ask_h(mut v, s, w) + changed_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
+    let low = ask_h(mut v, s, w) + queue_h(s) + changed_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
             title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.has_guest() { s.guest_called() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
@@ -27,6 +27,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         draw_plea(mut v, look, s, w)
         draw_check(mut v, look, s, w)
         draw_changed(mut v, look, s, w)
+        draw_queue(mut v, look, s)
         draw_box(mut v, look, s, w)
     }
 }
@@ -337,7 +338,7 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, gs[i], room)) } }
             }
             if !rows.is_empty() { gap(mut v, "g", 2.0) }
-            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone() })
+            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.queue.editing != 0 { "Change the message" } else if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone() })
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
@@ -469,7 +470,7 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 _ => {}
             } } }
             match key {
-                .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
+                .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.queue.editing != 0 { .Send(.Queue(.EditOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
                 .Enter => if form && word { .Send(.Crew(.Save)) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
                 .Tab if form && keep => .Send(.Crew(.To(.Model)))
                 .Tab if keep => .Send(.Team(.Plan))
@@ -478,6 +479,7 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 .Delete => .Send(.Delete(if word { .Word } else { .Char }))
                 .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
                 .Right => .Send(.Go(if word { .WordRight } else { .Right }, keep))
+                .Up if !form && !keep && here == 0 && s.queue.editing == 0 && s.chat.words.buf.len() == 0 && !s.queue.all.is_empty() => .Send(.Queue(.EditLast))
                 .Up => if here == 0 { .Send(.Go(.Top, keep)) } else { .Send(.Chat(.Point { from: rows[here - 1].0, to: row_end(rows, here - 1), x: caret_x - 2.0, keep, clicks: 0 })) }
                 .Down => if here + 1 >= rows.len() { .Send(.Go(.Bottom, keep)) } else { .Send(.Chat(.Point { from: rows[here + 1].0, to: row_end(rows, here + 1), x: caret_x - 2.0, keep, clicks: 0 })) }
                 .Home => .Send(if word { .Go(.Top, keep) } else { .Chat(.Put(rows[here].0, keep)) })

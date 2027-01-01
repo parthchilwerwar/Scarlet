@@ -54,13 +54,11 @@ test "Enter sends what is written with the open file, and the reply streams in" 
         k.hear(.Words { no: 1, text: "Because **it" })
         k.hear(.Words { no: 1, text: " is**." })
         assert said(k, 1) == "Because **it is**." && k.r.s.chat.parts[1].all[0].runs[1].bold
-        // A second question waits until the reply is there.
+        // A second question waits until the reply is there, and then goes by itself.
         k.type_in("More")
         k.r.hit(.Enter)
-        assert k.question().0 == 0 && k.r.s.chat.words.text() == "More"
+        assert k.question().0 == 0 && k.r.s.chat.words.text() == "" && k.r.s.queue.all.len() == 1
         k.hear(.Done { no: 1, end: .Whole })
-        assert !k.r.s.chat.busy
-        k.r.hit(.Enter)
         let (no, t) = k.question()
         assert no == 2 && t.said.len() == 3 && t.said[2].text == "More" && t.title == "Why?"
     }

@@ -1,0 +1,191 @@
+/// Messages that are written while the agent works: each goes once, in its order, and never by itself when something else is wanted.
+namespace scarlet
+
+priv fn Desk.line(k: Desk) -> str {
+    let out: Vec<str> = []
+    for l in k.r.s.queue.all { out.push(l.words.clone()) }
+    std.text.join(out, "|")
+}
+priv fn Desk.queue(mut k: Desk, move m: QueueMsg) needs { std.sys.Fs } {
+    k.tells(.Queue(m))
+    k.settle()
+}
+priv fn Desk.sends(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.type_in(words)
+    k.r.hit(.Enter)
+    k.settle()
+}
+/// The last message that went out, with the names of its files; "" when none did.
+priv fn Desk.goes(mut k: Desk) -> str {
+    let (no, t) = k.question()
+    if no == 0 { return "" }
+    "${t.said[t.said.len() - 1].text} [${sent_names(t).trim()}]"
+}
+
+test "messages wait in line, each goes when the reply before it is done, with the file that was open then" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        assert k.goes() == "One [a.rs]"
+        k.sends("Two")
+        k.does(.Row("b.rs"))
+        k.keys('l')
+        k.sends("Three with @a.rs")
+        assert k.line() == "Two|Three with @a.rs" && k.goes() == "" && k.r.s.chat.words.text() == "" && k.r.s.chat.chips.is_empty()
+        // Another file is open by then, and the first was changed on the disk.
+        put("/p/a.rs", "new\n")?
+        k.does(.CloseTab(k.r.s.tabs[0].id))
+        k.hear(.Done { no: 1, end: .Whole })
+        let (no, t) = k.question()
+        assert no == 2 && t.said[2].text == "Two" && sent_names(t) == "a.rs " && t.said[2].extras[0].text == "new\n"
+        assert k.line() == "Three with @a.rs"
+        k.hear(.Done { no: 2, end: .Whole })
+        assert k.goes() == "Three with @a.rs [b.rs a.rs]" && k.line() == ""
+        k.hear(.Done { no: 3, end: .Whole })
+        assert k.goes() == "" && !k.r.s.chat.busy
+    }
+}
+
+test "Stop and trouble keep the line, and nothing of it goes before the person says so" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.sends("Two")
+        k.sends("Three")
+        k.r.hit(.Escape)
+        k.settle()
+        assert !k.r.s.chat.busy && k.goes() == "" && k.line() == "Two|Three" && k.r.s.queue.rests
+        // What is written now goes first, for nobody is at work.
+        k.sends("No, this")
+        assert k.goes() == "No, this [a.rs]" && k.line() == "Two|Three"
+        k.hear(.Done { no: 2, end: .Whole })
+        assert k.goes() == "" && k.line() == "Two|Three"
+        k.presses("Send next")
+        assert k.goes() == "Two [a.rs]" && k.line() == "Three"
+        k.hear(.Done { no: 3, end: .Failed(.NoServer) })
+        assert k.goes() == "" && k.line() == "Three"
+        // Retry asks the same again, and what waited for it follows.
+        k.tells(.Chat(.Retry))
+        assert k.goes() == "Two [a.rs]"
+        k.hear(.Done { no: 4, end: .Whole })
+        assert k.goes() == "Three [a.rs]" && k.line() == ""
+    }
+}
+
+test "what waits is changed in the box or taken out, and what was being written comes back" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.sends("Two with @b.rs")
+        k.sends("Three")
+        k.type_in("half a th")
+        k.presses("Change: Two with @b.rs")
+        assert k.r.s.chat.words.text() == "Two with @b.rs" && k.r.s.queue.editing != 0
+        // Its turn comes, but it is being changed.
+        k.hear(.Done { no: 1, end: .Whole })
+        assert k.goes() == ""
+        k.type_in(" and more")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.chat.words.text() == "half a th" && k.goes() == "Two with @b.rs and more [a.rs b.rs]" && k.line() == "Three"
+        // Escape leaves it as it was.
+        k.queue(.EditLast)
+        k.type_in("!!!")
+        k.r.hit(.Escape)
+        assert k.r.s.chat.words.text() == "half a th" && k.line() == "Three" && k.r.s.chat.busy
+        k.presses("Take out: Three")
+        assert k.line() == ""
+        k.hear(.Done { no: 2, end: .Whole })
+        assert k.goes() == ""
+        // With an empty box the key Up takes the last one.
+        k.r.ctrl('a')
+        k.r.hit(.Backspace)
+        k.sends("Four")
+        k.sends("Five")
+        k.r.hit(.Up)
+        assert k.r.s.chat.words.text() == "Five"
+    }
+}
+
+test "the line waits while changes wait for a yes or a no" {
+    provide { std.sys.MemFs } {
+        let k = review_desk()?
+        k.sends("And then this")
+        let _ = k.takes([read("a.rs"), edit("a.rs", "two", "2")])
+        let _ = k.question()
+        k.hear(.Words { no: k.r.s.chat.no, text: "Look." })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.changes().0 == 1 && k.goes() == "" && k.line() == "And then this" && k.r.s.queue_waits() == "until you accept or reject"
+        k.review(.All(true))
+        assert k.goes().starts_with("And then this") && k.line() == ""
+    }
+}
+
+test "a new chat and another folder keep the line, each its own, and it comes back with the folder" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.sends("Two with @b.rs")
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        k.sends("Three")
+        k.tells(.Chat(.New))
+        k.settle()
+        assert k.line() == "Two with @b.rs|Three" && k.goes() == "" && k.r.s.chat.talk.said.is_empty()
+        k.queue(.EditLast)
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.line() == "" && k.r.s.queue.editing == 0 && k.r.s.chat.words.text() == ""
+        k.keys('l')
+        k.sends("Here")
+        assert k.goes() == "Here []"
+        k.sends("And here")
+        // A window that is opened later finds them as well.
+        let again = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        again.r.s.chat.service.model = "m"
+        again.does(.Open("/p"))
+        assert again.line() == "Two with @b.rs|Three" && again.r.s.queue.rests && again.goes() == ""
+        again.queue(.Next)
+        let (_, t) = again.question()
+        assert t.said[t.said.len() - 1].text == "Two with @b.rs" && sent_names(t) == "a.rs b.rs " && t.said[t.said.len() - 1].extras[1].text == "bee\n"
+        again.hear(.Done { no: again.r.s.chat.no, end: .Whole })
+        let (_, t) = again.question()
+        assert t.said[t.said.len() - 1].text == "Three" && t.said[t.said.len() - 1].extras[1].text.len() == 5000
+        again.hear(.Done { no: again.r.s.chat.no, end: .Whole })
+        // What went is not there any more at the next start.
+        let third = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        third.does(.Open("/p"))
+        assert third.line() == ""
+        k.does(.Open("/q"))
+        assert k.line() == "And here"
+    }
+}
+
+test "a file that is gone when its message has its turn: the message stays, and the person hears why" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.sends("Two with @b.rs")
+        std.sys.Fs.remove("/p/b.rs")?
+        k.hear(.Done { no: 1, end: .Whole })
+        let assert .Some(n) = k.r.s.note
+        assert k.goes() == "" && k.line() == "Two with @b.rs" && n.what == "A message was not sent" && n.why.starts_with("There is no file b.rs here.")
+    }
+}
+
+test "a guest gets what waited in line as well, when it is done" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.has_a_guest()
+        let _ = k.r.s.guest.asks
+        k.sends("Two")
+        assert k.line() == "Two" && k.r.s.chat.busy
+        let no = k.r.s.chat.no
+        k.hear(.Done { no, end: .Whole })
+        assert k.line() == "" && k.r.s.chat.no == no + 1 && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 2].text == "Two"
+    }
+}
