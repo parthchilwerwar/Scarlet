@@ -70,13 +70,14 @@ fn State.note_let(mut s: State, d: project.GuestDiff) {
 }
 
 /// What became of a file since the task began: its name before, and the names of its texts before and now.
-priv struct Net { rel: str, from: str, was: str = "", now: str = "", came: bool = false, went: bool = false, large: bool = false }
+priv struct Net { rel: str, from: str, was: str = "", now: str = "", came: bool = false, went: bool = false, large: bool = false, back: bool = false }
 priv fn State.net_since(s: State, from: u64) -> Vec<Net> {
     let out: Vec<Net> = []
     for k in s.legs_after(from)..s.back_to.legs.len() { for f in s.back_to.legs[k].files {
         let at: Option<u64> = for i in 0..out.len() { if out[i].rel == f.rel { break .Some(i) } } else { .None }
         if at.is_none() { out.push(Net { rel: f.rel.clone(), from: f.rel.clone(), was: f.was.clone(), now: f.was.clone() }) }
         let i = at ?? out.len() - 1
+        out[i].back = s.back_to.legs[k].back
         match f.act {
             "came" => {
                 if !out[i].went { out[i].came = true }
@@ -164,6 +165,8 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     let (more, less, loose, code) = (0u64, 0u64, 0u64, false)
     // Files whose lines can't be counted, that aren't open, and that are no longer what was accepted.
     let (vague, away, other) = (false, 0u64, 0u64)
+    // Files that the person took back to what they were before.
+    let back: u64 = 0
     let all = s.net_since(from)
     let names: Vec<str> = []
     for f in all {
@@ -177,7 +180,8 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
         more += a
         less += b
         let what: str = if f.went { "deleted" } else if f.came { "new" } else if f.from != f.rel { "renamed, was ${f.from}" } else { "changed" }
-        let state: str = "accepted"
+        if f.back { back += 1 }
+        let state: str = if f.back { "taken back by you" } else { "accepted" }
         if !f.went { if s.tab_at(project.join(s.root, f.rel)) is .Some(i) {
             if s.tabs[i].gone {
                 state.push(", no longer on the disk")
@@ -220,7 +224,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     if all.is_empty() && waits.is_empty() && denied.is_empty() && ran == 0 { return .None }
     let wait: str = if waits.is_empty() { "" } else { "${agent.count_of(waits.len(), "file")} ${if waits.len() == 1 { "waits" } else { "wait" }} for your answer" }
     let state: str = if loose == 0 { if away == 0 { ", saved" } else { "" } } else if loose == all.len() { ", not saved" } else { ", $loose not saved" }
-    out.rows.push(if all.is_empty() { (.Told, if !wait.is_empty() { "Nothing is changed yet: $wait" } else if !denied.is_empty() { "Nothing was changed: you turned it down" } else { "No file was changed" }) } else { (if loose > 0 { Weighs.Mind } else { Weighs.Good }, "${agent.count_of(all.len(), "file")} changed${if vague { "" } else { lines_words(more, less) }}$state${if wait.is_empty() { "" } else { ". $wait" }}") })
+    out.rows.push(if all.is_empty() { (.Told, if !wait.is_empty() { "Nothing is changed yet: $wait" } else if !denied.is_empty() { "Nothing was changed: you turned it down" } else { "No file was changed" }) } else { (if loose > 0 { Weighs.Mind } else { Weighs.Good }, "${if back == all.len() { "You took back ${agent.count_of(back, "file")}" } else { "${agent.count_of(all.len(), "file")} changed" }}${if vague { "" } else { lines_words(more, less) }}$state${if wait.is_empty() { "" } else { ". $wait" }}") })
     // How many commands had run when something was accepted last.
     let changed_at: u64 = 0
     for k in s.legs_after(from)..s.back_to.legs.len() { if !s.back_to.legs[k].files.is_empty() { changed_at = s.back_to.legs[k].ran } }

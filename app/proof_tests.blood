@@ -151,3 +151,19 @@ test "tests that were stopped have not failed" {
         assert k.proof() == ". No file was changed\n! Tests didn't end: “cargo test”, stopped, for it took too long\n"
     }
 }
+test "what the person took back isn't told as a change of the agent's" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.review(.All(true))
+        k.does(.SaveAll)
+        k.asks("And now?")
+        k.says("Nothing.")
+        assert k.proof() == ""
+        k.goes(.Open)
+        k.goes(.At(1))
+        k.goes(.Do(.Files))
+        assert k.proof() == "+ You took back 1 file +1 −1, saved\n! No tests were run\n" && k.proof_more().starts_with("b.rs: changed +1 −1, taken back by you, saved\n")
+    }
+}
