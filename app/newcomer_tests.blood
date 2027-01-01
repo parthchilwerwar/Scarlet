@@ -202,3 +202,31 @@ test "words that a search begins with are all chosen: the next key takes their p
         assert now == "list"
     }
 }
+test "in the narrowest panel of the agent every word stays in its button" {
+    let s = pretend("review")
+    s.w = 800.0
+    s.h = 500.0
+    s.agent.w = 280.0
+    let r = rig(s)
+    assert squeezed(r) == ""
+}
+/// A press in the panel `key` of a scene, so far from its left upper corner.
+priv fn pressed_in(scene: str, key: str, dx: f32, dy: f32) -> State {
+    let r = rig(pretend(scene))
+    if r.w.rect_of(ui.key("window").child(key).child("panel")) is .Some(x) { r.press(x.x + dx, x.y + dy) }
+    move r.s
+}
+test "a press beside the buttons of what lies over the window doesn't take it away" {
+    assert pressed_in("settings", "settings", 76.0, 620.0).settings.open
+    assert pressed_in("form", "form", 300.0, 45.0).crew.form.is_some()
+    assert pressed_in("ask", "ask", 200.0, 14.0).ask.is_some()
+    assert pressed_in("room", "room", 300.0, 20.0).room.open
+    assert !pressed_in("room", "room", 0.0 - 20.0, 20.0).room.open
+}
+test "the agent's instructions have a row to write in, however low the window is" {
+    let s = pretend("wish")
+    s.w = 562.0
+    s.h = 375.0
+    let at = s.form_at()
+    assert at.rows == 1 && at.y + at.h < 375.0
+}
