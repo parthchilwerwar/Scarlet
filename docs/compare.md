@@ -1,4 +1,4 @@
-# Scarlet beside Zed, Cursor and VS Code
+# Scarlet beside Zed, VS Code and Grok Build (formerly Cursor)
 
 Measured on 30 December 2026 with Scarlet 1.5: start, opening files, typing, memory and size, on Windows and on Linux.
 
@@ -32,10 +32,10 @@ The computer: AMD EPYC 7763, four processors, 17 GB, Windows Server 2025, the vi
 - **Zed and Scarlet are level** in starting and with the largest file. Zed opens the middle file sooner, types quicker in a small file and takes less memory with one.
 - **VS Code types quickest.** Scarlet draws its whole window anew for each letter, and that takes time without a graphics card.
 
-**Cursor** (since late 2026 "Grok Build"; the package is still called `cursor`) shows no file before one has signed in with an account, and offers no way past
+**Grok Build**, which was called Cursor until 30 November 2026 and whose package still is called `cursor`, shows no file before one has signed in with an account, and offers no way past
 that. We made no account. So it can't stand in the table above. What could be measured of it is another thing:
 
-| | Cursor |
+| | Grok Build (formerly Cursor) |
 |---|---|
 | Version | 3.36.19 |
 | Start, until the page that asks for an account is on the screen | 4,262 ms (4,188 to 4,360) |
@@ -66,14 +66,14 @@ four processors, 16 GB, Ubuntu 24.04. The middle of seven rounds, in brackets th
 | Processor used while nothing happens, in parts of one processor | 6 % | 5 % | 2 % | **1 %** |
 | Size on disk | **18.5 MB**, of which 9.3 MB are a library for drawing that Windows has itself | 259 MB | 1,000 MB | 1,000 MB |
 
-**Cursor** 3.36.19 is at the page that asks for an account after 3,894 ms (3,210 to 4,406). It takes 1,706 MB (1,505 to 1,726) there in 14 processes, and 762 MB on the disk.
+**Grok Build** (formerly Cursor) 3.36.19 is at the page that asks for an account after 3,894 ms (3,210 to 4,406). It takes 1,706 MB (1,505 to 1,726) there in 14 processes, and 762 MB on the disk.
 The rest was not measured: it needs an account.
 
 Every single time: [`compare-linux.json`](compare-linux.json).
 
 ## What the numbers don't say
 
-All three others do far more. VS Code and Cursor have extensions for almost everything, a debugger, notebooks, and work on other computers through a
+All three others do far more. VS Code and Grok Build have extensions for almost everything, a debugger, notebooks, and work on other computers through a
 connection. Zed has extensions, a debugger, work on other computers, and several people writing in one file. Scarlet has none of that. It opens a folder, edits,
 searches, shows Git, runs terminals, talks to language servers and has an agent. A program that does less should be smaller and start sooner.
 
@@ -111,11 +111,11 @@ a folder with `src/small.rs` (200 lines), `large.rs` (150,000) and `huge.rs` (1,
 | | Settings that differ from what it comes with |
 |---|---|
 | Scarlet | none |
-| VS Code, Cursor | `telemetry.telemetryLevel` off, `update.mode` none, `extensions.autoUpdate` off, `extensions.autoCheckUpdates` off, `workbench.startupEditor` none, `security.workspace.trust.enabled` off, `workbench.enableExperiments` off; own folders for settings and extensions |
+| VS Code, Grok Build | `telemetry.telemetryLevel` off, `update.mode` none, `extensions.autoUpdate` off, `extensions.autoCheckUpdates` off, `workbench.startupEditor` none, `security.workspace.trust.enabled` off, `workbench.enableExperiments` off; own folders for settings and extensions |
 | VS Code without AI and extensions | the same, `chat.disableAIFeatures` on, and `--disable-extensions` |
 | Zed | `telemetry.diagnostics` and `telemetry.metrics` off, `auto_update` off, `session.trust_all_worktrees` on, `enable_language_server` off; `ZED_WINDOW_POSITION` and `ZED_WINDOW_SIZE`, because it doesn't remember where it was put; `ZED_ALLOW_EMULATED_GPU=1`, without which it doesn't start on a computer without a graphics card |
 
-On Linux all ran as the administrator, because the cloud's computer has nobody else. VS Code and Cursor advise against that and need `--no-sandbox`; with
+On Linux all ran as the administrator, because the cloud's computer has nobody else. VS Code and Grok Build advise against that and need `--no-sandbox`; with
 `--password-store=basic` they don't ask where to keep passwords, of which there are none. Zed needs `ZED_ALLOW_ROOT=true`.
 
 ## Do it yourself
@@ -129,9 +129,9 @@ It installs the others with winget and takes keyboard and screen for more than a
 | Package | From | SHA-256 |
 |---|---|---|
 | VS Code 1.151.1, `code_1.151.1-1797643246_amd64.deb` | packages.microsoft.com/repos/code | `a640c30d7111d6d0bddf9e8aa3ebec9a9a541a43d2299453eb75ad77123f7d93` |
-| Cursor 3.36.19, `cursor_3.36.19_amd64.deb` | downloads.cursor.com/aptrepo | `06aeab06e8e72cfdede68f68f3694bf18a3b9ab94364b943042350b34523d37c` |
+| Grok Build (formerly Cursor) 3.36.19, `cursor_3.36.19_amd64.deb` | downloads.cursor.com/aptrepo | `06aeab06e8e72cfdede68f68f3694bf18a3b9ab94364b943042350b34523d37c` |
 | Zed 1.33.0, `zed-linux-x86_64.tar.gz` | cloud.zed.dev, stable | `6faf1458d6b77315b9db8d1e5d2ce8d38bf0b0ed31b70d546abc040760da3eba` |
 
 Those for Windows are in `docs/compare-windows.json`, with address and checksum.
 
-*Cursor's terms (1.5 vii) allow giving results to others only with everything needed to repeat the test. That is why the scripts, versions, settings and checksums are here.*
+*The terms of Grok Build, formerly Cursor, (1.5 vii) allow giving results to others only with everything needed to repeat the test. That is why the scripts, versions, settings and checksums are here.*
