@@ -1,0 +1,137 @@
+/// Whole lines: against a list of lines.
+namespace scarlet.text
+
+/// The pieces of lines that are chosen, worked out line by line.
+priv fn marked(d: Doc) -> Vec<(u64, u64)> {
+    let on: Vec<bool> = []
+    for _ in 0..d.buf.lines() { on.push(false) }
+    for s in d.all_chosen() {
+        for l in 0..on.len() {
+            let (a, b) = (d.buf.line_start(l), d.buf.line_end(l))
+            // A choice that only reaches to the start of a line isn't in it.
+            if s.from() <= b && s.to() >= a && !(s.to() == a && s.from() < a) { on[l] = true }
+        }
+    }
+    let out: Vec<(u64, u64)> = []
+    for l in 0..on.len() { if on[l] { if l > 0 && on[l - 1] { out[out.len() - 1] = (out[out.len() - 1].0, l) } else { out.push((l, l)) } } }
+    out
+}
+priv fn chosen_words(d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.all_chosen() { out.push(d.buf.slice(s.from(), s.to()).trim_end().clone()) }
+    out
+}
+
+test "whole lines move, are copied and go away as in a list of lines" (seed: u64, mut t: std.Tape) {
+    let lines: Vec<str> = []
+    for i in 0..1 + t.pick(8) { lines.push(["", "a$i", "  né $i", "\tword $i x", "न$i"][t.pick(5)].clone()) }
+    let d = Doc.new(std.text.join(lines, "\n"))
+    d.crlf = false
+    for _ in 0u64..12 {
+        let n = d.buf.len()
+        d.only_one()
+        d.select(Sel { anchor: d.buf.snap(t.pick(n + 1)), caret: d.buf.snap(t.pick(n + 1)) })
+        for _ in 0..t.pick(4) { d.add_cursor(Sel { anchor: d.buf.snap(t.pick(n + 1)), caret: d.buf.snap(t.pick(n + 1)) }) }
+        let what = [Lines.Up, .Down, .CopyUp, .CopyDown, .Away, .Up, .Down][t.pick(7)]
+        let (was, text, words, parts) = (d.all_chosen(), d.text(), chosen_words(d), marked(d))
+        assert parts == d.lines_chosen()
+        let all = true
+        let model: Vec<str> = []
+        for i in 0..lines.len() { model.push(lines[i].clone()) }
+        match what {
+            .Up => for (a, b) in parts { if a == 0 { all = false } else {
+                let x = model[a - 1].clone()
+                for l in a..b + 1 { model[l - 1] = model[l].clone() }
+                model[b] = x
+            } }
+            .Down => for (a, b) in parts { if b + 1 == model.len() { all = false } else {
+                let x = model[b + 1].clone()
+                for k in 0..b + 1 - a { model[b + 1 - k] = model[b - k].clone() }
+                model[a] = x
+            } }
+            .CopyUp | .CopyDown => {
+                model = []
+                let from = 0u64
+                for (a, b) in parts {
+                    for l in from..b + 1 { model.push(lines[l].clone()) }
+                    for l in a..b + 1 { model.push(lines[l].clone()) }
+                    from = b + 1
+                }
+                for l in from..lines.len() { model.push(lines[l].clone()) }
+            }
+            _ => {
+                model = []
+                for l in 0..lines.len() { if !parts.any({ p => p.0 <= l && l <= p.1 }) { model.push(lines[l].clone()) } }
+            }
+        }
+        d.do_lines(what)
+        assert d.text() == std.text.join(model, "\n")
+        // The same words are chosen where they stand now, unless two of them met at an end of the text.
+        if !(what is .Away) && all && d.cursors() == was.len() { assert chosen_words(d) == words }
+        let now = d.text()
+        if now != text {
+            assert d.undo_once() && d.text() == text && d.all_chosen() == was
+            assert d.redo_once() && d.text() == now
+        }
+        lines = if model.is_empty() { [""] } else { model }
+    }
+}
+
+test "line ends stay where they are, and the caret keeps its column" {
+    let d = Doc.new("one\r\ntwo\nthree\r\nfour")
+    d.select(Sel.at(6))
+    d.do_lines(.Down)
+    assert d.text() == "one\r\nthree\ntwo\r\nfour" && d.sel == Sel.at(12)
+    d.do_lines(.Down)
+    assert d.text() == "one\r\nthree\nfour\r\ntwo" && d.sel == Sel.at(18)
+    // It can't go further.
+    d.do_lines(.Down)
+    assert d.text() == "one\r\nthree\nfour\r\ntwo"
+    for _ in 0u64..4 { d.do_lines(.Up) }
+    assert d.text() == "two\r\none\nthree\r\nfour" && d.sel == Sel.at(1)
+    // Chosen with its end, a line stays chosen, and nothing of the one that it passes.
+    d.select(Sel { anchor: 0, caret: 5 })
+    d.do_lines(.Down)
+    assert d.text() == "one\r\ntwo\nthree\r\nfour" && d.buf.slice(d.sel.from(), d.sel.to()) == "two\n"
+    d.select(Sel.at(7))
+    d.do_lines(.Away)
+    assert d.text() == "one\r\nthree\r\nfour" && d.sel == Sel.at(7)
+    d.select(Sel.at(d.buf.len()))
+    d.do_lines(.Away)
+    assert d.text() == "one\r\nthree" && d.sel == Sel.at(9)
+    d.do_lines(.CopyDown)
+    assert d.text() == "one\r\nthree\r\nthree" && d.sel == Sel.at(16)
+    d.select_all()
+    d.do_lines(.Away)
+    assert d.text() == "" && d.cursors() == 1
+    d.do_lines(.Away)
+    d.do_lines(.Up)
+    d.do_lines(.Down)
+    assert d.text() == ""
+}
+
+test "a new line beside this one begins as far in as it" {
+    let d = Doc.new("fn a() {\n    b()\n}\n")
+    d.select(Sel.at(15))
+    d.do_lines(.Above)
+    assert d.text() == "fn a() {\n    \n    b()\n}\n" && d.sel == Sel.at(13)
+    let _ = d.undo_once()
+    d.select(Sel.at(15))
+    d.do_lines(.Below)
+    assert d.text() == "fn a() {\n    b()\n    \n}\n" && d.sel == Sel.at(21)
+    let _ = d.undo_once()
+    d.select(Sel.at(2))
+    d.do_lines(.Below)
+    assert d.text() == "fn a() {\n    \n    b()\n}\n" && d.sel == Sel.at(13)
+    let _ = d.undo_once()
+    // Two cursors in one line make one line.
+    d.select(Sel.at(13))
+    d.add_cursor(Sel.at(15))
+    d.add_cursor(Sel.at(0))
+    d.do_lines(.Above)
+    assert d.text() == "\nfn a() {\n    \n    b()\n}\n" && d.cursors() == 2
+    // What can only be read stays as it is.
+    d.locked = true
+    for x in [Lines.Up, .Down, .CopyUp, .CopyDown, .Away, .Above, .Below] { d.do_lines(x) }
+    assert d.text() == "\nfn a() {\n    \n    b()\n}\n"
+}

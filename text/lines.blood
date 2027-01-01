@@ -1,0 +1,134 @@
+/// Whole lines at once: moved, copied, taken away, and a new one beside them. Each works on all lines with something chosen or a caret in them.
+namespace scarlet.text
+
+@derive(Copy, Eq, Show)
+pub enum Lines {
+    Up
+    Down
+    CopyUp
+    CopyDown
+    Away
+    /// A new line, above or below.
+    Above
+    Below
+}
+
+pub fn Doc.do_lines(mut d: Doc, what: Lines) {
+    if d.locked { return }
+    match what {
+        .Up => d.shift_lines(false)
+        .Down => d.shift_lines(true)
+        .CopyUp => d.copy_lines(false)
+        .CopyDown => d.copy_lines(true)
+        .Away => d.lines_away()
+        .Below => {
+            d.steer { mut d => d.sel = Sel.at(d.buf.line_end(d.buf.line_of(d.sel.caret))) }
+            d.newline()
+        }
+        .Above => {
+            d.steer { mut d => d.sel = Sel.at(d.buf.line_start(d.buf.line_of(d.sel.caret))) }
+            d.line_above()
+        }
+    }
+}
+/// The caret is at the start of its line.
+priv fn Doc.line_above(mut d: Doc) {
+    if !d.more.is_empty() {
+        d.each { mut d, _i => d.line_above() }
+        return
+    }
+    let at = d.sel.caret
+    let s = d.buf.line(d.buf.line_of(at))
+    let lead: str = s[0..blank(s)].clone()
+    let to = at + lead.len()
+    d.make(at, at, "$lead${d.ending()}", Sel.at(to), .Other)
+}
+
+/// What a line ends with: "" for the last one.
+priv fn Doc.end_of(d: Doc, line: u64) -> str { if line + 1 < d.buf.lines() { d.buf.slice(d.buf.line_end(line), d.buf.line_start(line + 1)) } else { "" } }
+
+/// The line beside them goes to their other side, so that little is changed, and the ends of lines stay where they are.
+priv fn Doc.shift_lines(mut d: Doc, down: bool) {
+    let edits: Vec<Edit> = []
+    let all = d.with_main()
+    let nth: u64 = 0
+    for (a, b) in d.lines_chosen() {
+        let (from, to) = (d.buf.line_start(a), d.buf.line_end(b))
+        // How far it goes, and how far a choice goes that reaches to the start of the line behind them.
+        let (by, edge): (u64, u64) = if down {
+            if b + 1 == d.buf.lines() { (0, 0) } else {
+                let end = d.end_of(b)
+                let over = d.buf.line(b + 1)
+                edits.push(Edit { from, to: from, text: "$over$end" })
+                edits.push(Edit { from: to, to: d.buf.line_end(b + 1), text: "" })
+                (over.len() + end.len(), to + over.len() + end.len() + d.end_of(b + 1).len())
+            }
+        } else if a == 0 { (0, 0) } else {
+            let end = d.end_of(a - 1)
+            let over = d.buf.line(a - 1)
+            edits.push(Edit { from: d.buf.line_start(a - 1), to: from, text: "" })
+            edits.push(Edit { from: to, to, text: "$end$over" })
+            (over.len() + end.len(), to - over.len())
+        }
+        while nth < all.len() && d.buf.line_of(all[nth].sel.from()) <= b {
+            let s = all[nth].sel
+            if by > 0 {
+                let put: Vec<u64> = []
+                for x in [s.anchor, s.caret] { put.push(if x > to { edge } else if down { x + by } else { x - by }) }
+                all[nth] = Cursor { sel: Sel { anchor: put[0], caret: put[1] }, main: all[nth].main }
+            }
+            nth += 1
+        }
+    }
+    if edits.is_empty() { return }
+    d.change(edits, move all, .Other) ?? {}
+}
+
+/// The same lines once more; what is chosen stays chosen in the upper or in the lower ones.
+priv fn Doc.copy_lines(mut d: Doc, down: bool) {
+    let edits: Vec<Edit> = []
+    let all = d.with_main()
+    let (nth, before): (u64, u64) = (0, 0)
+    for (a, b) in d.lines_chosen() {
+        let from = d.buf.line_start(a)
+        let end = d.end_of(b)
+        if end.is_empty() { end = d.ending().clone() }
+        let words = "${d.buf.slice(from, d.buf.line_end(b))}$end"
+        let by = before + (if down { words.len() } else { 0 })
+        edits.push(Edit { from, to: from, text: words.clone() })
+        while nth < all.len() && d.buf.line_of(all[nth].sel.from()) <= b {
+            let s = all[nth].sel
+            all[nth] = Cursor { sel: Sel { anchor: s.anchor + by, caret: s.caret + by }, main: all[nth].main }
+            nth += 1
+        }
+        before += words.len()
+    }
+    d.change(edits, move all, .Other) ?? {}
+}
+
+/// Takes them away. The carets stay in their columns, in the lines that come up.
+priv fn Doc.lines_away(mut d: Doc) {
+    let edits: Vec<Edit> = []
+    let all: Vec<Cursor> = []
+    let was = d.with_main()
+    let (nth, gone): (u64, u64) = (0, 0)
+    for (a, b) in d.lines_chosen() {
+        let (main, column): (bool, u64) = (false, 0)
+        while nth < was.len() && d.buf.line_of(was[nth].sel.from()) <= b {
+            let c = was[nth].sel.caret
+            if was[nth].main || !main { column = c - d.buf.line_start(std.num.min(d.buf.line_of(c), b)) }
+            main = main || was[nth].main
+            nth += 1
+        }
+        let last = b + 1 == d.buf.lines()
+        let from = if last && a > 0 { d.buf.line_end(a - 1) } else { d.buf.line_start(a) }
+        let to = if last { d.buf.len() } else { d.buf.line_start(b + 1) }
+        // Where it stands then: in the line behind, or in the one before.
+        let (start, long) = if !last { (d.buf.line_start(a), d.buf.line(b + 1).len()) } else if a > 0 { (d.buf.line_start(a - 1), d.buf.line(a - 1).len()) } else { (0u64, 0u64) }
+        if to > from { edits.push(Edit { from, to, text: "" }) }
+        all.push(Cursor { sel: Sel.at(start + std.num.min(column, long) - gone), main })
+        gone += to - from
+    }
+    if edits.is_empty() { return }
+    d.change(edits, move all, .Other) ?? {}
+}

@@ -182,11 +182,13 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
         .Blur => .Send(.Typing(false))
         // One more cursor above or below. Some desktops keep one of these two for themselves.
         .Key { key: .Up | .Down, .. } if word && (e.mods.opt || keep) => .Send(.Basic(.LineMore(if e.kind is .Key { key: .Down, .. } { true } else { false })))
+        .Key { key: .Up, .. } if e.mods.opt => .Send(.Lines(if keep { .CopyUp } else { .Up }))
+        .Key { key: .Down, .. } if e.mods.opt => .Send(.Lines(if keep { .CopyDown } else { .Down }))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
             .Space => if word { .Send(.Serve(.Offer)) } else { .Send(.Typed(" ")) }
             .Tab => if word { .Pass } else { .Send(.Indent(!keep)) }
-            .Enter => if word { .Pass } else { .Send(.Newline) }
+            .Enter => .Send(if word { .Lines(if keep { .Above } else { .Below }) } else { .Newline })
             .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
             .Delete => .Send(.Delete(if word { .Word } else { .Char }))
             .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
@@ -209,6 +211,7 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
                 100 => .Send(.Basic(.NextSame))
                 // L with Shift: without it, Ctrl+L goes to the agent.
                 76 | 108 if keep => .Send(.Basic(.AllSame))
+                75 | 107 if keep => .Send(.Lines(.Away))
                 _ => .Pass
             }
             _ => .Pass
