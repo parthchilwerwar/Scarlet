@@ -278,6 +278,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 the_window(how, mut r.sh)
                 r.reconcile_windows()
                 if r.window(ui.app.MAIN) is .Some(i) {
+                    s.scale = i.scale
                     look.k = i.scale
                     look.want_light()
                 }
@@ -336,9 +337,10 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             },
         )
         if s.ending || !on_ { break }
+        // Also when it was hidden meanwhile: as long as a letter is awaited, the window doesn't rest.
+        if awaited { s.speed.shown(ui.WindowHost.now_ns()) }
         if s.settings.prefs.speed && real {
             let now = ui.WindowHost.now_ns()
-            if awaited { s.speed.shown(now) }
             if s.speed.stale(now) {
                 s.speed.read = now
                 s.speed.memory = memory_now()
