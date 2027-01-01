@@ -1,0 +1,121 @@
+/// Lines that go on in the next row, drawn row by row. Where every line is one row, `draw_editor` does it alone.
+namespace scarlet
+
+/// Longer lines have no colours: to read all of one for every picture would take too long.
+priv const LONG_LINE: u64 = 20_000
+
+/// What of `spans` lies between two bytes, counted from the first of them.
+priv fn spans_in(all: Vec<syntax.Span>, from: u64, to: u64) -> Vec<syntax.Span> {
+    let out: Vec<syntax.Span> = []
+    for p in all {
+        if p.start >= to { break }
+        if p.end > from { out.push(syntax.Span { start: std.num.max(p.start, from) - from, end: std.num.min(p.end, to) - from, tone: p.tone }) }
+    }
+    out
+}
+
+/// Line `i`: the grounds of what is found and chosen in it, its carets, and for `out` its words.
+fn draw_folded(mut v: ui.View<Msg>, s: State, t: Tab, i: u64, hits: Vec<text.Hit>, others: Vec<text.Sel>, mut lexer: syntax.Lexer, w: f32, h: f32, mut out: Vec<Row>) {
+    let b = t.doc.buf
+    let from = b.line_start(i)
+    let len = b.line_end(i) - from
+    let long = len > LONG_LINE
+    let words: str = if long { "" } else { b.line(i) }
+    let spans: Vec<syntax.Span> = []
+    if !long { lex(mut lexer, words, mut spans) }
+    let first = t.rows_over(i)
+    let sel = t.doc.sel
+    let beats = s.typing && s.lit && s.focused
+    let nth = first
+    for r in t.doc.rows_of(i, first, (h / CODE_ROW).to_u64() + 2) {
+        let y = t.y_of_row(i, nth)
+        nth += 1
+        if y >= h { break }
+        let (start, stop) = (from + r.from, from + r.to)
+        let l = if long { b.slice(start, stop) } else { words[r.from..r.to].clone() }
+        // Between two rows a place belongs to the second.
+        let last = r.to == len
+        // Only the last row has the line's end, which is coloured like a letter.
+        let far = if last { std.u64.MAX } else { stop }
+        for x in hits { if x.to > start && (x.from < stop || last && x.from == stop) { mark(mut v, t, l, start, x.from, std.num.min(x.to, far), y, ink(AMBER, 0.2), w, r.col) } }
+        for x in others { if !x.is_empty() && x.to() > start && (x.from() < stop || last && x.from() == stop) { mark(mut v, t, l, start, x.from(), std.num.min(x.to(), far), y, ink(BLOOD, 0.36), w, r.col) } }
+        if !sel.is_empty() && sel.to() > start && (sel.from() < stop || last && sel.from() == stop) { mark(mut v, t, l, start, sel.from(), std.num.min(sel.to(), far), y, ink(BLOOD, 0.36), w, r.col) }
+        let here = sel.caret >= start && (sel.caret < stop || last && sel.caret == stop)
+        let mine: Vec<syntax.Span> = if long { [syntax.Span { start: 0, end: l.len(), tone: .Plain }] } else { spans_in(spans, r.from, r.to) }
+        if beats { for o in others { if o.caret >= start && (o.caret < stop || last && o.caret == stop) { draw_caret(mut v, t, t.doc.widths.column_in(l, o.caret - start, r.col), y) } } }
+        if here {
+            let at = sel.caret - start
+            if !s.composing.is_empty() {
+                // What is being put together pushes the rest of its row aside until it is typed.
+                let ends = at + s.composing.len()
+                l = "${l[0..at]}${s.composing}${l[at..]}"
+                mine = [syntax.Span { start: 0, end: at, tone: .Plain }, syntax.Span { start: at, end: ends, tone: .Constant }, syntax.Span { start: ends, end: l.len(), tone: .Plain }]
+                let (a, z) = (t.x_of(t.doc.widths.column_in(l, at, r.col)), t.x_of(t.doc.widths.column_in(l, ends, r.col)))
+                box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
+                at = ends
+            }
+            if beats { draw_caret(mut v, t, t.doc.widths.column_in(l, at, r.col), y) }
+        }
+        out.push(Row { words: l, spans: mine, y, col: r.col })
+    }
+}
+priv fn draw_caret(mut v: ui.View<Msg>, t: Tab, col: f32, y: f32) { box(mut v, t.x_of(col) - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
+
+/// The rows between the lines that belong to hunk `nth`, whose first is at `mid`.
+fn fold_rows(t: Tab, nth: u64, words: str, mid: f32, h: f32, mut lexer: syntax.Lexer, plain: bool, mut out: Vec<Row>) {
+    let spans: Vec<syntax.Span> = []
+    let (line, begun) = (std.u64.MAX, 0u64)
+    for i in 0..t.folds[nth].len() {
+        let y = mid + i.to_f32() * CODE_ROW
+        if y >= h { break }
+        let (n, r) = t.folds[nth][i]
+        if n != line {
+            line = n
+            begun = r.from
+            let end = std.bytes.find_byte(words, begun, words.len(), '\n')
+            if !plain { lex(mut lexer, if end > begun && words.byte(end - 1) == '\r' { words[begun..end - 1] } else { words[begun..end] }, mut spans) }
+        }
+        if y > 0.0 - CODE_ROW { out.push(Row { words: words[r.from..r.to].clone(), spans: if plain { [syntax.Span { start: 0, end: r.to - r.from, tone: .Plain }] } else { spans_in(spans, r.from - begun, r.to - begun) }, y, col: r.col }) }
+    }
+}
+
+/// The minus and plus beside the first row of each line that goes or comes.
+fn draw_fold_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
+    let before: u64 = 0
+    let past = !t.is_proposed()
+    for nth in 0..t.hunks.len() {
+        let k = t.hunks[nth]
+        let mid = row_y(t, t.doc.rows_to(k.line) + before)
+        before += k.rows
+        let line = std.u64.MAX
+        for i in 0..t.folds[nth].len() {
+            let y = mid + i.to_f32() * CODE_ROW
+            if y >= h { break }
+            let n = t.folds[nth][i].0
+            if n != line && y > 0.0 - CODE_ROW { plus_or_minus(mut v, t, past, y) }
+            line = n
+        }
+        let (a, z) = if past { (k.line, k.to) } else { (k.first, k.line) }
+        for l in std.num.max(a, t.line_at(0.0))..std.num.min(z, t.line_at(h) + 1) { plus_or_minus(mut v, t, !past, t.y_of(l)) }
+    }
+}
+priv fn plus_or_minus(mut v: ui.View<Msg>, t: Tab, minus: bool, y: f32) {
+    let _ = v.paint_text(if minus { "−" } else { "+" }, ui.PaintText { at: ui.Rect { x: t.gutter() - 15.0, y, w: 14.0, h: CODE_ROW }, color: ink(if minus { GONE } else { ADDED }), font: ui.Font.sized(14.0, MONO) })
+}
+
+/// A line under the part of line `n` between its bytes `p` and `q`, in each of its rows in sight.
+fn underline(mut v: ui.View<Msg>, t: Tab, n: u64, p: u64, q: u64, fill: ui.Color, h: f32) {
+    let nth = t.rows_over(n)
+    let from = t.doc.buf.line_start(n)
+    for r in t.doc.rows_of(n, nth, (h / CODE_ROW).to_u64() + 2) {
+        let y = t.y_of_row(n, nth)
+        nth += 1
+        if r.from > q || y >= h { break }
+        // One about nothing gets the width of a letter.
+        if r.to < p || (r.to == p && q > p) || (r.from == q && q > p) { continue }
+        let l = t.doc.buf.slice(from + r.from, from + r.to)
+        let (a, z) = (t.doc.widths.column_in(l, std.num.max(p, r.from) - r.from, r.col), t.doc.widths.column_in(l, std.num.min(q, r.to) - r.from, r.col))
+        box(mut v, t.x_of(a), y + CODE_ROW - 3.0, std.f32.max(z - a, 0.8) * CELL, 1.5, fill)
+        if p == q { break }
+    }
+}

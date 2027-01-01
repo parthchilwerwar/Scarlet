@@ -182,11 +182,11 @@ fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) ||
 /// Keeps what is known about the open text right: how far it scrolls, its colours, and what was found in it.
 priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {
     let (w, h) = (s.mid_w(), s.code_h())
-    if !settle_tab(mut s.tabs[s.at], w, h) { c.after(std.time.millis(1), .Colour) }
+    if !settle_tab(mut s.tabs[s.at], w, h, s.settings.prefs.wrap) { c.after(std.time.millis(1), .Colour) }
     let new: Vec<str> = []
     let t = s.tabs[s.at]
     for l in t.line_at(0.0)..t.line_at(h) + 1 {
-        let from = t.doc.buf.line_start(l)
+        let from = t.seen_from(l)
         t.doc.widths.unknown(t.doc.buf.slice(from, t.doc.buf.snap(std.num.min(t.doc.buf.line_end(l), from + MEASURED))), mut new)
     }
     for b in t.blocks { t.doc.widths.unknown(b.text[0..short_of(b.text, MEASURED)], mut new) }
@@ -199,11 +199,12 @@ priv fn short_of(t: str, most: u64) -> u64 {
     n
 }
 /// False when some colours are still missing: a part at a time, so that the window never waits for a long text.
-priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
+priv fn settle_tab(mut t: Tab, w: f32, h: f32, wrap: bool) -> bool {
     if t.doc.take_touched() is .Some(x) {
         t.colours.edited(x, t.doc.buf.lines())
         t.move_marks(x)
     }
+    let counted = t.fit_rows(w, h, wrap)
     t.top = std.f64.clamp(t.top, 0.0, t.most(h))
     let (first, last) = (t.line_at(0.0), t.line_at(h) + 1)
     for l in first..last { t.widest = std.num.max(t.widest, t.doc.buf.line_end(l) - t.doc.buf.line_start(l)) }
@@ -211,8 +212,8 @@ priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
         let part = b.text[0..short_of(b.text, MEASURED)].clone()
         for l in part.split("\n") { t.widest = std.num.max(t.widest, l.len()) }
     }
-    t.left = std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0))
-    t.colours.reach(t.doc.buf, last, 3000)
+    t.left = if t.doc.wraps() { 0.0 } else { std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0)) }
+    t.colours.reach(t.doc.buf, last, 3000) && counted
 }
 
 /// So many bytes of a line get their characters measured. Beyond that a guess will do.
@@ -273,6 +274,10 @@ pub fn State.reveal(mut s: State) {
     let (w, h) = (s.mid_w(), s.code_h())
     let i = s.at
     s.tabs[i].follow()
+    if s.settings.prefs.wrap || s.tabs[i].doc.wraps() {
+        s.tabs[i].reveal_row(w, h, s.find_h(), s.settings.prefs.wrap)
+        return
+    }
     let b = s.tabs[i].doc.buf
     let line = b.line_of(s.tabs[i].doc.sel.caret)
     let col = s.tabs[i].doc.column_of(s.tabs[i].doc.sel.caret)

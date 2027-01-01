@@ -1,0 +1,449 @@
+/// Long lines that go on in the next row. A row ends after a space, or in the middle of a word that is longer than a row; the rows after
+/// the first begin under the first letter of the line. Only how many rows a line has is kept for all lines, and where they begin for the
+/// very long ones; where the rows of the others begin is worked out when somebody asks. While this is off none of it costs anything.
+///
+/// A row is drawn for itself: its columns count from where it begins, so that an edit changes rows only until one begins where it did before.
+namespace scarlet.text
+
+/// A row of a line: its bytes, counted from where the line begins, and the column where it is drawn.
+@derive(Copy, Eq, Show)
+pub struct Row { pub from: u64 = 0, pub to: u64 = 0, pub col: f32 = 0.0 }
+
+/// A very long line, and where each of its rows begins after the first.
+struct Long { line: u64, cuts: Vec<u64> }
+
+pub struct Wrap {
+    /// So many letters fit in a row; 0 while lines don't go on.
+    cols: u64 = 0
+    /// How many rows each line has. With GUESS nobody has counted them yet.
+    rows: Vec<u32> = []
+    /// How many there are before every RUN lines, and at the end all.
+    tops: Vec<u64> = [0]
+    long: Vec<Long> = []
+    /// How many lines are only guessed, and where to go on counting.
+    guessed: u64 = 0
+    next: u64 = 0
+    /// `Widths.learned` when they were counted.
+    learned: u64 = 0
+    /// Of a line with more bytes it is kept where its rows begin.
+    far: u64 = 8192
+}
+
+const GUESS: u32 = 0x8000_0000
+const RUN: u64 = 256
+/// So much of a long line is looked at together.
+const PART: u64 = 65_536
+
+pub fn Doc.wraps(d: Doc) -> bool { d.wrap.cols > 0 }
+pub fn Doc.wrap_cols(d: Doc) -> u64 { d.wrap.cols }
+
+/// From now on `cols` letters fit in a row; with 0 every line is one row. How many rows there are is a guess at first.
+pub fn Doc.wrap_at(mut d: Doc, cols: u64) {
+    if cols == d.wrap.cols { return }
+    d.wrap = Wrap { cols, learned: d.widths.learned }
+    if cols > 0 { d.guess_all() }
+}
+/// Widths were measured since, so rows may end elsewhere. What was counted stays as the guess. True when there were any.
+pub fn Doc.heed_widths(mut d: Doc) -> bool {
+    if !d.wraps() || d.wrap.learned == d.widths.learned { return false }
+    d.wrap.learned = d.widths.learned
+    for i in 0..d.wrap.rows.len() { d.wrap.rows[i] = d.wrap.rows[i] | GUESS }
+    d.wrap.long = []
+    d.wrap.guessed = d.wrap.rows.len()
+    d.wrap.next = 0
+    true
+}
+fn Doc.guess_all(mut d: Doc) {
+    d.wrap.rows = []
+    for n in d.buf.lengths() { d.wrap.rows.push(guess(n, d.wrap.cols)) }
+    d.wrap.long = []
+    d.wrap.guessed = d.wrap.rows.len()
+    d.wrap.next = 0
+    d.sum_rows(0)
+}
+priv fn guess(len: u64, cols: u64) -> u32 { std.num.clamp((len + cols - 1) / cols, 1, 1_000_000_000).to_u32() | GUESS }
+/// Adds the rows up again from the line `from` on.
+priv fn Doc.sum_rows(mut d: Doc, from: u64) {
+    let run = from / RUN
+    d.wrap.tops.truncate(run + 1)
+    let n = d.wrap.tops[run]
+    let i = run * RUN
+    while i < d.wrap.rows.len() {
+        let end = std.num.min(i + RUN, d.wrap.rows.len())
+        while i < end {
+            n += (d.wrap.rows[i] & ~GUESS).to_u64()
+            i += 1
+        }
+        d.wrap.tops.push(n)
+    }
+}
+
+// How many
+
+/// Rows of the whole text.
+pub fn Doc.rows_all(d: Doc) -> u64 { if d.wraps() { d.wrap.tops[d.wrap.tops.len() - 1] } else { d.buf.lines() } }
+/// Rows before line `line`, which may lie behind the last.
+pub fn Doc.rows_to(d: Doc, line: u64) -> u64 {
+    if !d.wraps() { return line }
+    let x = std.num.min(line, d.wrap.rows.len())
+    let run = std.num.min(x / RUN, d.wrap.tops.len() - 1)
+    let n = d.wrap.tops[run]
+    for i in run * RUN..x { n += (d.wrap.rows[i] & ~GUESS).to_u64() }
+    n + line - x
+}
+pub fn Doc.rows_in(d: Doc, line: u64) -> u64 { if d.wraps() && line < d.wrap.rows.len() { (d.wrap.rows[line] & ~GUESS).to_u64() } else { 1 } }
+/// The line that row `row` of the text belongs to, and its how manieth it is. Behind the text: its last row.
+pub fn Doc.line_at_row(d: Doc, row: u64) -> (u64, u64) {
+    let last = d.buf.lines() - 1
+    if !d.wraps() { return (std.num.min(row, last), 0) }
+    if row >= d.rows_all() { return (last, d.rows_in(last) - 1) }
+    let run = last_at_most(d.wrap.tops, row)
+    let (i, left) = (run * RUN, row - d.wrap.tops[run])
+    while left >= d.rows_in(i) {
+        left -= d.rows_in(i)
+        i += 1
+    }
+    (i, left)
+}
+
+/// Counts the rows of line `line` if that was only guessed. True when there are more or fewer than it seemed.
+pub fn Doc.count_line(mut d: Doc, line: u64) -> bool {
+    if !d.wraps() || line >= d.wrap.rows.len() || d.wrap.rows[line] & GUESS == 0 { return false }
+    let was = d.rows_in(line)
+    let now = d.count_here(line)
+    if now == was { return false }
+    for k in line / RUN + 1..d.wrap.tops.len() { d.wrap.tops[k] = d.wrap.tops[k] + now - was }
+    true
+}
+/// Counts them, and leaves the sums to others.
+priv fn Doc.count_here(mut d: Doc, line: u64) -> u64 {
+    let cuts = d.cut_up(line)
+    let n = cuts.len() + 1
+    if d.wrap.rows[line] & GUESS != 0 { d.wrap.guessed -= 1 }
+    d.wrap.rows[line] = n.to_u32()
+    let k = d.long_from(line)
+    let there = k < d.wrap.long.len() && d.wrap.long[k].line == line
+    if d.buf.line_end(line) - d.buf.line_start(line) > d.wrap.far {
+        if there { d.wrap.long[k].cuts = cuts } else { d.wrap.long.insert(k, Long { line, cuts }) ?? {} }
+    } else if there { let _ = d.wrap.long.remove(k) ?? Long { line, cuts: [] } }
+    n
+}
+/// Counts on where nobody has, about `bytes` of the text. True when nothing is left to count.
+pub fn Doc.count_on(mut d: Doc, bytes: u64) -> bool {
+    if !d.wraps() || d.wrap.guessed == 0 { return true }
+    let (left, first) = (bytes, std.u64.MAX)
+    while d.wrap.guessed > 0 && left > 0 {
+        let i = d.wrap.next
+        while i < d.wrap.rows.len() && d.wrap.rows[i] & GUESS == 0 { i += 1 }
+        if i == d.wrap.rows.len() {
+            d.wrap.next = 0
+            continue
+        }
+        first = std.num.min(first, i)
+        // Many lines are read together: to look each of them up takes longer than to count it.
+        let from = d.buf.line_start(i)
+        let words = d.buf.slice(from, std.num.min(from + PART, d.buf.len()))
+        let (done, all) = (d.count_in(words, i, from + words.len() == d.buf.len()), words.len())
+        if done == 0 {
+            all = d.buf.line_end(i) - from
+            let _ = d.count_here(i)
+            done = 1
+        }
+        d.wrap.next = i + done
+        left = left.saturating_sub(all + 1)
+    }
+    if first != std.u64.MAX { d.sum_rows(first) }
+    d.wrap.guessed == 0
+}
+/// Counts the lines that are whole in `words`, which begin with line `line`, and says how many it went through. It stops at a very long one.
+priv fn Doc.count_in(mut d: Doc, words: str, line: u64, ends: bool) -> u64 {
+    let (at, n) = (0u64, 0u64)
+    let cuts: Vec<u64> = []
+    while line + n < d.wrap.rows.len() {
+        let stop = std.bytes.find_byte(words, at, words.len(), '\n')
+        if stop == words.len() && !ends || stop - at > d.wrap.far { break }
+        if d.wrap.rows[line + n] & GUESS != 0 {
+            let to = if stop > at && stop < words.len() && words.byte(stop - 1) == '\r' { stop - 1 } else { stop }
+            cuts.clear()
+            let l = words[at..to]
+            let _ = fold(d.widths, l, d.wrap.cols, hang_of(d.widths, l, d.wrap.cols), true, true, 0, mut cuts)
+            d.wrap.rows[line + n] = (cuts.len() + 1).to_u32()
+            d.wrap.guessed -= 1
+        }
+        n += 1
+        at = stop + 1
+        if stop == words.len() { break }
+    }
+    n
+}
+
+// Which
+
+/// Row `nth` of line `line`, or its last one.
+pub fn Doc.row_of(d: Doc, line: u64, nth: u64) -> Row {
+    let one = d.rows_of(line, nth, 1)
+    if one.is_empty() { d.rows_of(line, d.cut_up(line).len(), 1)[0] } else { one[0] }
+}
+/// At most `most` rows of line `line`, from the one `first` on.
+pub fn Doc.rows_of(d: Doc, line: u64, first: u64, most: u64) -> Vec<Row> {
+    let len = d.buf.line_end(line) - d.buf.line_start(line)
+    if !d.wraps() { return if first == 0 { [Row { to: len }] } else { [] } }
+    let hang = d.hang(line).to_f32()
+    let k = d.long_from(line)
+    if k < d.wrap.long.len() && d.wrap.long[k].line == line { return rows_from(d.wrap.long[k].cuts, len, hang, first, most) }
+    rows_from(d.cut_up(line), len, hang, first, most)
+}
+priv fn rows_from(cuts: Vec<u64>, len: u64, hang: f32, first: u64, most: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for n in first..std.num.min(first.saturating_add(most), cuts.len() + 1) { out.push(Row { from: if n == 0 { 0 } else { cuts[n - 1] }, to: if n < cuts.len() { cuts[n] } else { len }, col: if n == 0 { 0.0 } else { hang } }) }
+    out
+}
+/// The row that a caret at `at` stands in, and its how manieth of its line it is. Between two rows it stands in the second.
+pub fn Doc.row_at(d: Doc, at: u64) -> (u64, Row) {
+    let line = d.buf.line_of(at)
+    let (from, len) = (d.buf.line_start(line), d.buf.line_end(line) - d.buf.line_start(line))
+    if !d.wraps() { return (0, Row { to: len }) }
+    let hang = d.hang(line).to_f32()
+    let k = d.long_from(line)
+    if k < d.wrap.long.len() && d.wrap.long[k].line == line { return row_with(d.wrap.long[k].cuts, len, hang, at - from) }
+    row_with(d.cut_up(line), len, hang, at - from)
+}
+priv fn row_with(cuts: Vec<u64>, len: u64, hang: f32, x: u64) -> (u64, Row) {
+    let n = std.slice.partition_point(cuts) { c => c <= x }
+    (n, rows_from(cuts, len, hang, n, 1)[0])
+}
+/// The column where `at` is drawn in its row.
+pub fn Doc.row_column(d: Doc, at: u64) -> f32 {
+    if !d.wraps() { return d.column_of(at) }
+    let from = d.buf.line_start(d.buf.line_of(at))
+    let (_, p) = d.row_at(at)
+    d.widths.column_in(d.buf.slice(from + p.from, from + p.to), at - from - p.from, p.col)
+}
+/// The place in row `nth` of line `line` that is nearest to column `col`.
+pub fn Doc.at_row_column(d: Doc, line: u64, nth: u64, col: f32) -> u64 {
+    if !d.wraps() { return d.at_column(line, col) }
+    let from = d.buf.line_start(line)
+    let p = d.row_of(line, nth)
+    let at = from + p.from + d.widths.byte_at(d.buf.slice(from + p.from, from + p.to), col, p.col)
+    // Behind its last letter the next row begins.
+    if at == from + p.to && at < d.buf.line_end(line) { d.buf.left_of(at) } else { at }
+}
+
+/// The first of the very long lines that is not before `line`.
+priv fn Doc.long_from(d: Doc, line: u64) -> u64 { std.slice.partition_point(d.wrap.long) { x => x.line < line } }
+
+/// Under which column the rows after the first begin: that of the line's first letter, but never beyond the middle.
+priv fn Doc.hang(d: Doc, line: u64) -> u64 {
+    let from = d.buf.line_start(line)
+    // More blanks than a row has are as good as a row of them.
+    hang_of(d.widths, d.buf.slice(from, d.buf.snap(std.num.min(d.buf.line_end(line), from + d.wrap.cols))), d.wrap.cols)
+}
+priv fn hang_of(w: Widths, s: str, cols: u64) -> u64 {
+    let k = std.num.min(blank(s), cols)
+    std.num.min(w.column_in(s[0..k], k).to_u64(), cols / 2)
+}
+
+// Where
+
+/// Where the rows of line `line` begin after the first.
+fn Doc.cut_up(d: Doc, line: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (from, end) = (d.buf.line_start(line), d.buf.line_end(line))
+    d.cut_from(from, end - from, 0, d.hang(line), mut out)
+    out
+}
+/// Goes on with the line that begins at `from` and has `len` bytes, where a row begins at its byte `start`. Answers how far it came.
+priv fn Doc.cut_from(d: Doc, from: u64, len: u64, start: u64, hang: u64, mut out: Vec<u64>, most: u64 = PART) -> u64 {
+    let at = start
+    while at < len {
+        let end = d.buf.snap(from + std.num.min(len, at + most)) - from
+        let s = d.buf.slice(from + at, from + end)
+        let n = fold(d.widths, s, d.wrap.cols, hang, at == 0, end == len, at, mut out)
+        if end == len { return len }
+        // One sign as long as all that: it ends somewhere.
+        if n == 0 {
+            out.push(end)
+            at = end
+        } else { at += n }
+        if most < PART { return at }
+    }
+    at
+}
+
+/// The rows of some words with several lines, each with the number of its line; its bytes are counted in all of them.
+pub fn folded(w: Widths, words: str, cols: u64) -> Vec<(u64, Row)> {
+    let out: Vec<(u64, Row)> = []
+    let (from, nth) = (0u64, 0u64)
+    for l in words.split("\n") {
+        let s = if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }
+        let cuts: Vec<u64> = []
+        let hang = hang_of(w, s, cols)
+        let _ = fold(w, s, cols, hang, true, true, 0, mut cuts)
+        for p in rows_from(cuts, s.len(), hang.to_f32(), 0, std.u64.MAX) { out.push((nth, Row { from: from + p.from, to: from + p.to, col: p.col })) }
+        from += l.len() + 1
+        nth += 1
+    }
+    out
+}
+
+/// Puts into `out` where rows begin in `s`, which begins with a row; `base` is added to each. `first`: that row is the line's first.
+/// `whole`: the line ends with `s`. Otherwise it answers where the last row began that may go on behind `s`.
+priv fn fold(w: Widths, s: str, cols: u64, hang: u64, first: bool, whole: bool, base: u64, mut out: Vec<u64>) -> u64 {
+    let row: u64 = 0
+    // A line doesn't break in the blanks that it begins with.
+    let lead = if first { blank(s) } else { 0 }
+    while next_row(w, s, row, if first && row == 0 { 0 } else { hang }, cols, if row == 0 { lead } else { 0 }, whole) is .Some(n) {
+        out.push(base + n)
+        row = n
+    }
+    if whole { s.len() } else { row }
+}
+
+/// Where the next row begins when one begins at `row`, in column `col`. None when the rest fits, or when that can't be said without what follows.
+priv fn next_row(w: Widths, s: str, row: u64, col: u64, cols: u64, lead: u64, whole: bool) -> Option<u64> {
+    let room = cols - col
+    let edge = row + room
+    // Plain letters are as wide as they are many, and most text has no others.
+    let i = row
+    let stop = std.num.min(s.len(), edge + 2)
+    while i < stop && s.byte(i) < 128 && s.byte(i) != '\t' { i += 1 }
+    if i == stop {
+        if s.len() <= edge { return .None }
+        if s.byte(edge) == ' ' && s.byte(edge - 1) != ' ' { return if edge + 1 == s.len() { .None } else { .Some(edge + 1) } }
+        let k = edge
+        while k > row && s.byte(k - 1) != ' ' { k -= 1 }
+        return .Some(if k > lead && (k - row) * 2 > room { k } else { edge })
+    }
+    let (most, from) = (cols.to_f32(), col.to_f32())
+    let x = from
+    // After the last space of this row, and how wide everything is up to there.
+    let (gap, gap_x) = (row, from)
+    i = row
+    while i < s.len() {
+        let n = after(s, i)
+        if n == s.len() && !whole { return .None }
+        let one = w.of(s[i..n], x)
+        if x + one > most && i > row {
+            // One space may stand beyond the edge.
+            if s.byte(i) == ' ' && s.byte(i - 1) != ' ' { return if n == s.len() { .None } else { .Some(n) } }
+            return .Some(if gap > lead && (gap_x - from) * 2.0 > most - from { gap } else { i })
+        }
+        x += one
+        i = n
+        if s.byte(n - 1) == ' ' {
+            gap = n
+            gap_x = x
+        }
+    }
+    .None
+}
+
+// After an edit
+
+/// Lines `from` to `to` of the old text, which became `now`.
+@derive(Copy)
+struct Patch { from: u64, to: u64, now: u64 }
+/// What `edits` do to the lines, asked before they are made.
+fn Doc.patches(d: Doc, edits: Vec<Edit>) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for e in edits {
+        let (a, z) = (d.buf.line_of(e.from), d.buf.line_of(e.to))
+        let more = std.bytes.count_byte(e.text, '\n')
+        let n = out.len()
+        if n > 0 { if out[n - 1].to == a {
+            out[n - 1].to = z
+            out[n - 1].now += more
+            continue
+        } }
+        out.push(Patch { from: a, to: z, now: more + 1 })
+    }
+    out
+}
+/// Puts the rows right after the edits were made. Many new lines are only guessed.
+fn Doc.patch_rows(mut d: Doc, all: Vec<Patch>, edits: Vec<Edit>) {
+    if all.len() == 1 && all[0].from == all[0].to && all[0].now == 1 {
+        let line = all[0].from
+        if edits.len() == 1 && d.patch_long(line, edits[0]) { return }
+        d.guess_line(line)
+        let _ = d.count_line(line)
+        return
+    }
+    let was = std.mem.replace(mut d.wrap.rows, [])
+    let long = std.mem.replace(mut d.wrap.long, [])
+    let (at, k, news, guessed) = (0u64, 0u64, 0u64, 0u64)
+    let touched: Vec<u64> = []
+    for p in all {
+        while at < p.from {
+            d.wrap.rows.push(was[at])
+            at += 1
+        }
+        while k < long.len() && long[k].line < p.from {
+            d.wrap.long.push(Long { line: d.wrap.rows.len() - (p.from - long[k].line), cuts: long[k].cuts.clone() })
+            k += 1
+        }
+        while k < long.len() && long[k].line <= p.to { k += 1 }
+        let same = p.now == p.to - p.from + 1
+        for i in 0..p.now {
+            if news < 400 { touched.push(d.wrap.rows.len()) }
+            news += 1
+            d.wrap.rows.push(if same { was[p.from + i] | GUESS } else { GUESS | 1 })
+        }
+        at = p.to + 1
+    }
+    let less = at
+    let end = d.wrap.rows.len()
+    while at < was.len() {
+        d.wrap.rows.push(was[at])
+        at += 1
+    }
+    while k < long.len() {
+        d.wrap.long.push(Long { line: end + long[k].line - less, cuts: long[k].cuts.clone() })
+        k += 1
+    }
+    for r in d.wrap.rows { if r & GUESS != 0 { guessed += 1 } }
+    d.wrap.guessed = guessed
+    for l in touched { let _ = d.count_here(l) }
+    d.sum_rows(all[0].from)
+}
+priv fn Doc.guess_line(mut d: Doc, line: u64) {
+    if d.wrap.rows[line] & GUESS != 0 { return }
+    d.wrap.rows[line] = d.wrap.rows[line] | GUESS
+    d.wrap.guessed += 1
+}
+/// An edit inside of a very long line: its rows are worked out again from a little before it until one begins where it did. False when that can't be done.
+priv fn Doc.patch_long(mut d: Doc, line: u64, e: Edit) -> bool {
+    let (from, end) = (d.buf.line_start(line), d.buf.line_end(line))
+    let len = end - from
+    let k = d.long_from(line)
+    if len <= d.wrap.far || k >= d.wrap.long.len() || d.wrap.long[k].line != line || d.wrap.rows[line] & GUESS != 0 { return false }
+    let was = std.mem.replace(mut d.wrap.long[k].cuts, [])
+    let (a, gone, more) = (e.from - from, e.to - e.from, e.text.len())
+    let n = std.slice.partition_point(was) { c => c <= a }
+    // The first rows say how far in the others begin.
+    if n < 4 { return false }
+    let out = was[0..n - 2].to_vec()
+    let at = out[n - 3]
+    let hang = d.hang(line)
+    let old = n - 2
+    while at < len {
+        let seen = out.len()
+        at = d.cut_from(from, len, at, hang, mut out, d.wrap.far)
+        for i in seen..out.len() {
+            let c = out[i]
+            if c < a + more { continue }
+            while old < was.len() && was[old] + more < c + gone { old += 1 }
+            if old < was.len() && was[old] + more == c + gone {
+                out.truncate(i)
+                for j in old..was.len() { out.push(was[j] + more - gone) }
+                at = len
+                break
+            }
+        }
+    }
+    let now = out.len() + 1
+    let rows = d.rows_in(line)
+    d.wrap.long[k].cuts = out
+    d.wrap.rows[line] = now.to_u32()
+    for r in line / RUN + 1..d.wrap.tops.len() { d.wrap.tops[r] = d.wrap.tops[r] + now - rows }
+    true
+}

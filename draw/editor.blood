@@ -24,7 +24,7 @@ const BAND_GONE: f32 = 0.04
 const BAND_ADDED: f32 = 0.03
 const BAND_HERE: f32 = 0.055
 /// A line of the picture, with its colours.
-struct Row { words: str, spans: Vec<syntax.Span>, y: f32 }
+struct Row { words: str, spans: Vec<syntax.Span>, y: f32, col: f32 = 0.0 }
 
 fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let (w, h) = (s.mid_w(), s.code_h())
@@ -35,14 +35,14 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         let first = t.line_at(0.0)
         let end = std.num.min(t.line_at(h) + 1, b.lines())
         let left = t.gutter()
-        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(BAND_HERE)) }
+        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, t.foot_of(here) - t.y_of(here), white(BAND_HERE)) }
         let rows: Vec<Row> = draw_hunks(mut v, t, w, h)
         let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
         // The other cursors that can be seen.
         let others = if t.doc.cursors() > 1 { t.doc.others_in(b.line_start(first), b.line_end(end - 1)) } else { [] }
         let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
-        for i in first..end {
+        if t.doc.wraps() { for i in first..end { draw_folded(mut v, s, t, i, hits, others, mut lexer, w, h, mut rows) } } else { for i in first..end {
             let y = t.y_of(i)
             let from = b.line_start(i)
             let l = b.line(i)
@@ -67,7 +67,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
                 if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
-        }
+        } }
         let signs = draw_faults(mut v, t, first, end, w)
         for i in first..end {
             let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { NUMBERS }), font: ui.Font.aligned(13.0, MONO, .Right) })
@@ -122,10 +122,10 @@ priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
     out
 }
 
-/// Colours the ground under the part of line `l` that lies between two places of the text. A line end counts as half a letter.
-priv fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32) {
-    let a = t.doc.widths.column_in(l, std.num.max(from, start) - start)
-    let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len())) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
+/// Colours the ground under the part of line `l` that lies between two places of the text. The line is drawn from column `col` on. A line end counts as half a letter.
+fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32, col: f32 = 0.0) {
+    let a = t.doc.widths.column_in(l, std.num.max(from, start) - start, col)
+    let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len()), col) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
     let x = std.f32.max(t.gutter() + a * CELL - t.left, t.gutter() - 6.0)
     let z = std.f32.min(t.gutter() + b * CELL - t.left, w)
     if z > x { box(mut v, x, y, z - x, CODE_ROW, fill) }
@@ -137,7 +137,7 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, r: Row, from: f32, left: f32, w:
     let l = r.words
     let y = r.y
     let font = ui.Font.sized(14.0, MONO)
-    let (i, col) = (0u64, 0.0f32)
+    let (i, col) = (0u64, r.col)
     for p in r.spans {
         let color = ink(tone(p.tone))
         while i < p.end {
@@ -165,10 +165,13 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, r: Row, from: f32, left: f32, w:
     }
 }
 
+priv fn is_letter(t: str) -> bool { t.len() == 1 && ((t.byte(0) >= 'a' && t.byte(0) <= 'z') || (t.byte(0) >= 'A' && t.byte(0) <= 'Z')) }
 priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
     let keep = e.mods.shift
     match e.kind {
+        // On Linux a letter with Alt comes as typed text, which it isn't: it would take the place of what is chosen.
+        .Text { text } if e.mods.opt && !word && is_letter(text) => if text == "z" || text == "Z" { .Send(.Basic(.Wrap)) } else { .Pass }
         .Text { text } => .Send(.Typed(text.clone()))
         .Composing { text, .. } => .Send(.Composing(text.clone()))
         .Focus => .Send(.Typing(true))

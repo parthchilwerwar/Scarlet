@@ -1,0 +1,118 @@
+/// Lines that go on in the next row, in the window: a press lands on the letter that is drawn there, whatever stands between the lines.
+namespace scarlet
+
+priv fn some_lines(mut t: std.Tape, n: u64) -> str {
+    let out: str = ""
+    for _ in 0..n {
+        for _ in 0..t.pick(3) { out.push("    ") }
+        for _ in 0..(if t.pick(3) == 0 { t.pick(60) } else { t.pick(6) }) { out.push(["let ", "x", "one_long_name", " ", "é", "न", "👍 ", "(a, b) ", "\t", "// so "][t.pick(10)]) }
+        out.push("\n")
+    }
+    out
+}
+/// A narrow window with these words, where long lines go on.
+priv fn folding_rig(words: str) -> Rig {
+    let s = State { folder: "made-up" }
+    s.w = 1000.0
+    s.h = 600.0
+    s.settings.prefs = Prefs { wrap: true }
+    s.tabs.push(Tab.new("a.rs", words))
+    let r = rig(move s)
+    r.press(r.s.width_of(.Files) + 57.0, TABS_H + CODE_TOP + 4.0)
+    for _ in 0u64..6 { r.beat() }
+    r
+}
+/// What the clock sends while something is still to be counted.
+priv fn Rig.beat(mut r: Rig) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Colour, mut c)
+    r.show()
+}
+/// Each place in sight is where a press on it says, and no row is wider than the column.
+priv fn is_told_right(r: Rig) {
+    let t = r.s.tabs[r.s.at]
+    let (w, h) = (r.s.mid_w(), r.s.code_h())
+    for l in t.line_at(0.0)..t.line_at(h) + 1 {
+        let (at, end) = (t.doc.buf.line_start(l), t.doc.buf.line_end(l))
+        loop {
+            let p = t.spot_of(at)
+            if p.y >= 0.0 && p.y < h {
+                assert p.x < w - BAR_W + CELL
+                assert t.byte_at(p.x + 0.1, p.y + CODE_ROW * 0.5) == at
+                assert p.y + CODE_ROW <= t.foot_of(l) + 0.01 && p.y >= t.y_of(l) - 0.01
+            }
+            if at >= end { break }
+            at = t.doc.buf.right_of(at)
+        }
+    }
+}
+
+test "a press lands on the letter that is drawn there, with proposals between the lines or without" (seed: u64, mut t: std.Tape) {
+    let r = folding_rig(some_lines(mut t, 30))
+    for k in 0u64..3 {
+        if k == 1 {
+            let b = r.s.tabs[0].doc.buf
+            let (a, z) = (1 + t.pick(8), 12 + t.pick(10))
+            r.s.tabs[0].put_blocks([text.Block { from: b.line_start(a), to: b.line_start(a + t.pick(3)), text: some_lines(mut t, 2) }, text.Block { from: b.line_start(z), to: b.line_start(z + 1), text: some_lines(mut t, t.pick(4)) }])
+            r.beat()
+        }
+        r.s.tabs[0].top = (t.pick(40) * 11).to_f64()
+        r.beat()
+        is_told_right(r)
+    }
+}
+
+test "the caret's row is seen after whatever was done" (seed: u64, mut t: std.Tape) {
+    let r = folding_rig(some_lines(mut t, 60))
+    for _ in 0u64..14 {
+        match t.pick(9) {
+            0 => r.hit(.Down)
+            1 => r.hit(.Up)
+            2 => r.hit(.PageDown)
+            3 => r.hit(.PageUp, SHIFT)
+            4 => r.hit(.End, if t.pick(2) == 0 { CTRL } else { ui.Mods {} })
+            5 => r.types("some more words ")
+            6 => r.hit(.Backspace, CTRL)
+            7 => r.hit(.Enter)
+            _ => r.ctrl('z')
+        }
+        let at = r.s.tabs[0].spot_of(r.s.tabs[0].doc.sel.caret)
+        assert at.y >= 0.0 && at.y + CODE_ROW <= r.s.code_h()
+        assert at.x >= r.s.tabs[0].gutter() && at.x <= r.s.mid_w()
+    }
+    is_told_right(r)
+}
+
+test "turned on and off, what stood at the top stays there" {
+    let words: str = ""
+    for i in 0u64..400 { words.push("line $i ${std.text.repeat("and some words ", i % 23)}\n") }
+    let r = rig_of(words)
+    r.s.tabs[0].top = CODE_TOP.to_f64() + 200.0 * CODE_ROW.to_f64()
+    r.show()
+    assert r.s.tabs[0].line_at(1.0) == 200
+    r.ctrl_alt('z')
+    assert r.s.settings.prefs.wrap && r.s.tabs[0].doc.wraps()
+    for _ in 0u64..4 { r.beat() }
+    assert r.s.tabs[0].line_at(1.0) == 200 && r.s.tabs[0].doc.rows_all() > 800
+    r.ctrl_alt('z')
+    assert !r.s.tabs[0].doc.wraps() && r.s.tabs[0].line_at(1.0) == 200
+}
+
+test "a panel that is pulled makes the rows narrower, and the line at the top stays" {
+    let words: str = ""
+    for i in 0u64..300 { words.push("line $i ${std.text.repeat("and some words ", i % 19)}\n") }
+    let r = folding_rig(words)
+    r.s.tabs[0].top += r.s.tabs[0].y_of(150).to_f64()
+    r.beat()
+    let (line, cols) = (r.s.tabs[0].line_at(1.0), r.s.tabs[0].doc.wrap_cols())
+    r.ctrl('b')
+    for _ in 0u64..4 { r.beat() }
+    assert r.s.tabs[0].doc.wrap_cols() > cols && r.s.tabs[0].line_at(1.0) == line
+}
+
+priv fn typed_as(letter: str, mods: ui.Mods) -> ui.Reply<Msg> { code_input(ui.InputEvent { kind: .Text { text: letter.clone() }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods, time_ns: 0 }, false, false) }
+test "a letter with Alt is no text, and Z turns long lines on, where the system sends it as text" {
+    assert typed_as("f", ui.Mods { opt: true }) is .Pass && typed_as("z", ui.Mods { opt: true }) is .Send(.Basic(.Wrap))
+    // What a keyboard makes of a letter and another key is text.
+    assert typed_as("ł", ui.Mods { opt: true }) is .Send(.Typed(_)) && typed_as("f", ui.Mods {}) is .Send(.Typed(_))
+}

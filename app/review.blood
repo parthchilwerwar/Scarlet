@@ -59,12 +59,14 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
 }
 fn Tab.measure(mut t: Tab) {
     t.hunks = []
+    t.folds = []
     if t.fate is .Goes {
         t.hunks.push(Hunk { first: 0, line: text.lines_in(t.doc.text()), rows: 0 })
         return
     }
     if t.compared && t.blocks.is_empty() { for m in t.marks { t.hunks.push(Hunk { first: m.from, line: m.from, rows: text.lines_in(m.gone), to: m.to }) } }
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
+    if t.doc.wraps() { t.fold_hunks() }
 }
 /// The text tells how its places move only while somebody keeps some.
 fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() }
@@ -210,7 +212,7 @@ priv fn State.go_to(mut s: State, i: u64, nth: u64) {
     // Its new lines, too, as far as there is room.
     let h = s.code_h()
     let k = s.tabs[i].hunks[nth]
-    let foot = s.tabs[i].y_of(k.first) + (k.line - k.first + k.rows).to_f32() * CODE_ROW + CODE_ROW * 1.5
+    let foot = s.tabs[i].y_of(k.first) + (s.tabs[i].doc.rows_to(k.line) - s.tabs[i].doc.rows_to(k.first) + k.rows).to_f32() * CODE_ROW + CODE_ROW * 1.5
     if foot > h { s.tabs[i].top += std.f32.min(foot - h, std.f32.max(s.tabs[i].y_of(k.first) - CODE_ROW * 1.5, 0.0)).to_f64() }
 }
 priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {

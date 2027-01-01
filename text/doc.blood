@@ -55,6 +55,8 @@ pub struct Doc {
     priv planning: bool = false
     priv plan: Option<Plan> = .None
     pub widths: Widths = Widths {}
+    /// Which rows long lines go on in. See `wrap.blood`.
+    priv wrap: Wrap = Wrap {}
     pub indent: Indent
     /// What Enter puts in: as most lines of the file end.
     pub crlf: bool
@@ -197,6 +199,7 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
         for e in edits { all.push(Shift { from: e.from, to: e.to, len: e.text.len() }) }
         d.changes.push(all)
     }
+    let lines = if d.wraps() { d.patches(edits) } else { [] }
     // Many edits are quicker made by writing the whole text anew; how many depends on how much that is.
     if edits.len() <= 32 + d.buf.len() / 10_000 {
         // From the last to the first, so that the places of the others stay right.
@@ -216,6 +219,7 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
         d.buf = Buffer.new(all)
     }
     d.rev += 1
+    if d.wraps() { d.patch_rows(lines, edits) }
     back
 }
 

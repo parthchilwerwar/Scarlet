@@ -88,3 +88,47 @@ pub fn bench_frame_pick_heard(mut b: std.perf.Bencher) -> u64 {
     }
     r.s.seek_no
 }
+/// A letter in the middle of one line of 5 MB, as packed files have them: in one row, and where it goes on in 70,000.
+priv fn one_line_rig(wrap: bool) -> Rig {
+    let words = "function a(b,c){return b+c} var d = [1,2,3]; "
+    let t: str = ""
+    for _ in 0u64..(5_000_000 / words.len()) { t.push(words) }
+    let s = State { folder: "made-up" }
+    s.tabs.push(Tab.new("packed.js", t))
+    s.w = 1280.0
+    s.h = 800.0
+    s.settings.prefs = Prefs { wrap }
+    let r = rig(move s)
+    frame(mut r, .Colour)
+    r.s.tabs[0].doc.place(2_500_000, false)
+    r
+}
+pub fn bench_frame_one_line(mut b: std.perf.Bencher) -> u64 {
+    let r = one_line_rig(false)
+    while b.step() { frame(mut r, .Typed("x")) }
+    r.s.tabs[0].doc.rev()
+}
+pub fn bench_frame_wrap_one_line(mut b: std.perf.Bencher) -> u64 {
+    let r = one_line_rig(true)
+    while b.step() { frame(mut r, .Typed("x")) }
+    r.s.tabs[0].doc.rev()
+}
+/// The same as `type` and `scroll`, where long lines go on in the next row.
+priv fn wrap_rig() -> Rig {
+    let r = long_rig(50_000)
+    r.s.settings.prefs = Prefs { wrap: true }
+    for _ in 0u64..60 { frame(mut r, .Colour) }
+    r
+}
+pub fn bench_frame_wrap_type(mut b: std.perf.Bencher) -> u64 {
+    let r = wrap_rig()
+    let at = r.s.tabs[2].line_at(200.0)
+    r.s.tabs[2].doc.place(r.s.tabs[2].doc.buf.line_start(at), false)
+    while b.step() { frame(mut r, .Typed("x")) }
+    r.s.tabs[2].doc.rev()
+}
+pub fn bench_frame_wrap_scroll(mut b: std.perf.Bencher) -> u64 {
+    let r = wrap_rig()
+    while b.step() { frame(mut r, .Scroll { dx: 0.0, dy: 66.0 }) }
+    r.s.tabs[2].top.to_u64()
+}

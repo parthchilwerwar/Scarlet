@@ -63,12 +63,36 @@ pub fn Doc.select(mut d: Doc, s: Sel) {
 pub fn Doc.select_all(mut d: Doc) { d.select(Sel { anchor: 0, caret: d.buf.len() }) }
 
 priv fn Doc.climb(mut d: Doc, by: u64, down: bool, keep: bool) {
+    if d.wraps() {
+        d.climb_rows(by, down, keep)
+        return
+    }
     let line = d.buf.line_of(d.sel.caret)
     let goal = d.goal ?? d.column_of(d.sel.caret)
     let last = d.buf.lines() - 1
     // Past the first line lies its start, past the last its end.
     let to = if !down && line == 0 { 0 } else if down && line == last { d.buf.len() } else {
         d.at_column(if down { std.num.min(line + by, last) } else if line > by { line - by } else { 0 }, goal)
+    }
+    d.place(to, keep)
+    d.goal = .Some(goal)
+}
+
+/// The same where lines go on in the next row: from row to row.
+priv fn Doc.climb_rows(mut d: Doc, by: u64, down: bool, keep: bool) {
+    let line = d.buf.line_of(d.sel.caret)
+    let goal = d.goal ?? d.row_column(d.sel.caret)
+    let _ = d.count_line(line)
+    let (nth, last) = (d.row_at(d.sel.caret).0, d.buf.lines() - 1)
+    let more = d.rows_in(line) - 1 - nth
+    let to = if !down && line == 0 && nth == 0 { 0 } else if down && line == last && more == 0 { d.buf.len() } else if if down { by <= more } else { by <= nth } {
+        d.at_row_column(line, if down { nth + by } else { nth - by }, goal)
+    } else if by == 1 {
+        d.at_row_column(if down { line + 1 } else { line - 1 }, if down { 0 } else { std.u64.MAX }, goal)
+    } else {
+        let row = d.rows_to(line) + nth
+        let (l, n) = d.line_at_row(if down { row + by } else if row > by { row - by } else { 0 })
+        d.at_row_column(l, n, goal)
     }
     d.place(to, keep)
     d.goal = .Some(goal)

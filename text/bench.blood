@@ -79,3 +79,28 @@ priv fn many_cursors() -> Doc {
     d.go(.Right, false)
     d
 }
+
+/// Every line of it counted in rows of 40 letters, which the window does in parts.
+pub fn bench_text_wrap_all(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    let n: u64 = 0
+    while b.step() {
+        d.wrap_at(0)
+        d.wrap_at(40 + n % 2)
+        let _ = d.count_on(std.u64.MAX)
+        n += 1
+    }
+    d.rows_all()
+}
+/// Enter and taking it back at the start, where all rows lie behind it.
+pub fn bench_text_wrap_enter_and_undo(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    d.wrap_at(40)
+    let _ = d.count_on(std.u64.MAX)
+    d.place(d.buf.line_end(3), false)
+    while b.step() {
+        d.newline()
+        let _ = d.undo_once()
+    }
+    d.rev()
+}
