@@ -1,0 +1,101 @@
+/// What the system is asked to say while the window isn't in front.
+namespace scarlet
+
+priv fn Desk.goes_away(mut k: Desk, there: bool = false) needs { std.sys.Fs } { k.tells(.Resized { w: k.r.s.w, h: k.r.s.h, scale: 1.0, focused: there }) }
+priv fn Desk.notices(mut k: Desk) -> Vec<Notice> { std.mem.replace(mut k.r.s.notices.out, []) }
+priv fn Desk.replies_end(mut k: Desk, end: agent.End) needs { std.sys.Fs } {
+    k.hear(.Words { no: k.r.s.chat.no, text: "So it is." })
+    k.hear(.Done { no: k.r.s.chat.no, end: end.clone() })
+}
+
+test "the system is told once that a reply is done or failed, and only while the window isn't in front" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        k.replies_end(.Whole)
+        assert k.notices().is_empty()
+        k.asks("Two")
+        k.goes_away()
+        assert k.notices().is_empty()
+        k.replies_end(.Whole)
+        k.tells(.Blink)
+        assert k.notices() == [.Done]
+        // Back, and away again: nothing new happened.
+        k.goes_away(true)
+        k.goes_away()
+        assert k.notices().is_empty()
+        k.goes_away(true)
+        k.asks("Three")
+        k.goes_away()
+        k.replies_end(.Failed(.NoServer))
+        assert k.notices() == [.Failed]
+        // What the person stopped is no news.
+        k.goes_away(true)
+        k.asks("Four")
+        k.goes_away()
+        k.tells(.Chat(.Stop))
+        assert k.notices().is_empty()
+    }
+}
+
+test "a question is told once, and what waits in line is done only at its end" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Run it")
+        k.goes_away()
+        let _ = k.takes([a_run("echo secret-words")])
+        k.tells(.Blink)
+        assert k.notices() == [.Asks]
+        k.tells(.Blink)
+        assert k.notices().is_empty()
+        for n in [Notice.Done, .Changes, .Asks, .Failed] { assert !n.words().contains("secret") }
+        k.goes_away(true)
+        k.tells(.Chat(.Stop))
+        k.asks("One")
+        k.asks("Two")
+        k.goes_away()
+        k.replies_end(.Whole)
+        // The next one went.
+        assert k.notices().is_empty() && k.r.s.chat.busy
+        k.replies_end(.Whole)
+        assert k.notices() == [.Done]
+    }
+}
+
+test "changes that wait are said, and nobody is told who doesn't want it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Change it")
+        k.goes_away()
+        let _ = k.takes([edit("a.rs", "two", "TWO")])
+        k.replies_end(.Whole)
+        assert k.notices() == [.Changes]
+        k.goes_away(true)
+        k.tells(.Settings(.Prefs(Prefs { notify: false, ..k.r.s.settings.prefs.clone() })))
+        k.asks("Again")
+        k.goes_away()
+        k.replies_end(.Whole)
+        assert k.notices().is_empty()
+    }
+}
+
+test "notify-send gets one of our sentences and no key, and without it nothing happens" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, WinNotice } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let tool = "$d/notify-send"
+            std.sys.Fs.write(tool, std.bytes.of_str("#!/bin/sh\nprintf '%s|' \"$$@\" >> \"$${0%/*}/called\"\nenv >> \"$${0%/*}/around\"\n"))?
+            let c = std.sys.command("chmod")
+            c.args = ["+x", tool.clone()]
+            std.sys.Process.run(c)?
+            let tools = std.sync.Shared.new_mutex(project.Tools { roots: .Some([]), all: [("notify-send", [tool.clone()])] })
+            defer std.sync.Shared.release_mutex(move tools)
+            give_notice(.Changes, tools, ["PATH=/usr/bin:/bin"])
+            assert std.sys.Fs.read_text("$d/called")? == "--app-name=Scarlet|Scarlet|The agent is done. Its changes wait for you.|"
+            // One that lies in the open project is never started.
+            tools.with_mutex { mut t => t.roots = .Some([d.clone()]) }
+            give_notice(.Done, tools, ["PATH=/usr/bin:/bin"])
+            assert std.sys.Fs.read_text("$d/called")? == "--app-name=Scarlet|Scarlet|The agent is done. Its changes wait for you.|"
+        }?
+    }
+}

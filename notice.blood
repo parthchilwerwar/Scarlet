@@ -1,0 +1,31 @@
+/// Tells the person through the system: on Linux with the program `notify-send`, on Windows by flashing our button in the taskbar. Without the
+/// program, and on a Mac, nobody is told.
+namespace scarlet
+
+@target(os: "windows")
+shareable extern service WinNotice { fn flash() -> i32 = "scarlet_notice_flash" }
+
+/// One that hangs is ended, for the program can't close before it.
+const NOTICE_NS: u64 = 3_000_000_000
+
+/// The thread that tells. `env` is what the program gets to see: `env_without_key`.
+fn notice_on(notices: std.sync.Channel<Notice>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, std.sys.Process, std.sys.Fs } {
+    loop {
+        let .Some(n) = std.Result.ok(try notices.recv()) else { return }
+        give_notice(n, tools, env)
+    }
+}
+fn give_notice(n: Notice, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, std.sys.Process, std.sys.Fs } {
+    match std.os.target() {
+        .Windows => { let _ = WinNotice.flash() }
+        .Linux => {
+            let .Some(tool) = tools.with_mutex({ mut t => t.clone() }).place("notify-send") else { return }
+            let cmd = std.sys.command(tool)
+            cmd.args = ["--app-name=Scarlet", "Scarlet", n.words()]
+            cmd.env = .Some(env.clone())
+            cmd.timeout_ns = NOTICE_NS
+            let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        }
+        _ => {}
+    }
+}
