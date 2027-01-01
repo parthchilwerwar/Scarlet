@@ -101,7 +101,7 @@ priv fn from_env() -> FromEnv needs { std.sys.Env } {
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
     let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
     let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
@@ -156,6 +156,8 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
     let tools = std.sync.Shared.new_mutex(project.tools_here(["curl", "secret-tool"], env))
     defer std.sync.Shared.release_mutex(move tools)
     let hide = agent.key_names()
+    if std.sys.Env.var_non_empty(LETTERS).is_none() { hide.push(LETTERS.clone()) }
+    plain_letters()
     let (shells, home) = (shells_here(env), home_dir())
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
@@ -211,7 +213,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, wanted: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, wanted: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -435,5 +437,5 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, WinKeys, WinFolder, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
 }

@@ -1,0 +1,34 @@
+/// What Scarlet asks of the computer about itself: how much memory it takes. And on Windows, how letters are painted.
+namespace scarlet
+
+@target(os: "windows")
+extern service WinMeter {
+    fn memory() -> u64 = "scarlet_memory"
+    fn plain_letters() = "scarlet_plain_letters"
+}
+
+/// The toolkit's switch for ClearType, which the programs in the terminals needn't see.
+const LETTERS: str = "BLOOD_UI_CLEARTYPE"
+
+/// The memory that only Scarlet uses, in bytes: on Windows what the Task Manager calls Memory, on Linux what isn't read from a file.
+/// 0 when nobody knows.
+fn memory_now() -> u64 needs { WinMeter, std.sys.Fs } {
+    if std.os.target() is .Windows { return WinMeter.memory() }
+    if std.os.target() is .Linux { memory_in(std.sys.Fs.read_text("/proc/self/status") ?? "") } else { 0 }
+}
+
+/// Out of what Linux says about a program: its own, and the pictures it shares with the screen.
+fn memory_in(status: str) -> u64 {
+    let all: u64 = 0
+    for l in status.split("\n") { if l.starts_with("RssAnon:") || l.starts_with("RssShmem:") {
+        let kb: u64 = 0
+        for b in std.bytes.of_str(l) { if b >= '0' && b <= '9' { kb = kb * 10 + (b - '0').to_u64() } }
+        all += kb
+    } }
+    all * 1024
+}
+
+/// Whoever looks at the text sees grey letters on Windows: ClearType needs to know what is behind them, and there the light is a picture.
+/// But as soon as one box of the window is of one solid colour, the toolkit would paint the letters on it, and only those, with
+/// ClearType, and keep all letters in colours for it: 48 MB more. So all letters are painted alike.
+fn plain_letters() needs { WinMeter } { if std.os.target() is .Windows { WinMeter.plain_letters() } }
