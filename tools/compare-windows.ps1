@@ -286,6 +286,7 @@ function Look($name, $at) {
         $p.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
         $words = [Convert]::ToBase64String($m.ToArray())
         Write-Host "::group::picture $name"
+        Write-Host "Letters in the next lines: $($words.Length)"
         for ($i = 0; $i -lt $words.Length; $i += 4000) { Write-Host ("jpg:${name}:" + $words.Substring($i, [Math]::Min(4000, $words.Length - $i))) }
         Write-Host "::endgroup::"
     }
