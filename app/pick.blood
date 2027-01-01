@@ -2,7 +2,7 @@
 namespace scarlet
 
 @derive(Copy, Eq, Show)
-pub enum Pick { Files, Commands, Words, Uses, Names, All, Rename }
+pub enum Pick { Files, Commands, Words, Uses, Names, All, Rename, Branches }
 
 /// A line of its list.
 @derive(Eq, Show)
@@ -15,6 +15,9 @@ pub enum Item {
     Hit(u64, u64)
     /// The name `n` of what the server told.
     Name(u64)
+    /// The branch `n` of those that Git told, and one that there isn't yet.
+    Branch(u64)
+    Make(str)
 }
 
 pub struct Picker {
@@ -92,6 +95,7 @@ pub fn commands(s: State) -> Vec<Command> {
         out.push(Command { name: "Stage all changes", msg: .Git(.PutAll(true)) })
         out.push(Command { name: "Unstage all changes", msg: .Git(.PutAll(false)) })
         if s.can_commit() { out.push(Command { name: "Commit", msg: .Git(.Commit) }) }
+        for (name, m) in [("Switch the branch, or make one", FarMsg.Open), ("Fetch from the server", FarMsg.Fetch), ("Pull from the server", FarMsg.Pull), ("Push to the server", FarMsg.Push)] { out.push(Command { name: name.clone(), msg: .Git(.Far(m)) }) }
         if s.has_tab() { if !s.tabs[s.at].marks.is_empty() {
             out.push(Command { name: if s.tabs[s.at].compared { "Hide what changed" } else { "Show what changed" }, msg: .Git(.Compare) })
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
@@ -165,6 +169,7 @@ pub fn key_of(name: str) -> str {
         "Offer what fits here" => "Ctrl+Space"
         "Format this file" => "Ctrl+Alt+F"
         "Find all uses" => "Shift+F12"
+        "Switch the branch, or make one" => "Ctrl+Shift+B"
         "Rename this name everywhere" => "F2"
         "Go to a name in this file" => "Ctrl+Shift+O"
         "Go to file" => "Ctrl+P"
@@ -297,6 +302,11 @@ priv fn State.ranked(mut s: State) {
             s.rank_names()
             return
         }
+        .Branches => {
+            s.pick = .Some(p)
+            s.rank_branches()
+            return
+        }
         .Commands => {
             p.items = []
             let names: Vec<str> = []
@@ -412,6 +422,11 @@ priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
     // Whatever is still being looked for.
     if p.kind is .Words { s.asks.push(.Nothing) }
     match p.items[i] {
+        .Branch(n) => s.take_branch(s.git.branches[n].clone(), mut c)
+        .Make(name) => {
+            s.go_home(mut c)
+            s.does_far(.Make(name.clone()))
+        }
         .Name(n) => s.open_file(p.more.names[n].path, mut c, Place { point: .Some(p.more.names[n].at) })
         .File(rel) => s.open_file(project.join(s.root, rel), mut c)
         .Command(name) => {

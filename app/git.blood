@@ -14,6 +14,10 @@ pub struct Git {
     pub message: str = ""
     /// What is being done: "" when nothing is.
     pub busy: str = ""
+    /// It can be stopped.
+    pub stops: bool = false
+    /// For the picker.
+    pub branches: Vec<project.Branch> = []
     pub asks: Vec<project.GitAsk> = []
 }
 
@@ -37,7 +41,11 @@ pub enum GitMsg {
     /// The open file with what was taken out of it, or without.
     Compare
     Roll(f32)
+    Far(FarMsg)
 }
+/// Other branches, and servers: `app/branches.blood`. `Open`: the list of all branches.
+@derive(Copy, Eq, Show)
+pub enum FarMsg { Open, Fetch, Pull, Push, Stop, Explain }
 
 /// The box over the list: the message and its button.
 pub const COMMIT_H: f32 = 92.0
@@ -64,6 +72,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
             if !rels.is_empty() { s.does_git(if take { "Staging" } else { "Unstaging" }, if take { .Stage(rels) } else { .Unstage(rels) }) }
         }
         .Open(rel) => s.open_change(rel, mut c)
+        .Far(x) => s.on_far(x, mut c)
         .Compare => {
             s.menu = .None
             if s.has_tab() {
@@ -72,7 +81,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
                 s.tabs[i].stay { mut t => t.compared = on }
             }
         }
-        .Roll(dy) => s.git.top = std.f32.clamp(s.git.top + dy, 0.0, std.f32.max((s.git_rows().len() + 2).to_f32() * TREE_ROW + TABS_H + COMMIT_H - s.h, 0.0))
+        .Roll(dy) => s.git.top = std.f32.clamp(s.git.top + dy, 0.0, std.f32.max((s.git_rows().len() + 2).to_f32() * TREE_ROW + TABS_H + (if s.git.now is .Some(r) { commit_h(r) } else { COMMIT_H }) - s.h, 0.0))
     }
 }
 
@@ -142,9 +151,10 @@ priv fn State.heard_git(mut s: State, move n: project.GitNews) {
                 if i == s.at && !s.tabs[i].marks.is_empty() { s.at_line(s.tabs[i].marks[0].from) }
             }
         }
-        .Done { no, deed, why } => if no == s.no {
+        .Branches { no, all, why } => if no == s.no { s.heard_branches(all, why) }
+        .Done { no, deed, why, said } => if no == s.no {
             s.git.busy = ""
-            if !why.is_empty() { s.tell(if deed is .Commit(_) { "Git didn't commit" } else { "Git didn't do that" }, why) } else if deed is .Commit(_) { s.git.message = "" }
+            if deed.is_far() { s.far_done(deed, why, said) } else if !why.is_empty() { s.tell(if deed is .Commit(_) { "Git didn't commit" } else { "Git didn't do that" }, why) } else if deed is .Commit(_) { s.git.message = "" }
         }
     }
 }

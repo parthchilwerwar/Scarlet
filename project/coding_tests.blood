@@ -57,7 +57,11 @@ test "whatever bytes can be shown are written back the same" (seed: u64, mut t: 
         if wide { b.push(0) }
     }
     let wish: Option<Coding> = if t.pick(2) == 0 { .None } else { .Some(CODINGS[t.pick(CODINGS.len())]) }
-    if text_in(b, wish) is .Some((x, c)) { assert c.write(x) == .Ok(b.clone()) && c.stamp(x) == .Some(stamp_of(b)) }
+    // None: it is no text, for it has signs in it that no text has.
+    assert match text_in(b, wish) {
+        .Some((x, c)) => c.write(x) == .Ok(b.clone()) && c.stamp(x) == .Some(stamp_of(b))
+        .None => b.any({ x => x < 32 || x > 126 })
+    }
     for c in CODINGS { if c.read(b) is .Some(x) { assert c.write(x) == .Ok(b.clone()) } }
 }
 

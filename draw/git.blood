@@ -41,7 +41,8 @@ fn draw_branch(mut v: ui.View<Msg>, look: Look, s: State) {
         sign(mut v, look, "i", if clash { .Warning } else { .Branch }, 14.0, 13.0, if clash { AMBER } else if hot { TEXT } else { DIM })
         // A long name gives way.
         let st = type_of(12.0, MEDIUM, if hot { TEXT } else { DIM })
-        line(mut v, "n", r.branch, px(std.f32.min(wide(mut v, r.branch, st), 180.0)), st)
+        line(mut v, "n", r.branch, px(std.f32.min(wide(mut v, r.branch, st), if s.mid_w() < 440.0 { 110.0 } else { 180.0 })), st)
+        if r.halfway is .Some(h) { word(mut v, "h", begun(h).0, type_of(12.0, MEDIUM, AMBER)) }
         let n = r.changes.len() + r.more
         if n > 0 { word(mut v, "c", "$n", type_of(12.0, REGULAR, FAINT)) }
     }
@@ -81,13 +82,14 @@ fn draw_marks(mut v: ui.View<Msg>, t: Tab, h: f32) {
 /// The list of changes, in the place of the files.
 fn draw_listed(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(r) = s.git.now else { return }
+    draw_way(mut v, look, s, r)
     draw_commit(mut v, look, s, r)
     let rows = s.git_rows()
     if rows.is_empty() {
         empty(mut v, look, "none", s.width_of(.Files), .Check, "Nothing changed", "All files are as they were at the last commit.") { _v => }
         return
     }
-    let room = std.f32.max(s.h - TABS_H - COMMIT_H - 8.0, TREE_ROW)
+    let room = std.f32.max(s.h - TABS_H - commit_h(r) - 8.0, TREE_ROW)
     let count = rows.len()
     let top = std.f32.clamp(s.git.top, 0.0, std.f32.max(count.to_f32() * TREE_ROW - room, 0.0))
     let first = std.num.min((top / TREE_ROW).to_u64(), count)

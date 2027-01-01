@@ -271,7 +271,7 @@ priv fn hear_shell(mut x: Slot, news: std.sync.Channel<ShellNews>) -> bool needs
 
 /// Reads what Git knows, and has the installed program do what was asked. Of several questions how it stands only the last is answered,
 /// so that a long copy into the folder doesn't make it look a thousand times.
-fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project.GitNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Process } {
+fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project.GitNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let eye = project.Eye.new()
     let owed: Option<project.GitAsk> = .None
     let watched: Option<(u64, str)> = .None
@@ -300,5 +300,26 @@ fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project
             let _ = news.try_send(n.clone())
         }
         if told { wake(window) }
+    }
+}
+
+/// What may take long in Git, for it needs a server or other files. On a thread of its own, so that the marks beside the lines don't wait for it.
+fn git_far_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project.GitNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let next: Option<project.GitAsk> = .None
+    loop {
+        let a = std.mem.take(mut next) ?? ((try asks.recv()).ok() ?? return)
+        // Whatever else is asked is about something that has ended.
+        let .Do { no, root, deed } = a else { continue }
+        // Something else to do comes from another folder: nobody waits for this one any more.
+        let (why, said) = match project.act_far(root, deed, env, { =>
+            if !deed.can_stop() { return false }
+            if asks.try_recv() is .Ok(x) { next = .Some(x) }
+            next.is_some() || asks.is_closed()
+        }) {
+            .Ok(said) => ("", said.clone())
+            .Err(why) => (why.clone(), "")
+        }
+        let _ = news.try_send(.Done { no, deed, why, said })
+        wake(window)
     }
 }

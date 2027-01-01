@@ -21,7 +21,7 @@ priv const ENDS_SIZED: u64 = 30_000
 /// What the installed Git says is set. Without one: what its installer sets on this system.
 fn turning_of(root: str, env: Vec<str>) -> Turning needs { std.sys.Fs, std.sys.Process } {
     let out = Turning { auto: std.path.host_flavor() is .Windows, modes: !(std.path.host_flavor() is .Windows) }
-    let said = match ask_git(root, ["config", "--get-regexp", "^core\\.(autocrlf|filemode)$"], env) {
+    let said = match look_git(root, ["config", "--get-regexp", "^core\\.(autocrlf|filemode)$"], env) {
         .Ok(x) => x
         // It says nothing when nothing is set.
         .Err(why) => if why.is_empty() { "" } else { return out }
@@ -50,7 +50,7 @@ priv fn turns_of(r: git.Repo, rels: Vec<str>, t: Turning, env: Vec<str>) -> Map<
             args.push(rels[i].clone())
             i += 1
         }
-        let said = ask_git(r.root, args, env).ok() ?? return out
+        let said = look_git(r.root, args, env).ok() ?? return out
         let parts = said.split("\0")
         let k: u64 = 0
         // Nine words for each file: its name, what is asked and the answer, three times.

@@ -27,6 +27,12 @@ pub struct RepoState {
     pub more: u64
     /// Git's own words for the commit that ends a merge; "" when there is none on its way.
     pub words: str
+    /// No branch is open: a single commit is, or one is being rebased.
+    pub alone: bool = false
+    pub halfway: Option<Halfway> = .None
+    /// None: it goes with no branch on a server.
+    pub away: Option<Away> = .None
+    pub target: Option<Target> = .None
 }
 
 /// Lines `from` to `to` of a text are not what they were at the last commit: there stood `gone`.
@@ -41,16 +47,24 @@ pub enum GitAsk {
     /// What changed in this text of the file `rel`?
     Marks { no: u64, root: str, tab: u64, rev: u64, rel: str, text: str, coding: Coding = .Utf8 }
     Do { no: u64, root: str, deed: Deed }
+    Branches { no: u64, root: str }
+    /// What is being done and can be stopped is stopped.
+    Stop
 }
+/// The last ones are told in `branches.blood`. `name` of a push is the branch here, and there it is called the same; `new`: it isn't there yet.
 @derive(Eq, Show)
-pub enum Deed { Stage(Vec<str>), Unstage(Vec<str>), Commit(str) }
+pub enum Deed { Stage(Vec<str>), Unstage(Vec<str>), Commit(str), Switch { name: str, far: bool }, Make(str), Fetch(str), Pull, Push { remote: str, name: str, new: bool } }
+/// Whether it may take long. Such things are done on a thread of their own.
+pub fn Deed.is_far(d: Deed) -> bool { !(d is .Stage(_) | .Unstage(_) | .Commit(_)) }
 
 pub enum GitNews {
     /// None: the folder isn't in a repository.
     Stands { no: u64, now: Option<RepoState> }
     /// `known`: the last commit has the file. If not, all of it is marked.
     Marks { no: u64, tab: u64, rev: u64, known: bool, marks: Vec<Mark> }
-    Done { no: u64, deed: Deed, why: str }
+    /// `why` it didn't work, or "". `said` is what came of it.
+    Done { no: u64, deed: Deed, why: str, said: str = "" }
+    Branches { no: u64, all: Vec<Branch>, why: str }
 }
 
 /// More changes are not listed, and longer texts not compared.
@@ -65,15 +79,18 @@ pub struct Eye {
     priv past: Vec<(str, Option<str>)> = []
     /// What is set about line ends, for the folder and the settings of its repository as they were then.
     priv turning: Option<(str, Turning)> = .None
+    /// The same for the branch on the server, and its name in full.
+    priv away: Option<(str, Option<Away>, Option<Target>)> = .None
+    priv away_ref: str = ""
 }
 
 pub fn Eye.new() -> Eye { Eye {} }
 
 /// `env` is what the installed program gets to see.
-pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process } {
+pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move a {
         .Look { no, root, sure } => {
-            let now = signs_of(root)
+            let now = signs_of(root, e.away_ref)
             if !sure && now == e.seen { return [] }
             e.seen = now
             [GitNews.Stands { no, now: e.state(root, env) }]
@@ -84,10 +101,18 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
             [GitNews.Marks { no, tab, rev, known: old.is_some(), marks: marks_between(old ?? "", text) }]
         }
         .Do { no, root, deed } => {
-            let why = act(root, deed, env)
-            e.seen = signs_of(root)
-            [GitNews.Done { no, deed, why }, GitNews.Stands { no, now: e.state(root, env) }]
+            let (why, said) = if deed.is_far() { match act_far(root, deed, env, { => false }) {
+                .Ok(said) => ("", said.clone())
+                .Err(why) => (why.clone(), "")
+            } } else { (act(root, deed, env), "") }
+            e.seen = signs_of(root, e.away_ref)
+            [GitNews.Done { no, deed, why, said }, GitNews.Stands { no, now: e.state(root, env) }]
         }
+        .Branches { no, root } => match branches_of(root, env) {
+            .Ok(all) => [GitNews.Branches { no, all: all.clone(), why: "" }]
+            .Err(why) => [GitNews.Branches { no, all: [], why: why.clone() }]
+        }
+        .Stop => []
     }
 }
 
@@ -96,16 +121,42 @@ fn Eye.state(mut e: Eye, root: str, env: Vec<str>) -> Option<RepoState> needs { 
     let key = "$root ${if (try std.sys.Fs.lstat(in_dir(r.common_dir, "config"))).ok() is .Some(x) { "${x.len} ${x.modified.ns}" } else { "" }}"
     let t: Option<Turning> = if e.turning is .Some((k, t)) { if k == key { .Some(t) } else { .None } } else { .None }
     let now = t ?? turning_of(root, env)
-    e.turning = .Some((key, now))
-    state_for_git(root, now, env)
+    e.turning = .Some((key.clone(), now))
+    let out = state_for_git(root, now, env) ?? return .None
+    if out.alone || out.first { return .Some(out) }
+    // How far it is from the one on the server is counted anew only when one of both went on, or something was set.
+    let about = "$key ${out.branch} ${head_of(r)}"
+    if e.away is .Some((k, away, target)) { if k == "$about ${set_at(r, e.away_ref)}" {
+        out.away = away.clone()
+        out.target = target.clone()
+        return .Some(out)
+    } }
+    let ties = ties_of(root, out.branch, env)
+    e.away_ref = ties.full.clone()
+    out.target = target_of(ties, out.branch)
+    if !ties.full.is_empty() {
+        let n = apart(root, "refs/heads/${out.branch}", ties.full, env)
+        if n.is_none() { if out.target is .Some(t) { out.target = .Some(Target { new: true, remote: t.remote.clone() }) } }
+        out.away = .Some(Away { name: ties.short.clone(), remote: ties.remote.clone(), ahead: n.map({ move x => x.0 }) ?? 0, behind: n.map({ move x => x.1 }) ?? 0, gone: n.is_none() })
+    }
+    e.away = .Some(("$about ${set_at(r, e.away_ref)}", out.away.clone(), out.target.clone()))
+    .Some(out)
+}
+/// When the branch `name` was last moved, without reading all that there are: in a file of its own, or in the one for all.
+priv fn set_at(r: git.Repo, name: str) -> str needs { std.sys.Fs } {
+    if name.is_empty() { return "" }
+    let out: str = ""
+    for x in [name.clone(), "packed-refs"] { out.push(if (try std.sys.Fs.lstat(in_dir(r.common_dir, x))).ok() is .Some(i) { " ${i.len} ${i.modified.ns}" } else { " -" }) }
+    out
 }
 
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
-priv fn signs_of(root: str) -> str needs { std.sys.Fs } {
+priv fn signs_of(root: str, away: str) -> str needs { std.sys.Fs } {
     let .Some(r) = (try git.discover(root)).ok() else { return "none" }
     let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
-    out.push(if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false { " merge" } else { "" })
+    if halfway_in(r) is .Some(x) { out.push(" $x") }
+    out.push(set_at(r, away))
     out
 }
 /// The commit that HEAD is at; "" when there is none.
@@ -126,8 +177,9 @@ fn state_for_git(root: str, turning: Turning, env: Vec<str>) -> Option<RepoState
 }
 priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> RepoState needs { std.sys.Fs } {
     let at = head_of(r)
-    let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? (if at.len() > 8 { at[0..8].clone() } else { "no branch" })
-    let out = RepoState { branch, first: at.is_empty(), changes: [], more: 0, words: "" }
+    let (open, rebased): (Option<str>, str) = ((try git.refs.head_branch(r)).ok() ?? .None, rebased_branch(r))
+    let branch = open.clone() ?? (if !rebased.is_empty() { rebased.clone() } else if at.len() > 8 { at[0..8].clone() } else { "no branch" })
+    let out = RepoState { branch, first: at.is_empty(), changes: [], more: 0, words: "", alone: open.is_none(), halfway: halfway_in(r) }
     for x in all {
         let staged: Option<Kind> = match x.index {
             .Unchanged => .None
@@ -270,6 +322,7 @@ fn words_for(deed: Deed, first: bool) -> Vec<Vec<str>> {
         .Commit(m) => return [["commit", "--quiet", "-m", m.clone()]]
         .Stage(rels) => (rels.clone(), ["--literal-pathspecs", "add", "--all", "--"])
         .Unstage(rels) => (rels.clone(), if first { ["--literal-pathspecs", "rm", "--cached", "--force", "-r", "--quiet", "--"] } else { ["--literal-pathspecs", "reset", "--quiet", "--"] })
+        _ => return []
     }
     let out: Vec<Vec<str>> = []
     let size = std.u64.MAX

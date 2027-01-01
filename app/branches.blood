@@ -1,0 +1,188 @@
+/// Branches and servers, beside the commit: another branch, a new one, fetch, pull and push. What could be lost is told before, and then nothing is done.
+namespace scarlet
+
+/// What Git has begun here: for the status bar, for the panel, and what ends it.
+pub fn begun(h: project.Halfway) -> (str, str, str) {
+    match h {
+        .Merge => ("merging", "A merge is half done", "Settle the conflicts, stage the files and commit. To give it up: git merge --abort in a terminal.")
+        .Rebase { at, of } => (if of > 0 { "rebasing $at/$of" } else { "rebasing" }, "A rebase is half done", "Settle the conflicts and stage the files, then in a terminal git rebase --continue, or git rebase --abort to give it up.")
+        .Pick => ("picking", "A cherry-pick is half done", "Settle the conflicts, stage the files and commit. To give it up: git cherry-pick --abort in a terminal.")
+        .Revert => ("reverting", "A revert is half done", "Settle the conflicts, stage the files and commit. To give it up: git revert --abort in a terminal.")
+        .Bisect => ("bisecting", "Git is looking for a commit", "It was asked to with git bisect. To end that: git bisect reset in a terminal.")
+    }
+}
+
+/// Why this can't be done now, as a title and a reason.
+priv fn State.git_bars(s: State, deed: project.Deed) -> Option<(str, str)> {
+    let .Some(r) = s.git.now else { return .Some(("No repository is open", "This folder isn't in one. In a terminal, git init makes one.")) }
+    let moves = deed.turns_files() || deed is .Make(_)
+    if moves { if r.halfway is .Some(h) { return .Some((begun(h).1, "That comes first. ${begun(h).2}")) } }
+    if !deed.turns_files() { return .None }
+    if s.serve.mending.is_some() { return .Some(("A new name is being written", "Try it again in a moment.")) }
+    let open: Vec<str> = []
+    for t in s.tabs {
+        if !t.is_unsaved() || t.path.is_empty() || project.rel_of(s.root, t.path).is_none() { continue }
+        // One that went away with the last branch has nothing of its own.
+        if t.gone && t.base.is_some() && t.base == t.coding.stamp(t.doc.text()) { continue }
+        open.push(t.name.clone())
+    }
+    if open.is_empty() { return .None }
+    .Some((if open.len() == 1 { "${open[0]} isn't saved" } else { "${open.len()} files aren't saved" }, "${if deed is .Pull { "Pulling" } else { "Switching" }} changes files on the disk. Save ${if open.len() == 1 { "it" } else { "them" }} first, or take the changes back."))
+}
+fn State.does_far(mut s: State, move deed: project.Deed) {
+    s.hush()
+    s.menu = .None
+    if !s.git.busy.is_empty() { return }
+    if s.git_bars(deed) is .Some((what, why)) {
+        s.tell(what, why)
+        return
+    }
+    s.note = .None
+    s.git.busy = match deed {
+        .Switch { .. } => "Switching"
+        .Make(_) => "Making it"
+        .Fetch(_) => "Fetching"
+        .Pull => "Pulling"
+        _ => "Pushing"
+    }
+    s.git.stops = deed.can_stop()
+    s.git.asks.push(.Do { no: s.no, root: s.root.clone(), deed })
+}
+
+fn State.on_far(mut s: State, move m: FarMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Open => {
+            s.menu = .None
+            s.hush()
+            if s.ask.is_some() { return }
+            if s.git_bars(.Fetch("")) is .Some((what, why)) {
+                s.tell(what, why)
+                return
+            }
+            s.git.branches = []
+            s.pick = .Some(Picker { kind: .Branches, busy: true })
+            s.git.asks.push(.Branches { no: s.no, root: s.root.clone() })
+            c.focus(pick_id())
+        }
+        .Fetch => {
+            let remote = if s.git.now is .Some(r) { asked_remote(r) } else { "" }
+            if remote.is_empty() && s.git.now.is_some() { s.tell("There is no server to ask", NO_SERVER) } else { s.does_far(.Fetch(remote)) }
+        }
+        .Pull => s.does_far(.Pull)
+        .Push => {
+            let .Some(r) = s.git.now else { return s.does_far(.Pull) }
+            if r.alone || r.first {
+                s.tell("There is nothing to push", if r.first { "Commit something first." } else { "No branch is open. Make one first." })
+                return
+            }
+            let .Some(t) = r.target else {
+                s.tell("There is no server to push to", NO_SERVER)
+                return
+            }
+            s.does_far(.Push { remote: t.remote.clone(), name: r.branch.clone(), new: t.new })
+        }
+        .Explain => if s.git.now is .Some(r) { if r.halfway is .Some(h) { s.tell(begun(h).1, begun(h).2) } }
+        .Stop => if s.git.stops && !s.git.busy.is_empty() { s.git.asks.push(.Stop) }
+    }
+}
+const NO_SERVER: str = "This repository knows none, or several. In a terminal: git remote add origin ADDRESS, or git push -u NAME BRANCH."
+
+/// The server of the branch that this one goes with, or else the one to push to.
+priv fn asked_remote(r: project.RepoState) -> str {
+    if r.away is .Some(a) { if !a.remote.is_empty() && a.remote != "." { return a.remote.clone() } }
+    if r.target is .Some(t) { t.remote.clone() } else { "" }
+}
+pub fn ahead_of(r: project.RepoState) -> u64 { if r.away is .Some(a) { a.ahead } else { 0 } }
+pub fn fetch_words(r: project.RepoState) -> str { "Look for new commits on ${asked_remote(r)}" }
+/// How the branch stands to the one on the server.
+pub fn apart_words(r: project.RepoState) -> str {
+    let .Some(a) = r.away else { return "${r.branch} isn't on a server yet" }
+    if a.gone { return "${a.name} isn't on the server any more" }
+    if a.ahead + a.behind == 0 { return "As ${a.name}" }
+    "As last fetched: ${if a.behind > 0 { "${a.behind} to pull" } else { "" }}${if a.ahead > 0 && a.behind > 0 { ", " } else { "" }}${if a.ahead > 0 { "${a.ahead} to push" } else { "" }}"
+}
+
+/// What the button for pushing says: where it goes, letter for letter.
+pub fn push_words(r: project.RepoState) -> str {
+    let .Some(t) = r.target else { return "Push" }
+    let n = ahead_of(r)
+    if t.new { "Push ${r.branch} to ${t.remote} as a new branch" } else if n == 0 { "Push to ${t.remote}/${r.branch}" } else { "Push ${project.commits(n)} to ${t.remote}/${r.branch}" }
+}
+pub fn pull_words(r: project.RepoState) -> str {
+    let .Some(a) = r.away else { return "Pull" }
+    if a.behind == 0 { "Pull from ${a.name}" } else { "Pull ${project.commits(a.behind)} from ${a.name}" }
+}
+
+/// Something like that is done, or not.
+fn State.far_done(mut s: State, deed: project.Deed, why: str, said: str) {
+    s.git.stops = false
+    // The button that stops it goes, and its name with it.
+    s.hush()
+    // What is open is read again at once. The folder's watcher may take a moment, or not see everything.
+    if deed.turns_files() { s.touched([]) }
+    s.look_git()
+    if why == project.STOPPED { return }
+    if !why.is_empty() {
+        s.tell(match deed {
+            .Switch { .. } => "Git didn't switch"
+            .Make(_) => "Git didn't make the branch"
+            .Fetch(_) => "Git didn't fetch"
+            .Pull => "Git didn't pull"
+            _ => "Git didn't push"
+        }, why)
+        return
+    }
+    if said.is_empty() { return }
+    s.note = .Some(Note { what: match deed {
+        .Switch { .. } => "Switched"
+        .Make(_) => "Made"
+        .Fetch(_) => "Fetched"
+        .Pull => "Pulled"
+        _ => "Pushed"
+    }, why: said.clone(), fine: !(deed is .Switch { .. }) })
+}
+fn State.heard_branches(mut s: State, move all: Vec<project.Branch>, why: str) {
+    s.git.branches = all
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    if p.kind is .Branches {
+        p.busy = false
+        p.more.why = why.clone()
+    }
+    s.pick = .Some(p)
+    s.rank_branches()
+}
+/// A name as it would be: Git takes no spaces.
+priv fn as_branch(words: str) -> str {
+    let out: str = ""
+    for x in std.text.trim(words).split_whitespace() { out.push("${if out.is_empty() { "" } else { "-" }}$x") }
+    out
+}
+
+/// All branches, the open one first, then those with the newest commits. A name that there is none for can be made.
+fn State.rank_branches(mut s: State) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    if p.kind is .Branches {
+        p.items = []
+        p.at = 0
+        p.top = 0.0
+        let names: Vec<str> = []
+        for b in s.git.branches { names.push(b.name.clone()) }
+        let words = std.text.trim(p.text)
+        if words.is_empty() {
+            for here in [true, false] { for i in 0..names.len() { if s.git.branches[i].here == here { p.items.push(.Branch(i)) } } }
+            // Enter alone goes to the one before, as often as it is pressed.
+            if p.items.len() > 1 { if p.items[0] is .Branch(i) { if s.git.branches[i].here { p.at = 1 } } }
+        } else {
+            let m = fuzzy.Matcher.new(.Smart)
+            for x in m.rank_lines(words, names, 0, .Fuzzy) { p.items.push(.Branch(x.index)) }
+            let new = as_branch(words)
+            let there = s.git.branches.any({ b => b.name == new || (b.far && project.own_name(b.name) == new) })
+            if !p.busy && !there && project.may_be_branch(new) { p.items.push(.Make(new)) }
+        }
+    }
+    s.pick = .Some(p)
+}
+fn State.take_branch(mut s: State, b: project.Branch, mut c: ui.Cmds<Msg>) {
+    s.go_home(mut c)
+    if !b.here { s.does_far(.Switch { name: b.name.clone(), far: b.far }) }
+}
