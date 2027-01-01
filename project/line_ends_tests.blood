@@ -1,0 +1,84 @@
+/// Line ends in the list of changes: the same as the real `git status` says, whatever is set.
+namespace scarlet.project
+
+priv fn git_here(d: str, args: Vec<str>, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+    match ask_git(d, args, env) {
+        .Ok(x) => x
+        .Err(why) => "trouble: $why"
+    }
+}
+priv fn surroundings() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.starts_with("GIT_") { out.push("$k=$v") } }
+    for x in ["GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"] { out.push(x.clone()) }
+    out
+}
+priv fn sign(k: Option<Kind>) -> str {
+    match k {
+        .None => " "
+        .Some(.New) => "A"
+        .Some(.Changed) => "M"
+        .Some(.Gone) => "D"
+        .Some(.Clash) => "U"
+    }
+}
+priv fn only_in(a: str, b: str) -> str {
+    let out: str = ""
+    for l in a.split("\n") { if !"\n$b".contains("\n$l\n") && !l.is_empty() { out.push("$l;") } }
+    out
+}
+/// As `git status --porcelain` says it.
+priv fn as_git(r: Option<RepoState>) -> str {
+    let .Some(x) = r else { return "none" }
+    let out: str = ""
+    for c in x.changes { out.push(if c.open == .Some(.New) { "?? ${c.rel}\n" } else { "${sign(c.staged)}${sign(c.open)} ${c.rel}\n" }) }
+    out
+}
+
+test "what git status says about line ends is what the list says, whatever is set" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let env = surroundings()
+            let texts = ["a\nb\n", "a\r\nb\r\n", "a\r\nb\n", "a\nb\r\n", "a\rb\n", "a\r\n\u{1}\u{2}\u{3}\r\n", "b\na\n", "a\r\nb\r\nc", "", "\r\n"]
+            let names = ["a.txt", "b.txt", "c.sh", "in/d.txt"]
+            let _ = git_here(d, ["init", "-q", "-b", "main"], env)
+            let autos = ["false", "true", "input", ""]
+            let auto = autos[t.pick(4)]
+            // Some are put in before it is set, so that Git holds CR, too.
+            let early = t.pick(3) == 0
+            if !early && !auto.is_empty() { let _ = git_here(d, ["config", "core.autocrlf", auto.clone()], env) }
+            if t.pick(4) == 0 { let _ = git_here(d, ["config", "core.eol", if t.pick(2) == 0 { "crlf" } else { "lf" }], env) }
+            std.sys.Fs.make_dir_all(join(d, "in"))?
+            for n in names { std.sys.Fs.write(join(d, n), std.bytes.of_str(texts[t.pick(texts.len())]))? }
+            let rules = ["", "", "* text=auto\n", "* text\n", "* -text\n", "*.txt eol=crlf\n", "*.txt eol=lf\n*.sh text eol=crlf\n", "* text=auto eol=crlf\na.txt binary\n", "*.txt -crlf\n* crlf=input\n", "* text=auto\n/a.txt -text\nin/** text eol=crlf\n"]
+            let rule = rules[t.pick(rules.len())]
+            let late = t.pick(2) == 0
+            if !late && !rule.is_empty() { std.sys.Fs.write(join(d, ".gitattributes"), std.bytes.of_str(rule))? }
+            let _ = git_here(d, ["-c", "core.safecrlf=false", "add", "."], env)
+            let _ = git_here(d, ["commit", "-q", "-m", "x"], env)
+            if early && !auto.is_empty() { let _ = git_here(d, ["config", "core.autocrlf", auto.clone()], env) }
+            if late && !rule.is_empty() { std.sys.Fs.write(join(d, ".gitattributes"), std.bytes.of_str(rule))? }
+            // Git writes some of them itself, which turns them.
+            for n in names { if t.pick(2) == 0 {
+                std.sys.Fs.remove(join(d, n))?
+                let _ = git_here(d, ["checkout", "--", n.clone()], env)
+            } }
+            // And somebody else writes some: another text, other ends, or the same once more.
+            for n in names {
+                let old = std.sys.Fs.read(join(d, n))?
+                match t.pick(6) {
+                    0 => std.sys.Fs.write(join(d, n), std.bytes.of_str(texts[t.pick(texts.len())]))?
+                    1 => std.sys.Fs.write(join(d, n), bare_ends(old))?
+                    2 => std.sys.Fs.write(join(d, n), std.bytes.of_str(std.bytes.to_str(bare_ends(old))?.replace("\n", "\r\n")))?
+                    3 => std.sys.Fs.write(join(d, n), old)?
+                    _ => {}
+                }
+            }
+            let e = Eye {}
+            let mine = as_git(e.state(d, env))
+            let real = git_here(d, ["status", "--porcelain", "-uall", "--no-renames"], env)
+            let setup = "autocrlf '$auto', early $early, late $late, attributes '$rule'"
+            assert "$setup; only here: ${only_in(mine, real)}; only in Git: ${only_in(real, mine)}" == "$setup; only here: ; only in Git: "
+        }?
+    }
+}

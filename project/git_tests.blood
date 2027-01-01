@@ -142,7 +142,7 @@ test "changed, staged and changed again, deleted; a folder inside a repository; 
     }
 }
 
-test "line ends alone are no change where Git writes others, and a file only taken out of Git comes once" {
+test "a file whose line ends changed is listed and says so, and a file only taken out of Git comes once" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
             run_git(d, ["init", "-q", "-b", "main"])?
@@ -152,10 +152,30 @@ test "line ends alone are no change where Git writes others, and a file only tak
             run_git(d, ["commit", "-q", "-m", "start"])?
             put(d, "a.txt", "one\r\ntwo\r\n")?
             put(d, "b.txt", "one\r\ntwo!\r\n")?
-            assert told(state_of(d, true)) == "main: .M b.txt"
-            assert told(state_of(d, false)) == "main: .M a.txt .M b.txt"
+            // Git looks no closer when the length is another one.
+            assert told(state_for_git(d, Turning { auto: true }, who())) == "main: .M a.txt .M b.txt"
+            let assert .Some(r) = state_for_git(d, Turning {}, who())
+            assert r.changes[0].ends && !r.changes[1].ends
             run_git(d, ["rm", "-q", "--cached", "a.txt"])?
-            assert told(state_of(d, false)) == "main: DN a.txt .M b.txt"
+            assert told(state_of(d)) == "main: DN a.txt .M b.txt"
+        }?
+    }
+}
+
+test "a file that isn't UTF-8 is compared letter by letter with what was committed" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            run_git(d, ["init", "-q", "-b", "main"])?
+            std.sys.Fs.write(join(d, "a.txt"), ['a', '\n', 'f', 0xfc, 'r', '\n'])?
+            std.sys.Fs.write(join(d, "b.txt"), [0xcf, 0xf0, '\n'])?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            let e = Eye {}
+            assert e.at_commit(d, "a.txt", .Western) == .Some("a\nfür\n") && e.at_commit(d, "a.txt") == .Some("a\nfür\n")
+            assert e.at_commit(d, "b.txt", .Cyrillic) == .Some("Пр\n") && e.at_commit(d, "b.txt", .Western) == .Some("Ïð\n")
+            let news = e.answer(.Marks { no: 1, root: d.clone(), tab: 1, rev: 1, rel: "b.txt", text: "Пр\nx\n", coding: .Cyrillic }, who())
+            let assert .Marks { known: true, marks, .. } = news[0]
+            assert marks == [Mark { from: 1, to: 2, gone: "" }]
         }?
     }
 }
@@ -173,7 +193,7 @@ test "what isn't a repository, or a broken one, is no reason to stop" {
             put(d, ".git/HEAD", "ref: refs/heads/../../x\n")?
             let e = Eye {}
             assert e.at_commit(d, "a.txt").is_none()
-            let _ = signs_of(d)
+            let _ = signs_of(d, "")
         }?
     }
 }

@@ -2,7 +2,7 @@
 namespace scarlet
 
 @derive(Copy, Eq, Show)
-pub enum Pick { Files, Commands, Words }
+pub enum Pick { Files, Commands, Words, Uses, Names, All, Rename, Branches }
 
 /// A line of its list.
 @derive(Eq, Show)
@@ -13,6 +13,11 @@ pub enum Item {
     /// The file `n` of what was found, and in it the place `i`.
     Head(u64)
     Hit(u64, u64)
+    /// The name `n` of what the server told.
+    Name(u64)
+    /// The branch `n` of those that Git told, and one that there isn't yet.
+    Branch(u64)
+    Make(str)
 }
 
 pub struct Picker {
@@ -42,6 +47,8 @@ pub struct Picker {
     pub swap: bool = false
     pub ticks: Vec<Vec<bool>> = []
     pub ticked: u64 = 0
+    /// With uses and names, which servers tell (`app/names.blood`).
+    pub more: NameHunt = NameHunt {}
 }
 
 pub enum PickMsg {
@@ -109,6 +116,8 @@ pub fn commands(s: State) -> Vec<Command> {
         out.push(Command { name: "Stage all changes", msg: .Git(.PutAll(true)) })
         out.push(Command { name: "Unstage all changes", msg: .Git(.PutAll(false)) })
         if s.can_commit() { out.push(Command { name: "Commit", msg: .Git(.Commit) }) }
+        out.push(Command { name: "Write the commit message", msg: .Git(.Title(.Write)) })
+        for (name, m) in [("Switch the branch, or make one", FarMsg.Open), ("Fetch from the server", FarMsg.Fetch), ("Pull from the server", FarMsg.Pull), ("Push to the server", FarMsg.Push)] { out.push(Command { name: name.clone(), msg: .Git(.Far(m)) }) }
         if s.has_tab() { if !s.tabs[s.at].marks.is_empty() {
             out.push(Command { name: if s.tabs[s.at].compared { "Hide what changed" } else { "Show what changed" }, msg: .Git(.Compare) })
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
@@ -136,11 +145,13 @@ pub fn commands(s: State) -> Vec<Command> {
     }
     if s.server_here() is .Some(k) {
         let x = s.serve.all[k].stand
-        if able(x).is_some() { for (name, msg) in [("Go to definition", ServeMsg.Go), ("What is this?", ServeMsg.Say), ("Offer what fits here", ServeMsg.Offer), ("Format this file", ServeMsg.Form)] { out.push(Command { name: name.clone(), msg: .Serve(msg.clone()) }) } }
+        if able(x).is_some() { for (name, msg) in [("Go to definition", ServeMsg.Go), ("What is this?", ServeMsg.Say), ("Offer what fits here", ServeMsg.Offer), ("Format this file", ServeMsg.Form), ("Find all uses", ServeMsg.Uses), ("Rename this name everywhere", ServeMsg.Rename)] { out.push(Command { name: name.clone(), msg: .Serve(msg.clone()) }) } }
+        if able(x).is_some() { for (name, kind) in [("Go to a name in this file", Pick.Names), ("Go to a name in the project", Pick.All)] { out.push(Command { name: name.clone(), msg: .Pick(.Open(kind)) }) } }
         let l = project.lang_name(LANGS[k])
         if is_up(x) { out.push(Command { name: "Stop the server for $l", msg: .Serve(.Stop) }) } else if x is .Missing { out.push(Command { name: "Look again for a server for $l", msg: .Serve(.Again) }) } else { out.push(Command { name: "Start the server for $l", msg: .Serve(.Start) }) }
         if !s.tabs[s.at].faults.is_empty() { for (name, way) in [("Next problem", Way.Ahead), ("Previous problem", Way.Back)] { out.push(Command { name: name.clone(), msg: .Serve(.Fault(way)) }) } }
     }
+    if s.can_unname() { out.push(Command { name: "Take back the new name", msg: .Serve(.Unname) }) }
     if s.has_tab() {
         out.push(Command { name: "Change these lines", msg: .Quick(.Open) })
         out.push(Command { name: "Write a remark on this line", msg: .Remark(.Here) })
@@ -148,6 +159,10 @@ pub fn commands(s: State) -> Vec<Command> {
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
             ("Find in file", Msg.FindOpen), ("Replace in file", Msg.Basic(.SwapOpen)), ("Go to line", Msg.Basic(.LineOpen)), ("Choose the next same words", Msg.Basic(.NextSame)), ("Choose all the same words", Msg.Basic(.AllSame)), ("One more cursor above", Msg.Basic(.LineMore(false))), ("One more cursor below", Msg.Basic(.LineMore(true))), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
         ] { out.push(Command { name: name.clone(), msg: msg.clone() }) }
+        if !s.tabs[s.at].path.is_empty() {
+            out.push(Command { name: "Read this file in another encoding", msg: .MenuOpen { x: s.width_of(.Files) + 60.0, y: 60.0, of: .Codings(false) } })
+            out.push(Command { name: "Save this file in another encoding", msg: .MenuOpen { x: s.width_of(.Files) + 60.0, y: 60.0, of: .Codings(true) } })
+        }
         if project.rel_of(s.root, s.tabs[s.at].path) is .Some(rel) {
             out.push(Command { name: "Rename this file", msg: .Files(.Rename(rel.clone())) })
             out.push(Command { name: "Delete this file", msg: .Files(.Delete(rel)) })
@@ -181,6 +196,10 @@ pub fn key_of(name: str) -> str {
         "What is this?" => "Ctrl+Alt+H"
         "Offer what fits here" => "Ctrl+Space"
         "Format this file" => "Ctrl+Alt+F"
+        "Find all uses" => "Shift+F12"
+        "Switch the branch, or make one" => "Ctrl+Shift+B"
+        "Rename this name everywhere" => "F2"
+        "Go to a name in this file" => "Ctrl+Shift+O"
         "Go to file" => "Ctrl+P"
         "Commands" => "Ctrl+Shift+P"
         "Search in project" => "Ctrl+Shift+F"
@@ -251,9 +270,25 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             if kind is .Files { s.ask_for(.Names { no: s.no, root: s.root.clone() }) }
             let none = kind is .Files && s.names.is_empty()
             s.change_pick { mut p => p.reading = none }
+            if kind is .Names | .All { s.ask_names() }
+            s.ranked()
             c.focus(pick_id())
         }
-        .Text(t) => s.change_pick { mut p => p.text = t.clone() }
+        .Text(t) => {
+            let (kind, step) = if s.pick is .Some(p) { (p.kind, p.more.step) } else { return }
+            // In the picker for files, `@` is for names in the file and `#` for those in the project.
+            if kind is .Files && (t == "@" || t == "#") {
+                s.pick = .None
+                s.on_pick(.Open(if t == "@" { .Names } else { .All }), mut c)
+                return
+            }
+            if kind is .Rename {
+                if step is .Doing { return }
+                s.rename_anew()
+            }
+            s.change_pick { mut p => p.text = t.clone() }
+            if kind is .All { s.ask_names() }
+        }
         .Case => {
             s.change_pick { mut p => p.case = !p.case }
             c.focus(pick_id())
@@ -262,12 +297,12 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             s.change_pick { mut p => p.word = !p.word }
             c.focus(pick_id())
         }
-        .Move(by) => s.move_pick(by)
+        .Move(by) => if s.pick is .Some(p) { if p.kind is .Rename { s.on_pick(.Roll(by.to_f32() * PICK_ROW), mut c) } else { s.move_pick(by) } }
         .Roll(dy) => if s.pick is .Some(p) {
             let most = std.f32.max((p.items.len() - std.num.min(p.items.len(), PICK_ROWS)).to_f32() * PICK_ROW, 0.0)
             s.roll_pick(std.f32.clamp(p.top + dy, 0.0, most))
         }
-        .Take => if s.pick is .Some(p) { if p.swap { s.tick(p.at) } else { s.take_chosen(mut c) } }
+        .Take => if s.pick is .Some(p) { if p.swap { s.tick(p.at) } else if p.kind is .Rename { s.rename_on() } else { s.take_chosen(mut c) } }
         .TakeAt(i) => if s.pick is .Some(p) { if p.swap { s.tick(i) } else { s.take(i, mut c) } }
         .Heard(a) => {
             s.heard_answer(move a)
@@ -320,6 +355,16 @@ fn State.ranked(mut s: State) {
                 for x in m.rank_lines(name, s.names, FILES_MOST, .Fuzzy) { p.items.push(.File(s.names[x.index].clone())) }
             }
         }
+        .Uses | .Names | .All | .Rename => {
+            s.pick = .Some(p)
+            s.rank_names()
+            return
+        }
+        .Branches => {
+            s.pick = .Some(p)
+            s.rank_branches()
+            return
+        }
         .Commands => {
             p.items = []
             let names: Vec<str> = []
@@ -347,7 +392,7 @@ fn State.ranked(mut s: State) {
                 p.busy = true
                 p.old = true
                 let open: Vec<(str, str)> = []
-                for t in s.tabs { if t.is_unsaved() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
+                for t in s.tabs { if t.differs() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
                 s.ask_for(.Words { no: p.no, root: s.root.clone(), query: s.sought.clone(), open, most: if p.swap { SWAP_MOST } else { project.PLACES_MOST } })
             }
         }
@@ -358,6 +403,8 @@ fn State.ranked(mut s: State) {
 /// From the worker. Only the answers to the last question count.
 priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     match move a {
+        .Uses { no, found, beyond, alone } => s.heard_lines(.Uses { no, found, beyond, alone })
+        .Planned { no, all, found, why, alone } => s.heard_lines(.Planned { no, all, found, why, alone })
         .Names { no, all } => if no == s.no {
             s.names = project.names_in(all)
             s.names_changed()
@@ -424,6 +471,11 @@ priv fn State.move_pick(mut s: State, by: i64) {
 
 priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
+    if p.kind is .Rename {
+        // Its lines are only to be looked at.
+        s.pick = .Some(p)
+        return
+    }
     if i >= p.items.len() {
         s.pick = .Some(p)
         return
@@ -435,6 +487,12 @@ priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
     // Whatever is still being looked for.
     if p.kind is .Words { s.asks.push(.Nothing) }
     match p.items[i] {
+        .Branch(n) => s.take_branch(s.git.branches[n].clone(), mut c)
+        .Make(name) => {
+            s.go_home(mut c)
+            s.does_far(.Make(name.clone()))
+        }
+        .Name(n) => s.open_file(p.more.names[n].path, mut c, Place { point: .Some(p.more.names[n].at) })
         .File(rel) => s.open_file(project.join(s.root, rel), mut c, Place { line: p.to })
         .Command(name) => {
             c.focus(code_id())

@@ -1,0 +1,190 @@
+/// How the letters of a file are written as bytes. The text in the window is always UTF-8; what the file had comes back when it is saved, byte
+/// for byte. Old projects have files of many kinds, and nothing in such a file says which it is.
+namespace scarlet.project
+
+@derive(Copy, Eq, Show)
+pub enum Coding {
+    Utf8
+    /// With the three bytes before it that say so.
+    Utf8Mark
+    Utf16Le
+    Utf16Be
+    /// Without the two bytes that say which it is.
+    Utf16LeBare
+    Utf16BeBare
+    // One byte for each letter.
+    Western, Central, Cyrillic, Greek, Turkish, Latin2, Latin9, Koi8, Dos, Mac
+}
+
+/// What a person can choose from.
+pub const CODINGS: [Coding; 16] = [.Utf8, .Utf8Mark, .Utf16Le, .Utf16Be, .Utf16LeBare, .Utf16BeBare, .Western, .Central, .Cyrillic, .Greek, .Turkish, .Latin2, .Latin9, .Koi8, .Dos, .Mac]
+
+/// Its short name, and who used it.
+pub fn Coding.name(c: Coding) -> (str, str) {
+    match c {
+        .Utf8 => ("UTF-8", "")
+        .Utf8Mark => ("UTF-8 with BOM", "")
+        .Utf16Le => ("UTF-16 LE", "")
+        .Utf16Be => ("UTF-16 BE", "")
+        .Utf16LeBare => ("UTF-16 LE without BOM", "")
+        .Utf16BeBare => ("UTF-16 BE without BOM", "")
+        .Western => ("Windows-1252", "Western")
+        .Central => ("Windows-1250", "Central European")
+        .Cyrillic => ("Windows-1251", "Cyrillic")
+        .Greek => ("Windows-1253", "Greek")
+        .Turkish => ("Windows-1254", "Turkish")
+        .Latin2 => ("ISO-8859-2", "Central European")
+        .Latin9 => ("ISO-8859-15", "Western")
+        .Koi8 => ("KOI8-R", "Cyrillic")
+        .Dos => ("CP437", "DOS")
+        .Mac => ("Mac Roman", "old Mac")
+    }
+}
+pub fn coding_called(name: str) -> Option<Coding> {
+    for c in CODINGS { if c.name().0 == name { return .Some(c) } }
+    .None
+}
+/// Every letter can be written in it.
+pub fn Coding.takes_all(c: Coding) -> bool { c.table().is_empty() }
+
+// The letters of the bytes from 128 on. Where a byte stands for nothing it is the control character of its number, so that it comes back.
+priv const WESTERN: str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"
+priv const CENTRAL: str = "€\u{81}‚\u{83}„…†‡\u{88}‰Š‹ŚŤŽŹ\u{90}‘’“”•–—\u{98}™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"
+priv const CYRILLIC: str = "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—\u{98}™љ›њќћџ\u{a0}ЎўЈ¤Ґ¦§Ё©Є«¬\u{ad}®Ї°±Ііґµ¶·ё№є»јЅѕїАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя"
+priv const GREEK: str = "€\u{81}‚ƒ„…†‡\u{88}‰\u{8a}‹\u{8c}\u{8d}\u{8e}\u{8f}\u{90}‘’“”•–—\u{98}™\u{9a}›\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}΅Ά£¤¥¦§¨©ª«¬\u{ad}®―°±²³΄µ¶·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡÒΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώÿ"
+priv const TURKISH: str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}\u{8e}\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}\u{9e}Ÿ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏĞÑÒÓÔÕÖ×ØÙÚÛÜİŞßàáâãäåæçèéêëìíîïğñòóôõö÷øùúûüışÿ"
+priv const LATIN2: str = "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"
+priv const LATIN9: str = "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}¡¢£€¥Š§š©ª«¬\u{ad}®¯°±²³Žµ¶·ž¹º»ŒœŸ¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"
+priv const KOI8: str = "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{a0}⌡°²·÷═║╒ё╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡Ё╢╣╤╥╦╧╨╩╪╫╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"
+priv const DOS: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
+priv const MAC: str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+priv fn Coding.table(c: Coding) -> str {
+    match c {
+        .Western => WESTERN
+        .Central => CENTRAL
+        .Cyrillic => CYRILLIC
+        .Greek => GREEK
+        .Turkish => TURKISH
+        .Latin2 => LATIN2
+        .Latin9 => LATIN9
+        .Koi8 => KOI8
+        .Dos => DOS
+        .Mac => MAC
+        _ => ""
+    }
+}
+
+/// The text in these bytes, and how it is written there. None: it is no text. `wish` is what the person chose for this file; what can't be read so is
+/// read as if nobody had chosen.
+pub fn text_in(bytes: [u8], wish: Option<Coding> = .None) -> Option<(str, Coding)> {
+    if wish is .Some(c) { if c.read(bytes) is .Some(t) { if !t.contains("\0") { return .Some((t, c)) } } }
+    for c in [Coding.Utf8Mark, .Utf16Le, .Utf16Be, .Utf8] { if c.read(bytes) is .Some(t) { return if t.contains("\0") { bare_in(bytes) } else { .Some((t, c)) } } }
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { return bare_in(bytes) }
+    // It says UTF-16, and isn't.
+    if starts(bytes, [0xff, 0xfe]) || starts(bytes, [0xfe, 0xff]) { return .None }
+    // Any bytes at all can be read as letters. Of what is no text a tenth would be control characters.
+    if is_washed(bytes) { Coding.Western.read(bytes).map({ move t => (t, Coding.Western) }) } else { .None }
+}
+/// UTF-16 that doesn't say so: half of its bytes are zero in most languages, all in even places or all in odd ones.
+priv fn bare_in(bytes: [u8]) -> Option<(str, Coding)> {
+    if bytes.len() < 4 || bytes.len() % 2 == 1 { return .None }
+    let none = [0u64, 0]
+    for i in 0..std.num.min(bytes.len(), 4096) { if bytes[i] == 0 { none[i % 2] += 1 } }
+    let units = std.num.min(bytes.len(), 4096) / 2
+    let c: Coding = if none[0] == 0 && none[1] * 4 >= units * 3 { .Utf16LeBare } else if none[1] == 0 && none[0] * 4 >= units * 3 { .Utf16BeBare } else { return .None }
+    let t = c.read(bytes) ?? return .None
+    if t.contains("\0") || !is_washed(t) { .None } else { .Some((t, c)) }
+}
+/// Hardly any control characters are in it, but for those that stand in texts: tabs, ends of lines and pages, colours for a terminal, the end of a file in DOS.
+priv fn is_washed(b: [u8]) -> bool {
+    let odd: u64 = 0
+    for x in b { if x < 32 && !(x >= 8 && x <= 13) && x != 27 && x != 26 || x == 127 { odd += 1 } }
+    odd * 50 <= b.len()
+}
+
+/// The text, when it can be written back as it was.
+pub fn Coding.read(c: Coding, bytes: [u8]) -> Option<str> {
+    match c {
+        .Utf8 => if starts(bytes, [0xef, 0xbb, 0xbf]) { .None } else { (try std.text.from_utf8_slice(bytes)).ok() }
+        .Utf8Mark => if starts(bytes, [0xef, 0xbb, 0xbf]) { (try std.text.from_utf8_slice(bytes[3..])).ok() } else { .None }
+        .Utf16Le => if starts(bytes, [0xff, 0xfe]) { wide_in(bytes[2..], false) } else { .None }
+        .Utf16Be => if starts(bytes, [0xfe, 0xff]) { wide_in(bytes[2..], true) } else { .None }
+        .Utf16LeBare => if starts(bytes, [0xff, 0xfe]) { .None } else { wide_in(bytes, false) }
+        .Utf16BeBare => if starts(bytes, [0xfe, 0xff]) { .None } else { wide_in(bytes, true) }
+        .Western => .Some(std.text.from_windows_1252(bytes))
+        _ => {
+            let (t, from) = (c.table(), [0u64; 129])
+            for i in 0u64..128 { from[i + 1] = from[i] + std.text.decode_char(t, from[i]).len }
+            let out = std.bytes.Bytes.with_capacity(bytes.len() + bytes.len() / 2)
+            let i: u64 = 0
+            while i < bytes.len() {
+                let n = std.bytes.find_non_ascii(bytes, i, bytes.len())
+                out.push_bytes(bytes[i..n])
+                i = n
+                while i < bytes.len() && bytes[i] >= 128 {
+                    let k = bytes[i].to_u64() - 128
+                    out.push_str(t[from[k]..from[k + 1]])
+                    i += 1
+                }
+            }
+            (try out.to_str()).ok()
+        }
+    }
+}
+priv fn starts(b: [u8], with: [u8]) -> bool { b.len() >= with.len() && b[0..with.len()] == with }
+priv fn wide_in(b: [u8], big: bool) -> Option<str> {
+    if b.len() % 2 == 1 { return .None }
+    let units: Vec<u16> = Vec.with_capacity(b.len() / 2)
+    let i: u64 = 0
+    while i < b.len() {
+        let (x, y) = (b[i].to_u16(), b[i + 1].to_u16())
+        units.push(if big { (x << 8) | y } else { (y << 8) | x })
+        i += 2
+    }
+    (try std.utf16.utf16_to_utf8_strict(units)).ok()
+}
+
+/// The bytes for a file. Or the place of the first letter that can't be written so.
+pub fn Coding.write(c: Coding, t: str) -> std.Result<Vec<u8>, u64> {
+    let b: [u8] = t
+    let out = std.bytes.Bytes.with_capacity(t.len() + 3)
+    match c {
+        .Utf8 => out.push_bytes(b)
+        .Utf8Mark => {
+            out.push_bytes([0xef, 0xbb, 0xbf])
+            out.push_bytes(b)
+        }
+        .Utf16Le | .Utf16Be | .Utf16LeBare | .Utf16BeBare => {
+            let big = c is .Utf16Be | .Utf16BeBare
+            if c is .Utf16Le | .Utf16Be { if big { out.push_u16_be(0xfeff) } else { out.push_u16_le(0xfeff) } }
+            for u in std.utf16.utf8_to_utf16(t) { if big { out.push_u16_be(u) } else { out.push_u16_le(u) } }
+        }
+        _ => {
+            // By the number of the letter: the byte for it, or 0.
+            let (table, back) = (c.table(), Vec.filled<u8>(65536, 0))
+            let (i, k) = (0u64, 128u64)
+            while i < table.len() {
+                let d = std.text.decode_char(table, i)
+                back[d.c.to_u64()] = k.to_u8()
+                i += d.len
+                k += 1
+            }
+            i = 0
+            while i < b.len() {
+                let n = std.bytes.find_non_ascii(b, i, b.len())
+                out.push_bytes(b[i..n])
+                i = n
+                while i < b.len() && b[i] >= 128 {
+                    let d = std.text.decode_char(t, i)
+                    let x = if d.c < 65536 { back[d.c.to_u64()] } else { 0u8 }
+                    if x == 0 { return .Err(i) }
+                    out.push_byte(x)
+                    i += d.len
+                }
+            }
+        }
+    }
+    .Ok(out.into_vec())
+}
+/// What a file with this text would be known by.
+pub fn Coding.stamp(c: Coding, t: str) -> Option<Stamp> { if c is .Utf8 { .Some(stamp_of(t)) } else if c.write(t) is .Ok(b) { .Some(stamp_of(b)) } else { .None } }

@@ -1,0 +1,211 @@
+/// Git can keep other line ends than the disk has (`core.autocrlf`, `.gitattributes`). Blood's reader compares bytes and doesn't know that, so what
+/// it calls changed is looked at once more here, by Git's own rules. The installed Git tells what is set, for that may stand in many places.
+namespace scarlet.project
+
+/// What is set for all files of a repository.
+@derive(Copy, Eq, Show)
+pub struct Turning {
+    /// Files that Git takes for text are turned, if nothing else is said about them.
+    pub auto: bool = false
+    /// Whether a file may be run as a program counts.
+    pub modes: bool = true
+}
+/// What a file's line ends become on their way into Git.
+@derive(Copy, Eq, Show)
+priv enum EndsTurn { Never, Always, Guess }
+
+/// So many files are read only to say that nothing but their line ends changed, and among so many the length of each is looked at.
+priv const ENDS_READ: u64 = 400
+priv const ENDS_SIZED: u64 = 30_000
+
+/// What the installed Git says is set. Without one: what its installer sets on this system.
+fn turning_of(root: str, env: Vec<str>) -> Turning needs { std.sys.Fs, std.sys.Process } {
+    let out = Turning { auto: std.path.host_flavor() is .Windows, modes: !(std.path.host_flavor() is .Windows) }
+    let said = match look_git(root, ["config", "--get-regexp", "^core\\.(autocrlf|filemode)$"], env) {
+        .Ok(x) => x
+        // It says nothing when nothing is set.
+        .Err(why) => if why.is_empty() { "" } else { return out }
+    }
+    out.auto = false
+    for l in said.lines() {
+        // A name alone means yes.
+        let value = if l.contains(" ") { l[((try l.rfind(" ")).ok() ?? 0) + 1..].lower() } else { "true" }
+        let yes = value == "true" || value == "yes" || value == "on" || value == "1"
+        if l.starts_with("core.filemode") { out.modes = yes } else { out.auto = yes || value == "input" }
+    }
+    out
+}
+
+/// Which of these files are turned, and how. Without an answer from Git only what is set for all counts.
+priv fn turns_of(r: git.Repo, rels: Vec<str>, t: Turning, env: Vec<str>) -> Map<str, EndsTurn> needs { std.sys.Fs, std.sys.Process } {
+    let out: Map<str, EndsTurn> = Map.new()
+    let usual: EndsTurn = if t.auto { .Guess } else { .Never }
+    for x in rels { out.insert(x.clone(), usual) }
+    let i: u64 = 0
+    while i < rels.len() {
+        let args: Vec<str> = ["check-attr", "-z", "text", "crlf", "eol", "--"]
+        let size: u64 = 0
+        while i < rels.len() && size < 20_000 {
+            size += rels[i].len() + 3
+            args.push(rels[i].clone())
+            i += 1
+        }
+        let said = look_git(r.root, args, env).ok() ?? return out
+        let parts = said.split("\0")
+        let k: u64 = 0
+        // Nine words for each file: its name, what is asked and the answer, three times.
+        while k + 9 <= parts.len() {
+            let eol = parts[k + 8]
+            let turn: Option<EndsTurn> = said_turn(parts[k + 2])
+            if turn.is_none() { turn = said_turn(parts[k + 5]) }
+            if !(turn == .Some(.Never) || turn == .Some(.Guess)) && (eol == "lf" || eol == "crlf") { turn = .Some(.Always) }
+            out.insert(parts[k].clone(), turn ?? usual)
+            k += 9
+        }
+    }
+    out
+}
+priv fn said_turn(x: str) -> Option<EndsTurn> {
+    match x {
+        "set" | "input" => .Some(.Always)
+        "unset" => .Some(.Never)
+        "auto" => .Some(.Guess)
+        _ => .None
+    }
+}
+
+/// As Git counts it: (CR and LF together, a CR alone), and whether it takes this for something else than text.
+priv fn ends_in(b: [u8]) -> (bool, bool) {
+    let (both, alone, good, bad) = (false, false, 0u64, 0u64)
+    let i: u64 = 0
+    while i < b.len() {
+        let x = b[i]
+        i += 1
+        if x == '\r' {
+            if i < b.len() && b[i] == '\n' {
+                both = true
+                i += 1
+            } else { alone = true }
+        } else if x == 0 { return (both, true) } else if x == 127 || x < 32 && !(x == '\n' || x == '\t' || x == 8 || x == 12 || x == 27) { bad += 1 } else if x != '\n' { good += 1 }
+    }
+    if b.len() > 0 { if b[b.len() - 1] == 26 { bad -= 1 } }
+    (both, alone || good / 128 < bad)
+}
+/// Without the CR before each LF.
+priv fn bare_ends(b: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let (from, i) = (0u64, 0u64)
+    while i < b.len() {
+        let n = std.bytes.find_byte(b, i, b.len(), '\r')
+        if n >= b.len() { break }
+        if n + 1 < b.len() && b[n + 1] == '\n' {
+            out.push_bytes(b[from..n])
+            from = n + 1
+        }
+        i = n + 1
+    }
+    out.push_bytes(b[from..])
+    out.into_vec()
+}
+/// Git would keep for these bytes what it holds already.
+priv fn is_kept(now: [u8], was: [u8], turn: EndsTurn) -> bool {
+    match turn {
+        .Never => false
+        .Always => bare_ends(now) == was
+        .Guess => {
+            let (_, odd) = ends_in(now)
+            let (kept, strange) = ends_in(was)
+            !odd && (strange || !kept) && bare_ends(now) == was
+        }
+    }
+}
+
+/// What is different for Git than for Blood's reader.
+pub struct Endings {
+    /// These have not changed.
+    pub same: std.Set<str>
+    /// These have.
+    pub other: Vec<str>
+    /// Nothing but line ends changed in these.
+    pub only: std.Set<str>
+}
+priv fn endings_in(r: git.Repo, all: Vec<git.status.Entry>, t: Turning, env: Vec<str>) -> Endings needs { std.sys.Fs, std.sys.Process } {
+    let out = Endings { same: std.Set.new(), other: [], only: std.Set.new() }
+    let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
+    let store = (try git.object.Store.open(r)).ok() ?? return out
+    // Only the line ends differ and the length is as Git remembers it: whether it would be kept if it was always turned, and if Git had to guess.
+    let near: Vec<(str, bool, bool)> = []
+    let told: std.Set<str> = std.Set.new()
+    let read: u64 = 0
+    for x in all {
+        told.insert(x.path.clone())
+        if !(x.worktree is .Modified) { continue }
+        let i = ix.find(std.bytes.of_str(x.path)) ?? continue
+        let (e, oid) = (ix.entry(i) ?? continue, ix.entry_oid(i) ?? continue)
+        let file = in_dir(r.root, x.path)
+        let st = (try std.sys.Fs.lstat(file)).ok() ?? continue
+        if st.len > COMPARED_MOST || (t.modes && st.mode != 0 && (st.mode.to_u32() & 0o100) != (e.mode & 0o100)) { continue }
+        let sized = e.size == 0 || e.size == (st.len & 0xffff_ffff).to_u32()
+        if !sized {
+            read += 1
+            if read > ENDS_READ { continue }
+        }
+        // What can't be read stays in the list, as it is.
+        let now = (try std.sys.Fs.read(file)).ok() ?? continue
+        let was = (try store.read_blob(oid)).ok() ?? continue
+        if bare_ends(now) != bare_ends(was) { continue }
+        if sized { near.push((x.path.clone(), is_kept(now, was, .Always), is_kept(now, was, .Guess))) } else { out.only.insert(x.path.clone()) }
+    }
+    if !near.is_empty() {
+        let names: Vec<str> = []
+        for x in near { names.push(x.0.clone()) }
+        let turns = turns_of(r, names, t, env)
+        for (rel, always, guess) in near {
+            let kept = match turns.get(rel) ?? .Never {
+                .Never => false
+                .Always => always
+                .Guess => guess
+            }
+            if kept { out.same.insert(rel.clone()) } else { out.only.insert(rel.clone()) }
+        }
+    }
+    if ix.len() > ENDS_SIZED || !(t.auto || has_rules(r, ix)) { return out }
+    // Byte for byte what Git holds, and yet not so for it: turned on its way to the disk and turned back there by somebody, or held with the ends
+    // that it would turn. Git looks at a file when its times aren't those that it remembers, or too young to tell.
+    let young = (try std.sys.Fs.lstat(r.index_path())).ok().map({ move x => x.modified.ns / 1_000_000_000 }) ?? 0
+    let odd: Vec<str> = []
+    read = 0
+    for i in 0..ix.len() {
+        let e = ix.entry(i) ?? continue
+        if !e.stage0() || e.skip_worktree() || e.intent_to_add() || (e.mode & 0xf000) != 0x8000 { continue }
+        let rel = (try std.bytes.to_str(e.path(ix))).ok() ?? continue
+        if told.contains(rel) { continue }
+        let file = in_dir(r.root, rel)
+        let st = (try std.sys.Fs.lstat(file)).ok() ?? continue
+        if !(st.kind is .File) { continue }
+        // Without a length it had no time to remember the file.
+        let sized = e.size == (st.len & 0xffff_ffff).to_u32()
+        if e.size != 0 && !sized {
+            out.only.insert(rel.clone())
+            out.other.push(rel)
+            continue
+        }
+        let at = st.modified.ns / 1_000_000_000
+        if sized && at == e.mtime_s.to_i64() && at < young && git.internal.index_stat_matches(ix, i, st) || st.len > COMPARED_MOST || read >= ENDS_READ { continue }
+        read += 1
+        if ends_in((try std.sys.Fs.read(file)).ok() ?? continue).0 { odd.push(rel) }
+    }
+    if odd.is_empty() { return out }
+    let turns = turns_of(r, odd, t, env)
+    for rel in odd { if (turns.get(rel) ?? .Never) is .Always {
+        out.only.insert(rel.clone())
+        out.other.push(rel.clone())
+    } }
+    out
+}
+/// Something is said about some files of this repository.
+priv fn has_rules(r: git.Repo, ix: git.index.Index) -> bool needs { std.sys.Fs } {
+    for x in [in_dir(r.root, ".gitattributes"), in_dir(in_dir(r.common_dir, "info"), "attributes")] { if (try std.sys.Fs.lstat(x)).ok().is_some() { return true } }
+    for i in 0..ix.len() { if ix.entry(i) is .Some(e) { if std.bytes.ends_with(e.path(ix), b"/.gitattributes") { return true } } }
+    false
+}

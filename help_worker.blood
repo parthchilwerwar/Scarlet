@@ -4,7 +4,7 @@ namespace scarlet
 
 const HELPERS: u64 = 4
 
-fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, agent.Safe, std.sys.Fs } {
+fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, door: std.sync.Mutex<agent.Door>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, window: std.sync.Mutex<u64>) needs { Bell, agent.Net, agent.Safe, std.sys.Fs } {
     loop {
         let .Some(a) = (try asks.recv()).ok() else { return }
         // No service has a part in this.
@@ -15,12 +15,13 @@ fn help_on(asks: std.sync.Channel<HelpAsk>, news: std.sync.Channel<HelpNews>, do
             }
             continue
         }
-        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n, .Map { .. } => 0 }
+        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n, .Title(t) => t.no, .Map { .. } => 0 }
+        let own = a is .Title(_)
         // The window says which service it is. Its key is only found here.
-        let to = match a { .Help { task, .. } | .Check { task, .. } | .Write { task, .. } => task.to.clone(), .Map { .. } => continue }
+        let to = match a { .Help { task, .. } | .Check { task, .. } | .Write { task, .. } => task.to.clone(), .Title(t) => t.task.to.clone(), .Map { .. } => continue }
         let at = door.with { mut d => d.clone() }
         let key = at.key_for(to)
-        help_out(a, to, key, { => !asks.is_closed() && wanted.with { mut w => w } == no }) { move n =>
+        help_out(a, to, key, { => !asks.is_closed() && (if own { titled.with { mut w => w } } else { wanted.with { mut w => w } }) == no }) { move n =>
             let _ = news.try_send(move n)
             wake(window)
         }
@@ -59,5 +60,15 @@ fn help_out(move a: HelpAsk, to: agent.Service, key: agent.Key, on_: () -> bool,
             }
         }
         .Write { no, task } => if agent.help(task, to, key, on_, { move b => tell(.Beat { no, nth: 0, beat: b }) }) is .Some(report) { tell(.Written { no, report }) }
+        .Title(t) => {
+            let no = t.no
+            let p = agent.pack_staged(t.task.root, t.rels, t.task.room)
+            if p.files == 0 {
+                tell(.Title { no, news: .Nothing(p.left) })
+                return
+            }
+            let task = agent.title_task(t.task.clone(), p, agent.titles_before(t.task.root))
+            if agent.help(task, to, key, on_, { move b => tell(.Title { no, news: .Beat(b) }) }) is .Some(report) { tell(.Title { no, news: .Done { report, files: p.files, part: p.part, left: p.left } }) }
+        }
     }
 }

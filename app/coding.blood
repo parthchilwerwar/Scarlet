@@ -1,0 +1,87 @@
+/// How the open file writes its letters: what the person can do about it. Nothing is ever turned into something else unasked: a letter that the file
+/// can't hold is told before it is saved.
+namespace scarlet
+
+/// Whether the agent, a search or a server has to be given the text of this tab, because the file alone would say something else.
+pub fn Tab.differs(t: Tab) -> bool { t.is_unsaved() || t.wish.is_some() }
+
+/// The tab in place `i` was read, and its letters are written so.
+fn State.read_so(mut s: State, i: u64, coding: project.Coding) {
+    s.tabs[i].coding = coding
+    let .Some(x) = s.tabs[i].wish else { return }
+    if x == coding { return }
+    s.tabs[i].wish = .None
+    s.tell("${s.tabs[i].name} can't be read as ${x.name().0}", "Its bytes don't make letters that way. It is shown as before.")
+}
+
+/// Reads the file anew in another way. That makes another text of it, so the tab begins again, and nothing may be in it that isn't saved.
+fn State.read_as(mut s: State, x: project.Coding, mut c: ui.Cmds<Msg>) {
+    s.menu = .None
+    c.focus(code_id())
+    if !s.has_tab() { return }
+    let i = s.at
+    if s.tabs[i].path.is_empty() || s.tabs[i].page is .Waiting | .Failed(_) { return }
+    if s.tabs[i].is_unsaved() || s.tabs[i].saving || s.tabs[i].clash.is_some() {
+        s.tell("${s.tabs[i].name} isn't saved", "Reading it in another way takes what is on the disk. Save it first, or undo what you changed.")
+        return
+    }
+    if s.tabs[i].is_proposed() || s.tabs[i].moving {
+        s.tell("There are changes to decide about", "Accept or reject what is proposed in ${s.tabs[i].name} first.")
+        return
+    }
+    // The same line stays in sight, for the bytes before it may be others.
+    let point = s.tabs[i].doc.buf.point_of(s.tabs[i].doc.sel.caret)
+    let t = Tab.new(s.tabs[i].name.clone(), "")
+    s.next_id += 1
+    t.id = s.next_id
+    t.path = s.tabs[i].path.clone()
+    t.page = .Waiting
+    t.wish = .Some(x)
+    t.place = Place { top: s.tabs[i].top, point: .Some(point), wish: .Some(x) }
+    s.find = .None
+    s.jobs.push(project.Job.Read { tab: t.id, path: t.path.clone(), wish: t.wish })
+    s.tabs[i] = move t
+}
+
+/// Saves the file in another way, now and from now on.
+fn State.save_as(mut s: State, x: project.Coding, mut c: ui.Cmds<Msg>) {
+    s.menu = .None
+    c.focus(code_id())
+    if !s.has_tab() { return }
+    let i = s.at
+    if !(s.tabs[i].page is .Text) || s.tabs[i].path.is_empty() || s.tabs[i].coding == x { return }
+    if s.tabs[i].clash.is_some() || s.tabs[i].saving {
+        s.tell("${s.tabs[i].name} was not saved", "It changed on the disk, or is being saved right now. Settle that first.")
+        return
+    }
+    if x.write(s.tabs[i].doc.text()) is .Err(at) {
+        s.tell("${s.tabs[i].name} can't be saved as ${x.name().0}", "It has no “${s.tabs[i].letter(at)}”, which is chosen now. Nothing was changed.")
+        s.choose(i, at, at + s.tabs[i].letter(at).len())
+        return
+    }
+    s.tabs[i].coding = x
+    s.tabs[i].wish = .Some(x)
+    // The text is the same and the file isn't.
+    s.tabs[i].doc.mark_unsaved()
+    s.save(i, false)
+}
+
+/// The letter at byte `at`.
+pub fn Tab.letter(t: Tab, at: u64) -> str {
+    let b = t.doc.buf
+    if at >= b.len() { "" } else { b.slice(b.snap(at), b.right_of(b.snap(at))) }
+}
+
+/// The answer about a letter that the file can't hold: the file becomes UTF-8, or the letter is shown.
+fn State.fit(mut s: State, tab: u64, at: u64, closing: bool, yes: bool, mut c: ui.Cmds<Msg>) {
+    c.focus(code_id())
+    let .Some(i) = s.tab_of(tab) else { return }
+    if !yes {
+        s.choose(i, at, at + s.tabs[i].letter(at).len())
+        return
+    }
+    s.tabs[i].coding = .Utf8
+    s.tabs[i].wish = .None
+    s.save(i, false)
+    s.tabs[i].closing = closing && s.tabs[i].saving
+}

@@ -1,0 +1,180 @@
+/// Another name in many files at once. First it is only seen what would change, and whether the server speaks of the same texts as
+/// are here. Then all files are written or none: what was written already is put back when one of them fails.
+namespace scarlet.project
+
+/// The text of an open file, which counts instead of what is on the disk.
+@derive(Eq, Show)
+pub struct Opened { pub rel: str, pub text: str, pub coding: Coding = .Utf8 }
+
+/// What changes in one file: the text in these places, which are in order and don't overlap. It is about the text with this stamp
+/// (`text_stamp`) only.
+@derive(Eq, Show)
+pub struct Mending { pub rel: str, pub stamp: Stamp, pub coding: Coding = .Utf8, pub edits: Vec<scarlet.text.Edit> }
+
+/// Of the letters, however the file writes them: so an open text and its file have the same one.
+pub fn text_stamp(t: str) -> Stamp { stamp_of(std.bytes.of_str(t)) }
+
+/// The text after it, and what leads back. None when it is about another text.
+pub fn Mending.on(m: Mending, words: str) -> Option<(str, Mending)> {
+    if text_stamp(words) != m.stamp { return .None }
+    let out: str = ""
+    let back: Vec<scarlet.text.Edit> = []
+    let at: u64 = 0
+    for e in m.edits {
+        if e.from < at || e.to < e.from || e.to > words.len() || !words.is_char_boundary(e.from) || !words.is_char_boundary(e.to) { return .None }
+        out.push(words[at..e.from])
+        back.push(scarlet.text.Edit { from: out.len(), to: out.len() + e.text.len(), text: words[e.from..e.to].clone() })
+        out.push(e.text)
+        at = e.to
+    }
+    out.push(words[at..])
+    .Some((out, Mending { rel: m.rel.clone(), stamp: text_stamp(out), coding: m.coding, edits: back }))
+}
+
+priv fn opened(open: Vec<Opened>, rel: str) -> Option<u64> {
+    for i in 0..open.len() { if open[i].rel == rel { return .Some(i) } }
+    .None
+}
+/// A line with a place in it, as the list shows it.
+priv fn place_of(b: scarlet.text.Buffer, from: u64, to: u64) -> Place {
+    let line = b.line_of(from)
+    let (start, end) = (b.line_start(line), b.line_end(line))
+    let first = start
+    while first < from && (b.byte(first) == ' ' || b.byte(first) == '\t') { first += 1 }
+    if from - first > SHOWN_BEFORE { first = b.snap(from - SHOWN_BEFORE) }
+    let last = b.snap(std.num.min(end, first + SHOWN))
+    let stop = std.num.max(std.num.min(to, last), from)
+    Place { line, from, to, part: b.slice(first, std.num.max(last, stop)), at: from - first, len: stop - from }
+}
+
+/// Whether the server knows nothing but the files that are open. The one for C reads the others only when somebody wrote a list of them, and looks
+/// for that from the file upwards, as here.
+pub fn knows_only_open(path: str) -> bool needs { std.sys.Fs } {
+    if !(lang_of(name_of(path)) is .Some(.C)) { return false }
+    let at = dir_of(path)
+    while at is .Some(d) {
+        for x in ["compile_commands.json", "build/compile_commands.json"] { if std.sys.Fs.exists(in_dir(d, x)) ?? false { return false } }
+        // Here the person says where it is.
+        if (std.sys.Fs.read_text(in_dir(d, ".clangd")) ?? "").contains("CompilationDatabase") { return false }
+        at = dir_of(d)
+    }
+    true
+}
+
+/// The lines of places that a server told. Those outside of the folder are only counted.
+fn lines_of(root: str, places: Vec<Stretch>, open: Vec<Opened>) -> (Vec<Found>, u64) needs { std.sys.Fs } {
+    let by: Vec<(str, Vec<Stretch>)> = []
+    let beyond: u64 = 0
+    for x in places {
+        let .Some(rel) = rel_of(root, x.path) else {
+            beyond += 1
+            continue
+        }
+        let k: u64 = 0
+        while k < by.len() && by[k].0 != rel { k += 1 }
+        if k == by.len() { by.push((rel, [])) }
+        by[k].1.push(x.clone())
+    }
+    by.sort_by_key { x => x.0.clone() }
+    let out: Vec<Found> = []
+    for (rel, all) in by {
+        let words = if opened(open, rel) is .Some(i) { open[i].text.clone() } else if content_of(join(root, rel)) is .Text { text, .. } { text.clone() } else { continue }
+        let b = scarlet.text.Buffer.new(scarlet.text.for_servers(words))
+        let found: Vec<Place> = []
+        for x in all {
+            let (a, z) = (b.byte_of(x.from), b.byte_of(x.to))
+            found.push(place_of(b, std.num.min(a, z), std.num.max(a, z)))
+        }
+        found.sort_by_key { x => (x.from, x.to) }
+        out.push(Found { rel: rel.clone(), places: found })
+    }
+    (out, beyond)
+}
+
+/// What another name for `old` changes, file by file, and the lines where it does. `Err` says why it can't be done, and then nothing of it is.
+pub fn plan(root: str, old: str, all: Vec<Mends>, open: Vec<Opened>) -> std.Result<(Vec<Mending>, Vec<Found>), str> needs { std.sys.Fs } {
+    let (out, found): (Vec<Mending>, Vec<Found>) = ([], [])
+    let sorted = all.clone()
+    sorted.sort_by_key { x => x.path.clone() }
+    for x in sorted {
+        if x.mends.is_empty() { continue }
+        let .Some(rel) = rel_of(root, x.path) else { return .Err("It is used in ${x.path}, too, which is outside of this folder.") }
+        match stands_at(root, rel, false) {
+            .File => {}
+            .Link => return .Err("The way to $rel leads through a link to another place.")
+            _ => return .Err("$rel is not there as the server knows it.")
+        }
+        let (words, coding) = if opened(open, rel) is .Some(i) { (open[i].text.clone(), open[i].coding) } else {
+            match content_of(join(root, rel)) {
+                .Text { text, coding, .. } => (text.clone(), coding)
+                .Failed(why) => return .Err("$rel can't be read. $why")
+                _ => return .Err("$rel can't be read as text here.")
+            }
+        }
+        let b = scarlet.text.Buffer.new(scarlet.text.for_servers(words))
+        let edits: Vec<scarlet.text.Edit> = []
+        for m in x.mends {
+            let (from, to) = (b.byte_of(m.from), b.byte_of(m.to))
+            // It may know an older text, or read its letters in another way. Then these are other places than it means.
+            if b.point_of(from) != m.from || b.point_of(to) != m.to || from > to { return .Err(older(rel)) }
+            if from < to && !words[from..to].contains(old) { return .Err(older(rel)) }
+            if words[from..to] != m.text { edits.push(scarlet.text.Edit { from, to, text: m.text.clone() }) }
+        }
+        edits.sort_by_key { e => (e.from, e.to) }
+        edits.dedup()
+        for i in 1..std.num.max(edits.len(), 1) { if edits[i].from < edits[i - 1].to { return .Err("The server's changes to $rel contradict each other.") } }
+        if edits.is_empty() { continue }
+        let places: Vec<Place> = []
+        for e in edits { places.push(place_of(b, e.from, e.to)) }
+        let m = Mending { rel: rel.clone(), stamp: text_stamp(words), coding, edits }
+        let .Some((new, _)) = m.on(words) else { return .Err(older(rel)) }
+        if coding.write(new) is .Err(_) { return .Err("$rel is written in ${coding.name().0}, which doesn't have every letter of the new name.") }
+        found.push(Found { rel, places })
+        out.push(m)
+    }
+    .Ok((out, found))
+}
+priv fn older(rel: str) -> str { "The server knows another text of $rel than the one that is there. Save it, or wait a moment." }
+
+/// Writes all of it, or nothing. Gives back what takes it back.
+pub fn mend(root: str, all: Vec<Mending>) -> std.Result<Vec<Mending>, str> needs { std.sys.Fs } {
+    // First only what would be written, so that most of what can go wrong goes wrong now.
+    let (ready, back): (Vec<(str, Vec<u8>, Vec<u8>)>, Vec<Mending>) = ([], [])
+    for m in all {
+        let path = join(root, m.rel)
+        if !(stands_at(root, m.rel, false) is .File) { return .Err("${m.rel} is not where it was.") }
+        // Swapping a new file in would work, and is not what whoever locked it wants.
+        if (try std.sys.Fs.stat(path)).ok() is .Some(st) { if st.mode.to_u32() & 0o777 != 0 && st.mode.to_u32() & 0o200 == 0 { return .Err("${m.rel} can only be read.") } }
+        let was = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return .Err("${m.rel}: ${why(kind)}") }
+        let now = text_in(was, .Some(m.coding))
+        let done: Option<(str, Mending)> = if now is .Some((words, c)) { if c == m.coding { m.on(words) } else { .None } } else { .None }
+        let .Some((new, undo)) = done else { return .Err("${m.rel} was changed since.") }
+        match m.coding.write(new) {
+            .Ok(bytes) => ready.push((path, was, bytes))
+            .Err(_) => return .Err("${m.rel} is written in ${m.coding.name().0}, which doesn't have every letter of it.")
+        }
+        back.push(undo)
+    }
+    for i in 0..ready.len() {
+        let wrong = put_in_place(ready[i].0, ready[i].2)
+        if wrong.is_empty() { continue }
+        let stuck: str = ""
+        for k in 0..i { if !put_in_place(ready[k].0, ready[k].1).is_empty() { stuck.push("${if stuck.is_empty() { "" } else { ", " }}${all[k].rel}") } }
+        return .Err("${all[i].rel}: $wrong${if stuck.is_empty() { "" } else { " These could not be put back as they were: $stuck." }}")
+    }
+    .Ok(back)
+}
+/// Writes a file beside the old one and swaps it in. Who may read, write and run it stays as it was. "" when it went well.
+priv fn put_in_place(path: str, bytes: [u8]) -> str needs { std.sys.Fs } {
+    let mode = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }
+    try {
+        std.sys.Fs.write_atomic(path, bytes)?
+        // Windows keeps this elsewhere.
+        if mode != 0 && !std.os.windows() { if (try std.sys.Fs.stat(path)).ok() is .Some(st) { if st.mode.to_u32() & 0o777 != mode {
+            let fd = std.sys.Fs.open(path, .Read)?
+            let _ = try std.sys.set_file_mode(fd, mode)
+            std.sys.Fs.close_quiet(move fd)
+        } } }
+        ""
+    } catch { std.sys.IoError { kind, .. } => why(kind) }
+}

@@ -1,0 +1,50 @@
+/// What the next commit will hold, in all the ways that a file can be staged.
+namespace scarlet.project
+
+priv fn told_staged(x: Staged) -> str {
+    let (old, new) = (if x.old is .Some(t) { t.clone() } else { "none" }, if x.new is .Some(t) { t.clone() } else { "none" })
+    "${x.rel}: ${if x.odd { "odd " } else { "" }}$old > $new".replace("\r", "\\r").replace("\n", "\\n")
+}
+priv fn all_said(root: str, rels: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for x in staged_in(root, rels) { out.push(told_staged(x)) }
+    out
+}
+
+test "what is staged is read from Git, also before the first commit and from a folder in the repository" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let p = pair(d)?
+            std.sys.Fs.make_dir_all("$d/n/in")?
+            p.git("n", ["init", "-q"])
+            p.puts("n/a", "one\n")?
+            p.puts("n/in/b", "two")?
+            p.git("n", ["add", "."])
+            p.puts("n/a", "open\n")?
+            assert all_said("$d/n", ["a", "in/b", "not there"]) == ["a: none > one\\n", "in/b: none > two"] && last_titles("$d/n", 8).is_empty()
+            p.git("n", ["commit", "-q", "-m", "First\n\nMore words."])
+            // Line ends, a deleted file, what isn't text, a link, and a link that was a file.
+            p.git("n", ["rm", "-q", "--cached", "a"])
+            p.puts("n/in/b", "two\r\n")?
+            p.puts("n/c", "a\0b")?
+            p.git("n", ["config", "core.autocrlf", "false"])
+            p.git("n", ["config", "core.safecrlf", "false"])
+            p.git("n", ["add", "in/b", "c"])
+            let oid = p.git("n", ["hash-object", "-w", "in/b"])
+            p.git("n", ["update-index", "--add", "--cacheinfo", "120000,$oid,link"])
+            assert all_said("$d/n", ["a", "in/b", "c", "link"]) == ["a: one\\n > none", "in/b: two > two\\r\\n", "c: odd none > "]
+            // Only the folder in it is open.
+            assert all_said("$d/n/in", ["b"]) == ["b: two > two\\r\\n"]
+            p.git("n", ["commit", "-q", "-m", "Second"])
+            p.git("n", ["reset", "-q", "--hard"])
+            p.git("n", ["clean", "-fdq"])
+            p.git("n", ["switch", "-q", "-c", "side", "HEAD~1"])
+            p.git("n", ["commit", "-q", "--allow-empty", "-m", "Aside"])
+            p.git("n", ["switch", "-q", "main"])
+            p.git("n", ["merge", "-q", "--no-ff", "-m", "Merge of Git's own", "side"])
+            assert last_titles("$d/n", 8) == ["Second", "First"] && last_titles("$d/n/in", 1) == ["Second"]
+            // Without Git there is nothing.
+            assert staged_in(d, ["set"]).is_empty() && last_titles("$d/nowhere", 8).is_empty()
+        }?
+    }
+}

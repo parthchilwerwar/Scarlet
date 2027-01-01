@@ -40,6 +40,9 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             Choice { label: "Clear", msg: .Shell(.Clear), line: true }, Choice { label: "End this terminal", msg: .Shell(.EndHere), sign: .Some(.Close), grave: true }
         ]
         .Server => server_choices(s)
+        .Coding => coding_choices(s)
+        .Codings(save) => codings_choices(s, save)
+        .Far => far_choices(s)
         .Text => {
             let out: Vec<Choice> = [
                 Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
@@ -79,6 +82,7 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
             ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
         }
         .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
+        .Unfit { tab, at, .. } => unfit_words(s, tab, at)
         .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
         .Deed(x) => ("Delete /$x?", "What you wrote for it is deleted for good.", "Delete", "")
         .Form => ("Save this ${if s.is_deed_form() { "command" } else { "agent" }}?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
@@ -108,14 +112,19 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
 /// Something that went wrong, over the lower right corner of the code.
 fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
     let w = std.f32.min(380.0, s.mid_w() - 32.0)
+    let undo = n.undo && s.can_unname()
     // As high as its words, for what is cut off can't be read anywhere else.
-    let h = std.f32.clamp(48.0 + rows_of(mut v, n.why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0))
+    let h = std.f32.clamp(48.0 + rows_of(mut v, n.why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0)) + if undo { 38.0 } else { 0.0 }
     float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.floor() - h - 12.0, w, h) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
             sign(mut v, look, "i", if n.fine { .Check } else { .Warning }, 20.0, 17.0, if n.fine { ADDED } else { AMBER })
             v.col("t", ui.Box { gap: 3.0 }) { v =>
                 line(mut v, "a", n.what, .Fill, type_of(13.0, HALF, TEXT))
                 lines(mut v, "b", n.why, type_of(12.5, REGULAR, DIM))
+                if undo {
+                    gap(mut v, "u", 2.0)
+                    v.row("undo", ui.Box { h: px(30.0), align: .Center }) { v => pill(mut v, look, "b", "Take it back", .Serve(.Unname)) }
+                }
             }
             icon(mut v, look, "x", .Close, "Close", .Files(.NoteAway), 24.0, 12.0)
         }
@@ -141,16 +150,39 @@ fn draw_state(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
 
 /// A line about the open file, over the foot of its text.
 priv fn banner(mut v: ui.View<Msg>, look: Look, s: State, words: str, choose: bool) {
+    foot_card(mut v, look, s, "banner", .Warning, AMBER, words, if choose { 270.0 } else { 56.0 }) { v =>
+        if choose {
+            pill(mut v, look, "mine", "Keep mine", .Files(.Mine))
+            pill(mut v, look, "read", "Reload", .Files(.Reload), .None, .Main)
+        }
+    }
+}
+/// Words over the foot of the text, and behind them what can be pressed. `room` is what all but the words needs. Where they don't fit beside that they stand over
+/// it, in as many lines as they need: nobody can say yes to what can't be read.
+fn foot_card(mut v: ui.View<Msg>, look: Look, s: State, key: str, what: Sign, rgb: u32, words: str, room: f32, body: (mut ui.View<Msg>) -> ()) {
     let st = type_of(13.0, MEDIUM, TEXT)
-    let w = std.f32.min(wide(mut v, words, st) + (if choose { 270.0 } else { 56.0 }), s.mid_w() - 32.0)
-    float(mut v, "banner", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - 58.0, w, 46.0) { v =>
-        v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
-            sign(mut v, look, "i", .Warning, 18.0, 16.0, AMBER)
-            line(mut v, "t", words, .Fill, st)
-            if choose {
-                pill(mut v, look, "mine", "Keep mine", .Files(.Mine))
-                pill(mut v, look, "read", "Reload", .Files(.Reload), .None, .Main)
+    let (full, most, asks) = (wide(mut v, words, st) + room, s.mid_w() - 32.0, room > 60.0)
+    let high = full > most
+    let w = std.f32.min(full, most)
+    let h: f32 = if high { 26.0 + rows_of(mut v, words, w - 56.0, st.font).len().to_f32() * 19.0 + if asks { 40.0 } else { 0.0 } } else { 46.0 }
+    float(mut v, key, std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - 12.0 - h, w, h) { v =>
+        if !high {
+            v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+                sign(mut v, look, "i", what, 18.0, 16.0, rgb)
+                line(mut v, "t", words, .Fill, st)
+                body(mut v)
             }
+            return
+        }
+        v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 8.0 } }) { v =>
+            v.row("say", ui.Box { gap: 8.0 }) { v =>
+                sign(mut v, look, "i", what, 18.0, 16.0, rgb)
+                lines(mut v, "t", words, st)
+            }
+            if asks { v.row("do", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
+                v.space()
+                body(mut v)
+            } }
         }
     }
 }

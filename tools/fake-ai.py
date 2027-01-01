@@ -73,6 +73,9 @@ def team(system, first, last, rounds, results):
     time.sleep(0.5)
     if "Write the instructions for an agent" in first:
         return "SQL reviewer\n\nYou look over SQL. Name every query that will be slow, the slowest first, with its file and line.\nChange nothing that you weren't asked to."
+    if "You write the title of a Git commit" in first:
+        time.sleep(1.5)
+        return "Follow links, but only once"
     if "Instead of a report answer with one fenced block of JSON" in first:
         if rounds == 0:
             return [("read_file", {"path": "src/main.rs"})]

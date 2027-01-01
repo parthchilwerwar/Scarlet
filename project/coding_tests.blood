@@ -1,0 +1,113 @@
+/// Files that aren't UTF-8: what they are taken for, and that they come back byte for byte.
+namespace scarlet.project
+
+test "every byte comes back in every table, and every letter of it can be written" {
+    let all: Vec<u8> = []
+    for i in 0u64..256 { all.push(i.to_u8()) }
+    for c in CODINGS {
+        if c.takes_all() { continue }
+        let assert .Some(t) = c.read(all)
+        assert c.write(t) == .Ok(all.clone())
+        let n: u64 = 0
+        for _ in t.chars() { n += 1 }
+        assert n == 256
+    }
+    assert Coding.Western.read([0x80, 0xe9]) == .Some("€é") && Coding.Latin9.read([0xa4]) == .Some("€") && Coding.Cyrillic.read([0xcf, 0xf0]) == .Some("Пр") && Coding.Dos.read([0x81, 0xc9]) == .Some("ü╔")
+    for c in CODINGS { assert coding_called(c.name().0) == .Some(c) }
+    assert coding_called("x").is_none()
+}
+
+test "what a file is taken for" {
+    assert text_in([]) == .Some(("", Coding.Utf8))
+    assert text_in([0xef, 0xbb, 0xbf, 'a']) == .Some(("a", Coding.Utf8Mark))
+    assert text_in([0xff, 0xfe, 'a', 0, 0xe9, 0]) == .Some(("aé", Coding.Utf16Le))
+    assert text_in([0xfe, 0xff, 0, 'a', 0x20, 0xac]) == .Some(("a€", Coding.Utf16Be))
+    assert text_in(['a', 0, 'b', 0, '\n', 0]) == .Some(("ab\n", Coding.Utf16LeBare))
+    assert text_in([0, 'a', 0, 'b', 0, '\n']) == .Some(("ab\n", Coding.Utf16BeBare))
+    assert text_in(['f', 0xfc, 'r']) == .Some(("für", Coding.Western))
+    // No text: a picture, one cut in the middle of a letter, a letter that is none, and noise.
+    assert text_in([0x89, 'P', 'N', 'G', 0, 1, 2]).is_none()
+    assert text_in([0xff, 0xfe, 'a']).is_none()
+    assert text_in([0xff, 0xfe, 'a', 0, 0, 0]).is_none()
+    assert text_in([0x7f, 'E', 'L', 'F', 2, 1, 1, 0]).is_none()
+    assert text_in([1, 0, 2, 0, 3, 0, 4, 0]).is_none()
+    assert text_in([0x1f, 0x8b, 8, 9, 0xff, 1, 2, 3]).is_none()
+    // What the person says counts, unless it can't be.
+    assert text_in([0xcf, 0xf0], .Some(.Cyrillic)) == .Some(("Пр", Coding.Cyrillic))
+    assert text_in(['a', 'b', 'c'], .Some(.Utf16LeBare)) == .Some(("abc", Coding.Utf8))
+    assert text_in([0xff, 'b'], .Some(.Utf8)) == .Some(("ÿb", Coding.Western))
+    assert text_in(['a', 0], .Some(.Western)).is_none()
+}
+
+test "whatever bytes can be shown are written back the same" (seed: u64, mut t: std.Tape) {
+    let b: Vec<u8> = match t.pick(6) {
+        0 => [0xef, 0xbb, 0xbf]
+        1 => [0xff, 0xfe]
+        2 => [0xfe, 0xff]
+        _ => []
+    }
+    let wide = t.pick(2) == 0
+    for _ in 0..t.pick(60) {
+        match t.pick(5) {
+            0 => b.push(t.pick(256).to_u8())
+            1 => { let e: [u8] = "é€👩"; for x in e { b.push(x) } }
+            2 => { b.push(0xd8 + t.pick(8).to_u8()); b.push(t.pick(256).to_u8()) }
+            _ => b.push(32 + t.pick(90).to_u8())
+        }
+        if wide { b.push(0) }
+    }
+    let wish: Option<Coding> = if t.pick(2) == 0 { .None } else { .Some(CODINGS[t.pick(CODINGS.len())]) }
+    // None: it is no text, for it has signs in it that no text has.
+    assert match text_in(b, wish) {
+        .Some((x, c)) => c.write(x) == .Ok(b.clone()) && c.stamp(x) == .Some(stamp_of(b))
+        .None => b.any({ x => x < 32 || x > 126 })
+    }
+    for c in CODINGS { if c.read(b) is .Some(x) { assert c.write(x) == .Ok(b.clone()) } }
+}
+
+test "a letter that the file can't hold is told, and nothing is written" {
+    assert Coding.Western.write("aé€ж") == .Err(6)
+    assert Coding.Western.write("👩") == .Err(0)
+    assert Coding.Cyrillic.write("ж") is .Ok(_)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.write("/p/a", ['f', 0xfc, 'r'])?
+        let d = Disk {}
+        let assert .Text { text: t, stamp, coding } = content_of("/p/a")
+        assert t == "für" && coding is .Western
+        assert d.work(.Save { tab: 1, path: "/p/a", text: "für ж", known: .Some(stamp), anyway: false, point: 3, coding })[0] is .Unfit { tab: 1, at: 5 }
+        assert std.sys.Fs.read("/p/a")? == ['f', 0xfc, 'r'] && std.sys.Fs.list("/p")?.len() == 1
+        let out: Vec<u8> = ['f', 0xfc, 'r', '!', 0x80]
+        let news = d.work(.Save { tab: 1, path: "/p/a", text: "für!€", known: .Some(stamp), anyway: false, point: 3, coding })
+        let assert .Saved { stamp: now, .. } = news[0]
+        assert now == stamp_of(out)
+        assert std.sys.Fs.read("/p/a")? == out
+        assert d.work(.Look { tab: 1, path: "/p/a", known: .Some(stamp_of(out)) }).is_empty()
+    }
+}
+
+test "the beginning of a large file is read in the right way, wherever it is cut" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for shift in 0u64..4 {
+            let words: str = ""
+            for _ in 0..shift { words.push("x") }
+            while words.len() < 51 << 20 { words.push("für 👩 sie\n") }
+            std.sys.Fs.write("/p/a", std.bytes.of_str(words))?
+            let assert .Large { text: t, coding: .Utf8, .. } = content_of("/p/a")
+            assert words.starts_with(t) && t.len() + 4 > 1000000
+        }
+    }
+}
+
+test "the search finds words in files that aren't UTF-8" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.write("/p/a", ['x', '\n', 'f', 0xfc, 'r'])?
+        std.sys.Fs.write("/p/b", [0xff, 0xfe, 'f', 0, 0xfc, 0, 'r', 0])?
+        let q = scarlet.text.Query { text: "für" }
+        let a = sought("a", "/p/a", q, [], 9)
+        assert a.places.len() == 1 && a.places[0].line == 1
+        assert sought("b", "/p/b", q, [], 9).places.len() == 1
+    }
+}

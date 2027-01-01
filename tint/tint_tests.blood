@@ -1,0 +1,117 @@
+/// Lines of many kinds of files, and which pieces of them have a colour. No line, however odd, may stop it or leave a gap.
+namespace scarlet.tint
+
+/// The pieces with a colour, each with a short sign before it: k keyword, s string, c comment, n number, t type, f function, p property, o constant.
+priv fn shown(name: str, text: str) -> str {
+    let r = Scribe.new(name)
+    let (spans, out): (Vec<syntax.Span>, str) = ([], "")
+    for l in text.split("\n") {
+        lex(mut r, l, mut spans)
+        for s in spans {
+            let sign = match s.tone {
+                .Keyword => "k"
+                .StringLit => "s"
+                .Comment => "c"
+                .Number => "n"
+                .Type => "t"
+                .Function => "f"
+                .Property => "p"
+                .Constant => "o"
+                _ => ""
+            }
+            let words = l[s.start..std.num.min(s.end, l.len())]
+            out.push(if sign.is_empty() { words.clone() } else { "$sign<$words>" })
+        }
+        out.push("\n")
+    }
+    out[0..out.len() - 1].clone()
+}
+
+test "HTML with its tags, and the script and the style in it" {
+    assert shown("a.html", "<!DOCTYPE html>\n<a class=\"x y\" href='z' hidden>t &amp; u</a>") == "<!k<DOCTYPE> p<html>>\n<k<a> p<class>=s<\"x y\"> p<href>=s<'z'> p<hidden>>t o<&amp;> u</k<a>>"
+    assert shown("a.html", "a <!-- b\nc --> d") == "a c<<!-- b>\nc<c -->> d"
+    assert shown("a.html", "<p\n  id=x\n  title=\"a\nb\">c") == "<k<p>\n  p<id>=s<x>\n  p<title>=s<\"a>\ns<b\">>c"
+    assert shown("a.html", "<script>let a = \"</b>\" // c\nvar b = 1</script><b>") == "<k<script>>k<let> a = s<\"</b>\"> c<// c>\nk<var> b = n<1></k<script>><k<b>>"
+    assert shown("a.html", "<style>\na { color: red }\n</style>x") == "<k<style>>\nk<a> { p<color>: red }\n</k<style>>x"
+    assert shown("a.html", "<script src=\"x\" /><br/>1 < 2 & 3") == "<k<script> p<src>=s<\"x\"> /><k<br>/>1 < 2 & 3"
+    assert shown("a.vue", "<b :x=\"y\" @click=\"z\" v-if=\"q\">") == "<k<b> p<:x>=s<\"y\"> p<@click>=s<\"z\"> p<v-if>=s<\"q\">>"
+    assert shown("a.php", "<b><?php echo \"x\"; // y ?></b>") == "<k<b>>k<<?php> echo s<\"x\">; c<// y >k<?>></k<b>>"
+    // In plain XML a style is only a name.
+    assert shown("a.xml", "<?xml version=\"1.0\"?>\n<style name=\"x\">a { b: c }</style><![CDATA[<b>]]>") == "<?k<xml> p<version>=s<\"1.0\">?>\n<k<style> p<name>=s<\"x\">>a { b: c }</k<style>>k<<![CDATA[><b>]]>"
+}
+
+test "CSS: what the rules are for, names and values" {
+    assert shown("a.css", "/* a */ b { color: #fff; }") == "c</* a */> k<b> { p<color>: n<#fff>; }"
+    assert shown("a.css", "a:hover, .x > #y::after {") == "k<a>f<:hover>, t<.x> > t<#y>f<::after> {"
+    assert shown("a.css", "a {\n  margin: 0 auto -1.5em !important;\n  background: url(http://x/y;z) red\n}") == "k<a> {\n  p<margin>: n<0> auto n<-1.5em> k<!important>;\n  p<background>: f<url>(s<http://x/y;z>) red\n}"
+    assert shown("a.css", "@media (max-width: 10px) {\n  b { top: 50%; --main: 1px; left: var(--main) }\n}") == "k<@media> (max-width: n<10px>) {\n  k<b> { p<top>: n<50%>; t<--main>: n<1px>; p<left>: f<var>(t<--main>) }\n}"
+    assert shown("a.css", "a {\n  transition: a 1s,\n    b 2s;\n  top: 0\n}") == "k<a> {\n  p<transition>: a n<1s>,\n    b n<2s>;\n  p<top>: n<0>\n}"
+    assert shown("a.css", "a[href=\"x\"] { b: \"}\" } /*\n*/ c{}") == "k<a>[k<href>=s<\"x\">] { p<b>: s<\"}\"> } c</*>\nc<*/> k<c>{}"
+    assert shown("a.scss", "$$a: 1px; // b\n.c { &:hover { d: $$a } }") == "t<$$a>: n<1px>; c<// b>\nt<.c> { k<&>f<:hover> { p<d>: t<$$a> } }"
+}
+
+test "Markdown with titles, lists, links and blocks of code" {
+    assert shown("a.md", "# A `b`\nc **d** e") == "k<# A `b`>\nc t<**d**> e"
+    assert shown("a.md", "- a\n  1. [x] b\n* * *\n> c *d*") == "o<- >a\n  o<1. [x]> b\nc<* * *>\nc<> c >t<*d*>"
+    assert shown("a.md", "a `b * c` ``d ` e`` [f](g) ![h][i] <b@c.de> <br> https://x.y/z.") == "a s<`b * c`> s<``d ` e``> f<[f]>s<(g)> !f<[h]>s<[i]> s<<b@c.de>> p<<br>> s<https://x.y/z.>"
+    assert shown("a.md", "2 * 3 * 4 snake_case_name a_b_ \\*c* [d] [e") == "2 * 3 * 4 snake_case_name a_b_ \\*c* [d] [e"
+    assert shown("a.md", "```js\nlet a = 1 // b\n```\nc") == "c<```>t<js>\nk<let> a = n<1> c<// b>\nc<```>\nc"
+    assert shown("a.md", "~~~~ css\na { b: 1 }\n~~~\n~~~~\n`d`") == "c<~~~~>t< css>\nk<a> { p<b>: n<1> }\n~~~\nc<~~~~>\ns<`d`>"
+    assert shown("a.md", "---\na: 1\n---\nb\n---") == "c<--->\np<a>: n<1>\nc<--->\nb\nc<--->"
+    assert shown("a.md", "a <!-- b\nc --> *d*\n```html\n<script>let a</script>\n```") == "a c<<!-- b>\nc<c -->> t<*d*>\nc<```>t<html>\n<k<script>>k<let> a</k<script>>\nc<```>"
+    // A program in PHP alone, without the sign that begins it in a page.
+    assert shown("a.md", "```php\n// a\n```") == "c<```>t<php>\nc<// a>\nc<```>"
+}
+
+test "YAML, TOML and files like .ini" {
+    assert shown("a.yml", "# a\nb: 1.22 # c\n\"d e\": 'f g'\nh: [i, true, 3]") == "c<# a>\np<b>: n<1.22> c<# c>\np<\"d e\">: s<'f g'>\np<h>: [i, o<true>, n<3>]"
+    assert shown("a.yml", "- a: http://x.y/z#f\n  b: {c: d, e: no}\n-  - f g: h") == "o<-> p<a>: http://x.y/z#f\n  p<b>: {p<c>: d, p<e>: o<no>}\no<->  o<-> p<f g>: h"
+    assert shown("a.yml", "- run: |\n    echo \"a: 1\" # b\n\n    c\n  d: >-\n    e\nf: 1") == "o<-> p<run>: k<|>\n    s<echo \"a: 1\" # b>\n\n    s<c>\n  p<d>: k<>->\n    s<e>\np<f>: n<1>"
+    assert shown("a.yml", "a: &b !c d\ne: *b\nf: \"g\n  h\" # i\n---\nj") == "p<a>: f<&b> t<!c> d\np<e>: f<*b>\np<f>: s<\"g>\ns<  h\"> c<# i>\nc<--->\nj"
+    assert shown("a.toml", "[a.b] # c\nd = \"e # f\" # g\nh.i = 2020-01-01T10:00:00Z\nj = [1, true, { k = 'l' }]") == "k<[a.b]> c<# c>\np<d >= s<\"e # f\"> c<# g>\np<h.i >= n<2020-01-01T10:00:00Z>\np<j >= [n<1>, o<true>, { p<k> = s<'l'> }]"
+    assert shown("a.toml", "a = \"\"\"b\n# c\n\"\"\" # d\n[[e]]\nf = [\n  \"g\",\n]") == "p<a >= s<\"\"\"b>\ns<# c>\ns<\"\"\"> c<# d>\nk<[[e]]>\np<f >= [\n  s<\"g\">,\n]"
+    assert shown("a.ini", "; a\n[b c]\nd=it's e ; f\ng: 1\nh=C:\\i#j") == "c<; a>\nk<[b c]>\np<d>=it's e c<; f>\np<g>: n<1>\np<h>=C:\\i#j"
+    assert shown(".env", "export A=\"b\" # c\nD=e#f") == "k<export>p< A>=s<\"b\"> c<# c>\np<D>=e#f"
+}
+
+test "Makefiles and Dockerfiles" {
+    assert shown("Makefile", "CC ?= gcc # a\nall: main.o $$(OBJ)\n\t@$$(CC) -o $$@ \"x\" # b\n.PHONY: all\nifeq ($$(OS),x)\nendif") == "p<CC >?= gcc c<# a>\nf<all>: main.o t<$$(OBJ)>\n\tk<@>t<$$(CC)> -o t<$$@> s<\"x\"> c<# b>\nk<.PHONY>: all\nk<ifeq> (t<$$(OS)>,x)\nk<endif>"
+    assert shown("x.mk", "A := b \\\n  c: d\ne: f\n\techo \"g \\\n\t h\"\n\techo i") == "p<A >:= b \\\n  c: d\nf<e>: f\n\tk<echo> s<\"g \\>\n\t s<h\">\n\tk<echo> i"
+    assert shown("Dockerfile", "# a\nFROM b:1 AS c\nCOPY --from=c /d /e\nRUN f && \\\n  # g\n  echo \"h\"\nCMD [\"i\"]") == "c<# a>\nk<FROM> b:n<1> k<AS> c\nk<COPY> p<--from>=c /d /e\nk<RUN> f && \\\nc<  # g>\n  k<echo> s<\"h\">\nk<CMD> [s<\"i\">]"
+}
+
+test "no text stops it, every line is covered, and what is known is the same each time" (seed: u64, mut t: std.Tape) {
+    let names = ["a.html", "a.xml", "a.php", "a.css", "a.scss", "a.md", "a.yml", "a.toml", "a.ini", "Makefile", "Dockerfile", "a.vue"]
+    let bits = ["<", ">", "</", "/>", "<!--", "-->", "<script>", "</script>", "<style>", "</style>", "<?php ", "?>", "<%", "%>", "=", "\"", "'", "`", "```", "~~~", "*", "**", "_", "[", "]", "(", ")", "{", "}", ":", ";", ",", "#", "# ", "//", "/*", "*/", "- ", "|", "\\", "\n", "\n", "\n\t", "\n  ", "$$", "$$(", "$${", "@", "&", "&amp;", "!", "é", "👩‍💻", "漢", "a", "b c", "url(", "12.5px", "---", "\n---\n", "\"\"\"", "%", "RUN ", "x: |", "\r", " ", "~", "+", ".", "http://", "\0", "FROM a AS b", "<<EOF", "EOF"]
+    let text: str = ""
+    for _ in 0..t.pick(160) { text.push(bits[t.pick(bits.len())]) }
+    let name = names[t.pick(names.len())]
+    let (a, b) = (Scribe.new(name), Scribe.new(name))
+    let (spans, again): (Vec<syntax.Span>, Vec<syntax.Span>) = ([], [])
+    for l in text.split("\n") {
+        lex(mut a, l, mut spans)
+        let at: u64 = 0
+        let end = if l.ends_with("\r") { l.len() - 1 } else { l.len() }
+        for s in spans {
+            assert s.start == at && s.end > s.start && s.end <= end && l.is_char_boundary(s.end)
+            at = s.end
+        }
+        assert at == end
+        lex(mut b, l, mut again)
+        assert a == b && spans == again
+    }
+}
+
+test "a line full of openings takes no longer than others" {
+    provide { std.sys.Host } {
+        for (name, bit) in [("a.md", "["), ("a.md", "*a"), ("a.md", "`"), ("a.md", "<a"), ("a.html", "<"), ("a.html", "&a"), ("a.html", "</"), ("a.css", "a:"), ("a.css", "{a"), ("a.css", "a[\""), ("a.yml", "{a: "), ("a.yml", "a: \""), ("a.toml", "["), ("a.toml", "'"), ("Makefile", "$$("), ("Dockerfile", "$$(")] {
+            let l: str = ""
+            while l.len() + bit.len() <= PLAIN_FROM { l.push(bit) }
+            let r = Scribe.new(name)
+            let spans: Vec<syntax.Span> = []
+            let w = std.time.Timer.start()
+            for _ in 0u64..20 { lex(mut r, l, mut spans) }
+            assert w.elapsed_ns() < 3_000_000_000
+        }
+    }
+}

@@ -4,7 +4,7 @@ namespace scarlet
 struct GitDesk { k: Desk, eye: project.Eye, dir: str, env: Vec<str> }
 
 /// The installed program, with nothing of this computer's own settings.
-priv fn GitDesk.git(g: GitDesk, args: Vec<str>) needs { std.sys.Process } {
+fn GitDesk.git(g: GitDesk, args: Vec<str>) needs { std.sys.Process } {
     let c = std.sys.command("git")
     c.cwd = g.dir.clone()
     c.args = args.clone()
@@ -13,7 +13,7 @@ priv fn GitDesk.git(g: GitDesk, args: Vec<str>) needs { std.sys.Process } {
     if done.is_none() { assert args[0] == "merge" }
 }
 /// A repository with a commit of `a.rs`, `in/b.rs` and `old.txt`, open in the window.
-priv fn git_desk(dir: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+fn git_desk(dir: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let env: Vec<str> = []
     for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.starts_with("GIT_") { env.push("$k=$v") } }
     for x in ["GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$dir/none"] { env.push(x.clone()) }
@@ -28,17 +28,17 @@ priv fn git_desk(dir: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.P
     g.tells(.Files(.Open(dir.clone())))
     g
 }
-priv fn GitDesk.puts(g: GitDesk, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("${g.dir}/$rel", std.bytes.of_str(words))? }
-priv fn GitDesk.tells(mut g: GitDesk, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
+fn GitDesk.puts(g: GitDesk, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("${g.dir}/$rel", std.bytes.of_str(words))? }
+fn GitDesk.tells(mut g: GitDesk, move m: Msg) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     g.k.tells(m)
     g.settle()
 }
-priv fn GitDesk.key(mut g: GitDesk, c: u8, mods: ui.Mods) needs { std.sys.Fs, std.sys.Process } {
+fn GitDesk.key(mut g: GitDesk, c: u8, mods: ui.Mods) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     g.k.r.hit(ch(c), mods)
     g.settle()
 }
 /// Lets both workers finish.
-priv fn GitDesk.settle(mut g: GitDesk) needs { std.sys.Fs, std.sys.Process } {
+fn GitDesk.settle(mut g: GitDesk) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     loop {
         g.k.settle()
         if g.k.r.s.git.asks.is_empty() { return }
@@ -46,12 +46,12 @@ priv fn GitDesk.settle(mut g: GitDesk) needs { std.sys.Fs, std.sys.Process } {
     }
 }
 /// The folder changed behind the window's back, as its watcher would tell.
-priv fn GitDesk.touched(mut g: GitDesk, rels: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+fn GitDesk.touched(mut g: GitDesk, rels: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let no = g.k.r.s.no
     g.tells(.Files(.Got(.Touched { no, rels: rels.clone() })))
 }
 /// What the list shows, one word for each row.
-priv fn GitDesk.list(g: GitDesk) -> str {
+fn GitDesk.list(g: GitDesk) -> str {
     let out: str = ""
     let .Some(r) = g.k.r.s.git.now else { return "none" }
     for x in g.k.r.s.git_rows() {
@@ -66,7 +66,7 @@ priv fn GitDesk.list(g: GitDesk) -> str {
     }
     std.text.trim(out)
 }
-priv fn GitDesk.marks(g: GitDesk) -> str {
+fn GitDesk.marks(g: GitDesk) -> str {
     let out: str = ""
     for m in g.k.tab().marks { out.push("${m.from}-${m.to}:${m.gone.replace("\n", "/")} ") }
     std.text.trim(out)

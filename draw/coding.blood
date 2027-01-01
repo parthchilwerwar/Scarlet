@@ -1,0 +1,47 @@
+/// How the letters of the open file are written: its name in the status bar, and the menus to choose another one.
+namespace scarlet
+
+const CODING_W: f32 = 300.0
+
+fn draw_coding(mut v: ui.View<Msg>, s: State, t: Tab) {
+    if t.path.is_empty() { return }
+    let hot = v.hover_within(v.scope_id().child("coding"))
+    let name = t.coding.name().0
+    v.row("coding", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
+        v.on_click(coding_menu(s, .Coding))
+        word(mut v, "n", name, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+    }
+    v.describe_label("Encoding")
+    holds(mut v, name)
+    tip(mut v, "Encoding", hot)
+}
+
+/// At the right end of the status bar under the text.
+priv fn coding_menu(s: State, move of: MenuOf) -> Msg { .MenuOpen { x: s.width_of(.Files) + s.mid_w() - CODING_W - 8.0, y: s.h, of } }
+
+fn coding_choices(s: State) -> Vec<Choice> {
+    if !s.has_tab() { return [] }
+    let t = s.tabs[s.at]
+    let out: Vec<Choice> = [Choice { label: "Written in ${t.coding.name().0}", msg: .Nothing, quiet: true }, Choice { label: "Read it in another encoding", msg: coding_menu(s, .Codings(false)) }]
+    if t.page is .Text { out.push(Choice { label: "Save it in another encoding", msg: coding_menu(s, .Codings(true)) }) }
+    out
+}
+/// All there are, to read the open file in, or to save it in.
+fn codings_choices(s: State, save: bool) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { label: if save { "Save it as" } else { "Read it as" }, msg: .Nothing, quiet: true }]
+    if !s.has_tab() { return out }
+    for x in project.CODINGS {
+        // Nobody begins to write a file that doesn't say what it is.
+        if save && x is .Utf16LeBare | .Utf16BeBare && x != s.tabs[s.at].coding { continue }
+        let (name, whose) = x.name()
+        out.push(Choice { label: name, msg: .Files(if save { .SaveAs(x) } else { .ReadAs(x) }), sign: if x == s.tabs[s.at].coding { .Some(.Check) } else { .None }, line: x is .Utf8 | .Western, keys: whose })
+    }
+    out
+}
+/// The question before anything is lost: its title, its words, and what the two buttons say.
+fn unfit_words(s: State, tab: u64, at: u64) -> (str, str, str, str) {
+    let .Some(i) = s.tab_of(tab) else { return ("Save it?", "", "Save", "") }
+    let t = s.tabs[i]
+    let name = t.coding.name().0
+    ("${t.name} can't hold “${t.letter(at)}”", "It is written in $name, which doesn't have this letter. As UTF-8 it takes every letter, but an old program may read it wrong. Nothing is saved yet.", "Save as UTF-8", "Show the letter")
+}

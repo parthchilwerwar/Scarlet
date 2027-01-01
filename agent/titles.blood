@@ -1,0 +1,97 @@
+/// The title of a commit, written by the model from what is staged. It is only ever words for a box, in which the person goes on writing.
+namespace scarlet.agent
+
+const TITLER: str = "You write the title of a Git commit. You get what is staged, and the titles of earlier commits. Say in one line of at most 72 letters what the change does, or why it is made, not which files it touches. Follow the language, the tense and the form of the earlier titles; without any, begin with a verb as in \"Sort files by size\". Answer with this one line and nothing else: no quotes, no full stop, no explanation."
+
+/// So many bytes of changes are read for one title, and so many of one file when all of them together are more.
+const TITLE_ALL: u64 = 40_000
+const TITLE_EACH: u64 = 6_000
+const TITLE_NAMES: u64 = 200
+/// So many files are looked at. Of a whole tree that is staged, that is enough to see what it is.
+const TITLE_FILES: u64 = 1_000
+const TITLES: u64 = 8
+
+/// What goes to the model: of so many files, of so many of them only a part or the name, and so many are left out.
+pub struct Packed { pub words: str, pub files: u64 = 0, pub part: u64 = 0, pub left: u64 = 0 }
+
+/// Everything that is staged and may be seen. What may hold a secret, what Git is told to leave out and what lies outside of the open folder is left out,
+/// with its name. `room`: so many tokens the model can read, or 0.
+pub fn pack_staged(root: str, rels: Vec<str>, room: u64) -> Packed needs { std.sys.Fs } {
+    let seen: Vec<str> = []
+    let looked = std.num.min(rels.len(), TITLE_FILES)
+    for rel in rels[0..looked] { if !rel.starts_with("../") && (barred(root, rel, []) ?? .NotThere) is .NotThere { seen.push(rel.clone()) } }
+    // Its name, what is said of it, and whether that is all of the change.
+    let pieces: Vec<(str, str, bool)> = []
+    for x in scarlet.project.staged_in(root, seen) { pieces.push((x.rel.clone(), piece_of(x), !x.odd)) }
+    let most = if room == 0 { TITLE_ALL } else { std.num.min(TITLE_ALL, room * 2) }
+    let sum: u64 = 0
+    for (_, p, _) in pieces { sum += p.len() }
+    let out = Packed { words: "", files: pieces.len(), left: looked - pieces.len() }
+    let names: Vec<str> = []
+    for (rel, p, whole) in pieces {
+        // When all of it is too much, the long ones are cut first: a list of packages says less than a small change beside it.
+        let room_here = if sum <= most { p.len() } else { std.num.min(TITLE_EACH, most - std.num.min(out.words.len(), most)) }
+        let fits = cut_at_line(p, room_here)
+        if !whole || fits.len() < p.len() { out.part += 1 }
+        if fits.is_empty() {
+            names.push(rel.clone())
+            continue
+        }
+        out.words.push(fits)
+        if fits.len() < p.len() { out.words.push("(there is more of this file)\n") }
+        out.words.push("\n")
+    }
+    if !names.is_empty() {
+        out.words.push("Changed, too:\n")
+        for i in 0..std.num.min(names.len(), TITLE_NAMES) { out.words.push("${names[i]}\n") }
+        if names.len() > TITLE_NAMES { out.words.push("and ${names.len() - TITLE_NAMES} more files\n") }
+    }
+    if rels.len() > looked {
+        out.words.push("And ${rels.len() - looked} more files are staged.\n")
+        out.files += rels.len() - looked
+        out.part += rels.len() - looked
+    }
+    out
+}
+priv fn piece_of(x: scarlet.project.Staged) -> str {
+    if x.odd { return "--- ${x.rel}\n(${if x.old.is_none() { "new" } else if x.new.is_none() { "deleted" } else { "changed" }}: not text, or very long)\n" }
+    let (old, new): (str, str) = (x.old.clone() ?? "", x.new.clone() ?? "")
+    if x.old.is_some() && x.new.is_some() && old.replace("\r\n", "\n") == new.replace("\r\n", "\n") { return "--- ${x.rel}\n(only its line ends, or what may be done with it)\n" }
+    change_words(Pair { rel: x.rel.clone(), old, new, gone: x.new.is_none() })
+}
+/// As much of it as fits, in whole lines. Less than three lines say nothing.
+priv fn cut_at_line(p: str, room: u64) -> str {
+    if p.len() <= room { return p.clone() }
+    let end = (try p[0..p.floor_char_boundary(room)].rfind("\n")).ok().map({ move n => n + 1 }) ?? 0
+    if std.bytes.count_byte(p[0..end], '\n') < 3 { "" } else { p[0..end].clone() }
+}
+
+/// The task that has the title written. Of the project it has nothing but these words: no tools, and none of its own rules.
+pub fn title_task(move t: Task, p: Packed, before: Vec<str>) -> Task {
+    let extras: Vec<Extra> = []
+    if !before.is_empty() { extras.push(Extra { name: "titles of earlier commits", text: std.text.join(before, "\n") }) }
+    extras.push(Extra { name: "what is staged", text: p.words.clone() })
+    Task { name: "a writer of titles", orders: TITLER.clone(), task: "Write the title for what is staged.", extras, hands: .None, ..t }
+}
+/// The last titles, for the style.
+pub fn titles_before(root: str) -> Vec<str> needs { std.sys.Fs } { scarlet.project.last_titles(root, TITLES) }
+
+/// The title in what a model wrote, without what it likes to put around one. "" when there is none.
+pub fn title_from(text: str) -> str {
+    for l in text.split("\n") {
+        let b: Vec<u8> = []
+        for c in std.bytes.of_str(l) { b.push(if c < 32 || c == 127 { 32 } else { c }) }
+        let x = std.text.trim(std.text.from_utf8_lossy(b)).clone()
+        if x.starts_with("```") { continue }
+        // One may be in another.
+        loop {
+            let was = x.len()
+            for start in ["- ", "* ", "# ", "Title:", "title:", "Commit message:", "Commit title:"] { if x.starts_with(start) { x = std.text.trim(x[start.len()..]).clone() } }
+            for (a, z) in [("**", "**"), ("\"", "\""), ("`", "`"), ("'", "'"), ("“", "”"), ("„", "“")] { if x.len() > a.len() + z.len() && x.starts_with(a) && x.ends_with(z) { x = std.text.trim(x[a.len()..x.len() - z.len()]).clone() } }
+            if x.ends_with(".") && !x.ends_with("..") { x = x[0..x.len() - 1].clone() }
+            if x.len() == was { break }
+        }
+        if says_something(x) { return x[0..x.floor_char_boundary(200)].clone() }
+    }
+    ""
+}

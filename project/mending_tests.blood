@@ -1,0 +1,118 @@
+/// A new name in many files: what is planned, when it is refused, and that it is done in all files or in none.
+namespace scarlet.project
+
+priv fn swap(line: u64, from: u64, to: u64, text: str) -> Mend { Mend { from: scarlet.text.Point { line, unit: from }, to: scarlet.text.Point { line, unit: to }, text: text.clone() } }
+priv fn lay(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir_of(path) is .Some(d) { std.sys.Fs.make_dir_all(d)? }
+    std.sys.Fs.write(path, bytes.to_vec())?
+}
+priv fn bytes_at(path: str) -> Vec<u8> needs { std.sys.Fs } { (try std.sys.Fs.read(path)).ok() ?? [] }
+priv fn bar(x: std.Result<(Vec<Mending>, Vec<Found>), str>) -> str { if x is .Err(w) { w.clone() } else { "" } }
+
+/// Why this one change for the name `one` is refused, or "".
+priv fn one_change(path: str, m: Mend) -> str needs { std.sys.Fs } { bar(plan("/p", "one", [Mends { path: path.clone(), mends: [m.clone()] }], [])) }
+priv fn shell_does(words: str) needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", words.clone()]
+    let _ = (try std.sys.Process.run(c)).ok()
+}
+
+/// Files that can't be written from the second one on.
+layer Stubborn(names: str): std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.to_str_lossy().ends_with(names) { fail std.sys.io_of(std.os.ENOSPC, "") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+test "what a new name changes is planned, done, and taken back to the last byte" {
+    provide { std.sys.MemFs } {
+        // One in UTF-8 with the ends of Windows, one in Windows-1252, and one that is open and not saved.
+        lay("/p/a.c", std.bytes.of_str("int größe; \r\nint x = größe + größe;\r\n"))?
+        let old: Vec<u8> = Coding.Western.write("// Maß\nextern int größe;\n").ok() ?? []
+        lay("/p/src/b.c", old)?
+        lay("/p/c.c", std.bytes.of_str("on disk"))?
+        let open: Vec<Opened> = [Opened { rel: "c.c", text: "👋 größe" }]
+        let all: Vec<Mends> = [
+            Mends { path: "/p/a.c", mends: [swap(1, 8, 13, "weite"), swap(0, 4, 9, "weite"), swap(1, 16, 21, "weite")] }
+            Mends { path: "/p/src/b.c", mends: [swap(1, 11, 16, "weite")] }
+            Mends { path: "/p/c.c", mends: [swap(0, 3, 8, "weite")] }
+        ]
+        let assert .Ok((ready, found)) = plan("/p", "größe", all, open)
+        assert ready.len() == 3 && found.len() == 3 && found[0].places.len() == 3
+        assert found[0].places[1].line == 1 && found[0].places[1].part[found[0].places[1].at..found[0].places[1].at + found[0].places[1].len] == "größe"
+        let assert .Some((text, _)) = ready[1].on("👋 größe")
+        assert text == "👋 weite" && ready[1].on("👋 grösse").is_none()
+        let was = bytes_at("/p/a.c")
+        let assert .Ok(back) = mend("/p", [ready[0].clone(), ready[2].clone()])
+        assert std.text.from_utf8_lossy(bytes_at("/p/a.c")) == "int weite; \r\nint x = weite + weite;\r\n"
+        assert bytes_at("/p/src/b.c") == (Coding.Western.write("// Maß\nextern int weite;\n").ok() ?? [])
+        let assert .Ok(_) = mend("/p", back)
+        assert bytes_at("/p/a.c") == was && bytes_at("/p/src/b.c") == old
+        // What was done once isn't done twice.
+        let assert .Err(why) = mend("/p", back)
+        assert why == "a.c was changed since." && bytes_at("/p/a.c") == was
+    }
+}
+
+test "when one file can't be changed none is" {
+    provide { std.sys.MemFs } {
+        for n in ["a", "b", "c"] { lay("/p/$n.c", std.bytes.of_str("one $n"))? }
+        let all: Vec<Mends> = []
+        for n in ["a", "b", "c"] { all.push(Mends { path: "/p/$n.c", mends: [swap(0, 0, 3, "two")] }) }
+        let assert .Ok((ready, _)) = plan("/p", "one", all, [])
+        provide { Stubborn("c.c") } {
+            let assert .Err(why) = mend("/p", ready)
+            assert why.starts_with("c.c: The disk is full.") && !why.contains("put back")
+        }
+        for n in ["a", "b", "c"] { assert std.text.from_utf8_lossy(bytes_at("/p/$n.c")) == "one $n" }
+        // Somebody else was there in the meantime.
+        lay("/p/b.c", std.bytes.of_str("one b!"))?
+        let assert .Err(why) = mend("/p", ready)
+        assert why == "b.c was changed since." && std.text.from_utf8_lossy(bytes_at("/p/a.c")) == "one a"
+    }
+}
+
+test "a new name is refused where the server doesn't mean what is here" {
+    provide { std.sys.MemFs } {
+        lay("/p/a.c", std.bytes.of_str("one é one\n"))?
+        lay("/p/.git/x.c", std.bytes.of_str("one"))?
+        lay("/q/z.c", std.bytes.of_str("one"))?
+        assert one_change("/p/a.c", swap(0, 0, 3, "two")) == "" && one_change("/p/a.c", swap(0, 6, 9, "two")) == ""
+        // Places that aren't there, or hold something else: it knows another text.
+        for m in [swap(0, 7, 10, "two"), swap(3, 0, 3, "two"), swap(0, 2, 5, "two"), swap(0, 9, 6, "two")] { assert one_change("/p/a.c", m).starts_with("The server knows another text of a.c") }
+        // Something put in where nothing goes away is all right.
+        assert one_change("/p/a.c", swap(0, 0, 0, "two: ")) == ""
+        assert one_change("/q/z.c", swap(0, 0, 3, "two")).contains("outside of this folder") && one_change("/p/../q/z.c", swap(0, 0, 3, "two")) != ""
+        assert one_change("/p/.git/x.c", swap(0, 0, 3, "two")) != "" && one_change("/p/no.c", swap(0, 0, 3, "two")) != ""
+        assert bar(plan("/p", "one", [Mends { path: "/p/a.c", mends: [swap(0, 0, 3, "two"), swap(0, 1, 9, "one")] }], [])) != ""
+        // The same change told twice is one.
+        let assert .Ok((ready, _)) = plan("/p", "one", [Mends { path: "/p/a.c", mends: [swap(0, 0, 3, "two"), swap(0, 0, 3, "two")] }], [])
+        assert ready[0].edits.len() == 1
+        // A letter that the file can't have.
+        lay("/p/w.c", Coding.Western.write("one é").ok() ?? [])?
+        assert one_change("/p/w.c", swap(0, 0, 3, "शून्य")).contains("Windows-1252")
+    }
+}
+
+test "on a real disk a link isn't followed, a locked file stays, and a script can still be run" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("mend") { tmp =>
+            let dir = std.sys.Fs.resolve(tmp) ?? tmp.clone()
+            lay("$dir/p/a.sh", std.bytes.of_str("one")) ?? {}
+            lay("$dir/p/b.sh", std.bytes.of_str("one")) ?? {}
+            lay("$dir/out.sh", std.bytes.of_str("one")) ?? {}
+            shell_does("chmod 755 '$dir/p/a.sh'; ln -s ../out.sh '$dir/p/l.sh'")
+            assert bar(plan("$dir/p", "one", [Mends { path: "$dir/p/l.sh", mends: [swap(0, 0, 3, "two")] }], [])).contains("link")
+            let assert .Ok((a, _)) = plan("$dir/p", "one", [Mends { path: "$dir/p/a.sh", mends: [swap(0, 0, 3, "two")] }], [])
+            let assert .Ok((b, _)) = plan("$dir/p", "one", [Mends { path: "$dir/p/b.sh", mends: [swap(0, 0, 3, "two")] }], [])
+            let assert .Ok(_) = mend("$dir/p", a)
+            assert (std.sys.Fs.stat("$dir/p/a.sh") ?? return).mode.to_u32() & 0o777 == 0o755
+            shell_does("chmod 444 '$dir/p/b.sh'")
+            let assert .Err(why) = mend("$dir/p", b)
+            assert why == "b.sh can only be read." && std.text.from_utf8_lossy(bytes_at("$dir/p/b.sh")) == "one"
+        }?
+    }
+}

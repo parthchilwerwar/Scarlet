@@ -1,0 +1,62 @@
+/// What the next commit will hold, read from Git's own files: no program is run for it.
+namespace scarlet.project
+
+/// Longer files than this aren't read for it, and not more than so much of all of them together.
+const STAGED_EACH: u64 = 500_000
+const STAGED_ALL: u64 = 12_000_000
+
+/// A file as it is at the last commit, and as it is staged. None: it isn't there. `odd`: it isn't text, or there is too much of it.
+@derive(Eq, Show)
+pub struct Staged { pub rel: str, pub old: Option<str>, pub new: Option<str>, pub odd: bool = false }
+
+/// These files, as far as they are staged. What stands for another folder or for a link is left out.
+pub fn staged_in(root: str, rels: Vec<str>) -> Vec<Staged> needs { std.sys.Fs } {
+    let (out, read): (Vec<Staged>, u64) = ([], 0)
+    let r = (try git.discover(root)).ok() ?? return out
+    let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
+    let store = (try git.object.Store.open(r)).ok() ?? return out
+    let tree: Option<git.Oid> = if ((try git.refs.resolve_head(r)).ok() ?? .None) is .Some(at) { (try store.peel_to_tree(at)).ok() } else { .None }
+    for rel in rels {
+        let path = "${r.prefix}$rel"
+        let (was, now): (Option<git.Oid>, Option<git.Oid>) = (.None, .None)
+        if tree is .Some(t) { if (try store.read_tree_path(t, path)).ok() is .Some(e) {
+            if !is_plain(e.mode) { continue }
+            was = .Some(e.oid)
+        } }
+        if ix.find(std.bytes.of_str(path)) is .Some(i) {
+            let e = ix.entry(i) ?? continue
+            if !is_plain(e.mode) { continue }
+            now = ix.entry_oid(i)
+        }
+        if was.is_none() && now.is_none() { continue }
+        let (old, new) = (if was is .Some(o) { words_of(mut store, o, mut read) } else { Option.Some("") }, if now is .Some(o) { words_of(mut store, o, mut read) } else { Option.Some("") })
+        out.push(Staged { rel: rel.clone(), odd: old.is_none() || new.is_none(), old: if was.is_none() { .None } else { .Some(old ?? "") }, new: if now.is_none() { .None } else { .Some(new ?? "") } })
+    }
+    out
+}
+priv fn is_plain(mode: u32) -> bool { mode & 0o170000 == 0o100000 }
+/// None when it is no text, or too much of it.
+priv fn words_of(mut store: git.object.Store, oid: git.Oid, mut read: u64) -> Option<str> needs { std.sys.Fs } {
+    let size = (try store.read_header(oid)).ok()?.size
+    if size > STAGED_EACH || read + size > STAGED_ALL { return .None }
+    read += size
+    text_in((try store.read_blob(oid)).ok()?).map({ move x => x.0 })
+}
+
+/// The first lines of the last commits, the newest first. Merges have words of Git's own.
+pub fn last_titles(root: str, most: u64) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let r = (try git.discover(root)).ok() ?? return out
+    let store = (try git.object.Store.open(r)).ok() ?? return out
+    let at = ((try git.refs.resolve_head(r)).ok() ?? .None) ?? return out
+    for _ in 0..most * 4 {
+        let c = (try store.read_commit(at)).ok() ?? break
+        if c.parents.len() < 2 && !c.summary.trim().is_empty() {
+            let t = c.summary.trim()
+            out.push(t[0..t.floor_char_boundary(120)].clone())
+        }
+        if out.len() >= most || c.parents.is_empty() { break }
+        at = c.parents[0]
+    }
+    out
+}

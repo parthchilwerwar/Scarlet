@@ -40,7 +40,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.settings.open { draw_settings(mut v, look, s) }
         if s.key is .Some(k) { draw_key(mut v, look, s, k) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
-        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, if m.of is .Server { SERVER_W } else { MENU_W }) }
+        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, if m.of is .Server { SERVER_W } else if m.of is .Far { FAR_W } else if m.of is .Coding | .Codings(_) { CODING_W } else { MENU_W }) }
         if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
         draw_tip(mut v, look, s)
         keys(mut v, s)
@@ -131,11 +131,15 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(.F { n: 8 }, ui.Mods {}, .Serve(.Fault(.Ahead)))
     v.key(.F { n: 8 }, ui.Mods { shift: true }, .Serve(.Fault(.Back)))
     v.key(.F { n: 12 }, ui.Mods {}, .Serve(.Go))
+    v.key(.F { n: 12 }, ui.Mods { shift: true }, .Serve(.Uses))
+    v.key(.F { n: 2 }, ui.Mods {}, .Serve(.Rename))
+    v.key(ch('o'), both, .Pick(.Open(.Names)))
     v.key(ch('f'), ui.Mods { cmd: true, opt: true }, .Serve(.Form))
     v.key(ch('h'), ui.Mods { cmd: true, opt: true }, .Serve(.Say))
     v.key(ch('`'), ctrl, .Shell(.Turn))
     v.key(ch('`'), both, .Shell(.New))
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
+    v.key(ch('b'), both, .Git(.Far(.Open)))
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
 }
 
@@ -196,10 +200,12 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
     v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
         let st = type_of(12.0, REGULAR, FAINT)
         draw_branch(mut v, look, s)
+        draw_apart(mut v, look, s)
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
             let d = s.tabs[s.at].doc
             let line = d.buf.line_of(d.sel.caret)
-            draw_position(mut v, "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}")
+            // Where a branch has much to tell and there is little room, the place in the text gives way.
+            if s.mid_w() >= 440.0 || s.mid_w() - branch_w(mut v, s) > 200.0 { draw_position(mut v, "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}") }
             if d.cursors() > 1 { word(mut v, "cursors", "${thousands(d.cursors())} cursors", type_of(12.0, REGULAR, DIM)) }
             let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
             // Of a long choice it says so where there is room for it beside a long line number.
@@ -208,11 +214,11 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            // A small window, or one that is drawn larger, has room for the first things only.
-            if s.mid_w() > 340.0 + (if many.is_empty() && d.cursors() == 1 { 0.0f32 } else { 120.0 }) + (if s.speed_words().is_empty() { 0.0f32 } else { 140.0 }) {
-                word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
-                word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
-            }
+            // Where there is little room, what is as always is left out first.
+            let w = s.mid_w() - (if many.is_empty() && d.cursors() == 1 { 0.0f32 } else { 120.0 }) - (if s.speed_words().is_empty() { 0.0f32 } else { 140.0 })
+            if w >= 560.0 { word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st) }
+            if w >= 440.0 || d.crlf { word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st) }
+            if w >= 440.0 || !(s.tabs[s.at].coding is .Utf8) { draw_coding(mut v, s, s.tabs[s.at]) }
             draw_server(mut v, look, s)
         } else { v.space() }
         draw_speed(mut v, s)

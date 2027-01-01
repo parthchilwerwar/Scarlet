@@ -1,0 +1,129 @@
+/// Branches and servers in the window: a row over the message of the commit, numbers in the status bar, the menu behind them, and the list to choose from.
+namespace scarlet
+
+const WAY_H: f32 = 38.0
+const BEGUN_H: f32 = 28.0
+const FAR_W: f32 = 330.0
+
+/// Everything over the list of changes: where the branch stands, and the box of the commit.
+pub fn commit_h(s: State, r: project.RepoState) -> f32 { COMMIT_H + WAY_H + told_h(s) + (if r.halfway.is_some() { BEGUN_H } else { 0.0 }) }
+/// Whether there is somebody to push to or to pull from.
+priv fn has_far(r: project.RepoState) -> bool { r.target.is_some() || r.away.is_some() }
+
+fn draw_way(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoState) {
+    v.row("way", ui.Box { h: px(WAY_H), gap: 2.0, align: .Start, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+        v.row("branch", ui.Box { h: px(30.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: row_style(mut v, false) }) { v =>
+            v.on_click(.Git(.Far(.Open)))
+            sign(mut v, look, "i", .Branch, 16.0, 14.0, DIM)
+            line(mut v, "n", r.branch, .Fill, type_of(13.0, MEDIUM, TEXT))
+            sign(mut v, look, "d", .ChevronDown, 14.0, 10.0, FAINT)
+        }
+        v.describe_label("Switch the branch, or make one")
+        holds(mut v, r.branch)
+        if s.git.stops && !s.git.busy.is_empty() {
+            icon(mut v, look, "stop", .Stop, "Stop ${s.git.busy.lower()}", .Git(.Far(.Stop)), 30.0, 12.0)
+            return
+        }
+        if !has_far(r) { return }
+        if r.away is .Some(a) { counted(mut v, look, "pull", .Down, a.behind, pull_words(r), .Git(.Far(.Pull))) }
+        if r.target is .Some(t) { counted(mut v, look, "push", .Send, if t.new { 0 } else { ahead_of(r) }, push_words(r), .Git(.Far(.Push))) }
+        icon(mut v, look, "fetch", .Refresh, fetch_words(r), .Git(.Far(.Fetch)), 30.0, 13.0)
+    }
+    if r.halfway is .Some(h) {
+        v.row("begun", ui.Box { h: px(BEGUN_H), gap: 7.0, align: .Start, pad: ui.Insets { left: 21.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+            sign(mut v, look, "i", .Warning, 20.0, 13.0, AMBER)
+            line(mut v, "t", begun(h).1, .Fill, type_of(12.5, REGULAR, AMBER))
+            icon(mut v, look, "how", .Info, "What to do now", .Git(.Far(.Explain)), 20.0, 13.0)
+        }
+    }
+}
+/// A sign that is a button, with a number when there is one.
+priv fn counted(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, n: u64, label: str, move msg: Msg) {
+    if n == 0 {
+        icon(mut v, look, key, what, label, msg, 30.0, 13.0)
+        return
+    }
+    let hot = v.hover_within(v.scope_id().child(key))
+    v.row(key, ui.Box { w: .Hug, h: px(30.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }) }) { v =>
+        v.on_click(msg)
+        sign(mut v, look, "i", what, 14.0, 12.0, TEXT)
+        word(mut v, "n", few(n), type_of(12.5, MEDIUM, TEXT))
+    }
+    v.describe_label(label)
+    tip(mut v, label, hot)
+}
+priv fn few(n: u64) -> str { if n > 999 { "999+" } else { "$n" } }
+
+/// In the status bar: how far the branch is from the one on the server. Behind it is everything that can be done about it.
+fn draw_apart(mut v: ui.View<Msg>, look: Look, s: State) {
+    let .Some(r) = s.git.now else { return }
+    if !has_far(r) || r.halfway.is_some() { return }
+    let (ahead, behind) = (ahead_of(r), if r.away is .Some(a) { a.behind } else { 0 })
+    let hot = v.hover_within(v.scope_id().child("apart"))
+    let fg = if hot { TEXT } else { DIM }
+    // Where there is little room, only what there is to do.
+    if s.git.busy.is_empty() && ahead + behind == 0 && s.mid_w() < 440.0 { return }
+    v.row("apart", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
+        v.on_click(.MenuOpen { x: s.width_of(.Files) + 8.0, y: s.h, of: .Far })
+        let st = type_of(12.0, MEDIUM, fg)
+        if s.git.stops && !s.git.busy.is_empty() { word(mut v, "busy", s.git.busy, st) } else {
+            if behind > 0 { v.row("b", ui.Box { w: .Hug, gap: 1.0, align: .Center }) { v =>
+                sign(mut v, look, "i", .Down, 12.0, 10.0, fg)
+                word(mut v, "n", few(behind), st)
+            } }
+            if ahead > 0 { v.row("a", ui.Box { w: .Hug, gap: 1.0, align: .Center }) { v =>
+                sign(mut v, look, "i", .Send, 12.0, 10.0, fg)
+                word(mut v, "n", few(ahead), st)
+            } }
+            if ahead + behind == 0 { sign(mut v, look, "i", .Refresh, 13.0, 11.0, fg) }
+        }
+    }
+    v.describe_label("Pull, push and branches")
+    holds(mut v, apart_words(r))
+    tip(mut v, apart_words(r), hot)
+}
+
+/// About how wide the branch and its numbers are in the status bar.
+fn branch_w(mut v: ui.View<Msg>, s: State) -> f32 {
+    let .Some(r) = s.git.now else { return 0.0 }
+    let st = type_of(12.0, MEDIUM, DIM)
+    let (ahead, behind) = (ahead_of(r), if r.away is .Some(a) { a.behind } else { 0 })
+    let out = 50.0 + std.f32.min(wide(mut v, r.branch, st), 110.0)
+    if r.changes.len() > 0 { out += 5.0 + wide(mut v, "${r.changes.len() + r.more}", st) }
+    if r.halfway is .Some(h) { return out + 5.0 + wide(mut v, begun(h).0, st) }
+    for n in [ahead, behind] { if n > 0 { out += 18.0 + wide(mut v, few(n), st) } }
+    out
+}
+
+fn far_choices(s: State) -> Vec<Choice> {
+    let .Some(r) = s.git.now else { return [] }
+    if s.git.stops && !s.git.busy.is_empty() { return [Choice { label: "Stop ${s.git.busy.lower()}", msg: .Git(.Far(.Stop)), sign: .Some(.Stop) }] }
+    let out: Vec<Choice> = [Choice { label: apart_words(r), msg: .Nothing, quiet: true }]
+    if r.away.is_some() { out.push(Choice { label: pull_words(r), msg: .Git(.Far(.Pull)), sign: .Some(.Down), line: true }) }
+    if r.target.is_some() { out.push(Choice { label: push_words(r), msg: .Git(.Far(.Push)), sign: .Some(.Send), line: r.away.is_none() }) }
+    out.push(Choice { label: fetch_words(r), msg: .Git(.Far(.Fetch)), sign: .Some(.Refresh) })
+    out.push(Choice { label: "Switch the branch, or make one", msg: .Git(.Far(.Open)), sign: .Some(.Branch), line: true })
+    out
+}
+
+// In the picker
+
+fn told_of_branches(p: Picker) -> str {
+    if !p.more.why.is_empty() { return p.more.why.clone() }
+    if p.busy { "Asking Git" } else if p.items.is_empty() { "No branch has a name like that, and none can be called so." } else { "" }
+}
+fn draw_branch_item(mut v: ui.View<Msg>, look: Look, b: project.Branch, w: f32, fg: u32, faint: u32) {
+    sign(mut v, look, "i", if b.here { .Check } else { .Branch }, 16.0, 13.0, faint)
+    let st = type_of(13.5, MEDIUM, fg)
+    let when = type_of(12.0, REGULAR, faint)
+    let end = wide(mut v, b.when, when)
+    let n = std.f32.min(wide(mut v, b.name, st), w - end - 50.0)
+    line(mut v, "n", b.name, px(n), st)
+    line(mut v, "l", b.last, .Fill, type_of(12.5, REGULAR, faint))
+    word(mut v, "w", b.when, when)
+}
+fn draw_new_branch(mut v: ui.View<Msg>, look: Look, s: State, name: str, fg: u32, faint: u32) {
+    sign(mut v, look, "i", .Plus, 16.0, 13.0, faint)
+    line(mut v, "n", make_words(s, name), .Fill, type_of(13.5, MEDIUM, fg))
+}
+pub fn make_words(s: State, name: str) -> str { "Make the branch $name${if s.git.now is .Some(r) { " from ${r.branch}" } else { "" }}" }

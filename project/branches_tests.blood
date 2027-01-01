@@ -1,0 +1,260 @@
+/// Branches and servers with real repositories: a bare one is the server, `a` is ours, and `b` is somebody else's.
+namespace scarlet.project
+
+struct Pair { dir: str, env: Vec<str> }
+priv fn Pair.a(p: Pair) -> str { "${p.dir}/a" }
+fn Pair.git(p: Pair, at: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let c = std.sys.command("git")
+    c.cwd = "${p.dir}/$at"
+    c.args = args.clone()
+    c.env = .Some(p.env.clone())
+    try { std.text.trim(std.text.from_utf8_lossy(std.sys.Process.run(c)?.stdout)).clone() } catch {
+        std.sys.Nonzero { .. } => "FAILED"
+        std.sys.IoError { .. } => "NOT THERE"
+    }
+}
+fn Pair.puts(p: Pair, rel: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("${p.dir}/$rel", std.bytes.of_str(words))? }
+/// A commit by somebody in `at`.
+priv fn Pair.commits(p: Pair, at: str, rel: str, words: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    p.puts("$at/$rel", words)?
+    p.git(at, ["add", "."])
+    let _ = p.git(at, ["commit", "-q", "-m", words.clone()])
+}
+priv fn Pair.does(p: Pair, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match act_far(p.a(), deed, p.env, { => false }) {
+        .Ok(x) => "ok: $x"
+        .Err(x) => "no: $x"
+    }
+}
+/// The branch, and how it stands to the one on the server.
+priv fn Pair.stands(p: Pair, mut e: Eye) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(r) = e.state(p.a(), p.env) else { return "none" }
+    "${r.branch}${if r.alone { " alone" } else { "" }}${if r.halfway is .Some(h) { " ${"$h".replace("Halfway.", "")}" } else { "" }}${if r.away is .Some(a) { " ${a.name} +${a.ahead} -${a.behind}${if a.gone { " gone" } else { "" }}" } else { "" }}${if r.target is .Some(t) { " > ${t.remote}${if t.new { " new" } else { "" }}" } else { "" }}"
+}
+priv fn pair(dir: str) -> Pair needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let env: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.starts_with("GIT_") && !k.starts_with("LC_") && k != "LANG" { env.push("$k=$v") } }
+    for x in ["GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$dir/set", "LC_ALL=C.UTF-8"] { env.push(x.clone()) }
+    let p = Pair { dir: dir.clone(), env }
+    p.puts("set", "[init]\n\tdefaultBranch = main\n[pull]\n\trebase = true\n[push]\n\tdefault = matching\n")?
+    p.git(".", ["init", "-q", "--bare", "far.git"])
+    p.git(".", ["clone", "-q", "far.git", "a"])
+    p.commits("a", "one.txt", "one")?
+    p.git("a", ["push", "-q", "-u", "origin", "main"])
+    p.git(".", ["clone", "-q", "far.git", "b"])
+    p
+}
+
+test "how far a branch is from the server is told, and counted anew when one of both goes on" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let e = Eye.new()
+            assert p.stands(mut e) == "main origin/main +0 -0 > origin"
+            p.commits("a", "two.txt", "two")?
+            assert p.stands(mut e) == "main origin/main +1 -0 > origin"
+            p.commits("b", "three.txt", "three")?
+            p.git("b", ["push", "-q"])
+            // Nobody asked the server yet.
+            assert p.stands(mut e) == "main origin/main +1 -0 > origin"
+            let before = signs_of(p.a(), e.away_ref)
+            assert p.does(.Fetch("origin")) == "ok: 1 commit on origin/main can be pulled."
+            assert signs_of(p.a(), e.away_ref) != before
+            assert p.stands(mut e) == "main origin/main +1 -1 > origin"
+            // A branch of its own is on no server, and would get its own name there.
+            assert p.does(.Make("fix/a b")) == "no: fix/a b can't be the name of a branch."
+            assert p.does(.Make("fix/a")) == "ok: "
+            assert p.stands(mut e) == "fix/a > origin new"
+            assert p.does(.Push { remote: "origin", name: "fix/a", new: true }) == "ok: fix/a is on origin."
+            assert p.stands(mut e) == "fix/a origin/fix/a +0 -0 > origin"
+            // It was deleted there.
+            p.git("b", ["push", "-q", "origin", ":fix/a"])
+            p.git("a", ["fetch", "-q", "--prune"])
+            assert p.stands(mut e) == "fix/a origin/fix/a +0 -0 gone > origin new"
+            assert p.does(.Pull).starts_with("no: ")
+            // One that goes with a branch of another name is not pushed onto that one.
+            p.git("a", ["switch", "-q", "-c", "mine", "--track", "origin/main"])
+            assert p.stands(mut e) == "mine origin/main +0 -0 > origin new"
+            // Without a server there is nothing to say.
+            p.git("a", ["switch", "-q", "main"])
+            p.git("a", ["remote", "remove", "origin"])
+            assert p.stands(mut e) == "main"
+            // And with two that nobody chose from neither.
+            p.git("a", ["remote", "add", "x", "../far.git"])
+            assert p.stands(mut e) == "main > x new"
+            p.git("a", ["remote", "add", "y", "../far.git"])
+            assert p.stands(mut e) == "main"
+            p.git("a", ["checkout", "-q", "--detach"])
+            assert p.stands(mut e).ends_with(" alone")
+        }?
+    }
+}
+
+test "pulling only goes forward, and pushing never overwrites" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let push = Deed.Push { remote: "origin", name: "main", new: false }
+            assert p.does(.Pull) == "ok: There is nothing new on origin/main."
+            p.commits("b", "one.txt", "theirs")?
+            p.commits("b", "new.txt", "theirs, too")?
+            p.git("b", ["push", "-q"])
+            // What was changed here and is in the way stays as it is.
+            p.puts("a/one.txt", "mine")?
+            assert p.does(.Pull) == "no: Nothing was changed: what you changed in one.txt would be lost. Commit it first."
+            assert std.sys.Fs.read_text("$dir/a/one.txt")? == "mine" && p.git("a", ["stash", "list"]) == ""
+            p.git("a", ["checkout", "--", "one.txt"])
+            p.puts("a/new.txt", "mine")?
+            assert p.does(.Pull) == "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: new.txt. Move them away, or commit them."
+            std.sys.Fs.remove("$dir/a/new.txt")?
+            // A change that is in nobody's way stays, too.
+            p.puts("a/own.txt", "mine")?
+            assert p.does(.Pull) == "ok: 2 commits came from origin/main."
+            assert std.sys.Fs.read_text("$dir/a/one.txt")? == "theirs" && std.sys.Fs.read_text("$dir/a/own.txt")? == "mine"
+            // Both went on.
+            p.commits("a", "a.txt", "ours")?
+            p.commits("b", "b.txt", "theirs again")?
+            p.git("b", ["push", "-q"])
+            let ours = p.git("a", ["rev-parse", "HEAD"])
+            assert p.does(push) == "no: origin/main has commits that aren't here. Nothing was pushed. Pull them first."
+            assert p.does(.Pull) == "no: Both sides went on: 1 commit only here, 1 commit only on origin/main. To put them together is a decision: in a terminal, git merge origin/main or git rebase origin/main."
+            assert p.git("a", ["rev-parse", "HEAD"]) == ours
+            p.git("a", ["merge", "-q", "--no-edit", "origin/main"])
+            // `push.default` would take all branches of the same name. Only this one goes.
+            p.git("b", ["push", "-q", "origin", "main:other"])
+            p.git("a", ["fetch", "-q"])
+            p.git("a", ["branch", "-q", "other", "main"])
+            assert p.does(push) == "ok: main is on origin."
+            assert p.git("far.git", ["rev-parse", "main"]) == p.git("a", ["rev-parse", "main"])
+            assert p.git("far.git", ["rev-parse", "other"]) != p.git("a", ["rev-parse", "other"])
+            // A server that isn't there, and words of a hook.
+            p.git("a", ["remote", "set-url", "origin", "https://me:secret@127.0.0.1:8159/x.git"])
+            let why = p.does(.Fetch("origin"))
+            assert why.starts_with("no: ") && why.contains("127.0.0.1") && !why.contains("secret") && !why.contains("me:")
+        }?
+    }
+}
+
+test "another branch is opened when nothing is lost by it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.git("b", ["switch", "-q", "-c", "theirs"])
+            p.commits("b", "one.txt", "other words")?
+            p.git("b", ["push", "-q", "-u", "origin", "theirs"])
+            p.git("a", ["fetch", "-q"])
+            p.git("a", ["branch", "-q", "old"])
+            let names: Vec<str> = []
+            for b in branches_of(p.a(), p.env).ok() ?? [] { names.push("${b.name}${if b.here { "*" } else { "" }}${if b.far { "^" } else { "" }} ${b.last}") }
+            // Those of the same second stand by their names.
+            names.sort()
+            assert names == ["main* one", "old one", "origin/theirs^ other words"]
+            p.puts("a/one.txt", "mine")?
+            assert p.does(.Switch { name: "origin/theirs", far: true }) == "no: Nothing was changed: what you changed in one.txt would be lost. Commit it first."
+            p.git("a", ["checkout", "--", "one.txt"])
+            assert p.does(.Switch { name: "origin/theirs", far: true }) == "ok: "
+            let e = Eye.new()
+            assert p.stands(mut e) == "theirs origin/theirs +0 -0 > origin"
+            assert std.sys.Fs.read_text("$dir/a/one.txt")? == "other words"
+            assert p.does(.Switch { name: "main", far: false }) == "ok: "
+            assert p.does(.Switch { name: "nothing", far: false }).starts_with("no: ")
+            // Orders are no names.
+            for x in ["-f", "--detach", "HEAD", "", "a..b"] { assert p.does(.Switch { name: x.clone(), far: false }).ends_with("can't be the name of a branch.") }
+            assert p.does(.Make("main")).starts_with("no: ")
+            // Commits that are on no branch would be hard to find again.
+            p.git("a", ["checkout", "-q", "--detach"])
+            assert p.does(.Switch { name: "old", far: false }) == "ok: "
+            p.git("a", ["checkout", "-q", "--detach"])
+            p.commits("a", "lost.txt", "lost")?
+            assert p.does(.Switch { name: "old", far: false }) == "no: A commit here would be on no branch. Make a branch first, then switch."
+            assert p.does(.Make("found")) == "ok: " && p.does(.Switch { name: "old", far: false }) == "ok: "
+        }?
+    }
+}
+
+test "what Git has begun is told" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let e = Eye.new()
+            p.git("a", ["switch", "-q", "-c", "side"])
+            p.commits("a", "one.txt", "side")?
+            p.commits("a", "two.txt", "side, too")?
+            p.git("a", ["switch", "-q", "main"])
+            p.commits("a", "one.txt", "main")?
+            let before = signs_of(p.a(), "")
+            p.git("a", ["merge", "side"])
+            assert p.stands(mut e).starts_with("main Merge origin/main") && signs_of(p.a(), "") != before
+            p.git("a", ["merge", "--abort"])
+            p.git("a", ["cherry-pick", "side~1"])
+            assert p.stands(mut e).starts_with("main Pick")
+            p.git("a", ["cherry-pick", "--abort"])
+            p.git("a", ["switch", "-q", "side"])
+            p.git("a", ["rebase", "main"])
+            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 }"
+            p.git("a", ["rebase", "--abort"])
+            p.git("a", ["rebase", "--apply", "main"])
+            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 }"
+            p.git("a", ["rebase", "--abort"])
+            p.git("a", ["bisect", "start"])
+            assert p.stands(mut e).starts_with("side Bisect")
+            p.git("a", ["bisect", "reset"])
+            p.git("a", ["revert", "--no-commit", "HEAD"])
+            assert p.stands(mut e).starts_with("side Revert")
+        }?
+    }
+}
+
+test "hooks run and their words are told, something that hangs is stopped, and nobody is asked" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.commits("a", "two.txt", "two")?
+            std.sys.Fs.make_dir_all("$dir/a/.git/hooks")?
+            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\necho \"the tests: $${SECRET:-none}, $(tty)\"\nexit 1\n")?
+            p.git("a", ["config", "core.hooksPath", ".git/hooks"])
+            let c = std.sys.command("chmod")
+            c.args = ["+x", "$dir/a/.git/hooks/pre-push"]
+            std.sys.Process.run(c)?
+            let push = Deed.Push { remote: "origin", name: "main", new: false }
+            let why = p.does(push)
+            assert why.starts_with("no: the tests: none, not a tty")
+            // It waits for ever. Everything that it started ends with it.
+            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\necho $$$$ > \"$dir/pid\"\nsleep 1000\n")?
+            let t = std.time.Timer.start()
+            let got = act_far(p.a(), push, p.env, { => t.elapsed_ms() > 400 })
+            assert got == .Err(STOPPED) && t.elapsed_ms() < 5_000
+            let hook = "/proc/${std.text.trim(std.sys.Fs.read_text("$dir/pid")?)}/cmdline"
+            while (std.sys.Fs.read_text(hook) ?? "") != "" { assert t.elapsed_ms() < 5_000 }
+            // What goes on behind it isn't waited for.
+            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\nsleep 3 &\nexit 0\n")?
+            t = std.time.Timer.start()
+            assert p.does(push) == "ok: main is on origin." && t.elapsed_ms() < 2_500
+        }?
+    }
+}
+
+test "a repository that is only looked at runs nothing of its own" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            // It says that it holds only a part, a piece is missing, and a program of its own is set to fetch it.
+            for (k, v) in [("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.uploadpack", "touch $dir/ran; false"), ("remote.origin.url", "../far.git"), ("core.fsmonitor", "touch $dir/ran"), ("core.pager", "touch $dir/ran"), ("protocol.file.allow", "always"), ("attr.tree", "refs/remotes/origin/main")] { p.git("a", ["config", k.clone(), v.clone()]) }
+            p.puts("a/.git/refs/remotes/origin/main", "${"1".repeat(40)}\n")?
+            p.puts("a/one.txt", "one\r\n")?
+            let e = Eye.new()
+            assert p.stands(mut e).starts_with("main origin/main")
+            let _ = branches_of(p.a(), p.env)
+            assert !std.sys.Fs.exists("$dir/ran")?
+        }?
+    }
+}
+
+test "what Git prints is made short, and a password in an address is left out" {
+    assert brief("hint: do this\nTo ../far.git\nerror: one\nhint: and that\nAborting\n") == "error: one"
+    assert brief("at 1%\rat 50%\rat 100%, done.\r\nfatal: no\n") == "at 100%, done.\nfatal: no"
+    assert without_password("fatal: 'https://a:b@c@host.com/x@y' and ssh://git@host/x, http://plain/a@b") == "fatal: 'https://host.com/x@y' and ssh://host/x, http://plain/a@b"
+    assert brief("ä".repeat(2000)).len() < 700
+    assert own_name("origin/fix/a") == "fix/a"
+    assert may_be_branch("fix/a") && !may_be_branch("-f") && !may_be_branch("a b") && !may_be_branch("a..b")
+}

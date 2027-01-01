@@ -1,0 +1,468 @@
+/// What colours a line: Blood's own `syntax` for programs, and here what it knows little of: HTML with the scripts and styles in it, CSS, Markdown with
+/// its blocks of code, YAML, TOML and its like, Makefiles and Dockerfiles. Line by line: what one line leaves open is all that the next one knows.
+namespace scarlet.tint
+
+@derive(Copy, Eq, Show)
+priv enum Tongue { Code, Html, Xml, Css, Sass, Markdown, Yaml, Toml, Ini, Make, Docker }
+
+/// Where HTML stands.
+@derive(Copy, Eq, Show)
+priv enum Within {
+    Text
+    Note
+    Raw
+    Tag
+    /// In the value of an attribute, which ends with this sign.
+    Value(u8)
+    Script
+    Style
+    Php
+}
+
+/// What is known before a line.
+@derive(Copy, Eq)
+pub struct Scribe {
+    priv tongue: Tongue
+    /// For a program, for a script in HTML, and for a command in a Makefile.
+    priv code: syntax.Lexer
+    /// No line was read yet.
+    priv first: bool = true
+    // In Markdown: the sign that began a block of code, how many there were, and what is in it.
+    priv fence: u8 = 0
+    priv signs: u16 = 0
+    priv inner: Tongue = .Code
+    // In HTML: where it stands, and whether the tag begins a script (1) or a style (2).
+    priv within: Within = .Text
+    priv opens: u8 = 0
+    // In CSS: how many braces are open, whether what stands here is a value, and whether it is a comment.
+    priv depth: u16 = 0
+    priv value: bool = false
+    priv note: bool = false
+    /// In YAML: a text goes on as far as the lines begin at least here. In Makefiles and Dockerfiles: the line before goes on.
+    priv hold: u16 = 0
+    /// In YAML and TOML: the quote that is still open.
+    priv quote: u8 = 0
+}
+
+/// A longer line is not coloured: nobody wrote it by hand.
+const PLAIN_FROM: u64 = 5000
+
+/// The name of the language the lexer knows best for it.
+pub fn language_of(name: str) -> str {
+    if name.lower() == "cmakelists.txt" { return "generic" }
+    let parts = name.split(".")
+    let end = parts[parts.len() - 1].clone()
+    match end {
+        "h" | "hh" | "ino" | "java" | "cs" | "go" | "zig" | "dart" | "php" | "lua" | "rb" | "ex" | "scala" | "cmake" | "gradle" | "groovy" | "tf" | "hcl" | "proto" | "graphql" | "r" | "jl" | "pl" => "generic"
+        "ini" | "conf" | "cfg" | "properties" | "env" | "lock" => "toml"
+        "ps1" | "bat" | "cmd" => "shell"
+        "Dockerfile" | "Makefile" | "bashrc" | "zshrc" | "gitignore" => "shell"
+        _ => end
+    }
+}
+
+/// For a file called `name`, or a block of code that says it is `name`.
+pub fn Scribe.new(name: str) -> Scribe {
+    let t = tongue_of(name)
+    Scribe { tongue: t, code: syntax.start(if t is .Code { language_of(name) } else { "" }) }
+}
+priv fn tongue_of(name: str) -> Tongue {
+    let low = name.lower()
+    let end = low[((try low.rfind(".")).ok().map({ move x => x + 1 }) ?? 0)..]
+    // A block of code called "php" is mostly the program alone, without `<?php`.
+    if low == "php" { return .Code }
+    if end == "mk" || end == "makefile" || end == "gnumakefile" || end == "make" || low.starts_with("makefile.") { return .Make }
+    if end == "dockerfile" || end == "containerfile" || end == "docker" || low.starts_with("dockerfile.") { return .Docker }
+    match end {
+        "html" | "htm" | "xhtml" | "vue" | "svelte" | "astro" | "svg" | "php" | "phtml" | "erb" | "ejs" | "hbs" | "handlebars" | "jsp" | "aspx" | "cshtml" | "razor" => .Html
+        "xml" | "xsd" | "xsl" | "xslt" | "xaml" | "axaml" | "plist" | "csproj" | "fsproj" | "vbproj" | "vcxproj" | "props" | "targets" | "resx" | "rss" | "wsdl" | "ui" | "storyboard" | "xib" | "nuspec" | "config" => .Xml
+        "css" | "pcss" | "postcss" => .Css
+        "scss" | "less" | "sass" => .Sass
+        "md" | "markdown" | "mdx" | "mdc" => .Markdown
+        "yaml" | "yml" | "clang-format" | "clang-tidy" => .Yaml
+        "toml" | "lock" => if low == "yarn.lock" { .Yaml } else { .Toml }
+        "ini" | "cfg" | "conf" | "cnf" | "properties" | "env" | "editorconfig" | "gitconfig" | "gitmodules" | "gitattributes" | "npmrc" | "service" | "socket" | "timer" | "desktop" | "inf" | "reg" | "pylintrc" | "flake8" => .Ini
+        _ => if low.starts_with(".env") || low == "pipfile" { if low == "pipfile" { .Toml } else { .Ini } } else { .Code }
+    }
+}
+
+/// Colours one line, without its end.
+pub fn lex(mut r: Scribe, line: str, mut spans: Vec<syntax.Span>) {
+    spans.clear()
+    if line.len() > PLAIN_FROM {
+        spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain })
+        return
+    }
+    let l = if line.ends_with("\r") { line[0..line.len() - 1] } else { line[0..] }
+    if r.tongue is .Code {
+        syntax.lex_line(mut r.code, l, mut spans)
+        return
+    }
+    if r.tongue is .Markdown { r.markdown(l, mut spans) } else { r.part(r.tongue, l, mut spans) }
+    r.first = false
+}
+fn Scribe.part(mut r: Scribe, t: Tongue, l: str, mut out: Vec<syntax.Span>) {
+    match t {
+        .Code => r.code_in(l, 0, l.len(), mut out)
+        .Html => r.html(l, mut out, false)
+        .Xml => r.html(l, mut out, true)
+        .Css => r.css(l, 0, l.len(), false, mut out)
+        .Sass => r.css(l, 0, l.len(), true, mut out)
+        .Yaml => r.yaml(l, mut out)
+        .Toml => r.keyed(l, true, mut out)
+        .Ini => r.keyed(l, false, mut out)
+        .Make => r.make(l, mut out)
+        .Docker => r.docker(l, mut out)
+        .Markdown => put(mut out, l.len(), .Plain)
+    }
+}
+
+// All that follows cuts a line only beside a sign of ASCII, so that no letter is ever split. Each piece goes from where the last one ended to `to`.
+
+priv fn put(mut out: Vec<syntax.Span>, to: u64, tone: syntax.Tone) {
+    let n = out.len()
+    let from = if n == 0 { 0 } else { out[n - 1].end }
+    if to <= from { return }
+    if n > 0 { if out[n - 1].tone == tone {
+        out[n - 1].end = to
+        return
+    } }
+    out.push(syntax.Span { start: from, end: to, tone })
+}
+/// The pieces that lie here, in another tone.
+priv fn over(mut out: Vec<syntax.Span>, from: u64, to: u64, tone: syntax.Tone) {
+    let all = std.mem.replace(mut out, [])
+    for s in all {
+        put(mut out, std.num.min(s.end, std.num.max(from, s.start)), s.tone)
+        if s.end > from { put(mut out, std.num.min(s.end, std.num.max(to, s.start)), tone) }
+        put(mut out, s.end, s.tone)
+    }
+}
+priv fn is_letter(x: u8) -> bool { x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= 128 || x == '_' }
+priv fn is_digit(x: u8) -> bool { x >= '0' && x <= '9' }
+priv fn is_blank(x: u8) -> bool { x == ' ' || x == '\t' }
+/// Where the word ends that begins at `i`. A minus can be in it.
+priv fn word_end(b: [u8], i: u64, to: u64) -> u64 {
+    let k = i
+    while k < to && (is_letter(b[k]) || is_digit(b[k]) || b[k] == '-') { k += 1 }
+    k
+}
+priv fn blank_end(b: [u8], i: u64, to: u64) -> u64 {
+    let k = i
+    while k < to && is_blank(b[k]) { k += 1 }
+    k
+}
+/// Where the quoted text ends that begins at `i`, with its quote. None: not before `to`. `slash`: a backslash takes the sign after it along.
+priv fn quoted_end(b: [u8], i: u64, to: u64, slash: bool) -> Option<u64> {
+    let k = i + 1
+    while k < to {
+        if b[k] == b[i] { return .Some(k + 1) }
+        k += if slash && b[k] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+priv fn has_at(b: [u8], i: u64, what: str) -> bool { i + what.len() <= b.len() && std.bytes.eq_ignore_ascii_case(b, i, i + what.len(), what) }
+priv fn find_in(b: [u8], from: u64, to: u64, what: [u8]) -> Option<u64> {
+    let n = std.bytes.find(b, from, to, what)
+    if n + what.len() <= to { .Some(n) } else { .None }
+}
+
+/// A piece of a program.
+fn Scribe.code_in(mut r: Scribe, l: str, from: u64, to: u64, mut out: Vec<syntax.Span>) {
+    if from == 0 && to == l.len() && out.is_empty() {
+        syntax.lex_line(mut r.code, l, mut out)
+        return
+    }
+    let some: Vec<syntax.Span> = []
+    syntax.lex_line(mut r.code, l[from..to], mut some)
+    for s in some { put(mut out, from + s.end, s.tone) }
+    put(mut out, to, .Plain)
+}
+
+priv fn Scribe.html(mut r: Scribe, l: str, mut out: Vec<syntax.Span>, xml: bool) {
+    let b: [u8] = l
+    let n = b.len()
+    let i: u64 = 0
+    // A program wants to know of empty lines, too.
+    if n == 0 && (r.within is .Script | .Php) { r.code_in(l, 0, 0, mut out) }
+    while i < n {
+        match r.within {
+            .Note | .Raw => {
+                let tone: syntax.Tone = if r.within is .Note { .Comment } else { .Plain }
+                let .Some(end) = find_in(b, i, n, if r.within is .Note { "-->" } else { "]]>" }) else {
+                    put(mut out, n, tone)
+                    return
+                }
+                i = end + 3
+                put(mut out, i, tone)
+                r.within = .Text
+            }
+            .Script | .Style | .Php => {
+                let end = if r.within is .Php { find_in(b, i, n, "?>") } else { closing(b, i, if r.within is .Style { "</style" } else { "</script" }) }
+                let to = end ?? n
+                if r.within is .Style { r.css(l, i, to, true, mut out) } else { r.code_in(l, i, to, mut out) }
+                if end.is_none() { return }
+                i = to
+                if r.within is .Php {
+                    i += 2
+                    put(mut out, i, .Keyword)
+                }
+                r.code = syntax.start("")
+                r.within = .Text
+                r.depth = 0
+                r.value = false
+                r.note = false
+            }
+            .Value(q) => {
+                i = std.bytes.find_byte(b, i, n, q)
+                if i < n {
+                    i += 1
+                    r.within = .Tag
+                }
+                put(mut out, i, .StringLit)
+            }
+            .Tag => {
+                let c = b[i]
+                if c == '>' {
+                    let shut = i > 0 && b[i - 1] == '/'
+                    i += 1
+                    put(mut out, i, .Plain)
+                    r.within = if shut || xml { .Text } else if r.opens == 1 { .Script } else if r.opens == 2 { .Style } else { .Text }
+                    if r.within is .Script { r.code = syntax.start("ts") }
+                    r.opens = 0
+                } else if c == '"' || c == '\'' {
+                    i += 1
+                    put(mut out, i, .StringLit)
+                    r.within = .Value(c)
+                } else if c == '=' {
+                    i = blank_end(b, i + 1, n)
+                    put(mut out, i, .Plain)
+                    if i < n && b[i] != '"' && b[i] != '\'' && b[i] != '{' {
+                        while i < n && !is_blank(b[i]) && b[i] != '>' { i += 1 }
+                        put(mut out, i, .StringLit)
+                    }
+                } else if is_letter(c) || c == ':' || c == '@' || c == '#' || c == '*' || c == '(' || c == '[' || c == '.' {
+                    while i < n && !is_blank(b[i]) && b[i] != '=' && b[i] != '>' && b[i] != '/' && b[i] != '"' && b[i] != '\'' { i += 1 }
+                    put(mut out, i, .Property)
+                } else {
+                    i += 1
+                    while i < n && b[i] >= 128 { i += 1 }
+                    put(mut out, i, .Plain)
+                }
+            }
+            .Text => {
+                i = std.bytes.find_byte2(b, i, n, '<', '&')
+                put(mut out, i, .Plain)
+                if i >= n { return }
+                if b[i] == '&' {
+                    let k = i + 1
+                    if k < n && b[k] == '#' { k += 1 }
+                    k = word_end(b, k, std.num.min(n, k + 32))
+                    let ends = k < n && k > i + 1 && b[k] == ';'
+                    i = if ends { k + 1 } else { i + 1 }
+                    put(mut out, i, if ends { .Constant } else { .Plain })
+                } else if has_at(b, i, "<!--") {
+                    i += 4
+                    put(mut out, i, .Comment)
+                    r.within = .Note
+                } else if has_at(b, i, "<![CDATA[") {
+                    i += 9
+                    put(mut out, i, .Keyword)
+                    r.within = .Raw
+                } else if !xml && (has_at(b, i, "<?php") || has_at(b, i, "<?=") || has_at(b, i, "<%")) {
+                    i += if b[i + 1] == '%' { 2 } else if b[i + 2] == '=' { 3 } else { 5 }
+                    put(mut out, i, .Keyword)
+                    // `<% %>` is somebody else's. Its end is the end of the line here, or its own.
+                    if b[i - 1] == '%' {
+                        let end = find_in(b, i, n, "%>") ?? n
+                        r.code = syntax.start("generic")
+                        r.code_in(l, i, end, mut out)
+                        r.code = syntax.start("")
+                        i = std.num.min(end + 2, n)
+                        put(mut out, i, .Keyword)
+                    } else {
+                        r.code = syntax.start("generic")
+                        r.within = .Php
+                    }
+                } else {
+                    let k = i + 1
+                    if k < n && (b[k] == '/' || b[k] == '!' || b[k] == '?') { k += 1 }
+                    if k >= n || !is_letter(b[k]) {
+                        // `<>` and `</>` are tags, and a sign alone is none.
+                        i = k
+                        put(mut out, i, .Plain)
+                        continue
+                    }
+                    put(mut out, k, .Plain)
+                    let from = k
+                    while k < n && (is_letter(b[k]) || is_digit(b[k]) || b[k] == '-' || b[k] == ':' || b[k] == '.') { k += 1 }
+                    put(mut out, k, .Keyword)
+                    r.opens = if b[from - 1] != '<' { 0 } else if k == from + 6 && has_at(b, from, "script") { 1 } else if k == from + 5 && has_at(b, from, "style") { 2 } else { 0 }
+                    r.within = .Tag
+                    i = k
+                }
+            }
+        }
+    }
+}
+priv fn closing(b: [u8], from: u64, what: str) -> Option<u64> {
+    let i = from
+    while find_in(b, i, b.len(), "</") is .Some(k) {
+        if has_at(b, k, what) { return .Some(k) }
+        i = k + 2
+    }
+    .None
+}
+
+/// `more`: as SCSS and Less have it, where two slashes begin a comment.
+priv fn Scribe.css(mut r: Scribe, l: str, from: u64, to: u64, more: bool, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let i = from
+    // Until here it was seen to be a selector.
+    let chosen = from
+    while i < to {
+        let c = b[i]
+        if r.note {
+            let end = find_in(b, i, to, "*/")
+            i = if end is .Some(x) { x + 2 } else { to }
+            r.note = end.is_none()
+            put(mut out, i, .Comment)
+            continue
+        }
+        if c == '/' && i + 1 < to && (b[i + 1] == '*' || more && b[i + 1] == '/') {
+            r.note = b[i + 1] == '*'
+            i = if r.note { i + 2 } else { to }
+            put(mut out, i, .Comment)
+            continue
+        }
+        if is_blank(c) {
+            i = blank_end(b, i, to)
+            put(mut out, i, .Plain)
+            continue
+        }
+        if c == '"' || c == '\'' {
+            i = std.num.min(quoted_end(b, i, to, true) ?? to, to)
+            put(mut out, i, .StringLit)
+            continue
+        }
+        if c == '{' || c == '}' || c == ';' {
+            if c == '{' { r.depth = r.depth.saturating_add(1) } else if c == '}' && r.depth > 0 { r.depth -= 1 }
+            r.value = false
+            i += 1
+            put(mut out, i, .Plain)
+            chosen = i
+            continue
+        }
+        if r.value {
+            i = css_value(b, i, to, mut out)
+            continue
+        }
+        if c == '@' {
+            i = word_end(b, i + 1, to)
+            // In Less that is how names of values begin.
+            put(mut out, i, if i < to && b[i] == ':' { .Type } else { .Keyword })
+            r.value = true
+            continue
+        }
+        if i >= chosen {
+            let (end, is_value) = css_part(b, i, to, r.depth > 0)
+            if is_value {
+                let named = c == '$' || has_at(b, i, "--")
+                i = std.bytes.find_byte(b, i, to, ':')
+                put(mut out, i, if named { .Type } else { .Property })
+                r.value = true
+                continue
+            }
+            chosen = end
+        }
+        if (c == '.' || c == '#' || c == '%') && i + 1 < to && (is_letter(b[i + 1]) || b[i + 1] == '-') {
+            i = word_end(b, i + 1, to)
+            put(mut out, i, .Type)
+        } else if c == ':' {
+            while i < to && b[i] == ':' { i += 1 }
+            i = word_end(b, i, to)
+            put(mut out, i, .Function)
+        } else if is_letter(c) || c == '&' || c == '*' {
+            i = if is_letter(c) { word_end(b, i, to) } else { i + 1 }
+            put(mut out, i, .Keyword)
+        } else if is_digit(c) {
+            i = word_end(b, i, to)
+            if i < to && b[i] == '%' { i += 1 }
+            put(mut out, i, .Number)
+        } else {
+            i += 1
+            put(mut out, i, .Plain)
+        }
+    }
+}
+/// What begins here, as far as this line says it: where it ends, and whether it is a name with a value. Otherwise it chooses what the rules are for.
+priv fn css_part(b: [u8], from: u64, to: u64, inside: bool) -> (u64, bool) {
+    let i = from
+    let (colon, apart) = (false, false)
+    while i < to {
+        let c = b[i]
+        if c == '"' || c == '\'' {
+            i = std.num.min(quoted_end(b, i, to, true) ?? to, to)
+            continue
+        }
+        // `#{...}` puts something in.
+        if c == '#' && i + 1 < to && b[i + 1] == '{' {
+            i = (find_in(b, i, to, "}") ?? (to - 1)) + 1
+            continue
+        }
+        if c == '{' { return (i, false) }
+        if c == ';' || c == '}' { return (i, colon) }
+        if c == ':' {
+            colon = true
+            if i + 1 == to || is_blank(b[i + 1]) { apart = true }
+        }
+        i += 1
+    }
+    let last = to
+    while last > from && is_blank(b[last - 1]) { last -= 1 }
+    // `a:hover,` goes on in the next line, and so does `transition: top 1s,`.
+    (to, colon && (inside || b[from] == '$') && (apart || b[last - 1] != ','))
+}
+priv fn css_value(b: [u8], i: u64, to: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let c = b[i]
+    let next: u8 = if i + 1 < to { b[i + 1] } else { 0 }
+    if c == '#' && word_end(b, i + 1, to) > i + 1 {
+        let k = word_end(b, i + 1, to)
+        put(mut out, k, .Number)
+        return k
+    }
+    if is_digit(c) || (c == '.' || c == '+') && is_digit(next) || c == '-' && (is_digit(next) || next == '.') {
+        let k = i + 1
+        while k < to && (is_digit(b[k]) || b[k] == '.' || is_letter(b[k])) { k += 1 }
+        if k < to && b[k] == '%' { k += 1 }
+        put(mut out, k, .Number)
+        return k
+    }
+    if c == '$' || c == '@' || c == '-' && next == '-' {
+        let k = word_end(b, i + 1, to)
+        put(mut out, k, .Type)
+        return k
+    }
+    if c == '!' {
+        let k = word_end(b, i + 1, to)
+        put(mut out, k, .Keyword)
+        return k
+    }
+    if is_letter(c) || c == '-' {
+        let k = word_end(b, i, to)
+        if k < to && b[k] == '(' {
+            put(mut out, k, .Function)
+            // An address without quotes can hold any sign.
+            if k == i + 3 && has_at(b, i, "url") { if k + 1 < to && b[k + 1] != '"' && b[k + 1] != '\'' {
+                put(mut out, k + 1, .Plain)
+                k = find_in(b, k, to, ")") ?? to
+                put(mut out, k, .StringLit)
+            } }
+            return k
+        }
+        put(mut out, k, .Plain)
+        return k
+    }
+    put(mut out, i + 1, .Plain)
+    i + 1
+}

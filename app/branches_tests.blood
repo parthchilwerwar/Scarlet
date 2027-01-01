@@ -1,0 +1,200 @@
+/// Branches and servers in the window, with real repositories.
+namespace scarlet
+
+/// The window of `git_desk`, with a bare repository as its server and somebody else who works there.
+priv fn far_desk(dir: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/a")?
+    let g = git_desk("$dir/a")?
+    g.git(["clone", "-q", "--bare", ".", "../far.git"])
+    g.git(["remote", "add", "origin", "../far.git"])
+    g.git(["fetch", "-q"])
+    g.git(["branch", "-q", "-u", "origin/main"])
+    g.git(["clone", "-q", "../far.git", "../b"])
+    g.looks()
+    g
+}
+fn GitDesk.looks(mut g: GitDesk) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    g.k.r.s.look_git()
+    g.settle()
+}
+/// Somebody else makes a commit and pushes it.
+priv fn GitDesk.others(mut g: GitDesk, rel: str, words: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let b = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: "${g.dir}/../b", env: g.env.clone() }
+    b.puts(rel, words)?
+    b.git(["add", "."])
+    b.git(["commit", "-q", "-m", words.clone()])
+    b.git(["push", "-q"])
+}
+priv fn GitDesk.branches(g: GitDesk) -> str {
+    let .Some(p) = g.k.r.s.pick else { return "none" }
+    let out: str = ""
+    for i in 0..p.items.len() { out.push("${match p.items[i] { .Branch(n) => g.k.r.s.git.branches[n].name.clone(), .Make(x) => "+$x", _ => "?" }}${if i == p.at { "*" } else { "" }} ") }
+    out.push(foot_of(p))
+    std.text.trim(out)
+}
+priv fn GitDesk.note(g: GitDesk) -> str { if g.k.r.s.note is .Some(n) { "${if n.fine { "" } else { "! " }}${n.what}. ${n.why}" } else { "" } }
+priv fn GitDesk.apart(g: GitDesk) -> str { if g.k.r.s.git.now is .Some(r) { apart_words(r) } else { "" } }
+priv fn GitDesk.branch(g: GitDesk) -> str { if g.k.r.s.git.now is .Some(r) { r.branch.clone() } else { "" } }
+
+test "another branch is chosen from the list, and what is open changes with it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.git(["switch", "-q", "-c", "other"])
+            g.puts("a.rs", "one\nother\n")?
+            std.sys.Fs.remove("$d/old.txt")?
+            g.git(["add", "--all"])
+            g.git(["commit", "-q", "-m", "other words"])
+            g.git(["switch", "-q", "main"])
+            g.looks()
+            g.tells(.Files(.Row("old.txt")))
+            g.tells(.Files(.Row("a.rs")))
+            g.k.r.ctrl_shift('b')
+            assert g.branches() == "Asking Git"
+            g.settle()
+            assert g.branches() == "main other*"
+            g.k.r.hit(.Enter)
+            assert g.k.r.s.pick.is_none() && g.k.r.s.git.busy == "Switching"
+            g.settle()
+            assert g.branch() == "other" && g.k.text() == "one\nother\n" && !g.k.tab().is_unsaved() && g.note() == ""
+            // What isn't there any more is told at its tab, and nothing of it is written back.
+            assert g.k.r.s.tabs.any({ t => t.name == "old.txt" && t.gone })
+            // Enter alone goes back.
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.note() == "" && g.branches() == "none"
+            assert g.branch() == "main" && g.k.text() == "one\ntwo\nthree\nfour\n" && !g.k.r.s.tabs.any({ t => t.gone })
+            // What isn't saved would be lost, or would hide what is new.
+            g.k.type_in("zero ")
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.branch() == "main" && g.note() == "! a.rs isn't saved. Switching changes files on the disk. Save it first, or take the changes back." && g.k.text() == "zero one\ntwo\nthree\nfour\n"
+            // Saved, Git says that it is in the way.
+            g.tells(.Files(.Save))
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.branch() == "main" && g.note() == "! Git didn't switch. Nothing was changed: what you changed in a.rs would be lost. Commit it first."
+            // A new one takes everything with it, also what isn't saved.
+            g.k.type_in("more ")
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.type_in("my fix/one")
+            assert g.branches() == "+my-fix/one*"
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.branch() == "my-fix/one" && g.k.tab().is_unsaved() && g.k.text() == "zero more one\ntwo\nthree\nfour\n" && g.note() == ""
+            // A name that is there already isn't made again, and some can't be made.
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.type_in("main")
+            assert g.branches() == "main*"
+            g.tells(.Pick(.Text("a..b")))
+            assert g.branches() == "No branch has a name like that, and none can be called so."
+            g.k.r.hit(.Enter)
+            assert g.k.r.s.git.busy.is_empty()
+        }?
+    }
+}
+
+test "of branches that fit, the newest comes first" {
+    let g = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: "", env: [] }
+    for (name, far) in [("main", false), ("origin/release-0.25", true), ("fix-release", false), ("origin/release-0.9", true), ("release", false), ("origin/rest-of-lease", true)] { g.k.r.s.git.branches.push(project.Branch { name: name.clone(), far }) }
+    g.k.r.s.pick = .Some(Picker { kind: .Branches, text: "rel" })
+    g.k.r.s.rank_branches()
+    assert g.branches().starts_with("origin/release-0.25* origin/release-0.9 release fix-release origin/rest-of-lease +rel")
+    g.k.r.s.pick = .Some(Picker { kind: .Branches, text: "Release" })
+    g.k.r.s.rank_branches()
+    assert g.branches().starts_with("release* origin/release-0.25 origin/release-0.9 fix-release")
+}
+
+test "pulling, pushing and fetching from the window" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = far_desk(d)?
+            g.tells(.Files(.Row("a.rs")))
+            assert g.apart() == "As origin/main"
+            g.others("a.rs", "theirs\n")?
+            g.tells(.Git(.Far(.Fetch)))
+            assert g.note() == "Fetched. 1 commit on origin/main can be pulled." && g.apart() == "As last fetched: 1 to pull"
+            g.tells(.Git(.Far(.Pull)))
+            assert g.note() == "Pulled. 1 commit came from origin/main." && g.apart() == "As origin/main" && g.k.text() == "theirs\n"
+            g.k.type_in("ours, and ")
+            g.tells(.Git(.Far(.Pull)))
+            assert g.note().starts_with("! a.rs isn't saved. Pulling changes files")
+            g.tells(.Files(.Save))
+            g.git(["commit", "-q", "-a", "-m", "ours"])
+            g.looks()
+            assert g.apart() == "As last fetched: 1 to push"
+            assert far_choices(g.k.r.s).any({ c => c.label == "Push 1 commit to origin/main" })
+            // While it goes on nothing else begins, and it can be stopped.
+            g.k.tells(.Git(.Far(.Push)))
+            assert g.k.r.s.git.busy == "Pushing" && g.k.r.s.git.stops && far_choices(g.k.r.s).len() == 1
+            g.k.tells(.Git(.Far(.Pull)))
+            g.k.tells(.Git(.Far(.Stop)))
+            assert g.k.r.s.git.asks.len() == 2 && g.k.r.s.git.asks[1] is .Stop
+            g.settle()
+            assert g.note() == "Pushed. main is on origin." && g.apart() == "As origin/main" && !g.k.r.s.git.stops
+            g.tells(.Git(.Far(.Pull)))
+            assert g.note() == "Pulled. There is nothing new on origin/main."
+            // Stopped is stopped, not wrong.
+            g.k.tells(.Git(.Far(.Fetch)))
+            g.k.r.s.git.asks = []
+            g.k.tells(.Git(.Heard(.Done { no: g.k.r.s.no, deed: .Fetch("origin"), why: project.STOPPED })))
+            assert g.note() == "" && g.k.r.s.git.busy.is_empty()
+            // What another folder's Git has to say isn't about this one.
+            g.k.tells(.Git(.Heard(.Done { no: g.k.r.s.no + 7, deed: .Pull, why: "no" })))
+            assert g.note() == ""
+            g.git(["remote", "remove", "origin"])
+            g.looks()
+            g.tells(.Git(.Far(.Push)))
+            assert g.note().starts_with("! There is no server to push to.")
+            g.tells(.Git(.Far(.Fetch)))
+            assert g.note().starts_with("! There is no server to ask.")
+        }?
+    }
+}
+
+test "while something is half done no branch is changed, and it is said what ends it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.git(["switch", "-q", "-c", "other"])
+            g.puts("a.rs", "other\n")?
+            g.git(["commit", "-q", "-a", "-m", "other"])
+            g.git(["switch", "-q", "main"])
+            g.puts("a.rs", "ours\n")?
+            g.git(["commit", "-q", "-a", "-m", "ours"])
+            g.git(["merge", "other"])
+            g.looks()
+            g.tells(.Git(.Show))
+            g.tells(.Git(.Far(.Explain)))
+            assert g.note() == "! A merge is half done. Settle the conflicts, stage the files and commit. To give it up: git merge --abort in a terminal."
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            assert g.branches() == "main other*"
+            g.k.r.hit(.Enter)
+            assert g.k.r.s.git.busy.is_empty() && g.note().starts_with("! A merge is half done. That comes first.")
+            // Settled here, it is over.
+            g.puts("a.rs", "both\n")?
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            g.tells(.Git(.Commit))
+            assert g.k.r.s.git.now.map({ move r => r.halfway.is_none() }) == .Some(true)
+        }?
+    }
+}
+
+test "without a repository it is said how to make one" {
+    let k = Desk { r: rig(State {}), d: project.Disk {} }
+    for m in [FarMsg.Open, .Fetch, .Pull, .Push] {
+        k.r.s.note = .None
+        k.tells(.Git(.Far(m)))
+        assert k.r.s.pick.is_none() && k.r.s.git.busy.is_empty()
+        assert k.r.s.note.map({ move n => n.what.clone() }) == .Some("No repository is open")
+    }
+}

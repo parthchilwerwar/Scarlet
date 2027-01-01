@@ -1,0 +1,280 @@
+/// Branches, and what comes from a server and goes there. All of it is done by the installed Git, which is told everything word by word: never through a shell,
+/// never with force, and without putting anything aside behind the person's back. What it can't do without that, it says.
+namespace scarlet.project
+
+/// The branch on a server that the one here goes with. `gone`: it was deleted there.
+@derive(Eq, Show)
+pub struct Away { pub name: str, pub remote: str = "", pub ahead: u64 = 0, pub behind: u64 = 0, pub gone: bool = false }
+/// Where a push goes: always to a branch of the same name. `new`: it isn't there yet.
+@derive(Eq, Show)
+pub struct Target { pub remote: str, pub new: bool }
+/// Something that Git has begun and that somebody has to end.
+@derive(Copy, Eq, Show)
+pub enum Halfway { Merge, Rebase { at: u64, of: u64 }, Pick, Revert, Bisect }
+/// `far`: it is on a server only, and its name begins with the server's.
+@derive(Eq, Show)
+pub struct Branch { pub name: str, pub here: bool = false, pub far: bool = false, pub when: str = "", pub last: str = "" }
+
+const BRANCHES_MOST: u64 = 3000
+/// So long may Git work on something that needs a server, or on other files. A hook can take its time.
+const GIT_LIMIT_NS: u64 = 600_000_000_000
+/// What went out with the program may go on printing for so long.
+const GIT_LEFT_NS: u64 = 150_000_000
+
+// How it stands
+
+/// What Git has begun here.
+priv fn halfway_in(r: git.Repo) -> Option<Halfway> needs { std.sys.Fs } {
+    if begun_with(r, "rebase-merge") { return .Some(.Rebase { at: step_in(r, "rebase-merge/msgnum"), of: step_in(r, "rebase-merge/end") }) }
+    if begun_with(r, "rebase-apply") { return .Some(.Rebase { at: step_in(r, "rebase-apply/next"), of: step_in(r, "rebase-apply/last") }) }
+    if begun_with(r, "MERGE_HEAD") { return .Some(.Merge) }
+    if begun_with(r, "CHERRY_PICK_HEAD") { return .Some(.Pick) }
+    if begun_with(r, "REVERT_HEAD") { return .Some(.Revert) }
+    if begun_with(r, "BISECT_LOG") { return .Some(.Bisect) }
+    .None
+}
+priv fn begun_with(r: git.Repo, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(in_dir(r.git_dir, name)) ?? false }
+priv fn step_in(r: git.Repo, name: str) -> u64 needs { std.sys.Fs } { std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(in_dir(r.git_dir, name)) ?? "")) ?? 0 }
+/// While a rebase goes on, no branch is open. This is the one that it is about.
+priv fn rebased_branch(r: git.Repo) -> str needs { std.sys.Fs } {
+    for d in ["rebase-merge", "rebase-apply"] {
+        let name = std.text.trim(std.sys.Fs.read_text(in_dir(r.git_dir, "$d/head-name")) ?? "")
+        if name.starts_with("refs/heads/") { return name[11..].clone() }
+    }
+    ""
+}
+
+/// Git that only looks. It fetches nothing by itself, and its words are English. A folder may come from anywhere, and a repository that says that it holds
+/// only a part of itself can name a program that fetches the rest: no way to a server is open here, so that looking at a folder never runs anything of it.
+fn look_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let own = without(env, ["LANGUAGE", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_ALLOW_PROTOCOL"])
+    for x in ["LANGUAGE=en", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none"] { own.push(x.clone()) }
+    ask_git(root, args, own)
+}
+priv fn without(env: Vec<str>, names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in env { if !names.any({ n => x.len() > n.len() && x[0..x.floor_char_boundary(n.len())].upper() == n && x.byte(n.len()) == '=' }) { out.push(x.clone()) } }
+    out
+}
+
+/// What is set for a branch: the full name of the one on the server, its short one, the server and its name there, and the server for pushing.
+@derive(Eq, Show)
+pub struct Ties { pub full: str = "", pub short: str = "", pub remote: str = "", pub there: str = "", pub push: str = "", pub remotes: Vec<str> = [] }
+priv fn ties_of(root: str, branch: str, env: Vec<str>) -> Ties needs { std.sys.Fs, std.sys.Process } {
+    let out = Ties {}
+    for l in (look_git(root, ["remote"], env).ok() ?? "").lines() { if !l.trim().is_empty() { out.remotes.push(l.clone()) } }
+    let said = look_git(root, ["for-each-ref", "--count=1", "--format=%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)", "refs/heads/$branch"], env).ok() ?? ""
+    let all: Vec<str> = []
+    for x in std.text.trim(said).split("\0") { all.push(x.clone()) }
+    if all.len() < 5 { return out }
+    out.full = all[0].clone()
+    out.short = all[1].clone()
+    out.remote = all[2].clone()
+    out.there = all[3].clone()
+    out.push = all[4].clone()
+    out
+}
+/// How many commits are only here, and how many only there.
+priv fn apart(root: str, ours: str, theirs: str, env: Vec<str>) -> Option<(u64, u64)> needs { std.sys.Fs, std.sys.Process } {
+    let said = look_git(root, ["rev-list", "--left-right", "--count", "$ours...$theirs", "--"], env).ok() ?? return .None
+    let tab = std.text.find(said, "\t") ?? return .None
+    .Some((std.num.parse_u64(std.text.trim(said[0..tab])) ?? 0, std.num.parse_u64(std.text.trim(said[tab..])) ?? 0))
+}
+/// The server to push to. None when there is none, or several and nobody said which.
+fn target_of(t: Ties, branch: str) -> Option<Target> {
+    let remote = if !t.push.is_empty() { t.push.clone() } else if !t.remote.is_empty() && t.remote != "." { t.remote.clone() } else if t.remotes.contains("origin") { "origin" } else if t.remotes.len() == 1 { t.remotes[0].clone() } else { return .None }
+    // One that goes with a branch of another name is pushed under its own, as Git does it. Never its work onto that other one.
+    .Some(Target { new: !(t.remote == remote && t.there == "refs/heads/$branch"), remote })
+}
+
+/// All branches, those with the newest commits first. Of those on a server only what isn't here.
+fn branches_of(root: str, env: Vec<str>) -> std.Result<Vec<Branch>, str> needs { std.sys.Fs, std.sys.Process } {
+    let said = match look_git(root, ["for-each-ref", "--sort=-committerdate", "--count=$BRANCHES_MOST", "--format=%(refname)%00%(HEAD)%00%(symref)%00%(committerdate:relative)%00%(subject)", "refs/heads", "refs/remotes"], env) {
+        .Ok(x) => x.clone()
+        .Err(why) => return .Err(why.clone())
+    }
+    let (out, far): (Vec<Branch>, Vec<Branch>) = ([], [])
+    let here: std.Set<str> = std.Set.new()
+    for l in said.lines() {
+        let x: Vec<str> = []
+        // A name that begins with "-" can only be made by hand, to be taken for an order.
+        if l.starts_with("refs/heads/-") { continue }
+        for part in l.split("\0") { x.push(part.clone()) }
+        if x.len() < 5 { continue }
+        if x[0].starts_with("refs/heads/") {
+            here.insert(x[0][11..].clone())
+            out.push(Branch { name: x[0][11..].clone(), here: x[1] == "*", when: x[3].clone(), last: x[4].clone() })
+        } else if x[0].starts_with("refs/remotes/") && x[2].is_empty() { far.push(Branch { name: x[0][13..].clone(), far: true, when: x[3].clone(), last: x[4].clone() }) }
+    }
+    for b in move far { if !here.contains(own_name(b.name)) { out.push(b) } }
+    .Ok(out)
+}
+/// What a branch of a server is called here: "origin/fix/a" is "fix/a".
+pub fn own_name(far: str) -> str {
+    let n = std.text.find(far, "/") ?? return far.clone()
+    far[n + 1..].clone()
+}
+/// Whether Git takes it for the name of a branch.
+pub fn may_be_branch(name: str) -> bool { !name.is_empty() && !name.starts_with("-") && name != "HEAD" && name != "@" && git.refs.is_safe_ref_name("refs/heads/$name") }
+
+// Doing it
+
+/// What only these may be stopped in the middle: they change nothing here before they have everything.
+pub fn Deed.can_stop(d: Deed) -> bool { d is .Fetch(_) | .Push { .. } | .Pull }
+/// Whether files that are open can be others afterwards.
+pub fn Deed.turns_files(d: Deed) -> bool { d is .Switch { .. } | .Pull }
+
+/// Runs the installed Git as in a terminal, but nobody is there who could be asked: it has none. Hooks and the person's helpers for passwords work as
+/// always, and what they leave running goes on. Answers what was printed; what went wrong, when it did.
+fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let tools = tools_here(["git"], env)
+    tools.roots = .Some([root.clone()])
+    let .Some(program) = tools.place("git") else { return .Err("Is Git installed? It wasn't found.") }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.cwd = root.clone()
+    let own = without(env, NOT_FOR_GIT.to_vec())
+    own.push("GIT_TERMINAL_PROMPT=0")
+    // Its own words in English, as everything here; the letters stay as the person has them.
+    own.push("LANGUAGE=en")
+    c.env = .Some(own)
+    let windows = std.path.host_flavor() is .Windows
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: !windows }
+    let child = try { std.sys.spawn_io(c, how)? } catch { std.sys.IoError { kind, .. } => return .Err(why(kind)) }
+    let since = std.time.Timer.start()
+    let out = std.bytes.Bytes.new()
+    let left: Option<std.sys.Exit> = .None
+    loop {
+        if stop() || since.elapsed_ns() > GIT_LIMIT_NS {
+            child.abort()
+            return .Err(if since.elapsed_ns() > GIT_LIMIT_NS { "It took longer than ten minutes and was ended." } else { STOPPED })
+        }
+        let (quiet, n) = (false, 0u64)
+        n = try { child.read_stdout_within(mut out, if left.is_some() { GIT_LEFT_NS } else { 30_000_000 })? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                quiet = true
+                0
+            }
+            std.sys.IoError { .. } => 0
+        }
+        if out.len() > 400_000 { out.consume(out.len() - 200_000) }
+        // Something that goes on behind it, as what keeps passwords for a while, may still hold what it prints to.
+        if left.is_some() && n == 0 { break }
+        if left.is_none() { left = child.try_wait() ?? .None }
+        if left.is_none() && n == 0 && !quiet { left = child.wait_within(30_000_000) ?? .None }
+    }
+    match child.detach() {
+        .Ok { .. } => {}
+        .Err { error: std.sys.IoDetachError { child: still, error: _ } } => still.abort()
+    }
+    let said = std.text.from_utf8_lossy(out.view_of())
+    if left == .Some(.Code { code: 0 }) { .Ok(said) } else { .Err(brief(said)) }
+}
+pub const STOPPED: str = "Stopped."
+const NOT_FOR_GIT: [str; 6] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_TERMINAL_PROMPT", "LANGUAGE"]
+
+/// What Git prints, without its advice for terminals, without a password that is in an address, and not longer than somebody reads. The end says most.
+fn brief(said: str) -> str {
+    let out: str = ""
+    for l in said.replace("\r\n", "\n").split("\n") {
+        // Of what counts up in one line the last counts.
+        let from = (try l.rfind("\r")).ok().map({ move n => n + 1 }) ?? 0
+        let x = l[from..].trim_end()
+        if x.is_empty() || x.starts_with("hint:") || x.starts_with("To ") || x == "Aborting" { continue }
+        out.push("${if out.is_empty() { "" } else { "\n" }}${without_password(x)}")
+    }
+    if out.len() > 600 { "…${out[out.floor_char_boundary(out.len() - 560)..]}" } else { out }
+}
+priv fn without_password(l: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    loop {
+        let a = std.text.find(l[at..], "://") ?? break
+        out.push(l[at..at + a + 3])
+        at += a + 3
+        let end = at
+        while end < l.len() && l.byte(end) != '/' && l.byte(end) != ' ' { end += 1 }
+        if (try l[at..end].rfind("@")).ok() is .Some(n) { at += n + 1 }
+    }
+    out.push(l[at..])
+    out
+}
+
+/// Does what concerns branches and servers. `Ok` says what came of it, if there is something to say.
+pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let r = (try git.discover(root)).ok() ?? return .Err("There is no repository here any more.")
+    let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? ""
+    match deed {
+        // Git itself doesn't make such a name, but what it holds may come from anywhere, and "-f" would be an order.
+        .Switch { name, .. } | .Make(name) if !may_be_branch(name) => .Err("$name can't be the name of a branch.")
+        .Switch { name, far } => {
+            if branch.is_empty() {
+                // Nobody would find them again.
+                let lost = std.num.parse_u64(std.text.trim(look_git(root, ["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"], env).ok() ?? "")) ?? 0
+                if lost > 0 { return .Err("${if lost == 1 { "A commit" } else { "$lost commits" }} here would be on no branch. Make a branch first, then switch.") }
+            }
+            let to = if far { own_name(name) } else { name.clone() }
+            match run_git_long(root, if far { ["switch", "--no-guess", "--track", name.clone()] } else { ["switch", "--no-guess", name.clone()] }, env, stop) {
+                .Ok(_) => .Ok("")
+                .Err(why) => if ((try git.refs.head_branch(r)).ok() ?? .None) == .Some(to) { .Ok("It is done, but a hook said: $why") } else { .Err(in_the_way(why)) }
+            }
+        }
+        .Make(name) => match run_git_long(root, ["switch", "--create", name.clone()], env, stop) {
+            .Ok(_) => .Ok("")
+            .Err(why) => .Err(why.clone())
+        }
+        .Fetch(remote) => match run_git_long(root, ["fetch", "--", remote.clone()], env, stop) {
+            .Ok(_) => {
+                let t = ties_of(root, branch, env)
+                if t.full.is_empty() { return .Ok("All branches of $remote are as they are there.") }
+                let behind = (apart(root, "refs/heads/$branch", t.full, env) ?? (0, 0)).1
+                .Ok(if behind == 0 { "There is nothing new on ${t.short}." } else { "${commits(behind)} on ${t.short} can be pulled." })
+            }
+            .Err(why) => .Err(no_entry(why))
+        }
+        .Push { remote, name, new } => {
+            if name != branch { return .Err("Another branch was opened meanwhile.") }
+            // Said in full, whatever is set for pushing: this branch, to one of the same name, and nothing by force.
+            let args: Vec<str> = ["push", "--no-force", "--no-force-with-lease"]
+            if new { args.push("--set-upstream") }
+            for x in ["--", remote.clone(), "refs/heads/$name:refs/heads/$name"] { args.push(x.clone()) }
+            match run_git_long(root, args, env, stop) {
+                .Ok(_) => .Ok("$name is on $remote.")
+                .Err(why) => .Err(if why.contains("[rejected]") && (why.contains("fetch first") || why.contains("non-fast-forward")) { "$remote/$name has commits that aren't here. Nothing was pushed. Pull them first." } else { no_entry(why) })
+            }
+        }
+        .Pull => {
+            if branch.is_empty() { return .Err("No branch is open.") }
+            let t = ties_of(root, branch, env)
+            if t.full.is_empty() { return .Err("$branch goes with no branch on a server. Push it first.") }
+            if t.remote != "." { if run_git_long(root, ["fetch", "--", t.remote.clone()], env, stop) is .Err(why) { return .Err(no_entry(why)) } }
+            let .Some((ahead, behind)) = apart(root, "refs/heads/$branch", t.full, env) else { return .Err("${t.short} isn't there any more.") }
+            if behind == 0 { return .Ok("There is nothing new on ${t.short}.") }
+            if ahead > 0 { return .Err("Both sides went on: ${commits(ahead)} only here, ${commits(behind)} only on ${t.short}. To put them together is a decision: in a terminal, git merge ${t.short} or git rebase ${t.short}.") }
+            match run_git_long(root, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-edit", t.full.clone()], env, { => false }) {
+                .Ok(_) => .Ok("${commits(behind)} came from ${t.short}.")
+                .Err(why) => .Err(in_the_way(why))
+            }
+        }
+        _ => .Err("")
+    }
+}
+pub fn commits(n: u64) -> str { if n == 1 { "1 commit" } else { "$n commits" } }
+
+/// Git lists the files that it would have to write over, and then does nothing.
+priv fn in_the_way(why: str) -> str {
+    if !why.contains("would be overwritten by") && !why.contains("would be removed by") { return why.clone() }
+    let names: Vec<str> = []
+    for l in why.split("\n") { if l.starts_with("\t") { names.push(std.text.trim(l).clone()) } }
+    if names.is_empty() { return why.clone() }
+    let all = name_of(names[0]).clone()
+    for i in 1..std.num.min(names.len(), 3) { all.push(", ${name_of(names[i])}") }
+    if names.len() > 3 { all.push(" and ${names.len() - 3} more") }
+    if why.contains("untracked") { "Nothing was changed: the other side has files that lie here, too, and aren't in Git: $all. Move them away, or commit them." } else { "Nothing was changed: what you changed in $all would be lost. Commit it first." }
+}
+/// Nobody is asked for a name and a password here.
+priv fn no_entry(why: str) -> str {
+    if why.contains("terminal prompts disabled") || why.contains("could not read Username") || why.contains("could not read Password") { return "The server wants to know who you are. Log in once in a terminal, for example with git fetch, then try again here." }
+    if why.contains("Permission denied (publickey") { return "The server doesn't know your SSH key, or the key has a password and no agent holds it. Try git fetch in a terminal." }
+    why.clone()
+}

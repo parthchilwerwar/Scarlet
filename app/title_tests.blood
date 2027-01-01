@@ -1,0 +1,202 @@
+/// The title of a commit that the model writes: what goes out, what comes back, and that nobody's words are lost by it.
+namespace scarlet
+
+/// A service that keeps what it was sent, and always says the same.
+layer Says(heard: std.sync.Shared<std.sync.Mutex<Vec<str>>>, words: str): agent.Net {
+    fn call(c: agent.Call, on: () -> bool, tell: ([u8]) -> ()) -> agent.Gone {
+        if !on() { return .Stopped }
+        std.sync.Shared.with_mutex(heard) { mut all => all.push(c.body.clone()) }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("content", words)
+        w.end_object()
+        tell("HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":${w.finish()},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n")
+        .Ended
+    }
+}
+/// Has the service answer what was asked, and gives what was sent to it. The window hears the answer when it is told.
+priv fn GitDesk.written(mut g: GitDesk, words: str) -> (str, Vec<HelpNews>) needs { std.sys.Fs } {
+    let heard: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move heard)
+    let news = std.sync.Mutex.new(Vec<HelpNews>.new())
+    for a in std.mem.replace(mut g.k.r.s.team.asks, []) {
+        if a is .Title(t) {
+            let on_ = g.k.r.s.title_wanted() == t.no
+            provide { Says(heard, words) } { help_out(a.clone(), agent.Service { url: "http://localhost:1" }, agent.Key.new(""), { => on_ }) { move n => news.with { mut all => all.push(n.clone()) } } }
+        }
+    }
+    let sent = std.sync.Shared.with_mutex(heard) { mut all => std.text.join(all, "\n") }
+    (sent, std.sync.Mutex.into_inner(move news))
+}
+priv fn GitDesk.hears(mut g: GitDesk, all: Vec<HelpNews>) { for n in all { g.k.tells(.Team(.Heard(n.clone()))) } }
+priv fn GitDesk.says(g: GitDesk) -> str { if g.k.r.s.note is .Some(n) { "${n.what}. ${n.why}" } else { "" } }
+/// A repository with changes, of which some are staged, and a service that costs something.
+priv fn title_desk(d: str) -> GitDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let g = git_desk(d)?
+    g.git(["commit", "-q", "--allow-empty", "-m", "Sort files by size"])
+    g.k.r.s.chat.service = agent.Service { url: "http://localhost:1", model: "m", price: agent.Price { into: 4_000_000, out: 20_000_000 } }
+    g.puts("a.rs", "one\nSTAGED\nthree\nfour\n")?
+    g.git(["add", "a.rs"])
+    g.puts("a.rs", "one\nSTAGED\nthree\nOPEN\n")?
+    g.puts("in/b.rs", "NOTSTAGED\n")?
+    g.looks()
+    g
+}
+
+test "a title is written from what is staged and from nothing else" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = title_desk(d)?
+            g.puts(".gitignore", "hidden.txt\n")?
+            g.puts("hidden.txt", "HIDDEN\n")?
+            g.puts(".env", "KEY=SECRET\n")?
+            g.puts("pic.bin", "a\0b\0\u{1}\u{2}")?
+            g.git(["add", "-f", ".gitignore", "hidden.txt", ".env", "pic.bin"])
+            g.git(["rm", "-q", "--cached", "old.txt"])
+            g.looks()
+            g.k.tells(.Git(.Title(.Write)))
+            assert g.k.r.s.git.title.on && g.k.r.s.git.shown && g.says() == ""
+            let (sent, news) = g.written("**Title: \"Say it better.\"**\n\nBecause.")
+            assert sent.contains("STAGED") && sent.contains("Sort files by size") && sent.contains("start") && sent.contains("pic.bin") && sent.contains("old.txt")
+            for x in ["OPEN", "NOTSTAGED", "SECRET", ".env", "HIDDEN", "\"tools\"", d] { assert !sent.contains(x) }
+            // The rule for what Git leaves out is in the change, but not as a file of its own.
+            assert !sent.contains("--- hidden.txt")
+            g.hears(news)
+            assert g.k.r.s.git.message == "Say it better" && !g.k.r.s.git.title.on
+            assert g.k.r.s.git.title.told == "From 4 files, 1 only in part, 2 left out\n1.0k tokens, under $$0.01" && g.k.r.s.git.title.cost == 4_400
+            // Nothing was committed, and the person goes on writing.
+            assert g.k.r.s.git.busy.is_empty() && g.k.r.s.can_commit()
+            g.k.r.turn(.Focus { id: commit_id() })
+            g.k.type_in("!")
+            assert g.k.r.s.git.message == "Say it better!" || g.k.r.s.git.message == "!Say it better"
+            // Now they are theirs.
+            g.k.tells(.Git(.Title(.Write)))
+            assert !g.k.r.s.git.title.on && g.says().starts_with("Your own words are there.")
+            // What the model wrote may be written anew.
+            g.k.tells(.Git(.Message("Say it better")))
+            g.k.tells(.Git(.Title(.Write)))
+            assert g.k.r.s.git.title.on
+        }?
+    }
+}
+
+test "a late title never takes the place of anything" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = title_desk(d)?
+            // Typed meanwhile.
+            g.k.tells(.Git(.Title(.Write)))
+            g.k.r.turn(.Focus { id: commit_id() })
+            g.k.type_in("Mine")
+            g.hears(g.written("Theirs").1)
+            assert g.k.r.s.git.message == "Mine" && g.k.r.s.git.title.told == "Your own words stay\nThe model had: Theirs"
+            // Stopped.
+            g.k.tells(.Git(.Message("")))
+            g.k.tells(.Git(.Title(.Write)))
+            let (_, late) = g.written("Theirs")
+            g.k.tells(.Git(.Title(.Stop)))
+            g.hears(late)
+            assert g.k.r.s.git.message == "" && !g.k.r.s.git.title.on
+            // Stopped before it began, nothing is sent.
+            g.k.tells(.Git(.Title(.Write)))
+            g.k.tells(.Git(.Title(.Stop)))
+            assert g.written("Theirs").0 == ""
+            // Committed with the person's own words, while it was written.
+            g.k.tells(.Git(.Title(.Write)))
+            let (_, older) = g.written("Theirs")
+            g.k.tells(.Git(.Message("Mine")))
+            g.tells(.Git(.Commit))
+            assert g.k.r.s.git.message == ""
+            g.hears(older)
+            assert g.k.r.s.git.message == ""
+            // For another folder.
+            g.git(["add", "."])
+            g.looks()
+            g.k.tells(.Git(.Title(.Write)))
+            let (_, other) = g.written("Theirs")
+            g.k.r.s.git_for()
+            g.settle()
+            g.k.tells(.Git(.Title(.Write)))
+            g.hears(other)
+            assert g.k.r.s.git.message == "" && g.k.r.s.git.title.on
+        }?
+    }
+}
+
+test "it is said why no title can be written, and what went wrong" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = title_desk(d)?
+            g.k.tells(.Git(.Title(.Write)))
+            g.hears(g.written("```\n\n```").1)
+            assert g.says().starts_with("No message was written. There is none") && g.k.r.s.git.message == ""
+            g.k.tells(.Git(.Title(.Write)))
+            let no = g.k.r.s.git.title.no
+            g.k.r.s.team.asks = []
+            g.hears([.Title { no, news: .Done { report: agent.Report { trouble: .Some(.NoServer) }, files: 1, part: 0, left: 0 } }])
+            assert g.says().starts_with("No message was written.") && g.k.r.s.git.message == "" && !g.k.r.s.git.title.on
+            g.k.r.s.settings.lost = true
+            g.k.tells(.Git(.Title(.Write)))
+            assert g.says().starts_with("No model is chosen.")
+            g.k.r.s.settings.lost = false
+            g.k.r.s.chat.talk.guest = "own"
+            g.k.r.s.guest.own = "helper"
+            g.k.tells(.Git(.Title(.Write)))
+            assert g.says().starts_with("helper can't write this.")
+            g.k.r.s.chat.talk.guest = ""
+            g.tells(.Git(.PutAll(false)))
+            g.k.tells(.Git(.Title(.Write)))
+            assert g.says().starts_with("Nothing is staged.") && g.k.r.s.team.asks.is_empty()
+            // Only what has to stay here.
+            g.puts(".env", "KEY=SECRET\n")?
+            g.git(["add", "-f", ".env"])
+            g.looks()
+            g.k.tells(.Git(.Title(.Write)))
+            let (sent, news) = g.written("No")
+            g.hears(news)
+            assert sent == ""
+            assert g.k.r.s.git.message == ""
+            assert g.says() == "Nothing was sent. The staged file may hold a secret, or is ignored by Git. Such files stay here."
+        }?
+    }
+}
+
+test "of much that is staged only so much is sent, and it is said" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = title_desk(d)?
+            g.puts("list.lock", "package = 1\n".repeat(50_000))?
+            for i in 0..12 { g.puts("n$i.txt", "line $i\n".repeat(800))? }
+            g.git(["add", "."])
+            g.looks()
+            g.k.tells(.Git(.Title(.Write)))
+            let (sent, news) = g.written("Much")
+            assert sent.len() < 70_000 && sent.contains("there is more of this file") && sent.contains("Changed, too:")
+            g.hears(news)
+            assert g.k.r.s.git.title.told.starts_with("From 15 files, 13 only in part\n")
+            // Neither a very long file nor a whole tree is read.
+            g.puts("long.json", "[1, 2, 3]\n".repeat(80_000))?
+            std.sys.Fs.make_dir_all("$d/tree")?
+            for i in 0..1_005 { g.puts("tree/n$i.txt", "leaf $i\n")? }
+            g.git(["add", "."])
+            g.looks()
+            g.k.tells(.Git(.Message("")))
+            g.k.tells(.Git(.Title(.Write)))
+            let (all, more) = g.written("More")
+            assert all.len() < 70_000 && all.contains("long.json\\n(new: not text, or very long)") && all.contains("And 21 more files are staged.")
+            g.hears(more)
+            assert g.k.r.s.git.title.told.starts_with("From 1021 files, ")
+            // A model with little room gets less.
+            let p = agent.pack_staged(d, ["a.rs", "list.lock"], 2_000)
+            assert p.words.len() < 4_500 && p.words.contains("STAGED") && p.files == 2 && p.part == 1
+        }?
+    }
+}
+
+test "a title is found in what a model wrote" {
+    for (wrote, title) in [
+        ("Sort files by size", "Sort files by size"), ("\n\n`Sort files`\n", "Sort files"), ("Commit message: \"Sort files.\"\nAnd more", "Sort files")
+        ("```text\nfix: sort\n```", "fix: sort"), ("- Sort\tfiles\u{7}", "Sort files"), ("“Größen ordnen”", "Größen ordnen"), ("Wait...", "Wait..."), ("", ""), ("```\n---\n", "")
+    ] { assert agent.title_from(wrote) == title }
+    assert agent.title_from("ä".repeat(500)).len() <= 200
+}

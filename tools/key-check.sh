@@ -68,7 +68,7 @@ talk "$key" locked locked
 talk "$key-wrong" good wrong
 # "+" behind "Not staged", then the message; and after that a terminal.
 PATH="$dir/bin:$PATH" SCARLET_AI_KEY=$key XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" SETTLE=2 bash tools/drive.sh "$dir/commit.png" 1280x800 -- \
-    "key ctrl+shift+g" "sleep 0.5" "mousemove 226 148 click 1" "sleep 1" "mousemove 100 59 click 1" "type first" "key Return" "sleep 1" \
+    "key ctrl+shift+g" "sleep 0.5" "mousemove 226 186 click 1" "sleep 1" "mousemove 100 97 click 1" "type first" "key Return" "sleep 1" \
     "key ctrl+p" "type main.rs" "key Return" "sleep 1.5" "key ctrl+grave" "sleep 1.5" "type env > $dir/state/shell" "key Return" "sleep 1" "key ctrl+q" "sleep 0.5" >> "$dir/said" 2>&1 || true
 # A command of the agent, after a press on "Run".
 SCARLET_AI_URL=$(cat "$dir/url") SCARLET_AI_KEY=$key SCARLET_AI_MODEL=steps XDG_STATE_HOME="$dir/state" APP="./scarlet $dir/project" bash tools/drive.sh "$dir/run.png" 1280x800 -- \

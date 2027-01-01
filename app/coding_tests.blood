@@ -1,0 +1,131 @@
+/// Files that aren't UTF-8 in the window: opened, changed and saved as they were, and read or saved in another way when the person says so.
+namespace scarlet
+
+priv fn fur() -> Vec<u8> { ['f', 0xfc, 'r', '\n'] }
+priv fn raw(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+/// A project with a file in Windows-1252, which is open.
+priv fn old_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.write("/p/old.txt", fur())?
+    let k = Desk { r: rig(State {}), d: project.Disk {} }
+    k.does(.Open("/p"))
+    k.does(.Row("old.txt"))
+    k
+}
+
+test "a file in Windows-1252 is shown, changed and saved as it was" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        assert k.text() == "für\n" && k.tab().page is .Text && k.tab().coding is .Western
+        k.type_in("ä")
+        k.keys('s')
+        let want: Vec<u8> = [0xe4, 'f', 0xfc, 'r', '\n']
+        assert raw("/p/old.txt") == want && k.names() == "old.txt "
+        // What it is known by is what lies there: nobody asks about a change that was ours.
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.txt"] }))
+        assert k.tab().clash.is_none() && k.r.s.note.is_none()
+        // A change from outside comes in, and undo gives back what was there, in the same way.
+        std.sys.Fs.write("/p/old.txt", [0xdf, '\n'])?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.txt"] }))
+        assert k.text() == "ß\n" && k.tab().coding is .Western
+        std.sys.Fs.write("/p/old.txt", [0xc3, 0x9f, 'x', '\n'])?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.txt"] }))
+        assert k.text() == "ßx\n" && k.tab().coding is .Utf8
+    }
+}
+
+test "a letter that the file can't hold is asked about before anything is written" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        k.type_in("я")
+        k.keys('s')
+        let want = fur()
+        assert raw("/p/old.txt") == want && k.names() == "old.txt* " && k.r.s.ask is .Some(.Unfit { at: 0, closing: false, .. })
+        k.r.hit(.Escape)
+        assert k.r.s.ask.is_none() && k.tab().doc.sel.is_empty() && raw("/p/old.txt") == want && k.names() == "old.txt* "
+        // No: the letter is chosen, so that it can be replaced.
+        k.keys('s')
+        k.does(.No)
+        assert k.r.s.ask.is_none() && k.tab().doc.sel.from() == 0 && k.tab().doc.sel.to() == 2 && raw("/p/old.txt") == want
+        // Yes: all of it becomes UTF-8. And what was to be closed is.
+        k.keys('w')
+        k.does(.Yes)
+        assert k.r.s.ask is .Some(.Unfit { closing: true, .. })
+        k.does(.Yes)
+        assert k.r.s.tabs.is_empty() && on_disk_at("/p/old.txt") == "яfür\n"
+    }
+}
+priv fn on_disk_at(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "(none)" }
+
+test "a file is read in the way that the person chooses, and stays so" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        std.sys.Fs.write("/p/ru.txt", ['a', '\n', 0xcf, 0xf0, '\n'])?
+        let c = ui.Cmds.new<Msg>()
+        k.r.s.open_file("/p/ru.txt", mut c)
+        k.settle()
+        assert k.text() == "a\nÏð\n"
+        k.type_in("x")
+        k.does(.ReadAs(.Cyrillic))
+        assert k.text() == "xa\nÏð\n" && k.r.s.note.is_some()
+        k.r.ctrl('z')
+        k.does(.ReadAs(.Cyrillic))
+        assert k.text() == "a\nПр\n" && k.tab().coding is .Cyrillic && k.r.s.tabs.len() == 2
+        // Read again after a change from outside, and at the next start.
+        std.sys.Fs.write("/p/ru.txt", ['a', '\n', 0xf0, '\n'])?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["ru.txt"] }))
+        assert k.text() == "a\nр\n"
+        let kept = k.r.s.kept(true)
+        assert kept.contains("\nas\tWindows-1251\n")
+        let next = Desk { r: rig(State {}), d: project.Disk {} }
+        assert next.r.s.bring_back(kept, mut c)
+        next.settle()
+        assert next.text() == "a\nр\n" && next.r.s.tabs[0].coding is .Western
+        // What can't be read so says it, and is shown as before.
+        k.does(.ReadAs(.Utf16Le))
+        assert k.text() == "a\nð\n" && k.tab().wish.is_none() && k.r.s.note.is_some()
+        k.type_in("x")
+        k.keys('s')
+        let want: Vec<u8> = ['x', 'a', '\n', 0xf0, '\n']
+        assert raw("/p/ru.txt") == want
+    }
+}
+
+test "a file is saved in the way that the person chooses" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        k.does(.SaveAs(.Utf16Le))
+        let want: Vec<u8> = [0xff, 0xfe, 'f', 0, 0xfc, 0, 'r', 0, '\n', 0]
+        assert raw("/p/old.txt") == want && k.names() == "old.txt " && k.text() == "für\n"
+        k.type_in("я")
+        k.keys('s')
+        assert k.names() == "old.txt " && raw("/p/old.txt").len() == 12
+        // One that doesn't have all its letters is not taken, and the first such letter is chosen.
+        k.does(.SaveAs(.Western))
+        assert k.tab().coding is .Utf16Le && raw("/p/old.txt").len() == 12 && k.tab().doc.sel.to() == 2 && k.r.s.note.is_some()
+        k.does(.SaveAs(.Utf8))
+        assert on_disk_at("/p/old.txt") == "яfür\n"
+    }
+}
+
+test "the status bar says how the letters are written, and its menu lets choose" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        assert k.hears("Encoding") == "Encoding, button, Windows-1252"
+        k.presses("Encoding")
+        k.presses("Read it in another encoding")
+        assert !k.hears("Windows-1252 Western").is_empty()
+        k.presses("Windows-1251 Cyrillic")
+        assert k.r.s.menu.is_none() && k.text() == "fьr\n" && k.hears("Encoding") == "Encoding, button, Windows-1251"
+        k.r.hit(.Escape)
+        k.type_in("ж")
+        k.keys('s')
+        let want: Vec<u8> = [0xe6, 'f', 0xfc, 'r', '\n']
+        assert raw("/p/old.txt") == want
+    }
+}
+/// What a screen reader says of the thing with this name.
+priv fn Desk.hears(k: Desk, name: str) -> str {
+    for (_, words) in k.r.spoken() { if words.starts_with(name) { return words.clone() } }
+    ""
+}

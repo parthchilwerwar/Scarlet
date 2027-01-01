@@ -1,0 +1,226 @@
+/// Uses, names and new names in the window, from the keys to a made-up server, to the files and back.
+namespace scarlet
+
+/// Lets the server, the worker that reads and the one that writes do all there is to do.
+priv fn LangDesk.works(mut g: LangDesk) needs { std.sys.Fs } {
+    loop {
+        g.pump()
+        let all = std.mem.replace(mut g.k.r.s.asks, [])
+        if all.is_empty() { return }
+        for a in all {
+            let back: Vec<project.Answer> = []
+            project.seek(a, { => true }) { move x => back.push(move x) }
+            for x in move back { g.k.tells(.Pick(.Heard(x))) }
+        }
+    }
+}
+priv fn LangDesk.key(mut g: LangDesk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } {
+    g.k.r.hit(key, mods)
+    g.works()
+}
+priv fn LangDesk.writes(mut g: LangDesk, words: str) needs { std.sys.Fs } {
+    g.k.tells(.Pick(.Text(words.clone())))
+    g.works()
+}
+/// What the list shows, and under it what is told.
+priv fn LangDesk.list(g: LangDesk) -> str {
+    let .Some(p) = g.k.r.s.pick else { return "none" }
+    let out: str = ""
+    for i in 0..p.items.len() {
+        let x = match p.items[i] {
+            .Head(n) => "[${p.found[n].rel}]"
+            .Hit(n, k) => "${p.found[n].places[k].line + 1}:${p.found[n].places[k].part}"
+            .Name(n) => "${"-".repeat(p.more.names[n].deep)}${p.more.names[n].name}"
+            .File(r) => r.clone()
+            .Command(c) => c.clone()
+            .Branch(n) => g.k.r.s.git.branches[n].name.clone()
+            .Make(x) => "+$x"
+        }
+        out.push("$x${if i == p.at { "*" } else { "" }} ")
+    }
+    let all = "${std.text.trim(out)} | ${foot_of(p)}"
+    std.text.trim(all).clone()
+}
+priv fn LangDesk.note(g: LangDesk) -> str { if g.k.r.s.note is .Some(n) { "${n.what}. ${n.why}" } else { "" } }
+priv const MORE: str = ",\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true"
+priv fn range(line: u64, from: u64, to: u64) -> str { "\"range\":{\"start\":{\"line\":$line,\"character\":$from},\"end\":{\"line\":$line,\"character\":$to}}" }
+priv fn names_desk() -> LangDesk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let g = lang_desk("import { Ring } from './b';\nnew Ring();\n")?
+    g.fake.able = MORE
+    g.fake.says = [
+        ("textDocument/references", "[{\"uri\":\"file:///p/b.ts\",${range(1, 13, 17)}},{\"uri\":\"file:///p/a.ts\",${range(1, 4, 8)}},{\"uri\":\"file:///p/a.ts\",${range(0, 9, 13)}},{\"uri\":\"file:///q/c.ts\",${range(0, 0, 4)}}]")
+        ("textDocument/rename", "{\"changes\":{\"file:///p/b.ts\":[{${range(1, 13, 17)},\"newText\":\"Circle\"}],\"file:///p/a.ts\":[{${range(1, 4, 8)},\"newText\":\"Circle\"},{${range(0, 9, 13)},\"newText\":\"Circle\"}]}}")
+        ("textDocument/documentSymbol", "[{\"name\":\"Ring\",\"kind\":5,${range(0, 0, 9)},\"selectionRange\":{\"start\":{\"line\":0,\"character\":9},\"end\":{\"line\":0,\"character\":13}},\"children\":[{\"name\":\"area\",\"kind\":6,${range(1, 0, 3)},\"selectionRange\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}}}]}]")
+        ("workspace/symbol", "[{\"name\":\"Ring\",\"kind\":5,\"location\":{\"uri\":\"file:///p/b.ts\",${range(1, 13, 17)}},\"containerName\":\"b\"}]")
+    ]
+    g.begins(32)
+    g
+}
+
+test "Shift+F12 lists all uses, what is written makes it shorter, and Enter goes there" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        // The text that counts is the one in the window.
+        g.k.r.s.tabs[0].doc.apply(g.k.r.s.tabs[0].doc.rev(), [text.Edit { from: 39, to: 39, text: " // my é" }], text.Sel.at(32), .Other) ?? {}
+        g.key(.F { n: 12 }, ui.Mods { shift: true })
+        assert g.list() == "[a.ts] 1:import { Ring } from './b';* 2:new Ring(); // my é [b.ts] 2:export class Ring {} | 3 places in 2 files, and 1 place outside of this folder"
+        g.writes("b.ts")
+        assert g.list().starts_with("[b.ts] 2:export class Ring {}* | 1 place in 1 file")
+        g.writes("nothing like it")
+        assert g.list().contains("None of them goes with this.")
+        g.writes("class")
+        g.key(.Enter)
+        assert g.k.tab().name == "b.ts" && g.k.tab().doc.buf.slice(g.k.tab().doc.sel.from(), g.k.tab().doc.sel.to()) == "Ring" && g.k.r.s.pick.is_none()
+    }
+}
+
+test "F2 shows what a new name changes, does it in open and closed files, and takes it back" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.key(.F { n: 2 })
+        assert g.list().contains("Write the new name, or press Tab")
+        g.key(.Tab)
+        assert (g.k.r.s.pick ?? Picker { kind: .Files }).text == "Ring" && g.list().contains("This is the old name.")
+        g.writes("Circle")
+        assert g.fake.count("textDocument/rename") == 0
+        g.key(.Enter)
+        assert g.list() == "[a.ts] 1:import { Ring } from './b';* 2:new Ring(); [b.ts] 2:export class Ring {} | 3 places in 2 files would change." || g.list().contains("3 places in 2 files would change.")
+        // Nothing is done yet, neither here nor there.
+        assert g.k.text().contains("new Ring();") && std.sys.Fs.read_text("/p/b.ts")?.contains("class Ring")
+        g.key(.Enter)
+        assert g.k.r.s.pick.is_none() && g.k.text() == "import { Circle } from './b';\nnew Circle();\n" && g.k.tab().is_unsaved()
+        assert std.sys.Fs.read_text("/p/b.ts")? == "export const नाम = 1;\nexport class Circle {}\n"
+        assert g.note() == "Ring is now Circle. 3 places in 2 files. The one that is open is not saved yet."
+        // The caret is still in its word.
+        assert g.k.text()[g.k.tab().doc.sel.caret..].starts_with("ng") == false && g.k.tab().doc.buf.line_of(g.k.tab().doc.sel.caret) == 1
+        g.k.presses("Take it back")
+        g.works()
+        assert g.k.text() == "import { Ring } from './b';\nnew Ring();\n" && std.sys.Fs.read_text("/p/b.ts")? == "export const नाम = 1;\nexport class Ring {}\n"
+        assert g.note() == "Circle is Ring again. 3 places in 2 files." && !g.k.r.s.can_unname() && !g.k.tab().is_unsaved()
+    }
+}
+
+test "a new name is done everywhere or nowhere" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.key(.F { n: 2 })
+        g.writes("Circle")
+        g.key(.Enter)
+        // Somebody writes in the closed file after it was shown.
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str("class Ring { }\n"))?
+        g.key(.Enter)
+        assert g.list().contains("Nothing was renamed. b.ts was changed since.") && g.k.text().contains("new Ring();")
+        // And now in the open one, while the others are written.
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str("export const नाम = 1;\nexport class Ring {}\n"))?
+        g.key(.Enter)
+        g.k.r.hit(.Enter)
+        assert g.k.r.s.jobs.len() == 1
+        g.k.r.s.tabs[0].doc.place(0, false)
+        g.k.r.s.tabs[0].doc.type_text("x")
+        g.works()
+        assert std.sys.Fs.read_text("/p/b.ts")?.contains("class Ring") && g.k.text().starts_with("ximport { Ring }") && g.list().contains("Nothing was renamed. a.ts was changed since.")
+        // What was typed after a new name isn't taken back with it.
+        g.key(.Escape)
+        g.k.r.s.tabs[0].doc.undo_once()
+        g.works()
+        g.k.r.s.tabs[0].doc.place(32, false)
+        g.key(.F { n: 2 })
+        g.writes("Circle")
+        g.key(.Enter)
+        g.key(.Enter)
+        assert g.k.text().contains("new Circle();")
+        g.k.r.s.tabs[0].doc.type_text("y")
+        g.k.tells(.Serve(.Unname))
+        g.works()
+        assert g.note().starts_with("Nothing was taken back. a.ts was changed since.") && std.sys.Fs.read_text("/p/b.ts")?.contains("class Circle")
+    }
+}
+
+test "a new name that can't be is told, and another one starts anew" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.key(.F { n: 2 })
+        g.writes("two words")
+        g.key(.Enter)
+        assert g.list().contains("A name has no spaces in it.") && g.fake.count("textDocument/rename") == 0
+        g.writes("Circle")
+        g.key(.Enter)
+        assert g.list().contains("would change")
+        // What was shown was about the other name.
+        g.writes("Circles")
+        assert g.list() == "| Enter shows what it changes. Nothing is done yet."
+        g.fake.says = [("textDocument/rename", "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.ts\",\"newUri\":\"file:///p/c.ts\"}]}")]
+        g.key(.Enter)
+        assert g.list().contains("make, move or delete files")
+        g.fake.says = [("textDocument/rename", "{\"changes\":{\"file:///etc/passwd\":[{${range(0, 0, 4)},\"newText\":\"x\"}]}}")]
+        g.writes("Circ")
+        g.key(.Enter)
+        assert g.list().contains("outside of this folder")
+        g.fake.says = []
+        g.writes("Cir")
+        g.key(.Enter)
+        assert g.list().contains("nothing here that could be renamed")
+        g.key(.Escape)
+        assert g.k.r.s.pick.is_none() && g.k.text() == "import { Ring } from './b';\nnew Ring();\n"
+        // Where there is no name.
+        g.k.r.s.tabs[0].doc.place(39, false)
+        g.key(.F { n: 2 })
+        assert g.k.r.s.pick.is_none() && g.card() == "There is no name here."
+    }
+}
+
+test "Ctrl+Shift+O lists the names of the file, and @ and # lead there from the picker" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.key(ch('o'), ui.Mods { cmd: true, shift: true })
+        // The one where the caret is, and what lies in what.
+        assert g.list() == "Ring -area* |"
+        g.writes("rin")
+        assert g.list() == "Ring* |"
+        g.key(.Enter)
+        assert g.k.tab().doc.sel.caret == 9
+        g.k.r.ctrl('p')
+        g.writes("@")
+        assert g.list().starts_with("Ring* -area") && (g.k.r.s.pick ?? Picker { kind: .Files }).text == ""
+        g.k.r.ctrl('p')
+        assert (g.k.r.s.pick ?? Picker { kind: .Names }).kind == .Files
+        g.writes("#")
+        assert g.list() == "| Write a part of the name."
+        g.writes("ring")
+        assert g.list() == "Ring* |"
+        g.key(.Enter)
+        assert g.k.tab().name == "b.ts" && g.k.tab().doc.buf.line_of(g.k.tab().doc.sel.caret) == 1
+        // A file whose language nobody knows.
+        std.sys.Fs.write("/p/x.txt", std.bytes.of_str("x"))?
+        g.tells(.Files(.Open("/p/x.txt")))
+        g.key(ch('o'), ui.Mods { cmd: true, shift: true })
+        assert g.list() == "| There is no language server for files like x.txt."
+    }
+}
+
+test "late answers and a server that can't do it change nothing" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.fake.slow = true
+        g.k.r.hit(.F { n: 2 })
+        g.writes("Circle")
+        g.key(.Enter)
+        assert g.list().contains("Looking what it changes")
+        g.writes("Oval")
+        g.fake.wakes()
+        g.works()
+        assert g.list() == "| Enter shows what it changes. Nothing is done yet."
+        g.key(.Escape)
+        g.fake.slow = true
+        g.key(.F { n: 12 }, ui.Mods { shift: true })
+        assert g.list().contains("Looking for all uses")
+        g.key(.Escape)
+        g.fake.wakes()
+        g.works()
+        assert g.k.r.s.pick.is_none()
+        g.fake.able = ""
+        g.tells(.Serve(.Start))
+        g.key(.F { n: 12 }, ui.Mods { shift: true })
+        assert g.list().contains("This server can't do that.")
+    }
+}
