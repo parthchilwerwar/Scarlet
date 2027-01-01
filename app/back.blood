@@ -303,11 +303,12 @@ priv fn len_in(key: str) -> u64 { (try std.num.parse_u64(key.split("-")[0])).ok(
 priv fn State.thin_back(mut s: State) -> bool {
     let went = false
     loop {
+        if s.back_to.legs.len() <= 1 { break }
         let all: u64 = 0
         for k in s.back_keys(0) { all += len_in(k) }
         // The messages that were just taken out may be as long as they are.
         all -= len_in(s.back_to.legs[s.back_to.legs.len() - 1].cut)
-        if s.back_to.legs.len() <= 1 || (all <= project.BACK_ALL && s.back_to.legs.len() <= LEGS_MOST) { break }
+        if all <= project.BACK_ALL && s.back_to.legs.len() <= LEGS_MOST { break }
         let _ = s.back_to.legs.remove(0) ?? break
         for i in 0..s.back_to.legs.len() { if s.back_to.legs[i].to > 0 { s.back_to.legs[i].to -= 1 } }
         went = true
