@@ -15,6 +15,22 @@ priv fn bit_of(name: str) -> u64 {
     for i in 0..TOOLS.len() { if TOOLS[i] == name { return 1 << i } }
     0
 }
+/// Whether an answer ends with a call of one of these tools, written as words: in the way of some models that no service took out of the text, or as
+/// JSON and nothing else. An answer that only tells about such calls goes on after them.
+pub fn asks_in_words(text: str) -> bool {
+    let t = std.text.trim(text)
+    if !["}", "]", ">", "```"].any({ x => t.ends_with(x) }) { return false }
+    let at = t.len()
+    for x in ["<tool_call>", "<|tool_call", "[TOOL_CALLS]", "<function=", "<|python_tag|>", "<function_call", "<tool_use>", "<invoke ", "<start_function_call>"] { at = std.num.min(at, (try std.text.find(t, x)).ok() ?? at) }
+    let call = t[at..].clone()
+    if call.is_empty() {
+        // Nothing but JSON, perhaps in a fence, with a name and what goes with it.
+        call = t.clone()
+        if t.starts_with("```") { call = t[(try std.text.find(t, "\n")).ok() ?? 0..t.len() - 3].trim().clone() }
+        if !(call.starts_with("{") || call.starts_with("[")) || !(call.contains("\"arguments\"") || call.contains("\"parameters\"")) { return false }
+    }
+    TOOLS.any({ n => call.contains("\"$n\"") || call.contains("=$n>") || call.contains("[TOOL_CALLS]$n") || call.contains("call:$n") })
+}
 pub fn Bounds.is_off(b: Bounds, name: str) -> bool { b.off & bit_of(name) != 0 }
 pub fn Bounds.without(b: Bounds, name: str) -> Bounds { Bounds { off: b.off | bit_of(name), ..b } }
 

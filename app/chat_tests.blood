@@ -112,8 +112,15 @@ test "Retry asks the same again in place of the reply that failed" {
         let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("talk").index(1).child("retry")) else { fail std.sys.io_of(2, "no button") }
         k.r.press(at.x + 10.0, at.y + 10.0)
         assert k.question().0 == 3
-        k.hear(.Words { no: 3, text: "Because." })
+        // Nor is a tool that it asks for where nobody takes it.
+        k.hear(.Words { no: 3, text: "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}</tool_call>" })
         k.hear(.Done { no: 3, end: .Whole })
+        assert k.r.s.chat.talk.said[1].end == .Failed(.AsWords)
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("talk").index(1).child("retry")) else { fail std.sys.io_of(2, "no button") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        assert k.question().0 == 4
+        k.hear(.Words { no: 4, text: "Because." })
+        k.hear(.Done { no: 4, end: .Whole })
         // There is nothing to try again now.
         let c = ui.Cmds.new<Msg>()
         let n = k.r.s.chat.no
