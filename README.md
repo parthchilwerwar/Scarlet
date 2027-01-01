@@ -210,6 +210,9 @@ A guest is your own program and follows its own rules, which the panel says at t
 | Ctrl+Alt+Z | Long lines go on in the next row, or not |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+/ | Turn lines into a comment and back |
+| Alt+Up, Alt+Down | Move lines; with Shift copy them |
+| Ctrl+Shift+K | Delete lines |
+| Ctrl+Enter, Ctrl+Shift+Enter | Begin a new line below or above |
 | Ctrl+Space | Completion |
 | F12, or Ctrl and a click | Go to definition |
 | Shift+F12 | All uses |
