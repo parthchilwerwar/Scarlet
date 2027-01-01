@@ -268,6 +268,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     // Opening the window takes ten times as long as reading the files that were open. So they are read meanwhile, and its first picture shows them,
     // with the light. What takes longer comes later, as always.
     if real {
+        s.clock = ui.WindowHost.now_ns()
+        s.wake()
         let since: Option<std.time.Timer> = .None
         loop {
             for j in s.jobs { if j is .Open { path, .. } { opening = path.clone() } }
@@ -290,6 +292,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             }
             if !s.awaits_files() || !r.is_open(ui.app.MAIN) { break }
             if since is .Some(t) { if t.elapsed_ns() > PATIENCE_NS { break } }
+            s.clock = ui.WindowHost.now_ns()
             if std.Result.ok(news.recv_timeout(PATIENCE_NS / 4)) is .Some(n) { let _ = r.send(mut s, ui.app.MAIN, .Files(.Got(n))) { mut s, move m, mut c => on(mut s, move m, mut c) } }
         }
     }
