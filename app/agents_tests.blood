@@ -21,12 +21,16 @@ test "all agents stand side by side in the order of the alphabet, with what each
         k.has([("opencode", true), ("claude", false)])
         let all: Vec<str> = []
         for x in k.r.s.answerers() { all.push("${x.name}: ${x.stand}${if x.on { " *" } else { "" }}") }
-        assert all == ["Claude Code: Needs one more part", "Codex: Get it with npm", "Cursor CLI: Get it at cursor.com", "Gemini CLI: Get it with npm", "GitHub Copilot: Get it with npm", "goose: Get it at goose-docs.ai", "OpenCode: Ready", "Scarlet: qwen3 *"]
+        assert all == ["Claude Code: Needs one more part", "Codex: Get it with npm", "Gemini CLI: Get it with npm", "GitHub Copilot: Get it with npm", "goose: Get it at goose-docs.ai", "Grok Build: Get it at docs.grok.com", "OpenCode: Ready", "Scarlet: qwen3 *"]
         for x in k.r.s.answerers() { assert k.r.spoken().any({ y => y.1.starts_with("${x.name}: ${x.stand}") }) }
         // None is left out when there is no room: the list of who answers has them.
         k.tells(.Resized { w: 900.0, h: 420.0, scale: 1.0, focused: true })
         k.r.show()
         assert !k.r.spoken().any({ y => y.1.starts_with("OpenCode: ") })
+        // Cursor's own program is called Grok Build now. Who has the old one still finds it.
+        assert !k.r.s.guest_commands().any({ c => c.name.contains("Cursor") })
+        k.has([("cursor", true)])
+        assert k.r.s.answerers().any({ x => x.name == "Cursor CLI" && x.stand == "Ready" }) && k.r.s.guest_commands().any({ c => c.name == "Ask Cursor CLI" })
     }
 }
 

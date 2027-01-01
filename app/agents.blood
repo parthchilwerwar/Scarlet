@@ -13,7 +13,7 @@ pub fn State.answerers(s: State) -> Vec<Answerer> {
     let now = s.chat.talk.guest
     let model = s.model()
     let out: Vec<Answerer> = [Answerer { name: "Scarlet", stand: if s.settings.lost { "Needs a model" } else if model.is_empty() { "Reads and proposes" } else { model }, on: now.is_empty(), msg: .Crew(.Take(0)) }]
-    for (id, name) in project.all_guests() { out.push(Answerer { name: name.clone(), stand: s.guest_stand(id), on: now == id, msg: .Guest(.Take(id.clone())) }) }
+    for (id, name) in s.guests_named() { out.push(Answerer { name: name.clone(), stand: s.guest_stand(id), on: now == id, msg: .Guest(.Take(id.clone())) }) }
     if !s.guest.own.is_empty() { out.push(Answerer { name: project.command_name(s.guest.own), stand: if now == "own" && !s.guest_model().is_empty() { s.guest_model() } else { "Your own command" }, on: now == "own", msg: .Guest(.Take("own")) }) }
     out.sort_by { a, b => a.name.lower().cmp(b.name.lower()) }
     out
@@ -38,6 +38,12 @@ pub fn State.guest_model(s: State) -> str {
     ""
 }
 /// Whether we looked and it isn't on this computer.
+/// Those that can be named: all that we know, and what goes on under another name only where it is installed.
+fn State.guests_named(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (id, name) in project.all_guests() { if !project.is_former_guest(id) || (s.guest.here.is_some() && !s.is_missing(id)) || s.chat.talk.guest == id { out.push((id.clone(), name.clone())) } }
+    out
+}
 fn State.is_missing(s: State, id: str) -> bool { if s.guest.here is .Some(all) { !all.any({ g => g.id == id }) } else { false } }
 
 /// Each time that an empty talk comes up, and when the person was elsewhere, somebody looks which ones are there.
