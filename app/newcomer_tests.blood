@@ -137,3 +137,42 @@ test "the head of a note goes on in the next row" {
     assert head.is_some()
     if head is .Some(x) { assert x.h > 30.0 }
 }
+priv fn service_at(url: str) -> agent.Service { agent.Service { url: url.clone() } }
+test "who has no program for models yet reads where there is one, and only Ollama is told what is its own" {
+    for (url, home) in [("http://localhost:11434/v1", "ollama.com"), ("http://localhost:1234/v1", "lmstudio.ai")] {
+        assert agent.Trouble.NoServer.words(service_at(url)).1.contains("get it at $home,")
+        assert verdict(.Bad(.NoServer), service_at(url)).why.ends_with("It is free at $home.")
+    }
+    assert agent.Trouble.NoServer.words(service_at("http://localhost:8171/v1")).1 == "Is the service running? Start it, or choose another one in the settings."
+    assert agent.Trouble.NoModel("").words(service_at("http://localhost:11434/v1")).1 == "Get one with: ollama pull llama3.2"
+    assert agent.Trouble.NoModel("big").words(service_at("http://localhost:11434/v1")).1.ends_with("Get it with: ollama pull big")
+    for url in ["http://localhost:1234/v1", "http://localhost:8171/v1"] { for name in ["", "big"] { assert !agent.Trouble.NoModel(name.clone()).words(service_at(url)).1.contains("ollama") } }
+}
+test "a note is over the settings, or nobody would see it" {
+    let s = pretend("settings-first")
+    s.tell("The key was refused", "Why")
+    let r = rig(s)
+    let (note, page) = (0u64, 0u64)
+    let n = 0u64
+    for x in r.w.a11y.update.nodes {
+        n += 1
+        let says = r.w.a11y.speak(x.id)
+        if says == "The key was refused, text" { note = n }
+        if says == "Settings, text" { page = n }
+    }
+    assert page > 0 && note > page
+}
+test "in the box for a key Ctrl+A chooses all of it, and the next key takes its place" {
+    let r = rig(State {})
+    r.tell(.Key(.Open))
+    r.turn(.Focus { id: key_id() })
+    for x in ["wrong", "right"] {
+        r.ctrl('a')
+        r.turn(.Commit { text: x.clone() })
+        assert r.w.a11y.speak(key_id()).contains("5 characters")
+    }
+    r.ctrl('a')
+    assert r.w.a11y.speak(key_id()).contains("all chosen")
+    r.hit(.Backspace)
+    assert r.w.a11y.speak(key_id()).contains("empty")
+}

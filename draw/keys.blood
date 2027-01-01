@@ -37,9 +37,10 @@ fn draw_dots(mut v: ui.View<Msg>, k: KeyBox, hint: str, w: f32, on: bool, lit: b
     v.stack("box", ui.Box { h: px(36.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(if on { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
         let n = std.num.min(k.words.len(), DOTS)
         if n == 0 { let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: 14.0, y: 8.0, w, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) }) }
+        if k.all && n > 0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 11.0, y: 9.0, w: n.to_f32() * 10.0 + 2.0, h: 18.0 }, fill: white(0.25), radius: 4.0 }) }
         for i in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 14.0 + i.to_f32() * 10.0, y: 15.0, w: 6.0, h: 6.0 }, fill: ink(TEXT), radius: 3.0 }) }
         if lit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 13.0 + n.to_f32() * 10.0, y: 9.0, w: 2.0, h: 18.0 }, fill: ink(BRIGHT) }) }
-        unseen(mut v, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        unseen(mut v, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters${if k.all { ", all chosen" } else { "" }}" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         v.on_input { move e => send(e) }
     }
 }
@@ -55,6 +56,7 @@ priv fn key_input(e: ui.InputEvent) -> ui.Reply<Msg> {
             .Delete => .Send(.Key(.Clear))
             .Insert if e.mods.shift => .Send(.Paste)
             .Char { ch } if word && ch == 118 => .Send(.Paste)
+            .Char { ch } if word && ch == 97 => .Send(.Key(.All))
             _ => .Pass
         }
         _ => .Pass
