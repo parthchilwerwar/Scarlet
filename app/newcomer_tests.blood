@@ -44,6 +44,7 @@ priv fn squeezed(r: Rig) -> str {
 }
 test "whatever stands in the status bar has its room" {
     // The letters of the tests are wider than the real ones, so the narrowest window that there is isn't asked here.
+    let bad: str = ""
     for w in [940.0f32, 1060.0, 1280.0] { for branch in ["main", "feature/a-very-long-name-for-a-branch-that-somebody-made"] { for more in 0u64..6 {
         let s = pretend("git")
         s.w = w
@@ -64,26 +65,24 @@ test "whatever stands in the status bar has its room" {
             for _ in 0u64..3 { on(mut s, .Basic(.NextSame), mut c) }
         }
         let x = squeezed(rig(s))
-        if !x.is_empty() { assert "$w $branch $more: $x" == "" }
+        if !x.is_empty() { bad.push("$w $branch $more: $x\n") }
     } } }
+    assert bad == ""
 }
 test "with several cursors all that they have chosen is counted" {
     assert voiced("cursors").contains("3 cursors, text") && voiced("cursors").contains("15 chosen, text")
 }
 
 test "the line under the box never loses how full the model is" {
-    for (name, last) in [("paid", "% full, text"), ("busy", "% full, text")] {
+    for name in ["paid", "busy"] {
         let r = rig(pretend(name))
-        let found = false
+        // A letter of the tests is 6.9 points wide here, and there are 300 at most.
+        let longest = 0u64
         for a in r.w.a11y.update.nodes {
             let says = r.w.a11y.speak(a.id)
-            if says.starts_with("To ") && says.contains(": ") && says.ends_with(last) {
-                found = true
-                // A letter of the tests is 6.9 points wide here, and there are 300 at most.
-                assert says.len() - ", text".len() <= 42
-            }
+            if says.starts_with("To ") && says.contains(": ") && says.ends_with("% full, text") { longest = std.num.max(longest, says.len() - ", text".len()) }
         }
-        if !found { assert name == "" }
+        assert longest > 0 && longest <= 42
     }
 }
 /// What went wrong is never cut off: neither in the box over the code nor in a note.
