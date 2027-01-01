@@ -35,13 +35,13 @@ test "messages wait in line, each goes when the reply before it is done, with th
         // Another file is open by then, and the first was changed on the disk.
         put("/p/a.rs", "new\n")?
         k.does(.CloseTab(k.r.s.tabs[0].id))
-        k.hear(.Done { no: 1, end: .Whole })
+        k.replies(1)
         let (no, t) = k.question()
         assert no == 2 && t.said[2].text == "Two" && sent_names(t) == "a.rs " && t.said[2].extras[0].text == "new\n"
         assert k.in_line() == "Three with @a.rs"
-        k.hear(.Done { no: 2, end: .Whole })
+        k.replies(2)
         assert k.sent_as() == "Three with @a.rs [b.rs a.rs]" && k.in_line() == ""
-        k.hear(.Done { no: 3, end: .Whole })
+        k.replies(3)
         assert k.sent_as() == "" && !k.r.s.chat.busy
     }
 }
@@ -59,7 +59,7 @@ test "Stop and trouble keep the line, and nothing of it goes before the person s
         // What is written now goes first, for nobody is at work.
         k.sends("No, this")
         assert k.sent_as() == "No, this [a.rs]" && k.in_line() == "Two|Three"
-        k.hear(.Done { no: 2, end: .Whole })
+        k.replies(2)
         assert k.sent_as() == "" && k.in_line() == "Two|Three"
         k.presses("Send next")
         assert k.sent_as() == "Two [a.rs]" && k.in_line() == "Three"
@@ -68,7 +68,7 @@ test "Stop and trouble keep the line, and nothing of it goes before the person s
         // Retry asks the same again, and what waited for it follows.
         k.tells(.Chat(.Retry))
         assert k.sent_as() == "Two [a.rs]"
-        k.hear(.Done { no: 4, end: .Whole })
+        k.replies(4)
         assert k.sent_as() == "Three [a.rs]" && k.in_line() == ""
     }
 }
@@ -84,7 +84,7 @@ test "what waits is changed in the box or taken out, and what was being written 
         k.presses("Change: Two with @b.rs")
         assert k.r.s.chat.words.text() == "Two with @b.rs" && k.r.s.queue.editing != 0
         // Its turn comes, but it is being changed.
-        k.hear(.Done { no: 1, end: .Whole })
+        k.replies(1)
         assert k.sent_as() == ""
         k.type_in(" and more")
         k.r.hit(.Enter)
@@ -97,7 +97,7 @@ test "what waits is changed in the box or taken out, and what was being written 
         assert k.r.s.chat.words.text() == "half a th" && k.in_line() == "Three" && k.r.s.chat.busy
         k.presses("Take out: Three")
         assert k.in_line() == ""
-        k.hear(.Done { no: 2, end: .Whole })
+        k.replies(2)
         assert k.sent_as() == ""
         // With an empty box the key Up takes the last one.
         k.r.ctrl('a')
@@ -116,7 +116,7 @@ test "the line waits while changes wait for a yes or a no" {
         let _ = k.takes([read("a.rs"), edit("a.rs", "two", "2")])
         let _ = k.question()
         k.hear(.Words { no: k.r.s.chat.no, text: "Look." })
-        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.replies(k.r.s.chat.no)
         assert k.r.s.changes().0 == 1 && k.sent_as() == "" && k.in_line() == "And then this" && k.r.s.queue_waits() == "until you accept or reject"
         k.review(.All(true))
         assert k.sent_as().starts_with("And then this") && k.in_line() == ""
@@ -151,10 +151,10 @@ test "a new chat and another folder keep the line, each its own, and it comes ba
         again.queue(.Next)
         let (_, t) = again.question()
         assert t.said[t.said.len() - 1].text == "Two with @b.rs" && sent_names(t) == "a.rs b.rs " && t.said[t.said.len() - 1].extras[1].text == "bee\n"
-        again.hear(.Done { no: again.r.s.chat.no, end: .Whole })
+        again.replies(again.r.s.chat.no)
         let (_, t) = again.question()
         assert t.said[t.said.len() - 1].text == "Three" && t.said[t.said.len() - 1].extras[1].text.len() == 5000
-        again.hear(.Done { no: again.r.s.chat.no, end: .Whole })
+        again.replies(again.r.s.chat.no)
         // What went is not there any more at the next start.
         let third = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
         third.does(.Open("/p"))
@@ -171,7 +171,7 @@ test "a file that is gone when its message has its turn: the message stays, and 
         let _ = k.question()
         k.sends("Two with @b.rs")
         std.sys.Fs.remove("/p/b.rs")?
-        k.hear(.Done { no: 1, end: .Whole })
+        k.replies(1)
         let assert .Some(n) = k.r.s.note
         assert k.sent_as() == "" && k.in_line() == "Two with @b.rs" && n.what == "A message was not sent" && n.why.starts_with("There is no file b.rs here.")
     }
@@ -196,7 +196,7 @@ test "a message that waits for the yes to a change doesn't go to another agent t
         k.asks("Change it")
         let _ = k.takes([edit("a.rs", "two", "TWO")])
         k.sends("And then this")
-        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.replies(k.r.s.chat.no)
         assert k.r.s.changes().0 == 1 && k.in_line() == "And then this" && !k.r.s.queue_rests()
         k.r.s.guest.own = "helper"
         k.r.s.guest.trusted = [("own helper", "/p")]
