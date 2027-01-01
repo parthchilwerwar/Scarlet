@@ -22,6 +22,10 @@ test "steps that can't be understood are refused" {
     for (name, args) in [("read_file", "{}"), ("read_file", ""), ("read_file", "not json"), ("read_file", "[1]"), ("search", "{}"), ("propose_edit", "{\"path\":\"a\"}"), ("propose_edit", "{\"path\":\"a\",\"old_text\":\"x\"}"), ("propose_edit", "{\"path\":\"a\",\"old_text\":\"x"), ("run", "{\"path\":\"a\"}"), ("", "{}"), ("read_file", "{\"path\":3}")] {
         assert Step { id: "", name: name.clone(), args: args.clone() }.want() is .Not(.Odd, _)
     }
+    // A tool that there isn't is called that, for who sees it and for the model, which would try other arguments for ever.
+    let step = Step { id: "", name: "make_coffee", args: "{\"sugar\":2}" }
+    step.refuse(.Odd, "")
+    assert step.did == "Not done: make_coffee. There is no such tool." && step.result.starts_with("There is no tool called make_coffee.")
     assert Step { id: "", name: "list_files", args: "" }.want() == .List { folder: "" }
     assert Step { id: "", name: "read_file", args: "{\"path\":\"a\",\"from_line\":\"3\",\"to_line\":9}" }.want() == .Read { rel: "a", from: 3, to: 9 }
 }

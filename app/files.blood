@@ -540,7 +540,9 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             let i: u64 = 0
             while i < s.tabs.len() {
                 let inside = project.rel_of(s.root, s.tabs[i].path).map({ move x => project.is_within(x, rel) }) ?? false
-                if inside && !s.tabs[i].is_unsaved() && !s.tabs[i].saving { s.drop_tab(i, mut c) } else {
+                // Without its file a tab counts as not saved. To keep it after a yes to deleting would bring the file back with "Save all".
+                let bare = s.tabs[i].gone && s.tabs[i].moving && s.tabs[i].base.is_some() && s.tabs[i].base == s.tabs[i].coding.stamp(s.tabs[i].doc.text())
+                if inside && (!s.tabs[i].is_unsaved() || bare) && !s.tabs[i].saving { s.drop_tab(i, mut c) } else {
                     if inside { s.landed(i) }
                     i += 1
                 }

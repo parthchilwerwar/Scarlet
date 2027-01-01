@@ -563,6 +563,12 @@ priv fn Disk.remove(mut d: Disk, no: u64, rel: str, shown: Option<Shown>, keep: 
     if no != d.no || rel.is_empty() { return [] }
     let path = join(d.root, rel)
     if shown is .Some(x) {
+        // Somebody was faster, and it is as it should be.
+        if (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
+            let out: Vec<News> = [News.Removed { no, rel: rel.clone() }]
+            if (try d.list(folder_of(rel))) is .Ok(entries) { out.push(News.Listed { no, rel: folder_of(rel), entries }) }
+            return out
+        }
         if differs(path, x)? is .Some(why) { return [News.NotDone { what: "${name_of(rel)} was not deleted", why, rel: rel.clone() }] }
         keep_bytes(path, keep)
         // Never a folder, even if one takes its place this very moment.

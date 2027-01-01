@@ -345,6 +345,32 @@ test "a talk that is longer than curl's longest line goes all the same" {
     } }? }
 }
 
+/// Repeats itself until nobody listens any more, or for 200 MB.
+priv layer Babbles: Net {
+    fn call(_c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        tell(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"))
+        let words = ""
+        for _ in 0..2_000 { words.push("All work and no play. ") }
+        let piece = "data: {\"choices\":[{\"delta\":{\"content\":\"$words\"}}]}\n\n"
+        for _ in 0..5_000 {
+            if !on() { return .Stopped }
+            tell(std.bytes.of_str(piece))
+        }
+        .Ended
+    }
+}
+test "a reply without an end is cut off, and what came of it stays" {
+    provide { std.sys.Host, Babbles } {
+        let (end, size) = (End.Open, 0u64)
+        answer(.Say { no: 1, talk: talk_of("hello"), model: "m", hands: .Open }, Service { url: "https://example.com/v1" }, Key.new(""), { => true }) { move n => match move n {
+            .Done { end: e, .. } => end = e
+            .Words { text, .. } => size += text.len()
+            _ => {}
+        } }
+        assert end == .Failed(.Full) && size > REPLY_MOST && size < 2 * REPLY_MOST
+    }
+}
+
 /// Says the key back in what it complains about.
 priv layer Tattles: Net {
     fn call(c: Call, _on: () -> bool, tell: ([u8]) -> ()) -> Gone {
