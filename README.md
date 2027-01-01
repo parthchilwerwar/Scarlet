@@ -112,7 +112,7 @@ bash tools/setup.sh
 ```
 
 ```bash
-blood build --release -o scarlet scarlet.main
+blood build --release --opt s -o scarlet scarlet.main
 ```
 
 ```bash

@@ -11,7 +11,7 @@ Tests call `on` and `draw` by themselves. Many bugs are only in the real window:
 
 ## The real window
 ```bash
-mkdir -p out/home out/state && blood build --release -o scarlet scarlet.main
+mkdir -p out/home out/state && blood build --release --opt s -o scarlet scarlet.main
 cp -r some/project out/project            # never a project that matters: the window may save files
 HOME=$PWD/out/home XDG_STATE_HOME=$PWD/out/state APP="./scarlet out/project" \
   bash tools/drive.sh out/end.png 1280x800 -- "key ctrl+p" "type main" "shot out/1.png" "key Return" "sleep 1" "mousemove 400 176 click 1"

@@ -123,7 +123,7 @@ On Linux all ran as the administrator, because the cloud's computer has nobody e
 **Windows:** in GitHub, Actions, "Windows", "Run workflow" with "Compare" on; or `pwsh tools/compare-windows.ps1 -Scarlet PATH\scarlet.exe -Work C:\compared -Rounds 7`.
 It installs the others with winget and takes keyboard and screen for more than an hour.
 
-**Linux:** unpack the three packages as the head of `tools/compare.py` says, build Scarlet (`blood build --release -o scarlet scarlet.main`), then
+**Linux:** unpack the three packages as the head of `tools/compare.py` says, build Scarlet (`blood build --release --opt s -o scarlet scarlet.main`), then
 `tools/compare.py WORK_FOLDER EDITORS_FOLDER 7`. It needs `Xvfb`, `xdotool`, ImageMagick, numpy, and for Zed and Scarlet a Vulkan driver that draws with the processor (lavapipe).
 
 | Package | From | SHA-256 |
