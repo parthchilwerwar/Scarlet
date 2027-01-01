@@ -122,7 +122,7 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
 }
 
 fn Eye.state(mut e: Eye, root: str, env: Vec<str>) -> Option<RepoState> needs { std.sys.Fs, std.sys.Process } {
-    let r = (try git.discover(root)).ok() ?? return .None
+    let r = repository(root) ?? return .None
     let key = "$root ${if (try std.sys.Fs.lstat(in_dir(r.common_dir, "config"))).ok() is .Some(x) { "${x.len} ${x.modified.ns}" } else { "" }}"
     let t: Option<Turning> = if e.turning is .Some((k, t)) { if k == key { .Some(t) } else { .None } } else { .None }
     let now = t ?? turning_of(root, env)
@@ -169,7 +169,7 @@ priv fn set_at(r: git.Repo, refs: Vec<str>) -> str needs { std.sys.Fs } {
 
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
 priv fn signs_of(root: str, refs: Vec<str>) -> str needs { std.sys.Fs } {
-    let .Some(r) = (try git.discover(root)).ok() else { return "none" }
+    let .Some(r) = repository(root) else { return "none" }
     let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
     if halfway_in(r) is .Some(x) { out.push(" $x") }
@@ -182,13 +182,13 @@ priv fn head_of(r: git.Repo) -> str needs { std.sys.Fs } { ((try git.refs.resolv
 /// None when there is no repository, or none that can be read.
 /// Every file that isn't byte for byte what Git holds counts as changed. What Git makes of its line ends is not asked.
 fn state_of(root: str) -> Option<RepoState> needs { std.sys.Fs } {
-    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let .Some(r) = repository(root) else { return .None }
     let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
     .Some(state_in(r, all, Endings { same: std.Set.new(), other: [], only: std.Set.new() }))
 }
 /// The same as `git status` says. `turning` is what is set about line ends, and `env` what the installed Git gets to see when it is asked about some files.
 fn state_for_git(root: str, turning: Turning, env: Vec<str>) -> Option<RepoState> needs { std.sys.Fs, std.sys.Process } {
-    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let .Some(r) = repository(root) else { return .None }
     let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
     if turning.beyond { leave_out(r, mut all, env) }
     .Some(state_in(r, all, endings_in(r, all, turning, env)))
@@ -263,7 +263,7 @@ fn seen_from(prefix: str, rel: str) -> str {
 
 /// What the file `rel` held at the last commit. None when it wasn't in it, or isn't a text. `coding` is how the file writes its letters now.
 fn Eye.at_commit(mut e: Eye, root: str, rel: str, coding: Coding = .Utf8) -> Option<str> needs { std.sys.Fs } {
-    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let .Some(r) = repository(root) else { return .None }
     let head = head_of(r)
     if head.is_empty() { return .None }
     let key = "$head ${coding.name().0} ${r.root} ${r.prefix}$rel"
@@ -303,7 +303,7 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
     let first = false
-    if (try git.discover(root)).ok() is .Some(r) {
+    if repository(root) is .Some(r) {
         if in_a_bare_one(root, r) { return BARE }
         first = head_of(r).is_empty()
     }

@@ -1,0 +1,52 @@
+/// Which repository a folder belongs to, and whether it leads to another computer.
+namespace scarlet.project
+
+/// The repository around `root`. On Windows a look into a folder of another computer tells that one who is logged in here. So a repository that leads
+/// there counts as none, unless the open folder itself is there.
+pub fn repository(root: str) -> Option<git.Repo> needs { std.sys.Fs } {
+    if std.os.windows() && !is_far(root) && leads_far(root) { return .None }
+    (try git.discover(root)).ok()
+}
+
+/// Whether Windows would ask another computer for this place.
+fn is_far(path: str) -> bool {
+    let p = path.trim().replace("\"", "").replace("\\", "/")
+    p.starts_with("//") && !(p.starts_with("//?/") || p.starts_with("//./")) || p.lower().starts_with("//?/unc/")
+}
+
+/// Whether the repository around `root`, or its settings, name a place on another computer. Nothing there is touched for it.
+fn leads_far(root: str) -> bool needs { std.sys.Fs } {
+    let at = root.clone()
+    loop {
+        let dot = in_dir(at, ".git")
+        if (try std.sys.Fs.lstat(dot)).ok() is .Some(st) {
+            if st.kind is .Dir { return settings_lead_far(dot) }
+            let to = if st.kind is .Symlink { (try std.sys.Fs.read_link(dot)).ok() ?? "" } else {
+                let words = few_words(dot).trim().clone()
+                if words.starts_with("gitdir:") { words[7..].trim().clone() } else { "" }
+            }
+            return is_far(to) || settings_lead_far(from_there(at, to))
+        }
+        let up = dir_of(at) ?? return false
+        if up.len() >= at.len() { return false }
+        at = up
+    }
+}
+priv fn from_there(dir: str, to: str) -> str { if std.path.is_abs(to) { to.clone() } else { in_dir(dir, to) } }
+priv fn few_words(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_regular_bounded(path, RULES_MOST)).ok().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "" }
+
+priv fn settings_lead_far(dir: str) -> bool needs { std.sys.Fs } {
+    let common = few_words(in_dir(dir, "commondir")).trim().clone()
+    if is_far(common) { return true }
+    let all: Vec<str> = [dir.clone()]
+    if !common.is_empty() { all.push(from_there(dir, common)) }
+    for d in all {
+        for name in ["config", "config.worktree"] { for l in few_words(in_dir(d, name)).split("\n") {
+            let i = (try std.text.find(l, "=")).ok() ?? continue
+            // Where it is fetched from is asked only when the person wants it.
+            if !l[0..i].lower().contains("url") && is_far(l[i + 1..]) { return true }
+        } }
+        for l in few_words(in_dir(in_dir(in_dir(d, "objects"), "info"), "alternates")).split("\n") { if is_far(l) { return true } }
+    }
+    false
+}

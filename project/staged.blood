@@ -12,7 +12,7 @@ pub struct Staged { pub rel: str, pub old: Option<str>, pub new: Option<str>, pu
 /// These files, as far as they are staged. What stands for another folder or for a link is left out.
 pub fn staged_in(root: str, rels: Vec<str>) -> Vec<Staged> needs { std.sys.Fs } {
     let (out, read): (Vec<Staged>, u64) = ([], 0)
-    let r = (try git.discover(root)).ok() ?? return out
+    let r = repository(root) ?? return out
     let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
     let store = (try git.object.Store.open(r)).ok() ?? return out
     let tree: Option<git.Oid> = if ((try git.refs.resolve_head(r)).ok() ?? .None) is .Some(at) { (try store.peel_to_tree(at)).ok() } else { .None }
@@ -46,7 +46,7 @@ priv fn words_of(mut store: git.object.Store, oid: git.Oid, mut read: u64) -> Op
 /// The first lines of the last commits, the newest first. Merges have words of Git's own.
 pub fn last_titles(root: str, most: u64) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    let r = (try git.discover(root)).ok() ?? return out
+    let r = repository(root) ?? return out
     let store = (try git.object.Store.open(r)).ok() ?? return out
     let at = ((try git.refs.resolve_head(r)).ok() ?? .None) ?? return out
     for _ in 0..most * 4 {
