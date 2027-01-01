@@ -1,0 +1,74 @@
+namespace scarlet
+
+priv fn small_map(name: str) -> agent.ProjectMap { agent.ProjectMap { rows: [agent.MapRow { rel: "src/$name.rs", names: "serve, Reader", rank: 9 }], files: 3 } }
+priv fn Desk.maps(mut k: Desk, root: str, name: str) needs { std.sys.Fs } { k.team(.Heard(.Mapped { root: root.clone(), map: small_map(name) })) }
+/// What goes along with the next question after the rules.
+priv fn Desk.sent_along(mut k: Desk) -> str {
+    let out = "nothing was asked"
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { lore, .. } { out = lore.clone() } }
+    out
+}
+priv fn Desk.wants_map(mut k: Desk) -> u64 {
+    let n: u64 = 0
+    for a in std.mem.replace(mut k.r.s.team.asks, []) { if a is .Map { .. } { n += 1 } }
+    n
+}
+
+test "the map goes with a talk from its beginning, and stays the same in it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        let root = k.r.s.root.clone()
+        k.does(.Open("/p"))
+        k.does(.Row("a.rs"))
+        assert k.wants_map() == 1
+        assert !k.r.s.sizes().contains("a map")
+        k.maps("/elsewhere", "far")
+        assert !k.r.s.has_map()
+        k.maps(root, "one")
+        assert k.r.s.sizes().contains(": 1 file, a map of the project, about ")
+        k.asks("Look")
+        let first = k.sent_along()
+        assert first.contains("src/one.rs: serve, Reader")
+        // A newer one waits for the next talk.
+        k.maps(root, "two")
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.asks("And now?")
+        assert k.sent_along() == first
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.room(.Open)
+        assert k.r.s.room.rows.any({ x => x.name == "Map of the project" && x.tokens > 50 })
+        k.room(.Close)
+        k.tells(.Chat(.New))
+        assert k.wants_map() == 1
+        k.asks("Look")
+        let last = k.sent_along()
+        assert last.contains("src/two.rs")
+    }
+}
+
+test "who doesn't let the agent look by itself gives it no map, and helpers have the same one" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        let root = k.r.s.root.clone()
+        k.maps(root, "one")
+        for (tool, way) in [("list_files", ToolWay.Off), ("read_file", .Ask), ("read_file", .Off)] {
+            k.room(.Tools(.Set(tool.clone(), way)))
+            assert !k.r.s.has_map() && !k.r.s.sizes().contains("a map")
+            k.room(.Tools(.Set(tool.clone(), .Always)))
+            assert k.r.s.has_map()
+        }
+        k.asks("Look")
+        let first = k.sent_along()
+        k.hear(.Steps { no: 1, steps: [agent.Step { id: "1", name: "start_helper", args: "{\"name\":\"A\",\"instructions\":\"Look.\",\"task\":\"Look.\"}" }] })
+        let n: u64 = 0
+        for a in k.r.s.team.asks { if a is .Help { task, .. } {
+            assert task.lore == first
+            n += 1
+        } }
+        assert n == 1
+        // Little room, no map.
+        k.r.s.chat.service.room = 8_000
+        k.r.s.tend_map()
+        assert !k.r.s.has_map()
+    }
+}

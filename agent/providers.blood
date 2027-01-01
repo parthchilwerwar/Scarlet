@@ -119,7 +119,7 @@ pub fn known_in(json: [u8]) -> Vec<Known> {
             while left.next_elem()? is .Some(m) {
                 let .Some(name) = m.opt_str("id")? else { continue }
                 if out.len() == KNOWN_MOST { break }
-                let k = Known { name, room: number_in(m, ["context_length", "context_window", "max_context_length", "max_input_tokens"]), most: number_in(m, ["max_output_tokens", "max_completion_tokens", "max_tokens"]) }
+                let k = Known { name, room: room_in(m), most: number_in(m, ["max_output_tokens", "max_completion_tokens", "max_tokens"]) }
                 if m.opt_field("top_provider")? is .Some(p) { if p.kind()? is .Object { if k.most == 0 { k.most = number_in(p, ["max_completion_tokens"]) } } }
                 if m.opt_field("pricing")? is .Some(p) { if p.kind()? is .Object { k.price = Price { into: price_in(p, "prompt"), cached: price_in(p, "input_cache_read"), written: price_in(p, "input_cache_write"), out: price_in(p, "completion") } } }
                 out.push(k)
@@ -129,6 +129,13 @@ pub fn known_in(json: [u8]) -> Vec<Known> {
     out
 }
 priv const KNOWN_MOST: u64 = 2_000
+/// What a model can read there. llama.cpp puts it among other things, beside what the model was made for, which doesn't count.
+priv fn room_in(m: std.json.Cursor) -> u64 {
+    let n = number_in(m, ["loaded_context_length", "max_model_len", "context_length", "context_window", "max_context_length", "max_input_tokens"])
+    if n > 0 { return n }
+    if (try m.opt_field("meta")).ok() is .Some(.Some(x)) { if (try x.kind()).ok() is .Some(.Object) { return number_in(x, ["n_ctx"]) } }
+    0
+}
 /// The first of these that is a number.
 priv fn number_in(m: std.json.Cursor, names: [str]) -> u64 {
     for n in names { if (try m.opt_u64(n)).ok() is .Some(.Some(x)) { return x } }

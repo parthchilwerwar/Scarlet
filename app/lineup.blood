@@ -1,0 +1,80 @@
+/// In which order the proposed changes are looked at: what is risky first, as `agent/risk.blood` weighs it. While the agent still
+/// proposes, new ones go to their place; once somebody reads, nothing that stands there moves any more, and new ones come behind.
+namespace scarlet
+
+@derive(Eq, Show)
+pub struct Lineup {
+    /// The tabs, also those that are decided by now, so that "next" goes on from there.
+    priv tabs: Vec<u64> = []
+    priv read: bool = false
+    /// The one of them that was open last.
+    priv here: u64 = 0
+    /// A test is among what is proposed.
+    priv tested: bool = false
+    /// What it was made of, to weigh only once.
+    priv of: u64 = 0
+}
+
+/// How much the change of this tab is worth a look first, and why.
+pub fn State.risk(s: State, i: u64) -> (u64, str) {
+    let t = s.tabs[i]
+    let (more, less) = t.counts()
+    agent.weigh(agent.Touch { rel: project.rel_of(s.root, t.path) ?? t.name.clone(), gone: t.fate is .Goes, moved: t.fate is .Moves(_), more, less }, s.lineup.tested)
+}
+priv fn State.tests_come(s: State) -> bool { s.tabs.any { t => t.is_proposed() && !(t.fate is .Goes) && (agent.is_test_file(project.rel_of(s.root, t.path) ?? t.name) || t.blocks.any({ b => b.text.contains("#[test]") || b.text.contains("#[tokio::test]") })) } }
+
+fn State.tend_lineup(mut s: State) {
+    if !s.tabs.any({ t => t.is_proposed() }) {
+        if !s.lineup.tabs.is_empty() { s.lineup = Lineup {} }
+        return
+    }
+    let of: u64 = if s.lineup.read { 1 } else { 0 }
+    for t in s.tabs { if t.is_proposed() { of = (of ^ (t.id << 20) ^ (t.doc.rev() << 8) ^ t.blocks.len()) % 0xffffffff * 0x10001 + 1 } }
+    if s.has_tab() { if s.lineup.tabs.contains(s.tabs[s.at].id) { s.lineup.here = s.tabs[s.at].id } }
+    if of == s.lineup.of { return }
+    s.lineup.of = of
+    s.lineup.tested = s.tests_come()
+    let fresh: Vec<(u64, u64)> = []
+    for i in 0..s.tabs.len() { if s.tabs[i].is_proposed() && !s.lineup.tabs.contains(s.tabs[i].id) { fresh.push((s.risk(i).0, s.tabs[i].id)) } }
+    if !s.lineup.read && (!fresh.is_empty() || s.chat.busy) {
+        // A change may make others lighter or heavier, so all of them are weighed once more.
+        fresh = []
+        for i in 0..s.tabs.len() { if s.tabs[i].is_proposed() { fresh.push((s.risk(i).0, s.tabs[i].id)) } }
+        s.lineup.tabs = []
+    }
+    // The heaviest first; of two alike the older one.
+    while !fresh.is_empty() {
+        let best: u64 = 0
+        for k in 1..fresh.len() { if fresh[k].0 > fresh[best].0 { best = k } }
+        let (_, id) = fresh.remove(best) ?? break
+        s.lineup.tabs.push(id)
+    }
+}
+/// Somebody goes through them now.
+fn State.reads_lineup(mut s: State) {
+    s.tend_lineup()
+    s.lineup.read = true
+}
+/// The places of the tabs with something proposed, in order.
+pub fn State.lined_up(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in s.lineup.tabs { if s.tab_of(id) is .Some(i) { if s.tabs[i].is_proposed() { out.push(i) } } }
+    // Nothing is left out, whatever happened since.
+    for i in 0..s.tabs.len() { if s.tabs[i].is_proposed() && !out.contains(i) { out.push(i) } }
+    out
+}
+/// The tab after this one, or before it, and around. None: there is none.
+fn State.next_lined_up(s: State, ahead: bool) -> Option<u64> {
+    let ids = s.lineup.tabs
+    let open: u64 = if s.has_tab() && ids.contains(s.tabs[s.at].id) { s.tabs[s.at].id } else { s.lineup.here }
+    let all = s.lined_up()
+    if all.is_empty() { return .None }
+    let n = ids.len()
+    let from: Option<u64> = for k in 0..n { if ids[k] == open { break .Some(k) } } else { .None }
+    let .Some(p) = from else { return .Some(all[if ahead { 0 } else { all.len() - 1 }]) }
+    for k in 1..n + 1 {
+        let id = ids[if ahead { (p + k) % n } else { (p + n * 2 - k) % n }]
+        if s.tab_of(id) is .Some(i) { if s.tabs[i].is_proposed() { return .Some(i) } }
+    }
+    .Some(all[0])
+}

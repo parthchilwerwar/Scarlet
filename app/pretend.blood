@@ -3,6 +3,15 @@ namespace scarlet
 
 const SCAN: str = "use std::fs;\n\n// Print the size of every file in a folder.\nfn main() -> std::io::Result<()> {\n    let files = list(\".\")?;\n    for i in 0..files.len() - 1 {\n        println!(\"{} {}\", files[i].name, files[i].size);\n    }\n    Ok(())\n}\n"
 
+const LONG_LINES: str = """
+/// Short.
+    let message = "a string that is much longer than the editor is wide, as they are in the files that people really have" + &other.join(", ") + "and so on";
+        if first.is_some() && second.is_some() && third.iter().any(|x| x.name == "one" || x.name == "two") { return Err(Problem::new("nothing")); }
+https://example.com/a/very/long/address/without/any/space/in/it/that/has/to/break/somewhere/in/the/middle/because/there/is/no/better/place/for/it
+    // An old comment that goes away when the change is accepted, and which is long enough to need more than one row of its own here.
+    // लंबी पंक्तियाँ अगली पंक्ति में जारी रहती हैं, और 長い行は次の行に続きます、とても長いので。Ещё немного слов, чтобы строка была длинной 👍🏽
+}
+"""
 const WORLD: str = "// Greetings, one for each door.\nlet hindi = \"नमस्ते दुनिया\"; // Hindi\nlet tamil = \"வணக்கம்\";\nlet japanese = \"こんにちは世界\";\nlet people = \"👩‍💻 🎉 👍🏽\"; // after wide ones too\nlet door = open(hindi);\nlet other = open(people);\n\tdoor.knock(3);\n"
 
 const TOLD: str = "The loop stops **one file too early**. `0..files.len() - 1` leaves out the last index, because a range already ends before its end:\n\n```rust\nfor i in 0..files.len() {\n    println!(\"{} {}\", files[i].name, files[i].size); // every file\n}\n```\n\nWith an empty folder `files.len() - 1` would even *panic*. Shorter still:\n\n1. Walk over the files themselves\n2. Leave the index out\n   - it isn't used for anything else\n"
@@ -128,7 +137,37 @@ priv fn scene_of(name: str) -> State {
                 if name == "models" { on(mut s, .Crew(.Models), mut c) }
             }
         }
-        "settings" | "first" | "settings-first" | "settings-odd" | "settings-agent" | "settings-editor" | "settings-about" | "setup" | "setup-list" | "setup-more" | "setup-other" | "setup-bad" => pretend_settings(mut s, name, mut c)
+        "settings" | "first" | "settings-first" | "settings-odd" | "settings-agent" | "settings-allowed" | "settings-tools" | "settings-limits" | "settings-editor" | "settings-about" | "setup" | "setup-list" | "setup-more" | "setup-other" | "setup-bad" => pretend_settings(mut s, name, mut c)
+        "deed" | "slash" => {
+            s.deeds.all = [Routine { name: "tidy", text: "/conceal on\nLook over $$ARGUMENTS and tidy it up.\n/compact keep the names" }]
+            if name == "deed" { on(mut s, .Slash(.Edit("tidy")), mut c) } else {
+                s.typing = false
+                s.chat.writing = true
+                on(mut s, .Typed("/"), mut c)
+            }
+        }
+        // Who can answer, side by side.
+        "agents" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            s.chat.service.model = "llama3.2"
+            s.guest.here = .Some([project.GuestHere { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude", ready: false }, project.GuestHere { id: "opencode", name: "OpenCode", path: "/usr/local/bin/opencode", ready: true }])
+        }
+        // Only what matters of a reply: looks and long code are one line each.
+        "quiet" => {
+            s.chat.service.model = "llama3.2"
+            s.settings.prefs.conceal = true
+            let looks: Vec<agent.Step> = []
+            for (tool, did) in [("read_file", "Read src/main.rs"), ("read_file", "Read src/scan.rs"), ("search", "Searched for files.len"), ("propose_edit", "Proposed a change to src/main.rs")] { looks.push(agent.Step { done: true, did: did.clone(), ..a_step(tool, "{}") }) }
+            let code = ""
+            for _ in 0u64..3 { code.push("for f in &files {\n    total += f.size;\n    println!(\"{} {}\", f.name, f.size);\n}\n") }
+            s.put_talk(agent.Talk { said: [agent.Said { mine: true, text: "Why does it skip the last file?" }, agent.Said { mine: false, text: "I'll look at it first.", steps: looks }, agent.Said { mine: false, text: "The loop stops **one file too early**. All of it:\n\n```rust\n$code```\n\nNothing else has to change." }], ..s.chat.talk.clone() })
+        }
+        "queue" => {
+            s = scene_of("chat")
+            s.queue.all = [Letter { id: 1, words: "Then write a test for it" }, Letter { id: 2, words: "And say in the README how it is used", plan: true }]
+            s.rest_queue()
+        }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => s.tabs[0].page = .Binary(48_213)
         "large" => {
@@ -142,8 +181,8 @@ priv fn scene_of(name: str) -> State {
             s.names = ["Cargo.toml", "README.md", "src/main.rs", "src/scan.rs", "src/report/mod.rs", "tests/sizes.rs"]
             on(mut s, .Pick(.Open(.Files)), mut c)
         }
-        "names" => s.pick = .Some(Picker { kind: .Names, at: 1, items: [.Name(0), .Name(1), .Name(2), .Name(3)], more: Names { names: [project.Symbol { name: "Ring", kind: 23 }, project.Symbol { name: "area", kind: 8, within: "Ring", deep: 1 }, project.Symbol { name: "main", kind: 12 }, project.Symbol { name: "MOST", kind: 14 }] } })
-        "rename" => s.pick = .Some(Picker { kind: .Rename, text: "all", items: [.Head(0), .Hit(0, 0), .Head(1), .Hit(1, 0)], places: 2, found: [project.Found { rel: "src/main.rs", places: [project.Place { line: 4, from: 0, to: 5, part: "let files = list(\".\")?;", at: 4, len: 5 }] }, project.Found { rel: "src/scan.rs", places: [project.Place { line: 11, from: 0, to: 5, part: "for f in files {", at: 9, len: 5 }] }], more: Names { what: "files", to: "all", step: .Seen } })
+        "names" => s.pick = .Some(Picker { kind: .Names, at: 1, items: [.Name(0), .Name(1), .Name(2), .Name(3)], more: NameHunt { names: [project.Symbol { name: "Ring", kind: 23 }, project.Symbol { name: "area", kind: 8, within: "Ring", deep: 1 }, project.Symbol { name: "main", kind: 12 }, project.Symbol { name: "MOST", kind: 14 }] } })
+        "rename" => s.pick = .Some(Picker { kind: .Rename, text: "all", items: [.Head(0), .Hit(0, 0), .Head(1), .Hit(1, 0)], places: 2, found: [project.Found { rel: "src/main.rs", places: [project.Place { line: 4, from: 0, to: 5, part: "let files = list(\".\")?;", at: 4, len: 5 }] }, project.Found { rel: "src/scan.rs", places: [project.Place { line: 11, from: 0, to: 5, part: "for f in files {", at: 9, len: 5 }] }], more: NameHunt { what: "files", to: "all", step: .Seen } })
         "commands" => {
             on(mut s, .Pick(.Open(.Commands)), mut c)
             on(mut s, .Pick(.Text("s")), mut c)
@@ -212,6 +251,7 @@ priv fn scene_of(name: str) -> State {
         "guests" | "guest" | "guest-asks" | "guest-edit" | "guest-trust" | "guest-get" | "guest-login" | "guest-mode" | "guest-own" => pretend_guest(mut s, name, mut c)
         // What the project says about itself: the question, its commands while one is typed, and its agents.
         "lore" | "lore-slash" | "lore-agents" | "lore-skill" => pretend_lore(mut s, name, mut c)
+        "room" | "room-little" | "shorter" | "shorter-writes" => room_scene(mut s, name, mut c)
         "helpers" | "helped" | "plan" | "checking" | "checked" | "clean" | "wish" => team_scene(mut s, name, mut c)
         // A service that costs something: its last reply is there, or it is busy.
         "paid" | "busy" => {
@@ -221,6 +261,48 @@ priv fn scene_of(name: str) -> State {
             on(mut s, .Chat(.Send), mut c)
             on(mut s, .Chat(.Heard(.Used { no: 2, used: agent.Used { into: 24_000, cached: 18_000, out: 700 } })), mut c)
             on(mut s, .Chat(.Heard(if name == "busy" { .Waits { no: 2, seconds: 12, busy: true } } else { .Done { no: 2, end: .Whole } })), mut c)
+        }
+        "line" => {
+            on(mut s, .Basic(.LineOpen), mut c)
+            on(mut s, .Basic(.LineText("7:9")), mut c)
+        }
+        "sweep" | "swept" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            on(mut s, .Basic(.Sweep(.Open)), mut c)
+            on(mut s, .Pick(.Text("files")), mut c)
+            on(mut s, .Basic(.SwapText("entries")), mut c)
+            let q = text.Query { text: "files" }
+            on(mut s, .Pick(.Heard(.Words { no: s.seek_no, files: 9, done: true, full: false, found: [
+                project.Found { rel: "src/main.rs", places: project.places_in(s.tabs[0].doc.text(), q, 9), stamp: project.stamp_of(std.bytes.of_str(s.tabs[0].doc.text())) }
+                project.Found { rel: "src/scan.rs", places: project.places_in("pub fn list(dir: &str) {\n    // All files, also 漢字, below it.\n\tlet files = vec![];\n}", q, 9) }
+                project.Found { rel: ".env", places: project.places_in("WHERE=/files", q, 9) }
+            ] })), mut c)
+            on(mut s, .Pick(.TakeAt(3)), mut c)
+            if name == "swept" {
+                on(mut s, .Basic(.Sweep(.Go)), mut c)
+                on(mut s, .Files(.Got(.Rewritten { no: s.no, all: [project.Rewritten.Left { rel: "src/scan.rs", why: project.CHANGED_SINCE }] })), mut c)
+            }
+        }
+        "cursors" => {
+            on(mut s, .Basic(.LineOpen), mut c)
+            on(mut s, .Basic(.LineText("5:10")), mut c)
+            on(mut s, .Basic(.LineTake), mut c)
+            for _ in 0u64..3 { on(mut s, .Basic(.NextSame), mut c) }
+        }
+        "swap" => {
+            on(mut s, .Basic(.SwapOpen), mut c)
+            on(mut s, .FindText("files"), mut c)
+            on(mut s, .Basic(.SwapText("entries")), mut c)
+        }
+        "rows" => {
+            s.settings.prefs = Prefs { wrap: true }
+            s.tabs.push(Tab.new("notes.rs", LONG_LINES))
+            s.at = s.tabs.len() - 1
+            let b = s.tabs[s.at].doc.buf
+            s.tabs[s.at].put_blocks([text.Block { from: b.line_start(4), to: b.line_start(5), text: "    // This comment is proposed by the agent, and it is as long as the one before it was, so that it has to go on in another row too.\n" }])
+            s.tabs[s.at].doc.select(text.Sel { anchor: b.line_start(1) + 60, caret: b.line_start(1) + 190 })
+            on(mut s, .Nothing, mut c)
         }
         "many" => for i in 0u64..14 {
             let t = Tab.new("module_$i.rs", "")

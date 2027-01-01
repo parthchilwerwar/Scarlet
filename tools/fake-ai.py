@@ -1,6 +1,13 @@
 """A small stand-in for a service with models, for tests. It answers from this computer only and costs nothing.
 
-    python3 tools/fake-ai.py [PORT]      prints "http://127.0.0.1:PORT/v1" when it is ready
+    python3 tools/fake-ai.py [PORT] [PROGRAM ROOM]      prints "http://127.0.0.1:PORT/v1" when it is ready
+
+With a PROGRAM it is one of those that people run at home, and gives each model a ROOM of so many tokens:
+  llamacpp  says it at /props, and refuses more with both numbers
+  ollama    says it at /api/ps, but only of a model that is loaded, and cuts off the beginning of more without a word
+  lmstudio  says it at /api/v0/models, but only of a model that is loaded, and refuses more
+  vllm      says it beside the name of each model, and refuses more
+  silent    says nothing anywhere, and cuts like ollama
 
 It can be asked in three ways, with the same models behind each: /chat/completions and /responses as OpenAI has them, and /messages as
 Anthropic has it. Each refuses what the real one refuses: a result without its step and a step without its result, thoughts that are
@@ -25,6 +32,8 @@ The model's name says what happens:
   hurried   429 twice, wait 1 second, then like good  away      hangs up once before a word, then like good
   spent     429, no money left                        shy       doesn't know "stream_options"
   newer     has tools only behind /responses          untold    400, the service was started without tools
+  reads     reads for two seconds before its first word, and tells llama.cpp's way how far it is when it is asked to
+  mute      says nothing at all once it was asked      drops     hangs up before a word, each time
   deep      like steps, but thinks before each reply, and wants its thoughts back
   signed    the same, and they are bound to everything that was sent before them
 Any other name is a model it doesn't have; behind /messages one that begins with "claude" is like good. With a key it must be "right-key", or what FAKE_AI_KEY says; the model "locked" doesn't answer without one, and with FAKE_AI_STRICT=1 none does.
@@ -37,7 +46,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MODELS = ["good", "slow", "endless", "thinks", "whole", "busy", "cut", "full", "broken", "long", "sad", "echo", "locked", "helper", "steps", "loop", "stubborn", "notools", "lines", "hurried", "away", "spent", "shy", "newer", "untold", "deep", "signed"]
+MODELS = ["good", "slow", "endless", "thinks", "whole", "busy", "cut", "full", "broken", "long", "sad", "echo", "locked", "helper", "steps", "loop", "stubborn", "notools", "lines", "hurried", "away", "spent", "shy", "newer", "untold", "reads", "mute", "drops", "deep", "signed"]
+# Which program it is, how much room it gives, and the models that are loaded.
+PROGRAM, ROOM, LOADED = "", 0, set()
 REPLY = """Here is **what** to change, in `main.rs`:
 
 ```rust
@@ -112,6 +123,28 @@ def words_in(content):
     if isinstance(content, str):
         return content
     return "".join(x.get("text") or "" for x in content or [] if isinstance(x, dict))
+
+
+def size_of(x):
+    return (len(words_in(x.get("content")).encode()) + sum(len(c["function"]["arguments"]) + len(c["function"]["name"]) for c in x.get("tool_calls") or []) + 3) // 4
+
+
+def fitted(q):
+    """What a program with too little room makes of a question: how many tokens that is, and the question as it reads it."""
+    tools = (len(json.dumps(q.get("tools") or "")) + 3) // 4 if q.get("tools") else 0
+    sizes = [size_of(x) for x in q["messages"]]
+    all_ = tools + sum(sizes)
+    if not ROOM or all_ <= ROOM or PROGRAM not in ("ollama", "silent"):
+        return all_, q, all_
+    # The newest stays, as much of it as there is room for. The rules stay as a whole only if they fit.
+    left, kept = ROOM - tools, []
+    for x, n in reversed(list(zip(q["messages"], sizes))):
+        if left <= 0:
+            break
+        words = words_in(x.get("content"))
+        kept.append(x if n <= left else dict(x, content=words.encode()[-left * 4 :].decode(errors="ignore")))
+        left -= n
+    return min(all_, ROOM), dict(q, messages=kept[::-1]), all_
 
 
 class No(Exception):
@@ -532,13 +565,27 @@ class Fake(BaseHTTPRequestHandler):
             return True
         return False
 
+    def at_home(self):
+        """What the programs at home have beside the usual ways. None when it isn't that."""
+        place, model = self.path.split("?")[0], "good"
+        if PROGRAM == "llamacpp" and place == "/props":
+            return {"default_generation_settings": {"id": 0, "n_ctx": ROOM, "params": {}}, "total_slots": 1, "model_path": "good.gguf"}
+        if PROGRAM == "ollama" and place == "/api/ps":
+            return {"models": [{"name": m + ":latest", "model": m + ":latest", "size": 1, "context_length": ROOM} for m in sorted(LOADED)]}
+        if PROGRAM == "lmstudio" and place == "/api/v0/models":
+            return {"object": "list", "data": [{"id": m, "object": "model", "type": "llm", "state": "loaded" if m in LOADED else "not-loaded", "max_context_length": 131072, **({"loaded_context_length": ROOM} if m in LOADED else {})} for m in MODELS]}
+        return None
+
     def do_GET(self):
+        if self.at_home() is not None:
+            return self.tell(200, self.at_home())
         if self.way() != "models":
             return self.tell(404, {"error": "no such place"})
         if self.refused():
             return
         if not self.headers.get("anthropic-version"):
-            return self.tell(200, {"object": "list", "data": [{"id": m} for m in MODELS]})
+            more = {"vllm": {"max_model_len": ROOM}, "llamacpp": {"meta": {"n_ctx_train": 262144, "n_ctx": ROOM}}}.get(PROGRAM, {})
+            return self.tell(200, {"object": "list", "data": [{"id": m, **more} for m in MODELS]})
         # Told in parts, twenty at a time.
         after = dict(x.partition("=")[::2] for x in self.path.partition("?")[2].split("&")).get("after_id")
         at = MODELS.index(after) + 1 if after in MODELS else 0
@@ -547,6 +594,14 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_POST(self):
         sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if PROGRAM == "ollama" and self.path in ("/api/show", "/api/generate"):
+            m = sent["model"].removesuffix(":latest")
+            if m not in MODELS:
+                return self.tell(404, {"error": f"model '{m}' not found"})
+            if self.path == "/api/show":
+                return self.tell(200, {"parameters": "", "details": {}, "model_info": {"llama.context_length": 131072, "llama.block_count": 32}})
+            LOADED.add(m)
+            return self.tell(200, {"model": m, "response": "", "done": True, "done_reason": "load"})
         if self.way() not in ("chat/completions", "messages", "messages/count_tokens", "responses"):
             return self.tell(404, {"error": "no such place"})
         if self.refused():
@@ -561,6 +616,9 @@ class Fake(BaseHTTPRequestHandler):
         if m == "spent":
             return self.refuse(429, "You exceeded your current quota, please check your plan and billing details.", "insufficient_quota")
         if m == "away" and MEMORY.nth(m) == 1:
+            self.close_connection = True
+            return
+        if m == "drops":
             self.close_connection = True
             return
         if m == "broken":
@@ -584,6 +642,16 @@ class Fake(BaseHTTPRequestHandler):
             q, used = from_messages(sent, self.headers) if self.way() == "messages" else from_responses(sent) if self.way() == "responses" else from_chat(sent)
         except No as no:
             return self.refuse(400, *no.args)
+        if ROOM:
+            LOADED.add(m)
+            n, q, all_ = fitted(q)
+            used = (n - min(used[1], n), min(used[1], n), 0)
+            if all_ > ROOM and PROGRAM == "llamacpp":
+                return self.tell(400, {"error": {"code": 400, "message": f"request ({all_} tokens) exceeds the available context size ({ROOM} tokens), try increasing it", "type": "exceed_context_size_error", "n_prompt_tokens": all_, "n_ctx": ROOM}})
+            if all_ > ROOM and PROGRAM == "lmstudio":
+                return self.tell(400, {"error": f"Trying to keep the first {all_} tokens when context the overflows. However, the model is loaded with context length of only {ROOM} tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input"})
+            if all_ > ROOM and PROGRAM == "vllm":
+                return self.refuse(400, f"This model's maximum context length is {ROOM} tokens. However, your request has {all_} input tokens. Please reduce the length of the input messages.")
         if m == "whole" and self.way() != "messages":
             words, usage = "All at once: ü.", {"prompt_tokens": sum(used), "completion_tokens": 4}
             if self.way() == "responses":
@@ -606,6 +674,21 @@ class Fake(BaseHTTPRequestHandler):
             v.say(json.dumps({"key": bool(self.key()), "model": m, "messages": q["messages"], "sent": sent}, ensure_ascii=False))
         elif m == "whole":
             v.say("All at once: ü.")
+        elif m == "mute":
+            while True:
+                time.sleep(0.1)
+                self.connection.settimeout(0)
+                try:
+                    if not self.connection.recv(1):
+                        return
+                except BlockingIOError:
+                    pass
+        elif m == "reads":
+            for i in range(21):
+                if sent.get("return_progress"):
+                    v.event({"choices": [{"index": 0, "delta": {"role": "assistant", "content": None}, "finish_reason": None}], "prompt_progress": {"total": 2000, "cache": 0, "processed": i * 100, "time_ms": i * 100}})
+                time.sleep(0.1)
+            v.say("Read it.")
         elif m in ("slow", "endless"):
             n = 0
             while m == "endless" or n < 400:
@@ -711,6 +794,8 @@ class Fake(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 3:
+        PROGRAM, ROOM = sys.argv[2], int(sys.argv[3])
     server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 0), Fake)
     server.daemon_threads = True
     print(f"http://127.0.0.1:{server.server_port}/v1", flush=True)

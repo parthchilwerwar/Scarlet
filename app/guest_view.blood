@@ -1,0 +1,147 @@
+/// What a guest sends along with a change, in the form in which some of them send it: the same change once more as a patch, with the
+/// names of their own fields. On the card it is left out only when it says no more than what stands there anyway, to the last letter.
+namespace scarlet
+
+/// A file in OpenCode's list of what its patch tool changes.
+priv struct PatchFile { path: str, short: str, to: str, kind: str, patch: str }
+
+/// The change of this file is on the card, and the patch makes exactly the same of its text.
+priv fn is_shown_change(a: project.Act, path: str, patch: str) -> bool {
+    let .Some(p) = text.patch_in(patch) else { return false }
+    a.diffs.any { d => d.path == path && d.large == 0 && text.patched(d.old, p) == .Some(d.new.clone()) }
+}
+/// The list, if nothing in it is unknown.
+priv fn patch_files(json: str) -> Option<Vec<PatchFile>> {
+    let out: Vec<PatchFile> = []
+    let all = (try std.json.Value.parse_bytes(std.bytes.of_str(json))).ok()?
+    let .List { items } = all else { return .None }
+    for n in 0..items.len() {
+        let .Object { keys, values } = items[n] else { return .None }
+        let f = PatchFile { path: "", short: "", to: "", kind: "", patch: "" }
+        for i in 0..keys.len() {
+            let v = values[i].as_str() ?? ""
+            match keys[i] {
+                "filePath" => f.path = v.clone()
+                "relativePath" => f.short = v.clone()
+                "movePath" => f.to = v.clone()
+                "type" => f.kind = v.clone()
+                "patch" => f.patch = v.clone()
+                // They can be counted on the card.
+                "additions" | "deletions" => {}
+                _ => return .None
+            }
+        }
+        let goes_to = if f.to.is_empty() { f.path } else { f.to }
+        if f.path.is_empty() || !(f.short.is_empty() || ends_in(goes_to, f.short)) { return .None }
+        if !(f.kind == "add" || f.kind == "update" || f.kind == "delete" || f.kind == "move") { return .None }
+        out.push(f)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+/// Whether the file at `path` can be called `short`, seen from some folder above it.
+priv fn ends_in(path: str, short: str) -> bool {
+    if std.path.host_flavor() is .Windows { path.replace("\\", "/").ends_with("/${short.replace("\\", "/")}") } else { path.ends_with("/$short") }
+}
+priv fn files_of(a: project.Act) -> Option<Vec<PatchFile>> {
+    for (name, x) in a.given { if name == "files" {
+        let all = patch_files(x)?
+        for f in all { if !is_shown_change(a, if f.to.is_empty() { f.path } else { f.to }, f.patch) { return .None } }
+        return .Some(all)
+    } }
+    .None
+}
+/// What the card has to say about a field of such a tool. None when it isn't one; "" when all of it stands there anyway.
+fn State.patch_row(s: State, a: project.Act, name: str, x: str) -> Option<str> {
+    let files = files_of(a) ?? []
+    match name {
+        "filepath" => {
+            if a.diffs.any({ d => d.path == x }) { return .Some("") }
+            let all: Vec<str> = []
+            for f in files { all.push(f.short.clone()) }
+            if !files.is_empty() && std.text.join(all, ", ") == x { return .Some("") }
+            // Inside the project its place there says the same.
+            if s.place_shown(x) != agent.seen(x, "") { .Some("File: ${s.place_shown(x)}") } else { .None }
+        }
+        "diff" => {
+            for d in a.diffs { if a.diffs.len() == 1 && is_shown_change(a, d.path, x) { if is_about(x, d.path) { return .Some("") } } }
+            if !files.is_empty() {
+                let rest = x.clone()
+                for f in files { if (try rest.find(f.patch)).ok() is .Some(at) { if !rest[..at].trim().is_empty() { return .None } else { rest = rest[at + f.patch.len()..].clone() } } else { return .None } }
+                if rest.trim().is_empty() { return .Some("") }
+            }
+            // Alone it is the change itself: as readable as any other.
+            if a.diffs.is_empty() { if text.patch_in(x) is .Some(p) { for (n, path) in a.given { if n == "filepath" && is_about(x, path) { return .Some(part_words(p)) } } } }
+            .None
+        }
+        "files" => {
+            if files.is_empty() { return .None }
+            let out: Vec<str> = []
+            for f in files {
+                if f.kind == "delete" { out.push("Deletes ${s.place_shown(f.path)}") }
+                if !f.to.is_empty() && f.to != f.path { out.push("Moves ${s.place_shown(f.path)} to ${s.place_shown(f.to)}") }
+            }
+            .Some(std.text.join(out, "\n"))
+        }
+        _ => .None
+    }
+}
+/// The patch names no other file than this one.
+priv fn is_about(patch: str, path: str) -> bool { if text.patch_in(patch) is .Some(p) { p.names.all { n => n == path } } else { false } }
+/// A patch without its signs for programs: where each part begins, and its lines.
+priv fn part_words(p: text.Patch) -> str {
+    let out: str = ""
+    for part in p.parts {
+        out.push("${if out.is_empty() { "" } else { "\n" }}From line ${std.num.max(part.from, 1)}:\n")
+        for r in part.rows { out.push("${match r.sign { '-' => "− ", '+' => "+ ", _ => "  " }}${r.words}${if r.words.ends_with("\n") { "" } else { " (the end, without a line end)\n" }}") }
+    }
+    agent.seen(out[0..out.len() - 1].clone(), "\n\t")
+}
+/// What a tool is called with, on the card. Of many lines each has its own, set in: so none of them can pass for a row of ours.
+fn field_words(name: str, x: str) -> str {
+    if x.is_empty() { return "${agent.seen(name, "")}: \"\"" }
+    if std.bytes.count_byte(x, '\n') < 3 { return "${agent.seen(name, "")}: ${agent.seen(x, "")}" }
+    "${agent.seen(name, "")}:\n    ${agent.seen(x, "\n\t").replace("\n", "\n    ")}"
+}
+
+/// A place as some guests name it: seen from the top of the disk, so without the first slash, and on Windows without `C:\` too.
+fn without_top(path: str) -> str {
+    if path.starts_with("/") { return path[1..].clone() }
+    if path.len() > 2 && path.is_char_boundary(1) && (path[1..].starts_with(":/") || path[1..].starts_with(":\\")) { path[3..].clone() } else { path.clone() }
+}
+
+/// The name of a guest's step with the places in the project as the person knows them. Some leave out the first slash of a path. What is
+/// to run is never touched.
+fn State.short_act(s: State, a: project.Act) -> str {
+    let x = if a.title.is_empty() { a.kind.clone() } else { a.title.clone() }
+    if s.root.is_empty() || a.kind == "execute" || !a.command.is_empty() { return x }
+    let root = s.root.replace("\\", "/")
+    let bare = without_top(root)
+    let path = x.replace("\\", "/")
+    if path == root || path == bare { return "${if a.kind == "search" { "Looking through " } else { "" }}${s.folder}" }
+    for r in [s.root.clone(), root, without_top(s.root), bare] { for end in ["/", "\\"] {
+        // At its beginning or behind a space: in the middle of a longer path it is another one.
+        if x.starts_with("$r$end") { x = x[r.len() + 1..].clone() }
+        for b in [" ", "`", "\"", "'", "("] { x = x.replace("$b$r$end", b) }
+    } }
+    x
+}
+
+// A yes to a change, and the guest that then asks to write the same
+
+/// The person said yes to these changes. Some guests ask once more when they write it, and that is the same question.
+fn State.note_allowed(mut s: State, a: project.Act) {
+    for d in a.diffs { s.note_let(d) }
+    for d in a.diffs { if d.large == 0 { if agent.guest_place(s.root, d.path).ok() is .Some(rel) {
+        s.guest.allowed.retain { x => x.0 != rel }
+        s.guest.allowed.push((rel, d.clone()))
+    } } }
+}
+/// It wants to write `x` into the file, which holds `now`: exactly what the person has just said yes to. That counts once.
+fn State.is_allowed_write(mut s: State, rel: str, now: str, x: str) -> bool {
+    let i = for k in 0..s.guest.allowed.len() { if s.guest.allowed[k].0 == rel { break k } } else { return false }
+    let (_, d) = s.guest.allowed.remove(i) ?? return false
+    // It was faster itself, and nothing would change.
+    if now == x { return true }
+    if d.fresh || d.old == now { return d.new == x }
+    agent.replaced(now, d.old, d.new).ok() == .Some(x.clone())
+}

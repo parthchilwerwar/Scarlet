@@ -1,0 +1,66 @@
+/// Which services are at home: on this computer, or in the same network. A model there may read for a long time before its first word.
+namespace scarlet.agent
+
+/// So long a connection may take.
+pub const CONNECT_S: u64 = 20
+/// After so many minutes without a byte a service on the internet has lost the question: they send something meanwhile, or end it.
+pub const QUIET_MIN: u64 = 10
+
+/// Whether the service is on this computer or in the same network, where nobody but the person waits for it or pays.
+pub fn is_near(url: str) -> bool {
+    if is_here(url) { return true }
+    let h = host_of(url).lower()
+    if h.is_empty() { return false }
+    if h.contains(":") { return h.starts_with("fc") || h.starts_with("fd") || h.starts_with("fe8") || h.starts_with("fe9") || h.starts_with("fea") || h.starts_with("feb") }
+    let parts = h.split(".")
+    if parts.len() == 1 { return true }
+    let digits = true
+    for c in std.bytes.of_str(h) { if c != '.' && (c < '0' || c > '9') { digits = false } }
+    if digits && parts.len() == 4 {
+        let (a, b) = (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0)
+        // 100.64 to 100.127 is what programs that join a person's own computers give them.
+        return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127) || h == "0.0.0.0"
+    }
+    for end in [".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", ".ts.net"] { if h.ends_with(end) { return true } }
+    false
+}
+
+/// A model that reads and hasn't said a word yet: for so many seconds, and so many tokens of so many where the service tells that.
+@derive(Copy, std.Eq, std.Show)
+pub struct Pace { pub seconds: u64 = 0, pub done: u64 = 0, pub of: u64 = 0 }
+
+/// What was last said about a reply that hasn't begun.
+struct Waiting { from: u64 = 0, told: u64 = 0, over: bool = false, read: Pace = Pace {} }
+/// The first seconds need no words. Then it is told every second, and after a minute every fifth, for each time the window is painted.
+fn Waiting.is_due(mut w: Waiting, now: u64) -> Option<Pace> {
+    let t = now - std.num.min(w.from, now)
+    if w.over || t <= w.told || t < 3 || (t >= 60 && t / 5 == w.told / 5) { return .None }
+    w.told = t
+    .Some(Pace { seconds: t, ..w.read })
+}
+
+/// The same as `answer`, and `tick` hears besides how long nothing came. It is called in the middle of a wait, so it can't be `tell`.
+pub fn answer_aloud(move a: Ask, to: Service, key: Key, on: () -> bool, tick: (Pace) -> (), tell: (move News) -> ()) needs { Net, std.sys.Fs, std.sys.Clock } { aloud(a, to, key, SECOND_NS, on, tick) { move n => tell(move n) } }
+/// `second` is how long a second takes.
+fn aloud(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, tick: (Pace) -> (), tell: (move News) -> ()) needs { Net, std.sys.Fs, std.sys.Clock } {
+    let wait = std.sync.Mutex.new(Waiting { over: !(a is .Say { .. }) })
+    defer { let _ = std.sync.Mutex.into_inner(move wait) }
+    let clock = std.time.Timer.start()
+    answer_with(a, to, key, second, { =>
+        let now = clock.elapsed_ns() / second
+        if wait.with({ mut w => w.is_due(now) }) is .Some(how) { tick(how) }
+        on()
+    }) { move n =>
+        match n {
+            .Reads { how, .. } => {
+                wait.with { mut w => w.read = how }
+                return
+            }
+            // After a pause it is asked anew, and reads from the beginning.
+            .Waits { seconds, .. } => wait.with { mut w => w = Waiting { over: seconds > 0, from: clock.elapsed_ns() / second } }
+            .Thinks { .. } | .Words { .. } | .Steps { .. } | .Done { .. } => wait.with { mut w => w.over = true }
+            _ => {}
+        }
+        tell(move n)
+    }
+}

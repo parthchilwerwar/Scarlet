@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Compare with VS Code, Zed and Cursor instead of testing
+        description: Compare with VS Code, Zed and Grok Build (formerly Cursor) instead of testing
         type: boolean
         default: false
       rounds:
@@ -16,6 +16,10 @@ on:
         default: "7"
       older:
         description: Numbers of earlier runs, whose Scarlet is timed beside this one
+        type: string
+        default: ""
+      only:
+        description: Only these of the comparison, such as scarlet,scarlet composed,zed
         type: string
         default: ""
 
@@ -90,7 +94,7 @@ jobs:
 
       - name: Release build
         run: |
-          blood build --release -o scarlet.exe scarlet.main
+          blood build --release --opt s -o scarlet.exe scarlet.main
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "scarlet.exe: {0:N2} MB" -f ((Get-Item scarlet.exe).Length / 1e6) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
@@ -202,7 +206,19 @@ jobs:
         env:
           PICTURES_IN_LOG: "1"
           ROUNDS: ${{ inputs.rounds }}
-        run: ./tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work "$env:RUNNER_TEMP\compared" -Rounds ([int]$env:ROUNDS)
+          ONLY: ${{ inputs.only }}
+          OLDER: ${{ inputs.older }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $more = @{}
+          if ($env:ONLY) { $more.Only = @($env:ONLY -split ',' | ForEach-Object { $_.Trim() }) }
+          $run = @($env:OLDER -split '\D+' | Where-Object { $_ })[0]
+          if ($run) {
+            gh run download $run --repo $env:GITHUB_REPOSITORY --name scarlet-windows-x86_64 --dir "$env:RUNNER_TEMP\older"
+            if ($LASTEXITCODE -ne 0) { throw "Run $run has no Scarlet any more." }
+            $more.Older = "$env:RUNNER_TEMP\older\scarlet.exe"
+          }
+          ./tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work "$env:RUNNER_TEMP\compared" -Rounds ([int]$env:ROUNDS) @more
 
       - name: Pictures and numbers
         if: ${{ !cancelled() }}

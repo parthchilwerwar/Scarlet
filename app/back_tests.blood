@@ -1,0 +1,465 @@
+/// The way back, from the yes of the person to the files and the talk as they were.
+namespace scarlet
+
+fn Desk.goes(mut k: Desk, move m: BackMsg) needs { std.sys.Fs } {
+    k.tells(.Back(m))
+    k.settle()
+}
+/// The places in the list, and what the chosen one would do.
+priv fn Desk.places(k: Desk) -> str {
+    let out: str = ""
+    for m in k.r.s.moments() { out.push("${m.name}: ${m.about}\n") }
+    out
+}
+priv fn Desk.would(k: Desk) -> str {
+    let out: str = ""
+    for t in k.r.s.back_to.plan { out.push("${t.rel}: ${t.words()}${if t.lost.is_empty() { "" } else { " [${std.text.join(t.lost, "|").replace("\n", "/")}]" }}\n") }
+    out
+}
+/// Opens the list and chooses the place with this name.
+priv fn Desk.back_at(mut k: Desk, name: str) needs { std.sys.Fs } {
+    k.goes(.Open)
+    let all = k.r.s.moments()
+    for i in 0..all.len() { if all[i].name == name {
+        if i != k.r.s.back_to.at { k.goes(.At(i)) }
+        return
+    } }
+    assert "no place is called $name" == k.places()
+}
+/// The agent is asked, does this, and the person says yes to all of it and saves.
+priv fn Desk.round(mut k: Desk, ask: str, steps: Vec<(str, str)>) needs { std.sys.Fs } {
+    k.r.s.chat.without = "a.rs"
+    k.asks(ask)
+    let _ = k.question()
+    for x in k.takes(steps) { assert "${x.did} ${x.refused}".ends_with("false") }
+    k.says("Done.")
+    k.review(.All(true))
+    k.does(.SaveAll)
+}
+priv fn back_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    put("/p/c.rs", "c1\nc2\nc3\nc4\nc5\n")?
+    put("/p/old.rs", "old\n")?
+    put("/p/name.rs", "name\n")?
+    k.does(.Got(.Touched { no: k.r.s.no, rels: ["c.rs"] }))
+    k
+}
+priv fn all_files() -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for f in ["a.rs", "b.rs", "c.rs", "old.rs", "name.rs", "new.rs", "src/named.rs"] { out.push("$f=${on_disk("/p/$f").replace("\n", "/")} ") }
+    out.trim_end().clone()
+}
+
+test "files and chat go back to before a message: changed, new, deleted and renamed ones; and forward again" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        let first = all_files()
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n")])
+        let second = all_files()
+        k.round("Now the rest", [read("c.rs"), edit("c.rs", "c4\n", "C4\n"), new_file("new.rs", "new\n"), del_file("old.rs"), ren_file("name.rs", "src/named.rs")])
+        let third = all_files()
+        assert third == "a.rs=one/two/three/ b.rs=bee/ c.rs=c1/C2/c3/C4/c5/ old.rs=(none) name.rs=(none) new.rs=new/ src/named.rs=name/"
+        k.back_at("Now the rest")
+        assert k.places() == "You accepted changes: 4 files\nNow the rest: 4 files changed since\nYou accepted changes: c.rs\nTidy up: 4 files changed since\n"
+        k.goes(.Do(.Both))
+        assert all_files() == second && k.r.s.chat.talk.said.len() == 3 && !k.r.s.back_to.open
+        // The words are in the box again, and no tab is left over from it.
+        assert k.r.s.chat.words.text() == "Now the rest" && !k.names().contains("*") && !k.names().contains("new.rs")
+        assert k.r.s.note is .Some(n) && n.fine && n.why.starts_with("4 files and the chat as before.")
+        // To before the first one, in one go.
+        k.back_at("Tidy up")
+        assert k.places() == "You went back: 4 files\nYou accepted changes: c.rs\nTidy up: 1 file changed since\n"
+        k.goes(.Do(.Both))
+        assert all_files() == first && k.r.s.chat.talk.said.is_empty()
+        // And all the way forward again.
+        k.back_at("You went back")
+        assert k.r.s.talk_moves() == (0, 3)
+        k.goes(.Do(.Both))
+        assert all_files() == second && k.r.s.chat.talk.said.len() == 3
+    }
+}
+
+test "what the person wrote since stays, and where it stands in the same lines they are asked" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n"), read("b.rs"), edit("b.rs", "bee", "cow"), new_file("new.rs", "new\n")])
+        // Above it in one, in the same line of the next, and in the new one.
+        k.does(.Row("c.rs"))
+        k.r.s.tabs[k.r.s.at].doc.place(0, false)
+        k.type_in("mine\n")
+        k.does(.Row("b.rs"))
+        k.r.s.tabs[k.r.s.at].doc.place(3, false)
+        k.type_in("s")
+        k.does(.SaveAll)
+        let i = k.tab_named("new.rs")
+        k.r.s.tabs[i].doc.place(4, false)
+        k.r.s.tabs[i].doc.type_text("more\n")
+        k.back_at("Tidy up")
+        assert k.would() == "new.rs: goes: it was new [more/]\nb.rs: +1 −1 [cows/]\nc.rs: +1 −1\n"
+        // They see their lines, and both are left alone until they say so.
+        assert k.r.spoken().any { x => x.1.contains("cows") } && k.r.spoken().any { x => x.1.contains("stays: you wrote in these lines since") }
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=cows/ c.rs=mine/c1/c2/c3/c4/c5/") && k.r.s.tabs[k.tab_named("new.rs")].doc.text() == "new\nmore\n"
+        // The agent hears of it with the next message.
+        assert k.r.s.has_decided()
+        k.asks("And now?")
+        let (_, t) = k.question()
+        assert t.said[t.said.len() - 1].extras.any { e => e.name == agent.DECIDED && e.text.contains("as they were before, and what you changed there is gone: c.rs.") }
+        k.says("Nothing.")
+        // Ticked it goes, and can be had again.
+        k.back_at("Tidy up")
+        k.r.show()
+        k.goes(.Tick(0))
+        k.goes(.Tick(1))
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=bee/") && all_files().contains("new.rs=(none)") && !k.names().contains("new.rs")
+        k.back_at("You went back")
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=cows/") && k.r.s.tabs[k.tab_named("new.rs")].doc.text() == "new\nmore\n"
+    }
+}
+
+test "what isn't saved stays unsaved, and a closed file is written without a tab left over" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Tidy up")
+        let _ = k.question()
+        let _ = k.takes([read("c.rs"), edit("c.rs", "c2\n", "C2\n"), new_file("new.rs", "new\n"), read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.review(.All(true))
+        k.does(.Row("b.rs"))
+        k.keys('s')
+        k.does(.CloseTab(k.tab().id))
+        k.back_at("Tidy up")
+        k.goes(.Do(.Files))
+        // Never saved: nothing of it was on the disk, and nothing is now.
+        assert all_files().contains("b.rs=bee/ c.rs=c1/c2/c3/c4/c5/") && all_files().contains("new.rs=(none)") && k.names() == "a.rs c.rs "
+        k.back_at("You went back")
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=cow/ c.rs=c1/c2/") && k.names().contains("c.rs* ") && k.names().contains("new.rs* ") && !k.names().contains("b.rs")
+    }
+}
+
+test "what was changed on the disk, deleted or made anew meanwhile is told, and nothing is written over" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n"), read("b.rs"), edit("b.rs", "bee", "cow"), del_file("old.rs"), ren_file("name.rs", "src/named.rs")])
+        while !k.r.s.tabs.is_empty() { k.does(.CloseTab(k.r.s.tabs[0].id)) }
+        std.sys.Fs.remove("/p/b.rs")?
+        put("/p/old.rs", "another\n")?
+        put("/p/name.rs", "another\n")?
+        k.back_at("Tidy up")
+        assert k.would() == "b.rs: It was deleted since, and stays so.\nsrc/named.rs: There is another file called name.rs now.\nold.rs: There is another file with this name now.\nc.rs: +1 −1\n"
+        // It changes once more while the list is being read: then it is looked at again before anything happens.
+        put("/p/c.rs", "c1\nmine\nc3\nc4\nc5\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["c.rs"] }))
+        assert k.would().starts_with("c.rs: +1 −1 [mine/]\n")
+        put("/p/c.rs", "c1\nC2\nc3\nc4\nc5\nc6\n")?
+        k.goes(.Tick(0))
+        k.goes(.Do(.Files))
+        assert all_files() == "a.rs=one/two/three/ b.rs=(none) c.rs=c1/C2/c3/c4/c5/c6/ old.rs=another/ name.rs=another/ new.rs=(none) src/named.rs=name/"
+        assert k.tab().name == "c.rs" && k.tab().clash.is_some()
+    }
+}
+
+test "the way is kept beside the chats, without secrets, and is there after a new start" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        let before = all_files()
+        k.r.s.chat.chips.push(Chip { extra: agent.Extra { name: ".env", text: "PASSWORD=hunter2\n" } })
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n"), edit(".env", "hunter2", "hunter3"), del_file("old.rs")])
+        let dir = project.in_dir(k.r.s.chat.dir, "${k.r.s.chat.talk.id}.back")
+        let n: u64 = 0
+        for e in std.sys.Fs.list(dir)? { if e.kind is .File {
+            n += 1
+            assert !on_disk(project.in_dir(dir, e.name)).contains("hunter")
+            assert !on_disk(project.in_dir(dir, e.name)).contains(".env")
+        } }
+        assert n == 4 && !all_in("/p").contains(".back")
+        // In this window the secret one comes back as well.
+        k.back_at("Tidy up")
+        assert k.would().contains(".env: +1 −1")
+        k.goes(.Close)
+        // A new start.
+        let s = State { shelf: "/home/app" }
+        s.chat.service.model = "m"
+        let k = Desk { r: rig(move s), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.back_at("Tidy up")
+        assert k.would() == "c.rs: +1 −1\nold.rs: comes back\n"
+        k.goes(.Do(.Both))
+        assert all_files() == before && k.r.s.chat.talk.said.is_empty() && on_disk("/p/.env") == "PASSWORD=hunter3\n"
+        // Also the talk is back at its beginning after another start, and not lost.
+        let s = State { shelf: "/home/app" }
+        let k = Desk { r: rig(move s), d: project.Disk {} }
+        k.does(.Open("/p"))
+        assert k.r.s.chat.talk.said.is_empty()
+        k.back_at("You went back")
+        k.goes(.Do(.Both))
+        assert k.r.s.chat.talk.said.len() == 3 && on_disk("/p/c.rs") == "c1\nC2\nc3\nc4\nc5\n" && on_disk("/p/old.rs") == "(none)"
+    }
+}
+
+test "the list goes by keys, says what commands did, and waits for a busy agent" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n")])
+        k.asks("Run it")
+        let _ = k.question()
+        let _ = k.takes([a_run("make all")])
+        k.tells(.Back(.Open))
+        k.settle()
+        assert k.r.spoken().any({ x => x.1.contains("The agent is at work.") }) && !k.r.spoken().any({ x => x.1.contains("Take back") })
+        k.r.hit(.Escape)
+        assert !k.r.s.back_to.open
+        k.press_card(0)
+        k.ends(.Code(0), "ok")
+        k.says("Done.")
+        k.goes(.Open)
+        k.r.hit(.Down)
+        k.r.hit(.Down)
+        assert k.r.s.back_to.at == 2 && k.r.spoken().any({ x => x.1.contains("make all") })
+        k.r.hit(.Up)
+        assert k.r.s.back_to.at == 1 && k.r.s.ran_since() == ["make all"]
+        k.r.hit(.Down)
+        // Enter goes to the button, and the next one presses it.
+        k.r.hit(.Enter)
+        assert k.r.s.back_to.open
+        k.r.hit(.Enter)
+        k.settle()
+        assert !k.r.s.back_to.open && on_disk("/p/c.rs") == "c1\nc2\nc3\nc4\nc5\n" && k.r.s.chat.words.text() == "Tidy up"
+        // A guest keeps its own chat.
+        k.has_a_guest()
+        k.goes(.Open)
+        assert k.r.s.moments().is_empty() && k.r.spoken().any { x => x.1.contains("Not for ") }
+    }
+}
+
+test "only so much is kept: the oldest steps go first, and too large a file is not kept at all" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.talk.id = "00001"
+        k.r.s.back_for()
+        for i in 0u64..12 {
+            let x = "$i".repeat(1_000_000)
+            k.r.s.chat.talk.said.push(agent.Said { mine: true, text: "$i" })
+            k.r.s.chat.parts.push(agent.Parts.plain("$i", 1))
+            let key = k.r.s.hold_text(x, false)
+            k.r.s.add_turn(Turned { rel: "x.rs", act: "text", now: key })
+        }
+        k.tells(.Nothing)
+        k.settle()
+        assert k.r.s.back_to.legs.len() == 8 && k.r.s.hold_text("x".repeat(2_000_001), false) == ""
+        let n: u64 = 0
+        for e in std.sys.Fs.list(project.in_dir(k.r.s.chat.dir, "00001.back"))? { if e.kind is .File { n += 1 } }
+        assert n == 9
+    }
+}
+
+test "a file that couldn't be deleted or renamed is no step of the way" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Tidy up")
+        let _ = k.question()
+        let _ = k.takes([del_file("old.rs"), ren_file("name.rs", "src/named.rs")])
+        k.says("Done.")
+        // Somebody else was faster.
+        put("/p/old.rs", "other\n")?
+        k.review(.All(true))
+        assert on_disk("/p/old.rs") == "other\n" && k.places() == "You accepted changes: name.rs\nTidy up: 1 file changed since\n"
+        // What the person fails to do by themselves has nothing to do with it.
+        put("/p/x.rs", "")?
+        k.r.s.jobs.push(.Rename { no: k.r.s.no, from: "name.rs", to: "x.rs" })
+        k.settle()
+        assert k.places() == "You accepted changes: name.rs\nTidy up: 1 file changed since\n"
+    }
+}
+
+test "a long talk that was taken back can be had again" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.talk.id = "00001"
+        for i in 0u64..4 {
+            k.r.s.chat.talk.said.push(agent.Said { mine: i % 2 == 0, text: if i == 3 { "long ".repeat(500_000) } else { "$i" } })
+            k.r.s.chat.parts.push(agent.Parts.plain("$i", 1))
+        }
+        // Nothing was accepted in it yet, and its messages are places all the same.
+        k.back_at("2")
+        k.r.show()
+        // The reader of the tests has three question marks for a mark of ours.
+        assert k.r.spoken().any { x => x.1 == "Before ???2???, text" }
+        assert k.r.s.back_to.open && k.r.s.back_to.ready && k.places() == "2: No file changed since\n0: No file changed since\n"
+        k.goes(.Do(.Talk))
+        assert k.r.s.chat.talk.said.len() == 2
+        k.back_at("You went back")
+        k.goes(.Do(.Talk))
+        assert k.r.s.chat.talk.said.len() == 4 && k.r.s.chat.talk.said[3].text.len() == 2_500_000
+    }
+}
+test "a large file that goes doesn't take the older steps with it" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        put("/p/old.rs", "old line\n".repeat(1_300_000))?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n")])
+        k.round("And that one", [del_file("old.rs")])
+        assert on_disk("/p/old.rs") == "(none)"
+        k.back_at("Tidy up")
+        assert k.would() == "old.rs: Scarlet has no copy of what it held.\nc.rs: +1 −1\n"
+    }
+}
+test "a file that the person renamed since, alone or with its folder, is found under its new name" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        put("/p/src/d.rs", "dee\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["src/d.rs"] }))
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n"), read("src/d.rs"), edit("src/d.rs", "dee", "DEE"), new_file("new.rs", "new\n"), ren_file("name.rs", "src/named.rs")])
+        for (from, to) in [("c.rs", "see.rs"), ("new.rs", "newer.rs"), ("src", "lib"), ("see.rs", "sea.rs")] {
+            k.r.s.jobs.push(.Rename { no: k.r.s.no, from: from.clone(), to: to.clone() })
+            k.settle()
+        }
+        // Another one has the old name now, and that is no business of ours.
+        put("/p/c.rs", "another\n")?
+        k.r.s.jobs.push(.Rename { no: k.r.s.no, from: "c.rs", to: "c2.rs" })
+        k.settle()
+        k.back_at("Tidy up")
+        assert k.would() == "newer.rs: goes: it was new\nlib/d.rs: +1 −1\nsea.rs: +1 −1\nlib/named.rs: is called name.rs again\n"
+        k.goes(.Do(.Files))
+        assert on_disk("/p/sea.rs") == "c1\nc2\nc3\nc4\nc5\n" && on_disk("/p/lib/d.rs") == "dee\n" && on_disk("/p/newer.rs") == "(none)" && on_disk("/p/name.rs") == "name\n" && on_disk("/p/c2.rs") == "another\n"
+    }
+}
+test "a text that comes up again after its copy was thrown away is kept again" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Tidy up")
+        let _ = k.question()
+        let _ = k.takes([read("c.rs"), edit("c.rs", "c2\n", "C2\n"), edit("c.rs", "c4\n", "C4\n")])
+        k.says("Done.")
+        // One after the other is one step, so the text between them is not needed.
+        k.does(.Row("c.rs"))
+        k.review(.Here(true))
+        k.review(.Here(true))
+        k.keys('z')
+        k.does(.SaveAll)
+        k.asks("And more")
+        let _ = k.question()
+        let _ = k.takes([read("c.rs"), edit("c.rs", "c5\n", "C5\n")])
+        k.says("Done.")
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/p/c.rs") == "c1\nC2\nc3\nc4\nC5\n"
+        let s = State { shelf: "/home/app" }
+        s.chat.service.model = "m"
+        let k = Desk { r: rig(move s), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.back_at("And more")
+        assert k.would() == "c.rs: +1 −1\n"
+    }
+}
+test "the agent hears of all that was taken back and turned down, also after two steps back" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n")])
+        k.round("And more", [read("b.rs"), edit("b.rs", "bee", "cow"), read("name.rs")])
+        let _ = k.takes([])
+        k.asks("A last one")
+        let _ = k.question()
+        let _ = k.takes([edit("name.rs", "name", "NAME")])
+        k.says("Done.")
+        k.review(.All(false))
+        k.back_at("And more")
+        k.goes(.Do(.Files))
+        k.back_at("Tidy up")
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=bee/ c.rs=c1/c2/")
+        // What the person sees of it is one row.
+        k.review(.GoOn)
+        let said = k.r.s.chat.talk.said
+        let x = said[said.len() - 2]
+        assert by_itself(x) == .Some("You rejected 1 change, took back 2 files. It goes on")
+        assert x.extras[0].text.contains("is gone: b.rs, c.rs.") && x.extras[0].text.contains("- rejected: name.rs, line 1")
+    }
+}
+test "what was decided before a message that is taken back is told with the next one" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n")])
+        k.asks("And now?")
+        k.says("Nothing.")
+        k.back_at("And now?")
+        k.goes(.Do(.Talk))
+        k.asks("Once more")
+        let (_, t) = k.question()
+        assert t.said[t.said.len() - 1].extras.any { e => e.name == agent.DECIDED && e.text.contains("- accepted: 1 change in c.rs") }
+        // And once the chat is as it was nothing is told twice.
+        k.says("Yes.")
+        k.back_at("You went back")
+        k.goes(.Do(.Talk))
+        assert !k.r.s.has_decided()
+    }
+}
+test "commands that ran since are told also before a step back, and what was turned down in messages that are gone isn't" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Run it")
+        for c in ["make one", "make two"] {
+            let _ = k.takes([a_run(c)])
+            k.press_card(0)
+            k.ends(.Code(0), "ok")
+        }
+        k.says("Done.")
+        k.asks("Change it")
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.review(.All(false))
+        k.back_at("Run it")
+        k.goes(.Do(.Talk))
+        k.r.s.chat.words = text.Doc.new("")
+        k.asks("Other things")
+        let _ = k.takes([a_run("make three")])
+        k.press_card(0)
+        k.ends(.Code(0), "ok")
+        k.says("Done.")
+        assert k.r.s.proof.now is .Some(p) && p.rows[0].1 == "No file was changed"
+        k.back_at("You went back")
+        assert k.r.s.ran_since() == ["make three"]
+    }
+}
+test "what was ticked stays so while files change on the disk" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("Tidy up", [read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.does(.Row("b.rs"))
+        k.r.s.tabs[k.r.s.at].doc.place(3, false)
+        k.type_in("s")
+        k.does(.SaveAll)
+        k.back_at("Tidy up")
+        k.goes(.Tick(0))
+        put("/p/old.rs", "built\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.rs"] }))
+        assert k.r.s.to_take() == 1
+        k.goes(.Do(.Files))
+        assert all_files().contains("b.rs=bee/")
+    }
+}
+
+test "going back before a summary takes it out, and the way forward brings it back" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        for (ask, reply) in [("Sort by size", "I sorted it in `list`, and nothing else. ".repeat(300)), ("And a flag?", "It is `--sorted`."), ("And a test?", "There is one.")] {
+            k.asks(ask)
+            k.says(reply)
+        }
+        k.r.s.chat.talk.briefs = [agent.Brief { upto: 2, words: "It sorts." }, agent.Brief { upto: 4, words: "It sorts, with a flag." }]
+        k.back_at("And a flag?")
+        k.goes(.Do(.Both))
+        assert k.r.s.chat.talk.said.len() == 2 && k.r.s.chat.talk.briefs == [agent.Brief { upto: 2, words: "It sorts." }]
+        k.back_at("You went back")
+        k.goes(.Do(.Both))
+        assert k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.talk.briefs.len() == 2 && k.r.s.chat.talk.briefs[1] == agent.Brief { upto: 4, words: "It sorts, with a flag." }
+    }
+}

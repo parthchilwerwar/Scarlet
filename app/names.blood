@@ -4,7 +4,7 @@
 namespace scarlet
 
 /// What the picker needs for that.
-pub struct Names {
+pub struct NameHunt {
     /// The name that it is about.
     pub what: str = ""
     pub names: Vec<project.Symbol> = []
@@ -80,7 +80,7 @@ fn State.ask_uses(mut s: State, k: u64, caret: u64, mut c: ui.Cmds<Msg>) {
     }
     s.hush()
     let here = s.tabs[s.at].doc.buf.slice(word.from(), word.to())
-    s.pick = .Some(Picker { kind: .Uses, busy: true, more: Names { what: if is_name(here) { here } else { "" } } })
+    s.pick = .Some(Picker { kind: .Uses, busy: true, more: NameHunt { what: if is_name(here) { here } else { "" } } })
     c.focus(pick_id())
 }
 fn State.begin_rename(mut s: State, k: u64, caret: u64, mut c: ui.Cmds<Msg>) {
@@ -102,7 +102,7 @@ fn State.begin_rename(mut s: State, k: u64, caret: u64, mut c: ui.Cmds<Msg>) {
     }
     s.hush()
     s.serve.for_name = 0
-    s.pick = .Some(Picker { kind: .Rename, more: Names { what: old, tab, at: caret } })
+    s.pick = .Some(Picker { kind: .Rename, more: NameHunt { what: old, tab, at: caret } })
     c.focus(pick_id())
 }
 
@@ -266,7 +266,7 @@ fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str)
     if s.has_tab() { s.reveal() }
 }
 pub fn State.can_unname(s: State) -> bool { if s.serve.renamed is .Some(x) { x.no == s.no && s.serve.mending.is_none() } else { false } }
-fn State.unname(mut s: State) {
+fn State.name_back(mut s: State) {
     if !s.can_unname() { return }
     let .Some(x) = s.serve.renamed else { return }
     let (back, old, to) = (x.back.clone(), x.old.clone(), x.to.clone())

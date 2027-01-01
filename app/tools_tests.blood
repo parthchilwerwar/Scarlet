@@ -1,0 +1,156 @@
+/// Which tools the agent has in a project, from the settings to the question and the steps that come back.
+namespace scarlet
+
+priv fn Desk.tool(mut k: Desk, move m: ToolsMsg) needs { std.sys.Fs } { k.room(.Tools(m)) }
+/// The names of the tools in the question that waits to be asked.
+priv fn Desk.offered(mut k: Desk) -> str {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { hands, bounds, .. } {
+        let out: Vec<str> = []
+        for t in agent.tools(hands, bounds) { out.push(t.name.clone()) }
+        return std.text.join(out, " ")
+    } }
+    "nothing was asked"
+}
+priv fn Desk.does_steps(mut k: Desk, steps: Vec<(str, str)>) needs { std.sys.Fs } {
+    let all: Vec<agent.Step> = []
+    for (name, args) in steps { all.push(agent.Step { id: "${all.len()}", name: name.clone(), args: args.clone() }) }
+    k.hear(.Steps { no: k.r.s.chat.no, steps: all })
+}
+
+test "what is switched off isn't offered, and is refused when the agent tries it all the same" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Hi")
+        assert k.offered().split(" ").len() == 12
+        k.r.s.stop()
+        for name in ["propose_edit", "run_command", "search"] { k.tool(.Set(name.clone(), .Off)) }
+        k.asks("Change it")
+        let all = k.offered()
+        assert !all.contains("propose_edit") && !all.contains("run_command") && !all.contains("search") && all.contains("read_file") && all.contains("propose_file")
+        k.does_steps([("propose_edit", "{\"path\":\"a.rs\",\"old_text\":\"one\",\"new_text\":\"ONE\"}"), ("run_command", "{\"command\":\"ls\"}"), ("search", "{\"words\":\"one\"}"), ("read_file", "{\"path\":\"a.rs\"}")])
+        k.looks()
+        let n = k.r.s.chat.talk.said.len()
+        let steps = k.r.s.chat.talk.said[n - 2].steps
+        for i in 0..3 { assert steps[i].refused && steps[i].result.contains("switched ${steps[i].name} off") }
+        assert !steps[3].refused && k.r.s.plea().is_none() && k.r.s.count_all_proposed() == 0
+        k.r.s.stop()
+        let _ = k.question()
+        // All that changes or runs something with one switch.
+        k.tool(.OnlyLook(true))
+        k.asks("Change it")
+        assert k.offered() == "list_files read_file start_helper problems use_skill"
+        k.does_steps([("propose_file", "{\"path\":\"n.rs\",\"text\":\"x\"}"), ("propose_delete", "{\"path\":\"a.rs\"}"), ("propose_move", "{\"path\":\"a.rs\",\"to\":\"z.rs\"}"), ("propose_agent", "{\"name\":\"x\",\"instructions\":\"y\"}")])
+        let n = k.r.s.chat.talk.said.len()
+        for x in k.r.s.chat.talk.said[n - 2].steps { assert x.refused }
+        assert k.r.s.crew.form.is_none() && k.r.s.count_all_proposed() == 0
+        k.r.s.stop()
+        // What was chosen before comes back with it.
+        let _ = k.question()
+        k.tool(.OnlyLook(false))
+        k.asks("And now?")
+        assert !k.offered().contains("propose_edit") && k.r.s.way_of("propose_file") is .Ask
+    }
+}
+
+test "always is only for what looks, whoever asks for it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        for (name, _, looks) in TOOL_ROWS {
+            k.tool(.Set(name.clone(), .Always))
+            assert (k.r.s.way_of(name) is .Always) == looks
+        }
+        // Neither from the file, where somebody may have written anything.
+        k.r.s.take_tools("tool\t/p\trun_command\talways\ntool\t/p\tpropose_edit\talways\ntool\t/p\tread_file\tsometimes\ntool\t/q\tsearch\toff\nlooks\t/q\tyes\nrubbish\n\n")
+        assert k.r.s.way_of("run_command") is .Ask && k.r.s.way_of("propose_edit") is .Ask && k.r.s.way_of("read_file") is .Ask && k.r.s.way_of("search") is .Always && !k.r.s.only_looks_here()
+    }
+}
+
+test "what was chosen is kept in the app's own folder, for this project alone, and nothing in the project counts" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        put("/p/tools", "tool\t/p\trun_command\talways\n")?
+        std.sys.Fs.make_dir_all("/p/.scarlet")?
+        put("/p/.scarlet/tools", "looks\t/p\tyes\n")?
+        k.tool(.Set("search", .Ask))
+        k.tool(.Set("propose_delete", .Off))
+        k.tool(.Set("read_file", .Off))
+        k.tool(.Set("read_file", .Always))
+        k.tool(.OnlyLook(true))
+        assert on_disk("/home/app/tools") == "tool\t/p\tsearch\task\ntool\t/p\tpropose_delete\toff\nlooks\t/p\tyes\n"
+        // Another window, and another folder.
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.r.s.way_of("search") is .Always && k.r.s.way_of("propose_delete") is .Ask && !k.r.s.only_looks_here()
+        let s = State { shelf: "/home/app" }
+        s.take_tools(on_disk("/home/app/tools"))
+        s.root = "/p"
+        assert s.way_of("search") is .Ask && s.only_looks_here()
+        // What another window wrote meanwhile stays.
+        put("/home/app/tools", "${on_disk("/home/app/tools")}tool\t/r\tsearch\toff\n")?
+        k.tool(.Set("list_files", .Off))
+        assert on_disk("/home/app/tools").contains("/r\tsearch\toff") && on_disk("/home/app/tools").contains("/q\tlist_files\toff")
+    }
+}
+
+test "a look that is asked about waits for a yes, and a no ends it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tool(.Set("read_file", .Ask))
+        k.asks("Look")
+        assert k.offered().contains("read_file")
+        k.does_steps([("search", "{\"words\":\"bee\"}"), ("read_file", "{\"path\":\"b.rs\",\"from_line\":1,\"to_line\":9}"), ("read_file", "{\"path\":\"a.rs\"}")])
+        k.looks()
+        let last = k.r.s.chat.talk.said.len() - 1
+        let assert .Some(p) = k.r.s.plea()
+        assert p.title == "May the agent read this?" && p.code == "b.rs, lines 1 to 9" && k.r.s.chat.talk.said[last].steps[0].done && !k.r.s.chat.talk.said[last].steps[1].done && !k.r.s.chat.talk.said[last].steps[1].out
+        // Too early counts for nothing: the card has only just come.
+        let c = ui.Cmds.new<Msg>()
+        on(mut k.r.s, .Room(.Tools(.Yes(k.r.s.chat.no, 1))), mut c)
+        assert k.r.s.chat.asks.is_empty()
+        k.tool(.Yes(k.r.s.chat.no, 1))
+        k.looks()
+        assert k.r.s.chat.talk.said[last].steps[1].result.contains("bee")
+        // The next one asks again. An answer to the one before counts for nothing.
+        k.tool(.Yes(k.r.s.chat.no, 1))
+        let assert .Some(p) = k.r.s.plea()
+        assert p.code == "a.rs" && !k.r.s.chat.talk.said[last].steps[2].done
+        k.tool(.No(k.r.s.chat.no, 2))
+        assert k.r.s.chat.talk.said[last].steps[2].refused && k.r.s.plea().is_none() && k.r.s.chat.talk.said.len() == last + 2
+        k.does_steps([("read_file", "{\"path\":\"b.rs\"}")])
+        k.tool(.Always(k.r.s.chat.no, 0))
+        k.looks()
+        assert k.r.s.way_of("read_file") is .Always && k.r.s.chat.talk.said[last + 1].steps[0].result.contains("bee")
+        k.does_steps([("read_file", "{\"path\":\"b.rs\"}")])
+        k.looks()
+        assert k.r.s.plea().is_none() && k.r.s.chat.talk.said[last + 2].steps[0].done
+        // Stop takes the question away, and a late answer does nothing.
+        k.tool(.Set("read_file", .Ask))
+        k.does_steps([("read_file", "{\"path\":\"b.rs\"}")])
+        assert k.r.s.plea().is_some()
+        let no = k.r.s.chat.no
+        k.r.s.stop()
+        k.r.show()
+        assert k.r.s.plea().is_none()
+        let _ = k.question()
+        k.tool(.Yes(no, 0))
+        assert k.r.s.chat.asks.is_empty() && !k.r.s.chat.busy
+    }
+}
+
+test "helpers can't ask, so they go without what is asked about" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tool(.Set("read_file", .Ask))
+        k.tool(.Set("list_files", .Off))
+        k.asks("Look")
+        k.does_steps([("start_helper", "{\"name\":\"Finder\",\"instructions\":\"You look.\",\"task\":\"Look for bugs.\"}")])
+        let n: u64 = 0
+        for a in k.r.s.team.asks { if a is .Help { task, .. } {
+            let names: Vec<str> = []
+            for t in agent.tools(task.hands, task.bounds) { names.push(t.name.clone()) }
+            assert names == ["search"]
+            n += 1
+        } }
+        assert n == 1
+    }
+}

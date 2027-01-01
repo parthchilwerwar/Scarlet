@@ -24,7 +24,7 @@ const BAND_GONE: f32 = 0.04
 const BAND_ADDED: f32 = 0.03
 const BAND_HERE: f32 = 0.055
 /// A line of the picture, with its colours.
-struct Row { words: str, spans: Vec<syntax.Span>, y: f32 }
+struct Row { words: str, spans: Vec<syntax.Span>, y: f32, col: f32 = 0.0 }
 
 fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let (w, h) = (s.mid_w(), s.code_h())
@@ -35,17 +35,20 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         let first = t.line_at(0.0)
         let end = std.num.min(t.line_at(h) + 1, b.lines())
         let left = t.gutter()
-        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(BAND_HERE)) }
+        if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, t.foot_of(here) - t.y_of(here), white(BAND_HERE)) }
         let rows: Vec<Row> = draw_hunks(mut v, t, w, h)
         let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
+        // The other cursors that can be seen.
+        let others = if t.doc.cursors() > 1 { t.doc.others_in(b.line_start(first), b.line_end(end - 1)) } else { [] }
         let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
-        for i in first..end {
+        if t.doc.wraps() { for i in first..end { draw_folded(mut v, s, t, i, hits, others, mut lexer, w, h, mut rows) } } else { for i in first..end {
             let y = t.y_of(i)
             let from = b.line_start(i)
             let l = b.line(i)
             let stop = from + l.len()
             for x in hits { if x.from <= stop && x.to > from { mark(mut v, t, l, from, x.from, x.to, y, ink(AMBER, 0.2), w) } }
+            for x in others { if !x.is_empty() && x.from() <= stop && x.to() > from { mark(mut v, t, l, from, x.from(), x.to(), y, ink(BLOOD, 0.36), w) } }
             if !sel.is_empty() && sel.from() <= stop && sel.to() > from { mark(mut v, t, l, from, sel.from(), sel.to(), y, ink(BLOOD, 0.36), w) }
             lex(mut lexer, l, mut spans)
             let caret = i == here && !s.composing.is_empty()
@@ -58,12 +61,13 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 let (a, z) = (t.x_of(t.doc.widths.column_in(shown, at)), t.x_of(t.doc.widths.column_in(shown, ends)))
                 box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
             }
+            if !others.is_empty() && s.typing && s.lit && s.focused { draw_carets(mut v, t, others, l, from, y) }
             rows.push(Row { words: shown.clone(), spans: spans.clone(), y })
             if i == here && s.typing && s.lit && s.focused {
                 let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
                 if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
-        }
+        } }
         let signs = draw_faults(mut v, t, first, end, w)
         for i in first..end {
             let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { NUMBERS }), font: ui.Font.aligned(13.0, MONO, .Right) })
@@ -87,13 +91,25 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         let held = s.hold.is_some()
         // Only while somebody can say what is under the pointer.
         let served = !t.faults.is_empty() || (if s.server_here() is .Some(k) { able(s.serve.all[k].stand).is_some() } else { false })
-        v.on_input { move e => code_input(e, held, served) }
+        // Beside a changed line a remark can be written.
+        let rim = if t.blocks.is_empty() { 0.0 } else { left - 18.0 }
+        let over = s.remarks.over.is_some()
+        v.on_input { move e => if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else { code_input(e, held, served) } }
         draw_spotted(mut v, look, signs)
-        draw_hunk_deeds(mut v, t, w, h)
+        draw_hunk_deeds(mut v, look, t, w, h)
+        draw_remarks_in(mut v, look, s, t, w, h)
     }
 }
 
 priv fn box(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill }) }
+
+/// The carets of the other cursors in line `l`, which begins at `start`.
+priv fn draw_carets(mut v: ui.View<Msg>, t: Tab, others: Vec<text.Sel>, l: str, start: u64, y: f32) {
+    for o in others { if o.caret >= start && o.caret <= start + l.len() {
+        let x = t.x_of(t.doc.widths.column_in(l, o.caret - start))
+        if x >= t.gutter() - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
+    } }
+}
 
 /// The hits between two places.
 priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
@@ -110,10 +126,10 @@ priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
     out
 }
 
-/// Colours the ground under the part of line `l` that lies between two places of the text. A line end counts as half a letter.
-priv fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32) {
-    let a = t.doc.widths.column_in(l, std.num.max(from, start) - start)
-    let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len())) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
+/// Colours the ground under the part of line `l` that lies between two places of the text. The line is drawn from column `col` on. A line end counts as half a letter.
+fn mark(mut v: ui.View<Msg>, t: Tab, l: str, start: u64, from: u64, to: u64, y: f32, fill: ui.Color, w: f32, col: f32 = 0.0) {
+    let a = t.doc.widths.column_in(l, std.num.max(from, start) - start, col)
+    let b = t.doc.widths.column_in(l, std.num.min(to - start, l.len()), col) + (if to > start + l.len() { 0.5f32 } else { 0.0 })
     let x = std.f32.max(t.gutter() + a * CELL - t.left, t.gutter() - 6.0)
     let z = std.f32.min(t.gutter() + b * CELL - t.left, w)
     if z > x { box(mut v, x, y, z - x, CODE_ROW, fill) }
@@ -125,7 +141,7 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, r: Row, from: f32, left: f32, w:
     let l = r.words
     let y = r.y
     let font = ui.Font.sized(14.0, MONO)
-    let (i, col) = (0u64, 0.0f32)
+    let (i, col) = (0u64, r.col)
     for p in r.spans {
         let color = ink(tone(p.tone))
         while i < p.end {
@@ -153,14 +169,19 @@ priv fn write_line(mut v: ui.View<Msg>, t: Tab, r: Row, from: f32, left: f32, w:
     }
 }
 
+priv fn is_letter(t: str) -> bool { t.len() == 1 && ((t.byte(0) >= 'a' && t.byte(0) <= 'z') || (t.byte(0) >= 'A' && t.byte(0) <= 'Z')) }
 priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
     let keep = e.mods.shift
     match e.kind {
+        // On Linux a letter with Alt comes as typed text, which it isn't: it would take the place of what is chosen.
+        .Text { text } if e.mods.opt && !word && is_letter(text) => if text == "z" || text == "Z" { .Send(.Basic(.Wrap)) } else { .Pass }
         .Text { text } => .Send(.Typed(text.clone()))
         .Composing { text, .. } => .Send(.Composing(text.clone()))
         .Focus => .Send(.Typing(true))
         .Blur => .Send(.Typing(false))
+        // One more cursor above or below. Some desktops keep one of these two for themselves.
+        .Key { key: .Up | .Down, .. } if word && (e.mods.opt || keep) => .Send(.Basic(.LineMore(if e.kind is .Key { key: .Down, .. } { true } else { false })))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
             .Space => if word { .Send(.Serve(.Offer)) } else { .Send(.Typed(" ")) }
@@ -185,46 +206,75 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
                 121 => .Send(.Redo)
                 97 => .Send(.All)
                 47 => .Send(.Comment)
+                100 => .Send(.Basic(.NextSame))
+                // L with Shift: without it, Ctrl+L goes to the agent.
+                76 | 108 if keep => .Send(.Basic(.AllSame))
                 _ => .Pass
             }
             _ => .Pass
         }
         .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Text })
+        // Where the desktop moves windows with Alt and a press, it is Ctrl and Alt.
+        .Down { button: .Left, clicks } if e.mods.opt => .Send(.Basic(.PressMore { x: e.x, y: e.y, clicks }))
         .Down { button: .Left, .. } if word && served => .Send(.Serve(.GoAt { x: e.x, y: e.y }))
         .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, clicks, keep })
         .Move => if held { .Send(.Pull { x: e.x, y: e.y }) } else if served { .Send(.Serve(.Over { x: e.x, y: e.y })) } else { .Pass }
         .Leave => if served { .Send(.Serve(.Out)) } else { .Pass }
         .Up { button: .Left } | .Cancel => if held { .Send(.Release) } else { .Pass }
         // With Shift a wheel goes sideways.
+        .Wheel { dy, .. } if word => .Send(.Basic(.ZoomWheel(dy)))
         .Wheel { dx, dy, .. } => .Send(if keep && dx == 0.0 { .Scroll { dx: dy, dy: 0.0 } } else { .Scroll { dx, dy } })
         _ => .Pass
     }
 }
 
-const FIND_W: f32 = 400.0
+const FIND_W: f32 = 420.0
 
-/// The bar that finds, over the top right corner of the code.
+/// The bar that finds, over the top right corner of the code, and under it the row that replaces.
 fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
     let mid = s.mid_w()
     let w = std.f32.min(FIND_W, mid - 24.0)
-    float(mut v, "find", s.width_of(.Files) + mid - w - 16.0, TABS_H + 6.0, w, 44.0) { v =>
-        v.row("in", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
-            field(mut v, look, "q", "Find", f.query.text, .Some(.Search), { mut v =>
-                v.on_key(.Enter, ui.Mods {}, .FindGo(.Ahead))
-                v.on_key(.Enter, ui.Mods { shift: true }, .FindGo(.Back))
-                v.on_key(.Escape, ui.Mods {}, .Close)
-            }) { move t => .FindText(t) }
-            let sel = if s.has_tab() { s.tabs[s.at].doc.sel } else { text.Sel {} }
-            let nth = for i in 0..f.hits.len() { if f.hits[i].from == sel.from() && f.hits[i].to == sel.to() { break i + 1 } } else { 0u64 }
-            let told = if f.query.text.is_empty() { "" } else if f.hits.is_empty() { "No results" } else if nth > 0 { "$nth of ${f.hits.len()}" } else { "${f.hits.len()}" }
-            if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if f.hits.is_empty() { AMBER } else { DIM })) }
-            letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
-            letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
-            icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
-            icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
-            icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
+    float(mut v, "find", s.width_of(.Files) + mid - w - 16.0, TABS_H + 6.0, w, if f.swap { FIND_ROW * 2.0 - 6.0 } else { FIND_ROW }) { v =>
+        v.col("in", ui.Box { h: .Fill }) { v =>
+            v.row("seek", ui.Box { h: px(FIND_ROW), gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+                // A narrow bar has no room for it: then Ctrl+H does it.
+                if w > 360.0 { icon(mut v, look, "more", if f.swap { .ChevronDown } else { .ChevronRight }, if f.swap { "Hide the replacement" } else { "Replace" }, .Basic(.SwapTurn), 22.0, 13.0) }
+                field(mut v, look, "q", "Find", f.query.text, .Some(.Search), { mut v =>
+                    v.on_key(.Enter, ui.Mods {}, .FindGo(.Ahead))
+                    v.on_key(.Enter, ui.Mods { shift: true }, .FindGo(.Back))
+                    v.on_key(.Escape, ui.Mods {}, .Close)
+                }) { move t => .FindText(t) }
+                let (told, good) = told_of(s, f)
+                if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if good { DIM } else { AMBER })) }
+                letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
+                letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
+                icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
+                icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
+                icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
+            }
+            if f.swap {
+                v.row("swap", ui.Box { h: px(FIND_ROW - 10.0), gap: 6.0, align: .Center, pad: ui.Insets { left: if w > 360.0 { 30.0 } else { 6.0 }, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+                    field(mut v, look, "q", "Replace with", s.basics.with, .None, { mut v =>
+                        v.on_key(.Enter, ui.Mods {}, .Basic(.SwapOne))
+                        v.on_key(.Enter, ui.Mods { cmd: true }, .Basic(.SwapAll))
+                        v.on_key(.Escape, ui.Mods {}, .Close)
+                    }) { move t => .Basic(.SwapText(t)) }
+                    tiny(mut v, "one", "Replace", "Replace this one and go to the next (Enter)", .Basic(.SwapOne))
+                    tiny(mut v, "all", "All", "Replace all in this file (Ctrl+Enter)", .Basic(.SwapAll))
+                }
+            }
         }
     }
+}
+/// What the bar says about what was found, and whether that is good.
+priv fn told_of(s: State, f: Find) -> (str, bool) {
+    if f.query.text.is_empty() { return ("", true) }
+    if f.told is .Some((rev, words)) { if s.has_tab() { if rev == s.tabs[s.at].doc.rev() { return (words.clone(), true) } } }
+    if f.hits.is_empty() { return ("No results", false) }
+    let sel = if s.has_tab() { s.tabs[s.at].doc.sel } else { text.Sel {} }
+    let all = "${thousands(f.hits.len())}${if f.hits.len() >= HITS_MOST { "+" } else { "" }}"
+    let nth = for i in 0..f.hits.len() { if f.hits[i].from == sel.from() && f.hits[i].to == sel.to() { break i + 1 } } else { 0u64 }
+    (if nth > 0 { "${thousands(nth)} of $all" } else { all }, true)
 }
 
 /// A switch that is a letter or two.

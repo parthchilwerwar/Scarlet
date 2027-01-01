@@ -1,0 +1,222 @@
+/// The files that a message names: `@prices.py`, or `@"my file.py"` when there is a space in the name. Pure: what is a file here is
+/// asked with a function.
+namespace scarlet.agent
+
+/// The bytes of the message from the `@` on, and the name without the sign and without quotes.
+@derive(Eq, Show)
+pub struct Mention { pub from: u64, pub to: u64, pub name: str }
+
+/// An `@` after one of these is part of an address, a path or code.
+priv fn holds_on(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b == '-' || b == '+' || b == '/' || b == '\\' || b == '@' || b == '`' }
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// Where an `@` stands that could begin a name: not in code, and not inside a word.
+priv fn starts_in(words: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let b = std.bytes.of_str(words)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '`' {
+            let k = i
+            while k < b.len() && b[k] == '`' { k += 1 }
+            i = after_code(b, k, k - i)
+            continue
+        }
+        if b[i] == '@' && (i == 0 || !holds_on(b[i - 1])) { out.push(i) }
+        i += 1
+    }
+    out
+}
+/// Code ends with as many ticks as it began with. A block without an end goes on to the end of the text; fewer ticks are only ticks.
+priv fn after_code(b: [u8], from: u64, ticks: u64) -> u64 {
+    let i = from
+    while i < b.len() {
+        if b[i] != '`' {
+            i += 1
+            continue
+        }
+        let k = i
+        while k < b.len() && b[k] == '`' { k += 1 }
+        if k - i == ticks { return k }
+        i = k
+    }
+    if ticks >= 3 { b.len() } else { from }
+}
+
+/// All names in the message. `spaced` are the names of files with a space, which can also be written without quotes; `known` tells
+/// whether there is a file of that name.
+pub fn mentions(words: str, spaced: Vec<str>, known: (str) -> bool) -> Vec<Mention> {
+    let out: Vec<Mention> = []
+    let b = std.bytes.of_str(words)
+    let last: u64 = 0
+    for at in starts_in(words) {
+        if at < last { continue }
+        let from = at + 1
+        if from < b.len() && b[from] == '"' {
+            let end = from + 1
+            while end < b.len() && b[end] != '"' && b[end] != '\n' { end += 1 }
+            if end < b.len() && b[end] == '"' && end > from + 1 && !is_blank(b[from + 1]) && !is_blank(b[end - 1]) {
+                out.push(Mention { from: at, to: end + 1, name: words[from + 1..end].clone() })
+                last = end + 1
+            }
+            continue
+        }
+        let name: str = ""
+        for s in spaced { if s.len() > name.len() && words[from..].starts_with(s) && (from + s.len() == b.len() || !holds_on(b[from + s.len()])) { name = s.clone() } }
+        if name.is_empty() {
+            let end = from
+            while end < b.len() && !is_blank(b[end]) && b[end] != '"' && b[end] != '`' { end += 1 }
+            name = name_in(words[from..end], known)
+        }
+        if name.is_empty() { continue }
+        last = from + name.len()
+        out.push(Mention { from: at, to: last, name })
+    }
+    out
+}
+/// The name at the beginning of `all`: the longest one that there is, and otherwise what looks like one. `see @a.rs.` ends with a full
+/// stop, `@a.rs:12` names a line, and some languages write no spaces.
+priv fn name_in(all: str, known: (str) -> bool) -> str {
+    let most = all.len()
+    while most > 0 {
+        if known(all[0..most].clone()) { return all[0..most].clone() }
+        if !is_mark(all.byte(most - 1)) { break }
+        most -= 1
+    }
+    for i in 0..most { if all.byte(i) == ':' || all.byte(i) == '#' || all.byte(i) >= 128 { if i > 0 && all.is_char_boundary(i) && known(all[0..i].clone()) { return all[0..i].clone() } } }
+    let end: u64 = 0
+    while end < all.len() && !is_cut(all.byte(end)) { end += 1 }
+    while end > 0 && all.byte(end - 1) == '.' { end -= 1 }
+    all[0..end].clone()
+}
+priv fn is_cut(b: u8) -> bool { for x in std.bytes.of_str("()[]{}<>',;:#?!*|=&%$") { if x == b { return true } } else { false } }
+priv fn is_mark(b: u8) -> bool { b == '.' || is_cut(b) }
+
+/// What stands between the last `@` and the caret, as far as it can be the beginning of a name: where the `@` is, and the letters. With
+/// it goes how far the name reaches behind the caret.
+pub fn mention_at(words: str, caret: u64) -> Option<(u64, str, u64)> {
+    let b = std.bytes.of_str(words)
+    let at: Option<u64> = .None
+    for x in starts_in(words) { if x < caret { at = .Some(x) } }
+    let from = at? + 1
+    let quoted = from < caret && b[from] == '"'
+    if quoted { from += 1 }
+    for i in from..caret { if b[i] == '\n' || b[i] == '"' { return .None } }
+    let to = caret
+    if quoted {
+        while to < b.len() && b[to] != '"' && b[to] != '\n' { to += 1 }
+        // A quote that isn't there yet ends the name at the caret.
+        to = if to < b.len() && b[to] == '"' { to + 1 } else { caret }
+    } else {
+        while to < b.len() && !is_blank(b[to]) && !is_cut(b[to]) && b[to] != '"' && b[to] != '`' { to += 1 }
+        while to > caret && b[to - 1] == '.' { to -= 1 }
+    }
+    .Some((at?, words[from..caret].clone(), to))
+}
+
+/// How a name is written into a message.
+pub fn as_mention(name: str) -> str {
+    let plain = true
+    for b in std.bytes.of_str(name) { if is_blank(b) { plain = false } }
+    if plain || name.contains("\"") { "@$name" } else { "@\"$name\"" }
+}
+
+/// Whether a name that no file has was surely meant for one: it ends like a file. `@app.route`, `@types/node` and `@dataclass` don't.
+pub fn looks_like_file(name: str) -> bool {
+    let last = name.split("/")
+    let parts = last[last.len() - 1].split(".")
+    if parts.len() < 2 { return false }
+    let end = parts[parts.len() - 1].lower()
+    for x in std.text.split_whitespace(ENDINGS) { if x == end { return true } } else { false }
+}
+const ENDINGS: str = "adoc asm astro awk bash bat bib bin blade blood bmp bzl c cc cfg cjs clj cljs cmake cmd conf cpp cs csproj css csv cts cu cxx dart db diff dockerfile docx elm env erb erl ex exs f90 fish fs fsx gd gif glsl go gql gradle graphql groovy h haml hbs hcl heex hh hpp hrl hs htm html hxx ico ini ino ipynb java jl jpeg jpg js json json5 jsonc jsonl jsp jsx key kt kts less lock log lua m make markdown md mdx mjs ml mli mm mod mts mustache nim nix odin org patch pas pdf pem php pl plist pm png proto prisma ps1 psd1 psm1 pug py pyi pyx r rake rb res rkt rs rst sass sbt scala scm scss sh sln sol sql sqlite srt sty styl sum sv svelte svg swift tcl tex tf tfvars toml tpl ts tsv tsx twig txt v vb vbs vhd vim vue wasm wat webp wgsl xaml xcodeproj xhtml xlsx xml yaml yml zig zsh"
+
+/// What came of a name: one file, several that are called so, or none.
+@derive(Eq, Show)
+pub enum Found { One(str), Several(Vec<str>), Nobody }
+/// The file that is meant: by its whole place in the project or by the end of it, and then also when only capitals differ.
+pub fn file_called(name: str, names: Vec<str>) -> Found {
+    let want = name.replace("\\", "/")
+    while want.starts_with("./") { want = want[2..].clone() }
+    if want.is_empty() { return .Nobody }
+    let low = want.lower()
+    let (same, like): (Vec<str>, Vec<str>) = ([], [])
+    let n = want.len()
+    for x in names {
+        if x.len() < n || !(x.len() == n || x.byte(x.len() - n - 1) == '/') || !x.is_char_boundary(x.len() - n) { continue }
+        let end = x[x.len() - n..]
+        if end == want {
+            if x.len() == n { return .One(x.clone()) }
+            same.push(x.clone())
+        } else if end.lower() == low { like.push(x.clone()) }
+    }
+    let all = if same.is_empty() { like } else { same }
+    if all.is_empty() { .Nobody } else if all.len() == 1 { .One(all[0].clone()) } else { .Several(all.clone()) }
+}
+/// The shortest end of its place that means this file and no other.
+pub fn shortest(rel: str, names: Vec<str>) -> str {
+    let parts = rel.split("/")
+    for k in 1..parts.len() {
+        let end = std.text.join(parts[parts.len() - k..].to_vec(), "/")
+        if file_called(end, names) == .One(rel.clone()) { return end }
+    }
+    rel.clone()
+}
+
+priv fn named_there(words: str) -> str {
+    let files: Vec<str> = ["prices.py", "src/a.rs", "my file.py", "docs/my other file.md", "app/(shop)/page.tsx", "größe.txt"]
+    let out: Vec<str> = []
+    for m in mentions(words, ["my file.py", "my other file.md"], { n => file_called(n, files) is .One(_) }) { out.push("${m.from}-${m.to} ${m.name}") }
+    std.text.join(out, "|")
+}
+test "names in a message: with full stops, lines, quotes and brackets, and what isn't one" {
+    assert named_there("look at @prices.py") == "8-18 prices.py"
+    assert named_there("(@a.rs) @src/a.rs, and @a.rs.") == "1-6 a.rs|8-17 src/a.rs|23-28 a.rs"
+    assert named_there("@a.rs:12 or @a.rs#L3") == "0-5 a.rs|12-17 a.rs"
+    assert named_there("@\"my file.py\" and @my file.py now") == "0-13 my file.py|18-29 my file.py"
+    assert named_there("@my other file.md") == "0-17 my other file.md"
+    assert named_there("see @app/(shop)/page.tsx!") == "4-24 app/(shop)/page.tsx"
+    assert named_there("@größe.txt看") == "0-12 größe.txt"
+    assert named_there("看@prices.py里") == "3-13 prices.py"
+    // Words that name no file are found as well, for somebody has to say that there is none.
+    assert named_there("@nofile.py?") == "0-10 nofile.py"
+    assert named_there("me@example.com, a/@types/node, \\@x, `@prices.py`") == ""
+    assert named_there("```\n@prices.py\n``` then @a.rs") == "24-29 a.rs"
+    assert named_there("```\n@prices.py") == ""
+    assert named_there("one ` and @a.rs") == "10-15 a.rs"
+    assert named_there("@ alone, @\" and @\"\"") == ""
+}
+
+test "an address, a decorator and a package are not taken for a file that is missing" {
+    for x in ["dataclass", "app.route", "types/node", "angular/core", "pytest.mark.parametrize", "example.com", "media", "Override", "functools.lru_cache", "2"] { assert !looks_like_file(x) }
+    for x in ["prices.py", "src/a.rs", "README.md", "a/b/c.test.ts", ".env"] { assert looks_like_file(x) }
+}
+
+test "the name before the caret, and how far it goes on behind it" {
+    assert mention_at("look at @pri", 12) == .Some((8, "pri", 12))
+    assert mention_at("look at @prices.py now", 12) == .Some((8, "pri", 18))
+    assert mention_at("(@pri)", 5) == .Some((1, "pri", 5))
+    assert mention_at("@pri.", 4) == .Some((0, "pri", 4))
+    assert mention_at("@\"my fi", 7) == .Some((0, "my fi", 7))
+    assert mention_at("@\"my file.py\" x", 7) == .Some((0, "my fi", 13))
+    assert mention_at("@\"my file.py\" x", 15) == .None
+    assert mention_at("me@home", 7) == .None
+    assert mention_at("`@data", 6) == .None
+    assert mention_at("@a\nb", 4) == .None
+    assert mention_at("x @", 3) == .Some((2, "", 3))
+}
+
+test "a name is as short as it can be and still means one file" {
+    let files: Vec<str> = ["prices.py", "shop/prices.py", "shop/a/tax.py", "shop/b/tax.py", "README.md"]
+    assert file_called("prices.py", files) == .One("prices.py")
+    assert file_called("shop/prices.py", files) == .One("shop/prices.py")
+    assert file_called("tax.py", files) == .Several(["shop/a/tax.py", "shop/b/tax.py"])
+    assert file_called("readme.md", files) == .One("README.md")
+    assert file_called(".\\shop\\prices.py", files) == .One("shop/prices.py")
+    assert file_called("rices.py", files) == .Nobody
+    assert file_called("../prices.py", files) == .Nobody
+    assert shortest("shop/b/tax.py", files) == "b/tax.py"
+    assert shortest("shop/prices.py", files) == "shop/prices.py"
+    assert shortest("README.md", files) == "README.md"
+    assert as_mention("my file.py") == "@\"my file.py\"" && as_mention("a.rs") == "@a.rs"
+}

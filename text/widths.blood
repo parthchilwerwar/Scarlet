@@ -8,11 +8,15 @@ pub const TAB: f32 = 4.0
 
 pub struct Widths {
     priv known: Map<str, f32> = Map.new()
+    /// How many turned out wider or narrower than they were taken for.
+    learned: u64 = 0
 }
 
 pub fn Widths.learn(mut w: Widths, g: str, wide: f32) {
     // What has no width of its own still needs a place for the caret.
-    w.known.insert(g.clone(), if wide > 0.2 && wide < 40.0 { wide } else { 1.0 })
+    let now: f32 = if wide > 0.2 && wide < 40.0 { wide } else { 1.0 }
+    if now != w.of(g, 0.0) { w.learned += 1 }
+    w.known.insert(g.clone(), now)
 }
 
 /// How wide the character `g` is when it stands at column `col`.
@@ -41,9 +45,9 @@ pub fn Widths.unknown(w: Widths, s: str, mut out: Vec<str>) {
     }
 }
 
-/// The column of byte `at` of the line `s`.
-pub fn Widths.column_in(w: Widths, s: str, at: u64) -> f32 {
-    let (i, col) = (0u64, 0.0f32)
+/// The column of byte `at` of the line `s`, which begins in column `start`.
+pub fn Widths.column_in(w: Widths, s: str, at: u64, start: f32 = 0.0) -> f32 {
+    let (i, col) = (0u64, start)
     while i < s.len() && i < at {
         let n = after(s, i)
         col += w.of(s[i..n], col)
@@ -52,9 +56,9 @@ pub fn Widths.column_in(w: Widths, s: str, at: u64) -> f32 {
     col
 }
 
-/// The byte of the line `s` that lies nearest to column `col`, which may lie between two.
-pub fn Widths.byte_at(w: Widths, s: str, col: f32) -> u64 {
-    let (i, c) = (0u64, 0.0f32)
+/// The byte of the line `s`, which begins in column `start`, that lies nearest to column `col`. That may lie between two.
+pub fn Widths.byte_at(w: Widths, s: str, col: f32, start: f32 = 0.0) -> u64 {
+    let (i, c) = (0u64, start)
     while i < s.len() {
         let n = after(s, i)
         let wide = w.of(s[i..n], c)
@@ -86,6 +90,17 @@ pub fn Buffer.nth_in_line(b: Buffer, at: u64) -> u64 {
         n += 1
     }
     n
+}
+
+/// The place before the character `n` of line `line`, or the line's end when it has fewer.
+pub fn Buffer.nth_of_line(b: Buffer, line: u64, n: u64) -> u64 {
+    let s = b.line(line)
+    let (i, k) = (0u64, 0u64)
+    while i < s.len() && k < n {
+        i = after(s, i)
+        k += 1
+    }
+    b.line_start(line) + i
 }
 
 /// Where the lines of `words` break when `cols` letters fit in a row: after a space, unless that lies too far back. Every byte is in one

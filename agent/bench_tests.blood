@@ -52,3 +52,11 @@ pub fn bench_step_rules(mut b: std.perf.Bencher) -> u64 {
     while b.step() { n += rules(.Open).len() + tools_weight(.Open) }
     n
 }
+/// A model that quotes lines wrong in a file of 100,000 lines: that is done in the window, once for each proposal.
+pub fn bench_step_closest(mut b: std.perf.Bencher) -> u64 {
+    let text: str = ""
+    for i in 0u64..100_000 { text.push("    let value_$i = compute(${i * 7}, other) + something_${i % 13}\n") }
+    let n: u64 = 0
+    while b.step() { if near_place(text, "    let value = compute(70001, others) + something\n    let b = 3", "x") is .Err(_) { n += 1 } }
+    n
+}

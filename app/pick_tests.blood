@@ -156,3 +156,66 @@ test "Enter opens the file at the place that was found" {
         assert doc.buf.slice(doc.sel.from(), doc.sel.to()) == "Größe"
     }
 }
+
+test "Enter that comes before the list waits for it" {
+    // The names of a large project are still being read.
+    let s = made()
+    s.names = []
+    let r = rig(move s)
+    r.ctrl('p')
+    r.turn(.Commit { text: "main" })
+    assert foot_of(picked(r)) == "Reading the names of the files"
+    r.hit(.Enter)
+    assert r.s.pick.is_some() && r.s.jobs.is_empty()
+    say(mut r, .Heard(.Names { no: 1, all: "README.md\0src/domain.rs\0src/main.rs\0" }))
+    assert r.s.pick.is_none() && r.s.tabs[r.s.at].name == "main.rs"
+    // Writing on takes the Enter back, and a name that isn't there opens nothing.
+    for (more, name) in [("x", ""), ("", "main.rs")] {
+        let s = made()
+        s.names = []
+        let n = s.tabs.len()
+        let r = rig(move s)
+        r.ctrl('p')
+        r.turn(.Commit { text: "main" })
+        if more.is_empty() { r.hit(.Enter) } else {
+            r.hit(.Enter)
+            r.turn(.Commit { text: more.clone() })
+        }
+        say(mut r, .Heard(.Names { no: 1, all: "src/main.rs\0" }))
+        if name.is_empty() { assert r.s.pick.is_some() && r.s.tabs.len() == n } else { assert r.s.tabs[r.s.at].name == name }
+    }
+}
+
+test "Enter never opens what was found for the words before" {
+    let r = rig(made())
+    r.ctrl_shift('f')
+    r.turn(.Commit { text: "a" })
+    answer(mut r, r.s.seek_no, ["README.md"], true)
+    r.turn(.Commit { text: "b" })
+    r.hit(.Enter)
+    assert r.s.pick.is_some() && r.s.jobs.is_empty()
+    // Nothing yet, and then the first one.
+    answer(mut r, r.s.seek_no, [], false)
+    assert r.s.pick.is_some()
+    answer(mut r, r.s.seek_no, ["src/scan.rs", "src/main.rs"], false)
+    assert r.s.pick.is_none() && r.s.tabs[r.s.at].name == "scan.rs"
+}
+
+test "the keys that open the picker work in it, too: once more goes on, another one changes what it is for" {
+    let r = rig_of("cat")
+    r.s.root = "/p"
+    r.s.names = ["a.rs", "b.rs", "c.rs"]
+    r.ctrl('p')
+    r.ctrl('p')
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Files && p.at == 1
+    r.ctrl_shift('p')
+    r.types("sav")
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Commands && p.text == "sav"
+    r.ctrl_shift('f')
+    r.types("x")
+    r.ctrl_shift('h')
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Words && p.swap && p.text == "x"
+}

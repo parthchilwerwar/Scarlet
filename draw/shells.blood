@@ -4,7 +4,7 @@ namespace scarlet
 fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
     let h = s.foot_h()
     if h == 0.0 { return }
-    v.col("shells", ui.Box { h: px(h), style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+    v.col("shells", ui.Box { h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
         divider(mut v, "l")
         v.row("head", ui.Box { h: px(SHELL_HEAD - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
             for i in 0..s.shells.all.len() {
@@ -52,6 +52,8 @@ priv fn shell_input(e: ui.InputEvent, follows: bool) -> ui.Reply<Msg> {
         .Key { key, repeat } => {
             if e.mods.cmd {
                 let own = key == ch('c') || key == ch('v') || key is .Up | .Down
+                // Those of the size are for the whole window, as in other terminals.
+                if key == ch('-') || key == ch('=') || key == ch('+') || key == ch('0') { return .Pass }
                 if e.mods.opt || (e.mods.shift && !own) || key is .Tab || key == ch('`') { return .Pass }
             }
             .Send(.Shell(.Key { key, mods: e.mods, repeat }))

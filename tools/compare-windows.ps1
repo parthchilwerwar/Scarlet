@@ -1,7 +1,9 @@
 # Compares Scarlet with VS Code, Zed and Cursor on Windows: time from the start to the text on the screen, opening large files, typing, memory, size.
 # It installs the other three and takes the screen, the keyboard and the foreground for itself: for the workflow's computer, not for one that somebody uses.
 #
-#     pwsh tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work C:\compared -Rounds 7 [-Only scarlet,zed]
+#     pwsh tools/compare-windows.ps1 -Scarlet dist\Scarlet\scarlet.exe -Work C:\compared -Rounds 7 [-Only scarlet,zed] [-Older old\scarlet.exe]
+#
+# With -Older an earlier Scarlet is measured too, and with "scarlet composed" in -Only this one as it is with SCARLET_COMPOSED=1.
 #
 # How it looks: a part of the screen is copied (BitBlt, as for any picture of the screen) again and again. No editor is asked
 # anything, and none knows. How many milliseconds really lay between two looks is measured and stands with the results.
@@ -13,7 +15,7 @@
 # Every picture of the first round goes into the log for a person to look at. The later rounds are compared with it, and what differs is told.
 #
 # Cursor wants an account before it shows a file. For it only the time to that first page and the memory there are measured, never as "the text".
-param([Parameter(Mandatory)][string]$Scarlet, [Parameter(Mandatory)][string]$Work, [int]$Rounds = 7, [string[]]$Only)
+param([Parameter(Mandatory)][string]$Scarlet, [Parameter(Mandatory)][string]$Work, [int]$Rounds = 7, [string[]]$Only, [string]$Older)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -258,12 +260,16 @@ $codeArgs = "--user-data-dir=`"$now\data`" --extensions-dir=`"$now\extensions`""
 
 # "at": where lines 3 to 20 of the text are, seen from the window's upper left corner: x, y, w, h. "line": where line 2 is, in which is typed.
 $editors = [ordered]@{
-    "scarlet" = @{ at = 301, 130, 496, 392; line = 301, 108, 496, 21; words = ""; keeps = "Scarlet\last"; text = "scarlet 1`nfolder`t$project`nat`t0`ntab`t0`t0`t$small`n"; env = @{ APPDATA = $now } }
+    "scarlet" = @{ at = 301, 130, 496, 392; line = 301, 109, 440, 19; words = ""; keeps = "Scarlet\last"; text = "scarlet 1`nfolder`t$project`nat`t0`ntab`t0`t0`t$small`n"; env = @{ APPDATA = $now } }
     "vscode" = @{ from = "Microsoft.VisualStudioCode"; at = 420, 128, 440, 342; line = 420, 109, 440, 19; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
     "vscode, no AI, no extensions" = @{ from = "Microsoft.VisualStudioCode"; at = 420, 128, 440, 342; line = 420, 109, 440, 19; words = "$codeArgs --disable-extensions `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($bare | ConvertTo-Json) }
-    "zed" = @{ from = "ZedIndustries.Zed"; at = 84, 159, 490, 432; line = 84, 135, 490, 24; words = "--user-data-dir `"$now\data`" `"$project`" `"$small`""; keeps = "data\config\settings.json"; text = ($zedQuiet | ConvertTo-Json); env = @{ ZED_ALLOW_EMULATED_GPU = "1" } }
+    "zed" = @{ from = "ZedIndustries.Zed"; at = 84, 159, 490, 432; line = 84, 137, 440, 19; words = "--user-data-dir `"$now\data`" `"$project`" `"$small`""; keeps = "data\config\settings.json"; text = ($zedQuiet | ConvertTo-Json); env = @{ ZED_ALLOW_EMULATED_GPU = "1" } }
     "cursor" = @{ from = "Anysphere.Cursor"; at = 421, 314, 440, 230; line = $null; words = "$codeArgs `"$project`" `"$small`""; keeps = "data\User\settings.json"; text = ($quiet | ConvertTo-Json) }
 }
+# What is typed is looked for in parts of one size, so that a look takes as long for each of them.
+$editors["scarlet composed"] = $editors["scarlet"].Clone(); $editors["scarlet composed"].env = @{ APPDATA = $now; SCARLET_COMPOSED = "1" }
+if (-not $Only) { $Only = @($editors.Keys | Where-Object { $_ -ne "scarlet composed" }) }
+if ($Older) { $Older = (Resolve-Path $Older).Path; $editors["scarlet before"] = $editors["scarlet"].Clone(); $Only += "scarlet before" }
 if ($Only) { foreach ($n in @($editors.Keys)) { if ($n -notin $Only) { $editors.Remove($n) } } }
 
 # ---- Pictures
@@ -280,6 +286,7 @@ function Look($name, $at) {
         $p.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
         $words = [Convert]::ToBase64String($m.ToArray())
         Write-Host "::group::picture $name"
+        Write-Host "Letters in the next lines: $($words.Length)"
         for ($i = 0; $i -lt $words.Length; $i += 4000) { Write-Host ("jpg:${name}:" + $words.Substring($i, [Math]::Min(4000, $words.Length - $i))) }
         Write-Host "::endgroup::"
     }
@@ -319,6 +326,8 @@ $zip = Join-Path $Work "scarlet.zip"
 Compress-Archive -Path (Join-Path (Split-Path $Scarlet) "*") -DestinationPath $zip -Force
 $sizes["scarlet"] = @{ version = "this build"; download = [Math]::Round((Get-Item $zip).Length / 1e6, 1); disk = Megabytes (Split-Path $Scarlet); from = "the zip" }
 $exe["scarlet"] = $Scarlet
+if ($editors["scarlet composed"]) { $exe["scarlet composed"] = $Scarlet; $sizes["scarlet composed"] = $sizes["scarlet"] }
+if ($editors["scarlet before"]) { $exe["scarlet before"] = $Older; $sizes["scarlet before"] = @{ version = "before"; download = 0; disk = Megabytes (Split-Path $Older); from = "an earlier run" } }
 "winget $(winget --version)"
 foreach ($e in $pinned) {
     if (-not ($editors.Values | Where-Object { $_.from -eq $e.id })) { continue }

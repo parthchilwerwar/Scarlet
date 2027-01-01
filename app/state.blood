@@ -20,10 +20,15 @@ pub enum Msg {
     Files(FilesMsg)
     Pick(PickMsg)
     Chat(ChatMsg)
+    /// The messages that wait for the agent.
+    Queue(QueueMsg)
+    /// Commands behind a `/`, and the person's own.
+    Slash(SlashMsg)
     Crew(CrewMsg)
     Key(KeyMsg)
     Review(ReviewMsg)
     Quick(QuickMsg)
+    Remark(RemarkMsg)
     Shell(ShellMsg)
     Git(GitMsg)
     Serve(ServeMsg)
@@ -162,6 +167,8 @@ pub struct Tab {
     /// Changes that the agent proposed, in order, and where they are drawn.
     pub blocks: Vec<text.Block> = []
     pub hunks: Vec<Hunk> = []
+    /// The rows of each of them, where long lines go on in the next row.
+    pub folds: Vec<Vec<(u64, text.Row)>> = []
     /// What the agent wants to happen to the file itself.
     pub fate: Fate = .Stays
     /// The file is being renamed or deleted right now.
@@ -169,6 +176,9 @@ pub struct Tab {
     /// So many were given up because their lines were changed.
     pub dropped: u64 = 0
     pub quick: Option<Quick> = .None
+    /// What the person said about lines of it, and the box in which they are saying something.
+    pub remarks: Vec<Remark> = []
+    pub saying: Option<Remark> = .None
     /// The question of a guest that the changes belong to; 0 when they are ours. They are decided as a whole.
     pub guest: u64 = 0
     /// The lines that are not as they were at the last commit, for a text of `marked` lines. 
@@ -207,7 +217,8 @@ pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0 }
 
 /// What the pointer holds: letters, words or lines from what was pressed first, or the scrollbar at a place of its thumb.
 @derive(Copy, Eq, Show)
-pub enum Hold { Letters, Words(text.Sel), Lines(text.Sel), Bar(f32) }
+/// `Adding`: what one more cursor chooses; by words when it began with one.
+pub enum Hold { Letters, Adding(Option<text.Sel>), Words(text.Sel), Lines(text.Sel), Bar(f32) }
 
 /// The bar that finds words in the open text.
 pub struct Find {
@@ -215,12 +226,19 @@ pub struct Find {
     pub hits: Vec<text.Hit> = []
     /// The text it was looked up in.
     pub rev: u64 = 0
+    /// The row under it, which puts something else in its place.
+    pub swap: bool = false
+    /// What was just replaced, in words, for the text with this number.
+    pub told: Option<(u64, str)> = .None
 }
 
 pub struct State {
     pub w: f32 = 1280.0
     pub h: f32 = 800.0
     pub scale: f32 = 1.0
+    /// The panel that gave way because both don't fit, and whether the files were there before the last message.
+    pub tucked: Option<Side> = .None
+    pub files_were: bool = true
     pub focused: bool = true
     pub files: Panel = Panel { w: 248.0 }
     pub agent: Panel = Panel { w: 340.0 }
@@ -235,6 +253,8 @@ pub struct State {
     pub root: str = ""
     pub no: u64 = 0
     pub asked_no: u64 = 0
+    /// Nobody has said yet whether that one could be opened.
+    pub folder_due: bool = false
     pub tree: project.Tree = project.Tree {}
     pub tree_top: f32 = 0.0
     /// The tree is being unfolded as far as this file.
@@ -271,14 +291,17 @@ pub struct State {
     pub typing: bool = false
     pub home: Home = .Code
     pub composing: str = ""
-    /// The caret shows, and was moved since the last blink.
+    /// The caret shows, and when that changes next.
     pub lit: bool = true
-    pub fresh: bool = true
+    pub beat_due: u64 = 0
     /// How many beats the caret has had since anything was typed or clicked. After BEATS of them it stays lit.
     pub beats: u32 = 0
     pub find: Option<Find> = .None
     pub wishes: Vec<Wish> = []
     pub chat: Chat = Chat.new()
+    pub queue: Queue = Queue {}
+    pub deeds: Deeds = Deeds {}
+    pub notices: Notices = Notices {}
     pub crew: Crew = Crew {}
     /// The box for the key of the service, while it is open.
     pub key: Option<KeyBox> = .None
@@ -303,6 +326,10 @@ pub struct State {
     pub guest: Guest = Guest {}
     pub room: Room = Room {}
     pub back_to: Back = Back {}
+    pub decisions: Decisions = Decisions {}
+    pub proof: Proofs = Proofs {}
+    pub lineup: Lineup = Lineup {}
+    pub remarks: Remarks = Remarks {}
     pub basics: Basics = Basics {}
     pub speed: Speed = Speed {}
 }
@@ -336,7 +363,7 @@ pub fn Tab.gutter(t: Tab) -> f32 {
 
 /// How far the text can be scrolled: until its last lines stand at the top.
 pub fn Tab.most(t: Tab, h: f32) -> f64 { std.f64.max(t.tall() - std.f64.min(h.to_f64() * 0.5, 6.0 * CODE_ROW.to_f64()), 0.0) }
-fn Tab.tall(t: Tab) -> f64 { (t.doc.buf.lines() + t.rows_before(std.u64.MAX)).to_f64() * CODE_ROW.to_f64() + CODE_TOP.to_f64() }
+fn Tab.tall(t: Tab) -> f64 { (t.doc.rows_all() + t.rows_before(std.u64.MAX)).to_f64() * CODE_ROW.to_f64() + CODE_TOP.to_f64() }
 /// The rows of proposed lines that stand before line `line`.
 pub fn Tab.rows_before(t: Tab, line: u64) -> u64 {
     let n: u64 = 0
@@ -356,33 +383,36 @@ pub fn Tab.thumb(t: Tab, h: f32) -> Option<(f32, f32)> {
 }
 
 /// The line drawn at `y` points of the code, or the nearest one.
-pub fn Tab.line_at(t: Tab, y: f32) -> u64 {
+pub fn Tab.line_at(t: Tab, y: f32) -> u64 { t.row_under(y).0 }
+/// The same, and which of its rows that is. It has one, but for long lines that go on in the next.
+fn Tab.row_under(t: Tab, y: f32) -> (u64, u64) {
     let row = (std.f64.max(y.to_f64() + t.top - CODE_TOP.to_f64(), 0.0) / CODE_ROW.to_f64()).to_u64()
     let more: u64 = 0
     for k in t.hunks {
-        if row < k.line + more { break }
+        let before = t.doc.rows_to(k.line) + more
+        if row < before { break }
         // On a proposed line: the one behind it.
-        if row < k.line + more + k.rows { return std.num.min(k.line, t.doc.buf.lines() - 1) }
+        if row < before + k.rows { return (std.num.min(k.line, t.doc.buf.lines() - 1), 0) }
         more += k.rows
     }
-    std.num.min(row - more, t.doc.buf.lines() - 1)
+    t.doc.line_at_row(row - more)
 }
 /// Where line `line` is drawn.
-pub fn Tab.y_of(t: Tab, line: u64) -> f32 { (CODE_TOP.to_f64() + (line + t.rows_before(line)).to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
+pub fn Tab.y_of(t: Tab, line: u64) -> f32 { (CODE_TOP.to_f64() + (t.doc.rows_to(line) + t.rows_before(line)).to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
 /// Where column `col` is drawn.
 pub fn Tab.x_of(t: Tab, col: f32) -> f32 { t.gutter() + col * CELL - t.left }
 
 /// Where the caret is in the window.
 pub fn State.caret_rect(s: State) -> ui.Rect {
     let t = s.tabs[s.at]
-    let at = t.doc.sel.caret
-    ui.Rect { x: s.width_of(.Files) + t.x_of(t.doc.column_of(at)), y: TABS_H + t.y_of(t.doc.buf.line_of(at)), w: 2.0, h: CODE_ROW }
+    let at = t.spot_of(t.doc.sel.caret)
+    ui.Rect { x: s.width_of(.Files) + at.x, y: TABS_H + at.y, w: 2.0, h: CODE_ROW }
 }
 
 /// The byte of the text at a point of the code.
 pub fn Tab.byte_at(t: Tab, x: f32, y: f32) -> u64 {
-    let line = t.line_at(y)
-    t.doc.at_column(line, std.f32.max(x + t.left - t.gutter(), 0.0) / CELL)
+    let (line, nth) = t.row_under(y)
+    t.doc.at_row_column(line, nth, std.f32.max(x + t.left - t.gutter(), 0.0) / CELL)
 }
 
 /// How wide a panel is drawn: as wide as it was pulled, but the editor keeps its room.

@@ -21,6 +21,8 @@ pub struct Form {
     pub writing: bool = false
     /// Why that didn't work.
     pub trouble: str = ""
+    /// It is for a command of the person's own, which had this name before; "" for a new one.
+    pub deed: Option<str> = .None
     /// How it was when the form was opened.
     priv was: agent.Persona
 }
@@ -70,7 +72,10 @@ pub fn State.form_at(s: State) -> FormAt {
     FormAt { x: std.f32.round((s.w - w) * 0.5), y: std.f32.round(std.f32.max((s.h - h) * 0.35, 20.0)), w, h, rows }
 }
 
-fn State.is_new_form(s: State) -> bool { if s.crew.form is .Some(f) { f.id == 0 } else { false } }
+fn State.is_new_form(s: State) -> bool { if s.crew.form is .Some(f) { f.id == 0 && f.deed.is_none() } else { false } }
+pub fn State.is_deed_form(s: State) -> bool { if s.crew.form is .Some(f) { f.deed.is_some() } else { false } }
+/// A command's name as it was typed, with or without its `/`.
+priv fn Form.deed_name(f: Form) -> str { if f.name.trim().starts_with("/") { f.name.trim()[1..].trim().clone() } else { f.name.trim().clone() } }
 
 /// Where the keyboard goes in the form.
 fn wish_id() -> ui.Id { ui.key("window").child("form").child("panel").child("in").child("wish").child("w").child("f") }
@@ -95,6 +100,7 @@ pub fn State.model(s: State) -> str {
 
 /// What keeps the form from being kept; "" when nothing does.
 pub fn State.lacks(s: State, f: Form) -> str {
+    if f.deed is .Some(was) { return s.deed_lacks(was, f.deed_name(), f.orders.text()) }
     let p = f.persona()
     if p.name.is_empty() { return "Give it a name." }
     for x in s.crew.all { if x.id != p.id && x.name.lower() == p.name.lower() { return "There is already one by this name." } }
@@ -151,20 +157,21 @@ fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
             let at = s.form_at()
             on(mut s, .MenuOpen { x: at.x + at.w * 0.5 + 7.0, y: at.y + FORM_HEAD + 68.0 + (if s.is_new_form() { FORM_WISH } else { 0.0 }), of: .Kinds }, mut c)
         }
-        .To(x) => c.focus(match x { .Wish => wish_id(), .Name => name_id(), .Model => model_id(), .Orders => orders_id() })
+        .To(x) => c.focus(match x { .Wish => wish_id(), .Name => name_id(), .Model => if s.is_deed_form() { orders_id() } else { model_id() }, .Orders => orders_id() })
         .Save => s.save_form(mut c)
         .Delete(id) => if s.persona(id).is_some() { s.ask(.Persona(id), mut c) }
     }
 }
-priv fn State.open_form(mut s: State, move p: agent.Persona, mut c: ui.Cmds<Msg>) {
+fn State.open_form(mut s: State, move p: agent.Persona, mut c: ui.Cmds<Msg>, deed: Option<str> = .None) {
     s.menu = .None
     s.pick = .None
     s.chat.hint = .None
     s.agent.shown = true
     s.hush()
     let new = p.id == 0
-    s.crew.form = .Some(Form.of(p))
-    c.focus(if new { wish_id() } else { orders_id() })
+    let nameless = p.name.is_empty()
+    s.crew.form = .Some(Form { deed: deed.clone(), ..Form.of(p) })
+    c.focus(if deed.is_some() { if nameless { name_id() } else { orders_id() } } else if new { wish_id() } else { orders_id() })
 }
 /// Has the chosen model write the name and the instructions from the sentence.
 priv fn State.write_agent(mut s: State) {
@@ -209,7 +216,7 @@ fn State.take_agent(mut s: State, mut step: agent.Step, want: agent.Want) {
         step.finish("Refused: it needs a name, and instructions of at most ${agent.ORDERS_MOST} bytes.", "No agent was filled in: ${if p.orders.len() > agent.ORDERS_MOST { "its instructions are too long" } else { "its name or its instructions are missing" }}", true)
         return
     }
-    if s.crew.form.is_some() || s.ask.is_some() || s.key.is_some() {
+    if s.crew.form.is_some() || s.ask.is_some() || s.key.is_some() || s.room.open {
         step.finish("Refused: something else is open in the window. Show the person the name and the instructions in your answer instead.", "The form for “${p.name}” was not opened, for something else is open", true)
         return
     }
@@ -241,6 +248,11 @@ fn State.save_form(mut s: State, mut c: ui.Cmds<Msg>) {
     let .Some(f) = s.crew.form else { return }
     if !s.lacks(f).is_empty() {
         c.focus(if f.persona().name.is_empty() { name_id() } else { orders_id() })
+        return
+    }
+    if f.deed is .Some(was) {
+        s.save_deed(was, f.deed_name(), f.orders.text().trim())
+        s.shut_form(mut c)
         return
     }
     let p = f.persona()

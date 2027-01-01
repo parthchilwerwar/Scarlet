@@ -26,7 +26,7 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                     let on = s.settings.topic == t
                     v.row(t.name(), ui.Box { h: px(34.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, on) }) { v =>
                         v.on_click(.Settings(.Show(t)))
-                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Editor => .Code, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
+                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Tools => .Terminal, .Allowed => .Check, .Limits => .Gauge, .Editor => .Code, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
                         line(mut v, "t", t.name(), .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
                     }
                     v.on_key(.Down, ui.Mods {}, .Settings(.To(topic_id(TOPICS[(i + 1) % TOPICS.len()]))))
@@ -42,8 +42,11 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                 if s.settings.form is .Some(f) { draw_setup(mut v, look, s, f, cw, ch_) } else {
                     match s.settings.topic {
                         .Models => draw_services(mut v, look, s, cw, ch_)
-                        .Agent => draw_agent_settings(mut v, look, s, ch_)
-                        .Editor => draw_editor_settings(mut v, look, s, ch_)
+                        .Agent => draw_agent_settings(mut v, s)
+                        .Allowed => draw_allowed(mut v, look, s, ch_)
+                        .Tools => draw_tools_settings(mut v, look, s, ch_)
+                        .Limits => draw_limits(mut v, s)
+                        .Editor => draw_editor_settings(mut v, look, s)
                         .About => draw_about(mut v, look, s)
                     }
                 }
@@ -144,10 +147,12 @@ priv fn owned_row(mut v: ui.View<Msg>, look: Look, s: State, id: u64, to: agent.
     }
 }
 /// Which part of a long list is seen, and the way to the rest.
-priv fn further(mut v: ui.View<Msg>, look: Look, first: u64, fit: u64, all: u64) {
+priv fn further_by(along: Option<u64>, n: i64) -> SettingsMsg { if along is .Some(i) { .Along(i, n) } else { .Further(n) } }
+/// `along`: which of the lists of what is allowed it is.
+priv fn further(mut v: ui.View<Msg>, look: Look, first: u64, fit: u64, all: u64, along: Option<u64> = .None) {
     word(mut v, "part", "${first + 1} to ${std.num.min(first + fit, all)} of $all", type_of(12.0, REGULAR, FAINT))
-    icon(mut v, look, "up", .ChevronUp, "Further up", .Settings(.Further(-1)), 24.0, 12.0)
-    icon(mut v, look, "down", .ChevronDown, "Further down", .Settings(if first + fit < all { .Further(1) } else { .Further(0) }), 24.0, 12.0)
+    icon(mut v, look, "up", .ChevronUp, "Further up", .Settings(further_by(along, -1)), 24.0, 12.0)
+    icon(mut v, look, "down", .ChevronDown, "Further down", .Settings(further_by(along, if first + fit < all { 1 } else { 0 })), 24.0, 12.0)
 }
 
 // One service
@@ -341,9 +346,9 @@ priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
     v.describe_switch(on)
 }
 /// A list of things that were allowed once, each with a way back.
-priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<str>, none: str, fit: u64, what: str, back: (u64) -> SettingsMsg) {
+priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, nth: u64, all: Vec<str>, none: str, fit: u64, what: str, back: (u64) -> SettingsMsg) {
     if all.is_empty() { line(mut v, "none", none, .Fill, type_of(13.0, REGULAR, FAINT)) }
-    let first = std.num.min(s.settings.first, all.len() - std.num.min(fit, all.len()))
+    let first = std.num.min(s.settings.along[nth], all.len() - std.num.min(fit, all.len()))
     v.col("all", ui.Box { h: .Hug }) { v =>
         for i in first..std.num.min(first + fit, all.len()) {
             v.row_ix(i, ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.04)) }) }) { v =>
@@ -355,11 +360,11 @@ priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<str>, n
     }
     if all.len() > fit { v.row("rest", ui.Box { h: px(26.0), align: .Center }) { v =>
         v.space()
-        further(mut v, look, first, fit, all.len())
+        further(mut v, look, first, fit, all.len(), .Some(nth))
     } }
 }
 
-priv fn draw_agent_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
+priv fn draw_agent_settings(mut v: ui.View<Msg>, s: State) {
     let hard = s.settings.effort
     named(mut v, "How hard it thinks")
     segments(mut v, "hard", [("Quick", hard == "low", .Settings(.ThinkAll("low"))), ("Normal", hard.is_empty(), .Settings(.ThinkAll(""))), ("Thorough", hard == "high", .Settings(.ThinkAll("high")))])
@@ -369,36 +374,51 @@ priv fn draw_agent_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
     let deaf = !hard.is_empty() && !agent.takes_effort(to.url, to.model)
     lines(mut v, "says", if deaf { "$says Nobody said that ${if to.model.is_empty() { "the model on this computer" } else { to.model }} can do that, so it isn't told." } else { says }, type_of(12.5, REGULAR, FAINT))
     gap(mut v, "g2", 18.0)
+    named(mut v, "While it works")
+    switch_row(mut v, "conceal", "Show only what matters of a reply", s.conceals(), s.with_conceal(!s.conceals()))
+    switch_row(mut v, "notify", "Tell me when it is done or asks, while I am in another window", s.settings.prefs.notify, .Settings(.Prefs(Prefs { notify: !s.settings.prefs.notify, ..s.settings.prefs.clone() })))
+    switch_row(mut v, "goes_on", "After Accept the agent goes on by itself when something is left to do", s.settings.prefs.go_on, .Settings(.Prefs(Prefs { go_on: !s.settings.prefs.go_on, ..s.settings.prefs.clone() })))
+    gap(mut v, "g5", 18.0)
     if s.lore_allowed() is .Some(yes) {
         named(mut v, "This project")
         switch_row(mut v, "lore", "The agent follows the project's own instructions, as in AGENTS.md", yes, .Settings(.Lore(!yes)))
-        gap(mut v, "g3", 18.0)
     }
-    let guests = s.guests_let_in()
-    let room = std.num.max(((h - if guests.is_empty() { 230.0f32 } else { 290.0 } - if s.lore_allowed().is_some() { 60.0f32 } else { 0.0 }) / 40.0).to_u64(), 2)
-    let few = std.num.min(guests.len(), std.num.max(room / 2, 1))
+}
+
+/// What the person allowed once and wasn't asked about again, each with the way to take it back.
+priv fn draw_allowed(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
+    let (commands, guests, servers) = (s.allowed_commands(), s.guests_let_in(), s.serve.trusted.clone())
+    // All three show as many rows as there is room for.
+    let fit: u64 = 1
+    while fit < 40 && 172.0 + list_h(commands.len(), fit + 1) + list_h(guests.len(), fit + 1) + list_h(servers.len(), fit + 1) <= h { fit += 1 }
     named(mut v, "Commands that run in this project without a question")
-    let commands = s.allowed_commands()
-    v.col("commands", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, commands, if s.root.is_empty() { "No folder is open." } else { "None. Every command is shown to you first." }, std.num.max(room - few, 1), "Ask again for this command") { i => .Unallow(commands[i].clone()) } }
-    if guests.is_empty() { return }
-    gap(mut v, "g4", 14.0)
+    v.col("commands", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, 0, commands, if s.root.is_empty() { "No folder is open." } else { "None. Every command is shown to you first." }, fit, "Ask again for this command") { i => .Unallow(commands[i].clone()) } }
+    gap(mut v, "g", 16.0)
     named(mut v, "Other people's agents that may work in a folder")
     let rows: Vec<str> = []
     for (_, name, root) in guests { rows.push("$name in $root") }
-    v.col("guests", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, rows, "", few, "Ask again before this one works there") { i => .Dismiss { who: guests[i].0.clone(), root: guests[i].2.clone() } } }
+    v.col("guests", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, 1, rows, "None so far.", fit, "Ask again before this one works there") { i => .Dismiss { who: guests[i].0.clone(), root: guests[i].2.clone() } } }
+    gap(mut v, "g2", 16.0)
+    named(mut v, "Folders where language servers may run")
+    lines(mut v, "why", "A language server finds mistakes and definitions. It may run code of the project, so each folder is asked about once.", type_of(12.5, REGULAR, FAINT))
+    gap(mut v, "g3", 8.0)
+    v.col("servers", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, 2, servers, "None so far.", fit, "No language servers in") { i => .Distrust(servers[i].clone()) } }
 }
+/// How high `allowed_rows` is with room for `fit` of `n`.
+priv fn list_h(n: u64, fit: u64) -> f32 { if n == 0 { 18.0 } else { std.num.min(n, fit).to_f32() * 40.0 + if n > fit { 26.0f32 } else { 0.0 } } }
 
-priv fn draw_editor_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
+priv fn draw_editor_settings(mut v: ui.View<Msg>, look: Look, s: State) {
     let x = s.settings.start
+    size_row(mut v, look, s)
+    switch_row(mut v, "wrap", "Long lines go on in the next row", s.settings.prefs.wrap, .Basic(.Wrap))
+    gap(mut v, "gz", 12.0)
     named(mut v, "When Scarlet starts, it shows")
     switch_row(mut v, "files", "Files", x.files, .Settings(.Start(AtStart { files: !x.files, ..x })))
     switch_row(mut v, "agent", "Agent", x.agent, .Settings(.Start(AtStart { agent: !x.agent, ..x })))
     switch_row(mut v, "shells", "Terminal", x.shells, .Settings(.Start(AtStart { shells: !x.shells, ..x })))
     gap(mut v, "g", 18.0)
-    named(mut v, "Folders where language servers may run")
-    lines(mut v, "why", "A language server finds mistakes and definitions. It may run code of the project, so each folder is asked about once.", type_of(12.5, REGULAR, FAINT))
-    gap(mut v, "g2", 8.0)
-    allowed_rows(mut v, look, s, s.serve.trusted, "None so far.", std.num.max(((h - 280.0) / 40.0).to_u64(), 2), "No language servers in") { i => .Distrust(s.serve.trusted[i].clone()) }
+    named(mut v, "In the status bar")
+    switch_row(mut v, "speed", "How fast Scarlet is, and its memory", s.settings.prefs.speed, .Speed(.Turn))
 }
 
 priv fn draw_about(mut v: ui.View<Msg>, look: Look, s: State) {

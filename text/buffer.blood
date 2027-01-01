@@ -100,7 +100,7 @@ priv fn last_at_most(counts: Vec<u64>, x: u64) -> u64 {
     lo
 }
 
-/// What stands from `from` to `to`.
+/// What stands from `from` to `to`. A character that one of them lies in is there as a whole: who only wants about so many bytes needn't count.
 pub fn Buffer.slice(b: Buffer, from: u64, to: u64) -> str {
     let out: str = ""
     if from >= to { return out }
@@ -109,7 +109,10 @@ pub fn Buffer.slice(b: Buffer, from: u64, to: u64) -> str {
         let s = b.starts[i]
         let x = std.num.max(from, s) - s
         let y = std.num.min(to, b.starts[i + 1]) - s
-        out.push(b.blocks[i][x..y])
+        let part = b.blocks[i]
+        while !part.is_char_boundary(x) { x -= 1 }
+        while !part.is_char_boundary(y) { y += 1 }
+        out.push(part[x..y])
         i += 1
     }
     out
@@ -160,6 +163,25 @@ pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
     let from = b.line_start(line)
     let end = b.line_start(line + 1) - 1
     if end > from && b.byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+/// How many bytes each line has, without its `\n`.
+fn Buffer.lengths(b: Buffer) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(b.lines())
+    let so_far: u64 = 0
+    for s in b.blocks {
+        let at: u64 = 0
+        loop {
+            let i = std.bytes.find_byte(s, at, s.len(), '\n')
+            if i == s.len() { break }
+            out.push(so_far + i - at)
+            so_far = 0
+            at = i + 1
+        }
+        so_far += s.len() - at
+    }
+    out.push(so_far)
+    out
 }
 
 /// Line `line` without its end.

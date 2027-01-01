@@ -1,0 +1,57 @@
+/// The card under the last reply that says what really happened.
+namespace scarlet
+
+const PROOF_GAP: f32 = 14.0
+priv const PROOF_ROW: f32 = 18.0
+priv const PROOF_PAD: f32 = 10.0
+priv fn proof_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
+priv fn small_font() -> ui.Font { ui.Font.sized(12.0, REGULAR) }
+/// The rows with their places, from the top of the card, and how high it is.
+priv fn proof_rows(mut v: ui.View<Msg>, s: State, room: f32) -> (Vec<(Weighs, str, f32, bool)>, f32) {
+    let out: Vec<(Weighs, str, f32, bool)> = []
+    let .Some(p) = s.proof.now else { return (out, 0.0) }
+    let y = PROOF_PAD
+    for (w, x) in p.rows {
+        out.push((w, x.clone(), y, true))
+        y += rows_of(mut v, x, room - 62.0, proof_font()).len().to_f32() * PROOF_ROW + 4.0
+    }
+    if s.proof.open {
+        y += 6.0
+        for (w, x) in p.more {
+            out.push((w, x.clone(), y, false))
+            y += rows_of(mut v, x, room - 46.0, small_font()).len().to_f32() * PROOF_ROW + 3.0
+        }
+    }
+    (out, y + PROOF_PAD - 4.0)
+}
+fn proof_h(mut v: ui.View<Msg>, s: State, room: f32) -> f32 { if s.proof.now.is_none() { 0.0 } else { proof_rows(mut v, s, room).1 + PROOF_GAP } }
+
+/// The ground and the words, for they are cut at the edge of the talk.
+fn paint_proof(mut v: ui.View<Msg>, s: State, y: f32, h: f32, room: f32) {
+    let (rows, tall) = proof_rows(mut v, s, room)
+    if y >= h || y + tall <= 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: SIDE_PAD, y, w: room, h: tall }, fill: ink(RAISED), radius: 10.0 })
+    for (w, x, at, main) in rows {
+        let font = if main { proof_font() } else { small_font() }
+        let to = y + at
+        for (a, z) in rows_of(mut v, x, room - (if main { 62.0f32 } else { 46.0 }), font) {
+            if to > 0.0 - PROOF_ROW && to < h { let _ = v.paint_text(x[a..z], ui.PaintText { at: ui.Rect { x: SIDE_PAD + 34.0, y: to, w: room - 40.0, h: PROOF_ROW }, color: ink(if main { TEXT } else if w is .Mind { AMBER } else { DIM }), font }) }
+            to += PROOF_ROW
+        }
+    }
+}
+/// The signs, and the button over all of it. `cut`: so much of it is above the edge of the talk.
+fn draw_proof(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, cut: f32) {
+    let (rows, _) = proof_rows(mut v, s, w)
+    let words: Vec<str> = []
+    for (_, x, _, _) in rows { words.push(x.clone()) }
+    v.stack("proof", ui.Box { w: px(w), h: px(h - cut) }) { v =>
+        unseen(mut v, "b", "What happened: ${std.text.join(words, ". ")}", ui.Style { radius: 10.0, bg: .Some(clear()), hover_bg: .Some(white(0.04)), pressed_bg: .Some(white(0.1)) }, .Review(.Proof))
+        v.describe(0u8, if s.proof.open { "open, press to show less" } else { "press to show all" })
+        for i in 0..rows.len() { if rows[i].3 && rows[i].2 + 1.0 >= cut {
+            let weighs = rows[i].0
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 10.0, top: rows[i].2 + 1.0 - cut, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", match weighs { .Good => .Check, .Mind => .Warning, .Told => .Info }, 16.0, 14.0, match weighs { .Good => ADDED, .Mind => AMBER, .Told => DIM }) }
+        } }
+        if PROOF_PAD >= cut { v.row("more", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 28.0, top: PROOF_PAD - cut, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", if s.proof.open { .ChevronUp } else { .ChevronDown }, 16.0, 12.0, FAINT) } }
+    }
+}

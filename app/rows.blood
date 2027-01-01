@@ -1,0 +1,107 @@
+/// Long lines that go on in the next row, in the picture: where the rows are, and that what is in sight stays where it is while they are counted.
+namespace scarlet
+
+/// So much of the text is counted between two pictures.
+const COUNTED_BYTES: u64 = 200_000
+
+/// Makes the rows as wide as the column, or takes them away, and counts those in sight, and then some of the others. True when all are counted.
+fn Tab.fit_rows(mut t: Tab, w: f32, h: f32, on: bool) -> bool {
+    if !on && !t.doc.wraps() { return true }
+    t.fit_seen(w, h, on)
+    t.keep_top { mut t => { let _ = t.doc.count_on(COUNTED_BYTES) } }
+    t.doc.count_on(0)
+}
+/// After characters were measured: rows may end elsewhere now, and the next picture has to know it.
+fn State.heed_measured(mut s: State, mut c: ui.Cmds<Msg>) {
+    if !s.has_tab() || !s.tabs[s.at].doc.wraps() { return }
+    let (w, h) = (s.mid_w(), s.code_h())
+    let _ = s.tabs[s.at].fit_rows(w, h, true)
+    // Other characters may have come in sight, and others are still to be counted.
+    c.after(std.time.millis(1), .Colour)
+}
+priv fn Tab.fit_seen(mut t: Tab, w: f32, h: f32, on: bool) {
+    let cols = if on { std.num.max(((w - t.gutter() - BAR_W - 6.0) / CELL).to_u64(), 12) } else { 0 }
+    if cols != t.doc.wrap_cols() {
+        t.keep_top { mut t =>
+            t.doc.wrap_at(cols)
+            t.measure()
+        }
+    } else if t.doc.heed_widths() { t.keep_top { mut t => t.measure() } }
+    if !on { return }
+    // Lines that turn out longer or shorter bring others in sight.
+    for _ in 0u64..8 {
+        let was = t.doc.rows_all()
+        t.keep_top { mut t => for l in t.line_at(0.0)..t.line_at(h) + 1 { let _ = t.doc.count_line(l) } }
+        if t.doc.rows_all() == was { break }
+    }
+}
+/// Changes something about the rows, and leaves the one at the top where it is.
+priv fn Tab.keep_top(mut t: Tab, change: (mut Tab) -> ()) {
+    let (line, nth) = t.row_under(0.0)
+    let at = t.doc.buf.line_start(line) + (if nth == 0 { 0 } else { t.doc.row_of(line, nth).from })
+    let y = t.y_at(at)
+    change(mut t)
+    if t.top > 0.0 { t.top += (t.y_at(at) - y).to_f64() }
+}
+
+/// Where the row is drawn in which a caret at `at` stands.
+priv fn Tab.y_at(t: Tab, at: u64) -> f32 { t.y_of_row(t.doc.buf.line_of(at), if t.doc.wraps() { t.doc.row_at(at).0 } else { 0 }) }
+/// Where row `nth` of line `line` is drawn. One line may have a hundred thousand of them.
+fn Tab.y_of_row(t: Tab, line: u64, nth: u64) -> f32 { (CODE_TOP.to_f64() + (t.doc.rows_to(line) + t.rows_before(line) + nth).to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
+/// How many rows of line `line` lie over the picture.
+fn Tab.rows_over(t: Tab, line: u64) -> u64 { (std.f64.max(t.top - CODE_TOP.to_f64(), 0.0) / CODE_ROW.to_f64()).to_u64().saturating_sub(t.doc.rows_to(line) + t.rows_before(line)) }
+/// Where a caret at `at` is drawn.
+fn Tab.spot_of(t: Tab, at: u64) -> Spot { Spot { x: t.x_of(t.doc.row_column(at)), y: t.y_at(at) } }
+/// Where of line `line` the picture begins: what stands before that needs no measure for now.
+fn Tab.seen_from(t: Tab, line: u64) -> u64 {
+    let (from, over) = (t.doc.buf.line_start(line), if t.doc.wraps() { std.num.min(t.rows_over(line), t.doc.rows_in(line) - 1) } else { 0 })
+    if over == 0 { from } else { from + t.doc.row_of(line, over).from }
+}
+/// Where line `line` ends, under its last row.
+fn Tab.foot_of(t: Tab, line: u64) -> f32 { t.y_of_row(line, t.doc.rows_in(line)) }
+/// Whether there is no letter at a point of the code.
+fn Tab.is_beside(t: Tab, p: Spot) -> bool {
+    let (line, nth) = t.row_under(p.y)
+    let y = t.y_of_row(line, nth)
+    let from = t.doc.buf.line_start(line)
+    let end = if t.doc.wraps() {
+        let r = t.doc.row_of(line, nth)
+        t.doc.widths.column_in(t.doc.buf.slice(from + r.from, from + r.to), r.to - r.from, r.col)
+    } else { t.doc.column_of(t.doc.buf.line_end(line)) }
+    p.x < t.gutter() || p.y > y + CODE_ROW || p.y < y || p.x > t.x_of(end) + CELL
+}
+
+/// How far it is scrolled as if each line had one row: the next time the rows may be wider, and nobody has counted them yet.
+fn Tab.top_in_lines(t: Tab) -> f64 { if t.doc.wraps() && t.top > 0.0 { CODE_TOP.to_f64() + t.line_at(0.0).to_f64() * CODE_ROW.to_f64() } else { t.top } }
+
+/// Scrolls so that the row of the caret is seen, as `State.reveal` does where every line is one row. `over`: what the bar hides at the top.
+fn Tab.reveal_row(mut t: Tab, w: f32, h: f32, over: f32, on: bool) {
+    let edge = CODE_ROW * 1.5
+    // Where nobody counted yet the caret's row may come to lie elsewhere once those in sight are.
+    for _ in 0u64..6 {
+        t.fit_seen(w, h, on)
+        let y = t.y_at(t.doc.sel.caret)
+        let was = t.top
+        if y < 0.0 - h || y > h * 2.0 { t.top += (y - h * 0.4).to_f64() } else if y < edge + over { t.top += (y - edge - over).to_f64() } else if y + CODE_ROW > h - edge { t.top += (y + CODE_ROW - h + edge).to_f64() }
+        t.top = std.f64.max(t.top, 0.0)
+        if t.top == was { return }
+    }
+}
+
+/// The proposed lines, or those that are gone, go on in the next row as well.
+fn Tab.fold_hunks(mut t: Tab) {
+    let past = t.compared && t.blocks.is_empty()
+    for i in 0..t.hunks.len() {
+        if t.hunks[i].rows == 0 {
+            t.folds.push([])
+            continue
+        }
+        let rows = text.folded(t.doc.widths, if past { t.marks[i].gone } else { t.blocks[i].text }, t.doc.wrap_cols())
+        // The end of the last line begins no other one.
+        let n = rows.len()
+        while n > 0 { if rows[n - 1].0 >= t.hunks[i].rows { n -= 1 } else { break } }
+        rows.truncate(n)
+        t.hunks[i].rows = rows.len()
+        t.folds.push(rows)
+    }
+}

@@ -3,7 +3,7 @@ namespace scarlet.agent
 
 /// Words of one look.
 @derive(Eq, Show)
-pub struct Run { pub text: str, pub bold: bool = false, pub em: bool = false, pub code: bool = false, pub gone: bool = false, pub link: bool = false }
+pub struct Run { pub text: str, pub bold: bool = false, pub em: bool = false, pub code: bool = false, pub gone: bool = false, pub link: bool = false, pub mark: bool = false }
 
 @derive(Eq, Show)
 pub enum Kind {
@@ -36,24 +36,47 @@ pub struct Parts {
     /// So many parts, and so many bytes of the text, don't change any more.
     priv sure: u64 = 0
     priv read: u64 = 0
+    /// No tags of HTML, and no signs that only wait for their other half.
+    priv bare: bool = false
 }
 
 pub fn Parts.new() -> Parts { Parts {} }
+pub fn Parts.quiet(bare: bool) -> Parts { Parts { bare } }
 /// One part, as it is written.
 pub fn Parts.plain(words: str, id: u64) -> Parts { Parts { all: [Part { id, kind: .Words, runs: [Run { text: words.clone() }] }] } }
+/// The same for a message of the person, with marks where it names one of the `files` that went with it.
+pub fn Parts.said(words: str, files: Vec<str>, id: u64) -> Parts {
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    let spaced: Vec<str> = []
+    for f in files { if f.contains(" ") { spaced.push(f.clone()) } }
+    for m in mentions(words, spaced, { n => !(file_called(n, files) is .Nobody) }) {
+        if file_called(m.name, files) is .Nobody { continue }
+        if m.from > at { runs.push(Run { text: words[at..m.from].clone() }) }
+        runs.push(Run { text: words[m.from..m.to].clone(), mark: true })
+        at = m.to
+    }
+    if at < words.len() || runs.is_empty() { runs.push(Run { text: words[at..].clone() }) }
+    Parts { all: [Part { id, kind: .Words, runs }] }
+}
 
 /// Makes the parts right for `text`, of which only the end is new. `next` numbers them.
-pub fn Parts.grow(mut p: Parts, text: str, mut next: u64) {
+/// `done`: nothing more comes.
+pub fn Parts.grow(mut p: Parts, text: str, mut next: u64, done: bool = false) {
     if p.read > text.len() || !text.is_char_boundary(p.read) {
         p.sure = 0
         p.read = 0
     }
+    if p.bare && !done { p.reads(closed(text[p.read..].clone()), mut next) } else { p.reads(text[p.read..], mut next) }
+}
+/// `text` is what comes after all that is sure.
+priv fn Parts.reads(mut p: Parts, text: str, mut next: u64) {
     p.all.truncate(p.sure)
     let base = p.read
     let (last, last_at) = (p.sure, 0u64)
     let list: Vec<(md.ListKind, u64)> = []
     let (quotes, marked) = (0u64, false)
-    md.parse_events(text[base..], .Gfm) { b, mut inl =>
+    md.parse_events(text, .Gfm) { b, mut inl =>
         let mark: str = ""
         for i in 0..b.events.len {
             // A block that stands alone begins here: what was before it is done.
@@ -72,26 +95,26 @@ pub fn Parts.grow(mut p: Parts, text: str, mut next: u64) {
                 }
                 .EndList { count, .. } => for _ in 0..count { let _ = list.try_pop() }
                 .EndItem => {}
-                .Heading { level, text: t } => p.put(Part { kind: .Heading(level), runs: runs_of(b.text[t.start..t.end], false, mut inl), depth, quote: quotes > 0 }, mut mark, mut next)
-                .Para { text: t, .. } => p.put(Part { kind: .Words, runs: runs_of(b.text[t.start..t.end], false, mut inl), depth, quote: quotes > 0, near: md.is_tight_para(b.events, i) }, mut mark, mut next)
+                .Heading { level, text: t } => p.put(Part { kind: .Heading(level), runs: runs_of(b.text[t.start..t.end], false, mut inl, p.bare), depth, quote: quotes > 0 }, mut mark, mut next)
+                .Para { text: t, .. } => p.put(Part { kind: .Words, runs: runs_of(b.text[t.start..t.end], false, mut inl, p.bare), depth, quote: quotes > 0, near: md.is_tight_para(b.events, i) }, mut mark, mut next)
                 .Rule => p.put(Part { kind: .Rule, depth }, mut mark, mut next)
                 .Code { info, text: t } => {
                     let lang = std.text.split_whitespace(b.text[info.start..info.end].to_str() ?? "")
                     p.put(Part { kind: .Code(if lang.is_empty() { "" } else { lang[0].clone() }), runs: [Run { text: clean(b.text[t.start..t.end]) }], depth, quote: quotes > 0 }, mut mark, mut next)
                 }
                 // HTML is shown as it is written.
-                .Raw { text: t } => p.put(Part { kind: .Words, runs: [Run { text: clean(b.text[t.start..t.end]).trim().clone() }], depth, quote: quotes > 0 }, mut mark, mut next)
+                .Raw { text: t } => if !p.bare || !without_tags(clean(b.text[t.start..t.end])).trim().is_empty() { p.put(Part { kind: .Words, runs: [Run { text: (if p.bare { without_tags(clean(b.text[t.start..t.end])) } else { clean(b.text[t.start..t.end]) }).trim().clone() }], depth, quote: quotes > 0 }, mut mark, mut next) }
                 .Table { text: t, layout } => {
                     let whole = b.text[t.start..t.end]
                     let rows: Vec<Vec<Vec<Run>>> = [[]]
-                    for c in b.columns[layout.start..layout.end] { rows[0].push(runs_of(whole[c.cell.start..c.cell.end], true, mut inl)) }
+                    for c in b.columns[layout.start..layout.end] { rows[0].push(runs_of(whole[c.cell.start..c.cell.end], true, mut inl, p.bare)) }
                     let at = layout.body
                     while at < whole.len {
                         let end = std.bytes.find_byte(whole, at, whole.len, '\n')
                         let cells: Vec<md.Span> = []
                         md.split_table_row(whole[at..end], mut cells)
                         let row: Vec<Vec<Run>> = []
-                        for k in 0..rows[0].len() { row.push(if k < cells.len() { runs_of(whole[at..end][cells[k].start..cells[k].end], true, mut inl) } else { [] }) }
+                        for k in 0..rows[0].len() { row.push(if k < cells.len() { runs_of(whole[at..end][cells[k].start..cells[k].end], true, mut inl, p.bare) } else { [] }) }
                         rows.push(row)
                         at = end + 1
                     }
@@ -114,20 +137,101 @@ priv fn clean(b: [u8]) -> str {
     if s.ends_with("\n") { s[0..s.len() - 1].clone() } else { s }
 }
 
-priv fn runs_of(text: [u8], cell: bool, mut inl: md.Inlines) -> Vec<Run> {
-    let h = Hand {}
+/// The tags that a model writes for looks. Any other word between < and > is meant, as in Vec<T>.
+priv const TAGS: [str; 44] = ["a", "b", "blockquote", "br", "center", "code", "del", "details", "div", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "ins", "kbd", "li", "mark", "ol", "p", "pre", "s", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"]
+/// Whether `tag`, from its < to its >, is one of those, or a remark that nobody was meant to see.
+priv fn is_tag(tag: str) -> bool {
+    if tag.starts_with("<!--") { return true }
+    let from: u64 = if tag.starts_with("</") { 2 } else { 1 }
+    let to = from
+    while to < tag.len() && ((tag.byte(to) >= 'a' && tag.byte(to) <= 'z') || (tag.byte(to) >= '0' && tag.byte(to) <= '9')) { to += 1 }
+    if to == from || to >= tag.len() || !(tag.byte(to) == '>' || tag.byte(to) == ' ' || tag.byte(to) == '/' || tag.byte(to) == '\n') { return false }
+    let name = tag[from..to]
+    TAGS.any { t => t == name }
+}
+priv fn without_tags(words: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let from = (try words.find_from("<", at)).ok() ?? break
+        out.push(words[at..from])
+        let end = (if words[from..].starts_with("<!--") { (try words.find_from("-->", from)).ok().map { move i => i + 3 } } else { (try words.find_from(">", from)).ok().map { move i => i + 1 } }) ?? words.len()
+        if !is_tag(words[from..end].clone()) {
+            out.push("<")
+            end = from + 1
+        }
+        at = end
+    }
+    out.push(words[at..])
+    out
+}
+/// Words that are still coming in, with the other half of a ** or a ` whose first half is there, or without that half when nothing stands
+/// behind it yet. Only the last paragraph can have one open.
+fn closed(text: str) -> str {
+    let from: u64 = 0
+    let fence = false
+    let at: u64 = 0
+    loop {
+        let l = text[at..std.bytes.find_byte(text, at, text.len(), '\n')]
+        if l.trim().starts_with("```") || l.trim().starts_with("~~~") { fence = !fence }
+        let end = at + l.len()
+        if l.trim().is_empty() || fence { from = end }
+        if end >= text.len() { break }
+        at = end + 1
+    }
+    if fence { return text.clone() }
+    let (bold, code): (Option<u64>, Option<(u64, u64)>) = (.None, .None)
+    let i = from
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '`' {
+            let n: u64 = 1
+            while i + n < text.len() && text.byte(i + n) == '`' { n += 1 }
+            if code is .Some((_, had)) { if had == n { code = .None } } else { code = .Some((i, n)) }
+            i += n
+            continue
+        }
+        if code.is_none() && b == '*' && i + 1 < text.len() && text.byte(i + 1) == '*' {
+            let blank_after = i + 2 < text.len() && (text.byte(i + 2) == ' ' || text.byte(i + 2) == '\n')
+            let blank_before = i == from || text.byte(i - 1) == ' ' || text.byte(i - 1) == '\n' || text.byte(i - 1) == '('
+            if bold.is_some() { if !blank_before { bold = .None } } else if blank_before && !blank_after { bold = .Some(i) }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    let out = text.clone()
+    if code is .Some((a, n)) { if a + n >= text.len() { out = text[0..a].clone() } else { out.push("`".repeat(n)) } }
+    if bold is .Some(a) { if a + 2 >= out.trim().len() { out = out[0..std.num.min(a, out.len())].clone() } else { out = "${out.trim_end()}**" } }
+    out
+}
+/// A line or two of a model, without the signs of Markdown.
+pub fn unmarked(words: str) -> str {
+    let (p, next) = (Parts.quiet(true), 0u64)
+    p.grow(words, mut next, true)
+    let all: Vec<str> = []
+    for x in p.all {
+        let l = ""
+        for r in x.runs { l.push(r.text) }
+        if !l.is_empty() { all.push(l) }
+    }
+    std.text.join(all, "\n")
+}
+
+priv fn runs_of(text: [u8], cell: bool, mut inl: md.Inlines, bare: bool) -> Vec<Run> {
+    let h = Hand { bare }
     if cell { inl.parse_cell(text) { e => h.take(e) } } else { inl.parse(text) { e => h.take(e) } }
     std.mem.replace(mut h.out, [])
 }
 /// The runs so far, and what the next words look like.
-priv struct Hand { out: Vec<Run> = [], bold: u64 = 0, em: u64 = 0, gone: u64 = 0, link: u64 = 0, to: str = "" }
+priv struct Hand { out: Vec<Run> = [], bold: u64 = 0, em: u64 = 0, gone: u64 = 0, link: u64 = 0, to: str = "", bare: bool = false }
 priv fn Hand.take(mut h: Hand, e: md.Inline) {
     match e {
         .Text { text: t } => add(mut h.out, t.to_str() ?? "", Run { text: "", bold: h.bold > 0, em: h.em > 0, gone: h.gone > 0, link: h.link > 0 })
         .Code { text: t } => add(mut h.out, t.to_str() ?? "", Run { text: "", bold: h.bold > 0, gone: h.gone > 0, code: true })
         .Html { text: t } => {
             let tag = t.to_str() ?? ""
-            add(mut h.out, if tag.lower().starts_with("<br") { "\n" } else { tag }, Run { text: "" })
+            add(mut h.out, if tag.lower().starts_with("<br") { "\n" } else if h.bare && is_tag(tag) { "" } else { tag }, Run { text: "" })
         }
         .Autolink { text: t, .. } => add(mut h.out, t.to_str() ?? "", Run { text: "", link: true })
         .Open { tag } => match tag { .Strong => h.bold += 1, .Em => h.em += 1, .Del => h.gone += 1 }

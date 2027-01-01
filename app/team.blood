@@ -77,6 +77,8 @@ pub enum HelpAsk {
     /// `pairs` are the files before and after; without them it is what changed since the last commit, or the file that `task` names.
     Check { no: u64, of: CheckOf, task: agent.Task, pairs: Vec<agent.Pair> = [], asked: str = "" }
     Write { no: u64, task: agent.Task }
+    /// The files of the project with the names that matter in them, for the beginning of a talk.
+    Map { root: str }
     /// The title of a commit. Its numbers are its own.
     Title(TitleAsk)
 }
@@ -89,6 +91,7 @@ pub enum HelpNews {
     /// There is nothing to check, for this reason.
     NoCheck { no: u64, why: str }
     Written { no: u64, report: agent.Report }
+    Mapped { root: str, map: agent.ProjectMap }
     Title { no: u64, news: TitleNews }
 }
 
@@ -106,7 +109,7 @@ fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
         }
         .DoIt => if s.has_plan() && !s.is_too_early(PLAN_CARD) {
             s.team.plan = false
-            s.say_this("Do it: carry out the plan.", mut c)
+            s.say_this(DO_THE_PLAN, mut c)
         }
         .Say(words) => s.say_this(words, mut c)
         .Read { i, nth } => {
@@ -167,13 +170,21 @@ fn State.take_helper(mut s: State, mut step: agent.Step, nth: u64, want: agent.W
         return
     }
     step.did = "$name\n\nWaiting for its turn"
-    s.team.asks.push(.Help { no: s.chat.no, nth, task: agent.Task { name: name.clone(), orders: orders.clone(), task: task.clone(), ..s.bare_task(s.served(s.model_for(model)), s.model()) } })
+    s.team.asks.push(.Help { no: s.chat.no, nth, task: agent.Task { name: name.clone(), orders: orders.clone(), task: task.clone(), cost_most: s.share_left().0, tokens_most: s.share_left().1, ..s.bare_task(s.served(s.model_for(model)), s.model()) } })
+}
+/// What each helper of this reply may take of what is left for the task.
+priv fn State.share_left(s: State) -> (u64, u64) {
+    let (cost, tokens) = s.left()
+    let n: u64 = 0
+    for x in s.chat.talk.said[s.chat.talk.said.len() - 1].steps { if x.name == "start_helper" && !x.done { n += 1 } }
+    let each = std.num.max(n, 1)
+    (if cost == 0 { 0 } else { std.num.max(cost / each, 1) }, if tokens == 0 { 0 } else { std.num.max(tokens / each, 1) })
 }
 /// The one that was asked for, if the service has it. As long as its list isn't there, the service itself says when it hasn't.
 priv fn State.model_for(s: State, name: str) -> str { if name.is_empty() || !(s.chat.models.is_empty() || s.chat.models.contains(name)) { s.model() } else { name.clone() } }
 /// What every helper gets: the project, as the agent sees it.
 /// `other` does it when the service doesn't have the model.
-priv fn State.bare_task(s: State, to: agent.Service, other: str) -> agent.Task { agent.Task { task: "", to: to.clone(), model: to.model.clone(), other: other.clone(), room: to.room, lore: s.lore.words.clone(), root: s.root.clone(), open: s.unwritten(.Search { words: "", folder: "" }), given: s.chat.talk.given() } }
+priv fn State.bare_task(s: State, to: agent.Service, other: str) -> agent.Task { agent.Task { task: "", to: to.clone(), model: to.model.clone(), other: other.clone(), room: to.room, lore: s.with_map_for(s.lore.words, agent.room_for(to)), bounds: s.tools_off(false), root: s.root.clone(), open: s.unwritten(.Search { words: "", folder: "" }), given: s.chat.talk.given() } }
 
 pub fn name_in(x: agent.Step) -> str { line_in(x.did, 0) }
 /// The line `n` of what a helper's step says.
@@ -218,11 +229,15 @@ priv fn State.heard_team(mut s: State, move n: HelpNews) {
                 .Used { used: x, model } => if mine {
                     let last = s.chat.talk.said.len() - 1
                     s.chat.talk.said[last].steps[nth].used.add(x)
-                    s.chat.talk.said[last].cost += s.price_at(s.chat.service, model).of(x)
+                    let cost = s.price_at(s.chat.service, model).of(x)
+                    s.chat.talk.said[last].cost += cost
+                    s.spend(x, cost)
                 } else if std.mem.take(mut s.team.check) is .Some(k) {
                     k.used.add(x)
-                    k.cost += s.price_at(k.to, model).of(x)
+                    let cost = s.price_at(k.to, model).of(x)
+                    k.cost += cost
                     s.team.check = .Some(k)
+                    s.spend(x, cost)
                 }
             }
         }
@@ -236,6 +251,7 @@ priv fn State.heard_team(mut s: State, move n: HelpNews) {
             s.team.check = .None
             s.tell("Nothing to check", why)
         }
+        .Mapped { root, map } => s.map_heard(root, map)
         .Written { no, report } => if s.team.no == no && no != 0 {
             s.team.no = 0
             s.agent_written(report)
@@ -283,15 +299,35 @@ fn trouble_words(t: Option<agent.Trouble>, to: agent.Service) -> str {
 // The plan
 
 /// Whether what is asked now, or next, is a plan. A guest plans in its own way.
-pub fn State.plans(s: State) -> bool { if s.has_guest() { false } else if s.chat.busy { !s.team.planned.is_empty() } else { s.team.plan } }
+pub fn State.plans(s: State) -> bool { if s.has_guest() { false } else if s.chat.busy { !s.team.planned.is_empty() } else { s.team.plan || is_asked(s.chat.words.text(), "plan") } }
+/// Whether what is asked now, or next, begins with `/debug`.
+priv fn State.debugs(s: State) -> bool {
+    if s.has_guest() { return false }
+    if !s.chat.busy { return is_asked(s.chat.words.text(), "debug") }
+    // What Scarlet writes by itself goes on with what the person asked.
+    let i = s.chat.talk.said.len()
+    while i > 0 {
+        i -= 1
+        let x = s.chat.talk.said[i]
+        if x.mine && by_itself(x).is_none() { return is_asked(x.text, "debug") }
+    }
+    false
+}
+priv fn is_asked(words: str, name: str) -> bool { if slash_in(words) is .Some((n, args)) { n == name && is_said(n, args) } else { false } }
 /// What goes along after the rules: how a plan is made, if one is, and what the project says about itself.
-fn State.lore_now(s: State) -> str { if !s.plans() { s.lore.words.clone() } else if s.lore.words.is_empty() { agent.PLANNER.clone() } else { "${agent.PLANNER}\n\n${s.lore.words}" } }
+fn State.lore_now(s: State) -> str {
+    let all: Vec<str> = []
+    if s.plans() { all.push(agent.PLANNER.clone()) }
+    if s.debugs() { all.push(agent.DEBUGGER.clone()) }
+    if !s.lore.words.is_empty() { all.push(s.lore.words.clone()) }
+    s.with_map(std.text.join(all, "\n\n"))
+}
 /// The chat goes out. With a new message of the person's it is said anew whether it is about a plan: what is switched meanwhile counts
 /// for the next one, and not for a message that Scarlet wrote by itself.
 fn State.team_begins(mut s: State) {
     s.team.began = []
     let n = s.chat.talk.said.len()
-    if n > 0 { if s.chat.talk.said[n - 1].mine && by_itself(s.chat.talk.said[n - 1]).is_none() { s.team.planned = if s.team.plan { s.chat.talk.id.clone() } else { "" } } }
+    if n > 0 { if s.chat.talk.said[n - 1].mine && by_itself(s.chat.talk.said[n - 1]).is_none() { s.team.planned = if s.team.plan || is_asked(s.chat.talk.said[n - 1].text, "plan") { s.chat.talk.id.clone() } else { "" } } }
 }
 /// What only looks may be done while a plan is made, whatever the agent asks for.
 fn State.is_barred(s: State, want: agent.Want) -> bool { s.plans() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Problems { .. } | .Helper { .. } | .Skill { .. } | .Not(_, _)) }
@@ -306,6 +342,7 @@ pub fn State.has_plan(s: State) -> bool {
     !x.mine && x.end is .Whole && x.steps.is_empty() && !x.text.trim().is_empty()
 }
 const PLAN_CARD: str = "plan"
+const DO_THE_PLAN: str = "Do it: carry out the plan."
 fn State.team_plea(s: State) -> Option<Plea> {
     if !s.has_plan() { return .None }
     .Some(Plea { of: PLAN_CARD, sign: .Check, title: "Is this the plan?", words: "Nothing was changed yet, and every change will still wait for your Accept.", choices: [
@@ -368,9 +405,13 @@ fn State.say_this(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
     s.agent.shown = true
     let mine = std.mem.replace(mut s.chat.words, text.Doc.new(words))
     let chips = std.mem.replace(mut s.chat.chips, [])
+    let named = std.mem.replace(mut s.chat.named, Names { plain: true })
+    let editing = std.mem.replace(mut s.queue.editing, 0)
     s.send(mut c)
     s.chat.words = mine
     s.chat.chips = chips
+    s.chat.named = named
+    s.queue.editing = editing
 }
 
 // The check
@@ -414,6 +455,9 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
     if !s.may_say() { return }
     let (to, at) = s.who_checks()
     let t = s.bare_task(to, if at.is_empty() { s.model() } else { "" })
+    // The person began it, so it may take as much as a task of its own.
+    t.cost_most = s.limits().0
+    t.tokens_most = s.limits().1
     let what = "the changes"
     let pairs: Vec<agent.Pair> = []
     let asked: str = ""
@@ -484,7 +528,7 @@ priv fn State.check_done(mut s: State, r: agent.Checked) {
     x.skipped = r.skipped.len()
     let why = trouble_words(r.report.trouble, x.to)
     if !why.is_empty() { x.trouble = .Some(("The check did not come to an end", why)) } else if r.odd { x.trouble = .Some(("The check came to nothing", "${if x.model.is_empty() { "The model" } else { x.model }} didn't answer with a list of bugs. Try another model.")) }
-    for f in r.found { x.found.push((f.clone(), true)) }
+    for f in r.found { x.found.push((agent.Finding { wrong: agent.unmarked(f.wrong), ..f.clone() }, true)) }
     s.team.check = .Some(x)
 }
 /// The check that is shown: one that was made in another folder isn't.

@@ -4,7 +4,7 @@ namespace scarlet
 /// Where the keyboard goes.
 pub fn code_id() -> ui.Id { ui.key("window").child("all").child("mid").child("code").child("keys") }
 fn naming_id() -> ui.Id { ui.key("window").child("all").child("files").child("naming").child("q").child("f") }
-fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("q").child("f") }
+fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("seek").child("q").child("f") }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     // What is pasted while the box for the key is open goes there and nowhere else. Other fields on the page of settings paste by themselves.
@@ -22,10 +22,13 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
         .Chat(x) => s.on_chat(move x, mut c)
+        .Queue(x) => s.on_queue(x, mut c)
+        .Slash(x) => s.on_slash(move x, mut c)
         .Crew(x) => s.on_crew(move x, mut c)
         .Key(x) => s.on_key(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
+        .Remark(x) => s.on_remark(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
         .Git(x) => s.on_git(move x, mut c)
         .Serve(x) => s.on_serve(move x, mut c)
@@ -33,7 +36,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Run(x) => s.on_run(move x, mut c)
         .Team(x) => s.on_team(move x, mut c)
         .Guest(x) => s.on_guest(move x, mut c)
-        .Room(x) => s.on_room(move x, mut c)
+        .Room(x) => s.on_room(x, mut c)
         .Back(x) => s.on_back(move x, mut c)
         .Basic(x) => s.on_basic(move x, mut c)
         .Speed(x) => s.on_speed(move x, mut c)
@@ -45,19 +48,32 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         if s.tabs[i].guest != 0 { s.tabs[i].dropped = 0 }
         if s.tabs[i].dropped > 0 {
             s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.")
+            s.note_dropped(i, s.tabs[i].dropped)
             s.tabs[i].dropped = 0
             // What the person wrote in a new file is theirs.
             if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
         }
     }
     s.tend_guest()
+    s.tend_agents()
+    s.tend_back()
+    s.tend_remarks(mut c)
+    s.tend_decisions()
+    // First how much room there is, then how the text fits into it.
+    s.fit_sides()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
     s.tend_offers()
     s.tend_runs(mut c)
     s.tend_servers()
     s.fit_shell()
+    s.tend_proof()
+    s.tend_lineup()
     s.tend_card()
+    s.tend_map()
+    s.tend_room()
+    s.tend_queue(mut c)
+    s.tend_notices()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -72,7 +88,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.look_git()
             }
             if focused && !s.focused { s.look_for_settings() }
-            if focused && !s.focused { s.wake() }
+            if focused && !s.focused {
+                s.wake()
+                s.guest.looked = .None
+            }
             s.focused = focused
         }
         .Toggle(side) => {
@@ -106,9 +125,18 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.hush()
         }
         .Close => {
+            if s.back_to.open && s.ask.is_none() && s.sheet.is_none() && s.menu.is_none() && s.pick.is_none() {
+                s.on_back(.Close, mut c)
+                return
+            }
             if s.ask.is_none() && s.menu.is_none() && s.pick.is_none() && s.sheet.is_none() && (s.serve.list.is_some() || s.serve.card.is_some()) {
                 s.serve.list = .None
                 s.serve.card = .None
+                return
+            }
+            if s.typing && s.has_cursors() && s.ask.is_none() && s.menu.is_none() && s.line_box().is_none() {
+                s.tabs[s.at].doc.only_one()
+                s.wake()
                 return
             }
             if s.ask.is_some() {
@@ -120,21 +148,31 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.settings.open {
                 s.leave_settings(mut c)
                 return
+            } else if s.room.open {
+                s.on_room(.Close, mut c)
+                return
             } else if s.guest.typing.is_some() { s.guest.typing = .None } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
-            } else if s.naming.is_some() { s.naming = .None } else { s.find = .None }
+            } else if s.naming.is_some() { s.naming = .None } else if s.line_box().is_some() {
+                s.on_basic(.Close, mut c)
+                return
+            } else if s.find.is_some() { s.find = .None } else { s.on_sweep(.Hide, mut c) }
             s.go_home(mut c)
         }
         .Typing(on) => {
             s.typing = on
             if on { s.home = .Code }
+            // The box for a line is done once somebody goes on in the text.
+            if on { s.basics.line = .None }
             s.wake()
         }
         .Blink => {
+            // It was on its way already when a key lit the caret again.
+            if s.clock < s.beat_due { return }
             s.beats += 1
-            if s.beats >= BEATS || s.fresh { s.lit = true } else { s.lit = !s.lit }
-            s.fresh = false
+            s.lit = s.beats >= BEATS || !s.lit
+            s.beat_due = s.clock + BEAT
         }
         .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
         .Tab(i) => {
@@ -143,6 +181,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.wake()
         }
         .Quit => c.quit()
+        .Press { x, y, .. } if s.is_beside(x, y) => s.press_beside(y, mut c)
         .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
         _ => if s.chat.writing { s.write_ask(m) } else if s.has_tab() {
             if s.list_takes(m) { return }
@@ -155,15 +194,17 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.key.is_some() { c.focus(key_id()) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.key.is_some() { c.focus(key_id()) } else if s.room.open { c.focus(room_row_id(s.room.first)) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
-/// The caret shows, from now for a whole beat.
+/// The caret shows, from now for a whole beat. So while somebody types, no picture is made for the caret alone, which the next letter would wait for.
 fn State.wake(mut s: State) {
     s.lit = true
-    s.fresh = true
+    s.beat_due = s.clock + BEAT
     s.beats = 0
 }
+/// In nanoseconds.
+const BEAT: u64 = 530_000_000
 /// After so many beats without a key the caret stays lit. Every beat paints the window, and an editor that nobody touches should cost nothing.
 const BEATS: u32 = 20
 fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) || s.chat.writing) && s.beats < BEATS }
@@ -171,11 +212,11 @@ fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) ||
 /// Keeps what is known about the open text right: how far it scrolls, its colours, and what was found in it.
 priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {
     let (w, h) = (s.mid_w(), s.code_h())
-    if !settle_tab(mut s.tabs[s.at], w, h) { c.after(std.time.millis(1), .Colour) }
+    if !settle_tab(mut s.tabs[s.at], w, h, s.settings.prefs.wrap) { c.after(std.time.millis(1), .Colour) }
     let new: Vec<str> = []
     let t = s.tabs[s.at]
     for l in t.line_at(0.0)..t.line_at(h) + 1 {
-        let from = t.doc.buf.line_start(l)
+        let from = t.seen_from(l)
         t.doc.widths.unknown(t.doc.buf.slice(from, t.doc.buf.snap(std.num.min(t.doc.buf.line_end(l), from + MEASURED))), mut new)
     }
     for b in t.blocks { t.doc.widths.unknown(b.text[0..short_of(b.text, MEASURED)], mut new) }
@@ -188,11 +229,12 @@ priv fn short_of(t: str, most: u64) -> u64 {
     n
 }
 /// False when some colours are still missing: a part at a time, so that the window never waits for a long text.
-priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
+priv fn settle_tab(mut t: Tab, w: f32, h: f32, wrap: bool) -> bool {
     if t.doc.take_touched() is .Some(x) {
         t.colours.edited(x, t.doc.buf.lines())
         t.move_marks(x)
     }
+    let counted = t.fit_rows(w, h, wrap)
     t.top = std.f64.clamp(t.top, 0.0, t.most(h))
     let (first, last) = (t.line_at(0.0), t.line_at(h) + 1)
     for l in first..last { t.widest = std.num.max(t.widest, t.doc.buf.line_end(l) - t.doc.buf.line_start(l)) }
@@ -200,15 +242,15 @@ priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
         let part = b.text[0..short_of(b.text, MEASURED)].clone()
         for l in part.split("\n") { t.widest = std.num.max(t.widest, l.len()) }
     }
-    t.left = std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0))
-    t.colours.reach(t.doc.buf, last, 3000)
+    t.left = if t.doc.wraps() { 0.0 } else { std.f32.clamp(t.left, 0.0, std.f32.max(t.widest.to_f32() * CELL + t.gutter() + 60.0 - w, 0.0)) }
+    t.colours.reach(t.doc.buf, last, 3000) && counted
 }
 
 /// So many bytes of a line get their characters measured. Beyond that a guess will do.
 const MEASURED: u64 = 20_000
 const HITS_MOST: u64 = 20_000
 /// Looks the words up again.
-priv fn State.search(mut s: State) {
+fn State.search(mut s: State) {
     let .Some(f) = std.mem.take(mut s.find) else { return }
     if s.has_tab() {
         f.hits = s.tabs[s.at].doc.buf.find_all(f.query, HITS_MOST)
@@ -222,17 +264,17 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     if !s.has_tab() { return }
     let sel = s.tabs[s.at].doc.sel
     if m is .FindOpen {
-        let q = if s.find is .Some(f) { f.query.clone() } else { text.Query { text: "" } }
+        let (q, swap) = if s.find is .Some(f) { (f.query.clone(), f.swap) } else { (text.Query { text: "" }, false) }
         // What is chosen, if it is a word or a few, is what is looked for.
         let chosen = s.tabs[s.at].doc.buf.slice(sel.from(), std.num.min(sel.to(), sel.from() + 200))
         if !chosen.is_empty() && !chosen.contains("\n") { q.text = chosen }
-        s.find = .Some(Find { query: q })
+        s.find = .Some(Find { query: q, swap })
         s.search()
         c.focus(find_id())
         return
     }
     let .Some(f) = std.mem.take(mut s.find) else { return }
-    let from = sel.from()
+    if !(m is .FindGo(_)) { f.told = .None }
     match m {
         .FindText(t) => f.query.text = t.clone()
         .FindCase => f.query.case = !f.query.case
@@ -241,9 +283,13 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     }
     s.find = .Some(f)
     if !(m is .FindGo(_)) { s.search() }
+    s.find_next(m is .FindGo(.Ahead), m is .FindGo(.Back))
+}
+/// Chooses the place where the words stand that comes next, or the one at the caret; `back` for the one before.
+fn State.find_next(mut s: State, past: bool, back: bool) {
     let .Some(f) = s.find else { return }
-    let back = m is .FindGo(.Back)
-    let at = text.hit_from(f.hits, if m is .FindGo(.Ahead) && !sel.is_empty() { sel.to() } else { from }, back)
+    let sel = s.tabs[s.at].doc.sel
+    let at = text.hit_from(f.hits, if past && !sel.is_empty() { sel.to() } else { sel.from() }, back)
     if at is .Some(i) {
         let h = f.hits[i]
         s.tabs[s.at].doc.select(text.Sel { anchor: h.from, caret: h.to })
@@ -258,6 +304,10 @@ pub fn State.reveal(mut s: State) {
     let (w, h) = (s.mid_w(), s.code_h())
     let i = s.at
     s.tabs[i].follow()
+    if s.settings.prefs.wrap || s.tabs[i].doc.wraps() {
+        s.tabs[i].reveal_row(w, h, s.find_h(), s.settings.prefs.wrap)
+        return
+    }
     let b = s.tabs[i].doc.buf
     let line = b.line_of(s.tabs[i].doc.sel.caret)
     let col = s.tabs[i].doc.column_of(s.tabs[i].doc.sel.caret)
@@ -266,7 +316,7 @@ pub fn State.reveal(mut s: State) {
     // Far away it comes to the middle.
     if y < 0.0 - h || y > h * 2.0 {
         s.tabs[i].top += (y - h * 0.4).to_f64()
-    } else if y < edge { s.tabs[i].top += (y - edge).to_f64() } else if y + CODE_ROW > h - edge { s.tabs[i].top += (y + CODE_ROW - h + edge).to_f64() }
+    } else if y < edge + s.find_h() { s.tabs[i].top += (y - edge - s.find_h()).to_f64() } else if y + CODE_ROW > h - edge { s.tabs[i].top += (y + CODE_ROW - h + edge).to_f64() }
     s.tabs[i].widest = std.num.max(s.tabs[i].widest, col.ceil().to_u64())
     let x = s.tabs[i].x_of(col)
     let left = s.tabs[i].gutter() + CELL
@@ -321,6 +371,8 @@ priv fn State.hand_on(mut s: State, m: Msg) {
             let at = s.tabs[i].byte_at(x, std.f32.clamp(y, 0.0, h))
             match hold {
                 .Letters => s.tabs[i].doc.place(at, true)
+                .Adding(.None) => s.tabs[i].doc.stretch(text.Sel { anchor: s.tabs[i].doc.sel.anchor, caret: at })
+                .Adding(.Some(first)) => s.tabs[i].doc.stretch(joined(first, s.tabs[i].doc.buf.word_at(at)))
                 .Words(first) => s.tabs[i].doc.select(joined(first, s.tabs[i].doc.buf.word_at(at)))
                 .Lines(first) => {
                     let b = s.tabs[i].doc.buf
@@ -374,7 +426,7 @@ priv fn State.write(mut s: State, m: Msg) {
             s.tabs[i].doc.type_text(x)
             s.serve.typed = x.clone()
         }
-        .Pasted(x) => s.tabs[i].doc.paste(x)
+        .Pasted(x) => s.paste_here(x)
         .Newline => s.tabs[i].doc.newline()
         .Backspace(r) => s.tabs[i].doc.backspace(r)
         .Delete(r) => s.tabs[i].doc.delete(r)
@@ -383,9 +435,9 @@ priv fn State.write(mut s: State, m: Msg) {
         .Undo => { let _ = s.tabs[i].doc.undo_once() }
         .Redo => { let _ = s.tabs[i].doc.redo_once() }
         .Comment => s.tabs[i].doc.toggle_comment(comment_of(s.tabs[i].name))
-        .Cut => s.wishes.push(.Copy(s.tabs[i].doc.cut()))
+        .Cut => s.wishes.push(.Copy(s.copy_here(true)))
         .Copy => {
-            s.wishes.push(.Copy(s.tabs[i].doc.copied()))
+            s.wishes.push(.Copy(s.copy_here(false)))
             return
         }
         .Paste => {

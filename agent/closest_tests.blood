@@ -1,0 +1,247 @@
+/// The closest place: taken when nothing else can be meant, never another one.
+namespace scarlet.agent
+
+const CODE: str = "fn first(list: Vec<u64>) -> u64 {\n    let total = 0\n    for x in list {\n        total += x\n    }\n\n    total\n}\n\nfn second(list: Vec<u64>) -> u64 {\n    let largest = 0\n    for x in list {\n        if x > largest { largest = x }\n    }\n    largest\n}\n"
+
+test "spaces, tabs and blank lines that are wrong don't count" {
+    // No indentation, another indentation, and spaces at the end.
+    for old in ["let largest = 0\nfor x in list {\n    if x > largest { largest = x }\n}", "  let largest = 0\n  for x in list {\n    if x > largest { largest = x }\n  }\n", "    let largest = 0  \n    for x in list {\n        if x > largest { largest = x }   \n    }", "    let largest = 0\n\n    for x in list {\n        if x>largest {largest=x}\n    }"] {
+        let new = old.replace("0", "1")
+        assert replaced(CODE, old, new) == .Ok(CODE.replace("largest = 0", "largest = 1"))
+        // A guest's own tools don't do that.
+        assert replaced_exactly(CODE, old, new) == .Err(.Missing)
+    }
+    // Lines that come in are as far in as the others.
+    let old = "for x in list {\n    total += x\n}"
+    assert replaced(CODE, old, "for x in list {\n    if x > 3 {\n        total += x\n    }\n}") == .Ok(CODE.replace("        total += x\n", "        if x > 3 {\n            total += x\n        }\n"))
+    // The blank line stays that the model forgot.
+    assert replaced(CODE, "        total += x\n    }\n    total\n", "        total += 2 * x\n    }\n    total\n") == .Ok(CODE.replace("total += x", "total += 2 * x"))
+    assert replaced(CODE, "    }\n  total\n}", "") == .Ok(CODE.replace("    }\n\n    total\n}\n", ""))
+}
+
+test "tabs in the file and spaces from the model" {
+    let file = "func a() {\n\tif x {\n\t\tgo()\n\t}\n}\n"
+    for w in [2u64, 4, 8] {
+        let s = " ".repeat(w)
+        assert replaced(file, "${s}if x {\n$s${s}go()\n$s}", "${s}if x {\n$s${s}for {\n$s$s${s}go()\n$s$s}\n$s}") == .Ok("func a() {\n\tif x {\n\t\tfor {\n\t\t\tgo()\n\t\t}\n\t}\n}\n")
+    }
+    // And the other way.
+    assert replaced("def a():\n    if x:\n        go()\n", "\tif x:\n\t\tgo()", "\tif x:\n\t\tstop()\n\t\tgo()") == .Ok("def a():\n    if x:\n        stop()\n        go()\n")
+    // All indentation is lost: nobody knows how far in the new line belongs, and in Python that counts.
+    assert replaced("def a():\n    if x:\n        go()\n    return 1\n", "if x:\ngo()\nreturn 1", "if x:\nstop()\ngo()\nreturn 1") is .Err(.Near { from: 2, to: 4, .. })
+    // With "\r\n" it is the same, and they stay.
+    assert replaced(file.replace("\n", "\r\n"), "  if x {\n    go()\n  }", "  if x {\n    run()\n  }") == .Ok(file.replace("go()", "run()").replace("\n", "\r\n"))
+}
+
+priv fn p(a: str, b: str) -> (str, str) { (a.clone(), b.clone()) }
+test "how far in a line belongs" {
+    assert indented("    ", [p("    ", "\t")], [0, 4]) == .Some("\t") && indented("        ", [p("    ", "\t")], [0, 4]) == .Some("\t\t") && indented("", [p("    ", "\t")], [0, 4]) == .Some("")
+    assert indented("        ", [p("    ", "\t\t")], [0, 4]) == .Some("\t\t\t") && indented("      ", [p("    ", "\t")], [0, 4]) == .None
+    assert indented("  ", [p("", "    ")], []) == .Some("      ") && indented("    ", [p("        ", "    ")], []) == .Some("") && indented("  ", [p("        ", "    ")], []) == .None
+    assert indented("    ", [p("", ""), p("  ", "    ")], []) == .Some("        ") && indented("   ", [p("", ""), p("  ", "    ")], []) == .Some("      ")
+    assert indented("  ", [p("", ""), p("", "    ")], []) == .None && indented("", [p("", ""), p("", "    ")], []) == .None
+    assert indented(" \t", [p("  ", "\t")], [2]) == .None && indented("\t", [p("  ", "\t"), p("    ", "\t\t")], [2]) == .None
+}
+
+test "one wrong letter in a long word" {
+    let file = "fn load(path: str) {\n    let message = read_message(path)\n    show(message)\n}\nfn store(path: str) {\n    write(path)\n}\n"
+    // In a line that stays, it is the file's word, and in the one that changes as well.
+    assert replaced(file, "    let message = read_mesage(path)\n    show(message)", "    let message = read_mesage(path)\n    log(path)\n    show(message)") == .Ok(file.replace("    show(", "    log(path)\n    show("))
+    assert replaced(file, "    let message = read_mesasge(path)\n    show(message)", "    let message = read_mesasge(path, 3)\n    show(message)") == .Ok(file.replace("read_message(path)", "read_message(path, 3)"))
+    // A name that is almost the same may be another one.
+    for (right, wrong) in [("read_message", "read_messages"), ("read_message", "send_message"), ("let message", "let massage1"), ("show(", "shaw("), ("(path)", "(bath)"), ("read_message", "READ_message"), ("read_message(path)", "read_message(path, 1)"), ("=", "==")] {
+        let old = "    let message = read_message(path)\n    show(message)"
+        assert replaced(file, old.replace(right, wrong), "x") is .Err(.Near { from: 2, .. })
+    }
+    // Nor is it one when the file has that word somewhere.
+    let twice = "${file}let mesage = 1\n"
+    assert replaced(twice, "    let message = read_mesage(path)\n    show(message)", "x") is .Err(.Near { .. })
+    // A lost sign at the end: fine as long as that line stays.
+    let c = "int main() {\n  int count = compute(a, b);\n  print(count);\n  return 0;\n}\n"
+    assert replaced(c, "  int count = compute(a, b)\n  print(count);", "  int count = compute(a, b)\n  flush();\n  print(count);") == .Ok(c.replace("  print", "  flush();\n  print"))
+    assert replaced(c, "  int count = compute(a, b)\n  print(count);", "  int count = compute(a, c)\n  print(count);") is .Err(.Near { .. })
+}
+
+test "where two places can be meant none is taken" {
+    let file = "a {\n  go(1)\n  stop()\n}\nb {\n\tgo(1)\n\tstop()\n}\n"
+    assert replaced(file, "    go(1)\n    stop()", "x") == .Err(.Many(2))
+    // The one with just these spaces is meant.
+    assert replaced(file, "  go(1) \n  stop()", "  x") == .Ok("a {\n  x\n}\nb {\n\tgo(1)\n\tstop()\n}\n")
+    let near = "let first_counter = compute(1, 2, 3)\nlet other = 2\nlet fifth_counter = compute(1, 2, 3)\n"
+    assert replaced(near, "let fifht_counter = compute(1, 2, 3)", "x") is .Err(.Near { .. })
+}
+
+test "a model that got it wrong sees the lines as they are" {
+    let assert .Err(r) = replaced(CODE, "    let largest = 5\n    for y in list {\n        if y > largest { largest = y }\n    }", "x")
+    let (model, person) = r.words("a.rs")
+    assert r is .Near { from: 11, to: 14, .. } && person == "The old text is not in the file."
+    assert model.contains("    let largest = 0\n    for x in list {\n        if x > largest { largest = x }\n    }\n") && model.contains("lines=\"11-14\"")
+    // Nothing like it: it says only that.
+    assert replaced(CODE, "class Window(QWidget):\n    pass", "x") == .Err(.Missing) && replaced("", "a b c", "x") == .Err(.Missing) && replaced("\n\n", "abc", "x") == .Err(.Missing)
+    // And never too much of it.
+    let long = "let alpha = beta + gamma // ${"é".repeat(5000)}\n"
+    let assert .Err(r) = replaced(long.repeat(50), "let alpha = beta - gamma", "x")
+    assert r.words("a.rs").0.len() < 3600
+}
+
+test "letters between two words" (seed: u64, mut t: std.Tape) {
+    assert apart("kitten", "sitting", 9) == 3 && apart("", "abc", 9) == 3 && apart("abc", "abc", 0) == 0 && apart("abc", "abd", 0) == 1 && apart("aaaaaaa", "b", 3) == 4
+    for _ in 0u64..60 {
+        let (a, b): (str, str) = ("", "")
+        for _ in 0..t.pick(7) { a.push(["a", "b", "c"][t.pick(3)]) }
+        for _ in 0..t.pick(7) { b.push(["a", "b", "c"][t.pick(3)]) }
+        let want = slow(a, b)
+        assert apart(a, b, 20) == want && apart(b, a, 20) == want
+        for most in 0u64..7 { assert apart(a, b, most) == std.num.min(want, most + 1) }
+    }
+}
+
+test "the search doesn't take long, whatever it is given" {
+    // Two slips far from each other in a line of a file that was made small.
+    let long = "first_counter=make_message(a);${"k(a,b);".repeat(30_000)}last_window=open_parent(b);"
+    let file = "$long\nend()\n"
+    let wrong = long.replace("make_message", "make_mesage").replace("last_window", "last_windov")
+    assert replaced(file, "$wrong\nend()", "x") is .Err(_)
+    assert replaced(file, "${long.replace("make_message", "make_mesage")}\nend()", "$long\nlast()") == .Ok("$long\nlast()\n")
+    // Ten thousand lines, each almost like the others: nothing is certain there.
+    let rows: str = ""
+    for i in 0u64..10_000 { rows.push("    case ${i * 7919 % 10_007}: return first_value_of(table, ${i * 31 % 97});\n") }
+    let odd = rows[0..2000].clone().replace("first_value_of", "first_valeu_of")
+    assert replaced(rows, odd, "x") is .Err(_)
+    // A file that is larger still: only what is there letter for letter.
+    let huge = "let a = 1\n".repeat(120_000)
+    assert replaced("${huge}let counter = 2\n", "let  counter = 2", "let counter = 3") == .Err(.Missing) && replaced("${huge}let counter = 2\n", "let counter = 2", "let counter = 3") is .Ok(_)
+}
+priv fn slow(a: str, b: str) -> u64 {
+    if a.is_empty() || b.is_empty() { return a.len() + b.len() }
+    if a.byte(0) == b.byte(0) { return slow(a[1..], b[1..]) }
+    1 + std.num.min(slow(a[1..], b[1..]), std.num.min(slow(a[1..], b), slow(a, b[1..])))
+}
+
+/// A line of made-up code, from few words, so that many lines are alike.
+priv fn made_line(mut t: std.Tape) -> str {
+    let w = ["counter", "message", "window", "parent", "x", "i", "total", "first_line", "readAll"]
+    let (a, b, c) = (w[t.pick(w.len())].clone(), w[t.pick(w.len())].clone(), w[t.pick(w.len())].clone())
+    ["let $a = $b + $c", "$a($b, $c)", "if $a > $b {", "}", "return $a", "$a.$b = ${t.pick(20)}", "// $a and $b or $c", "for $a in $b($c) {"][t.pick(8)].clone()
+}
+priv fn made_text(mut t: std.Tape, n: u64, unit: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..n {
+        if t.pick(8) == 0 { out.push("") }
+        out.push("${unit.repeat(t.pick(4))}${made_line(mut t)}")
+    }
+    out
+}
+
+/// Random texts, and random mistakes in what is quoted from them. Only two things may happen: nothing, or exactly what was meant.
+test "no other place than the one that was meant is ever changed" (seed: u64, mut t: std.Tape) {
+    let (taken, clear) = (0u64, 0u64)
+    for _ in 0u64..60 {
+        let tabs = t.pick(2) == 0
+        let lines = made_text(mut t, 3 + t.pick(30), if tabs { "\t" } else { "    " })
+        let a = t.pick(lines.len())
+        let z = std.num.min(a + 1 + t.pick(6), lines.len())
+        let old: Vec<str> = []
+        let less = t.pick(3)
+        for i in a..z {
+            let l = lines[i].clone()
+            // Other indentation, the same way for all lines, or a letter too few.
+            if t.pick(2) == 0 || less == 1 { l = l.replace("    ", "  ") }
+            if tabs { l = l.replace("\t", if less == 2 { "  " } else { "    " }) }
+            if t.pick(6) == 0 { l.push("  ") }
+            if t.pick(12) == 0 { l = l.replace("message", "mesage") }
+            if t.pick(12) == 0 { l = l.replace("counter", "conuter") }
+            if t.pick(20) == 0 { l = l.replace(" + ", "+") }
+            if !(l.is_empty() && t.pick(3) == 0) { old.push(l) }
+        }
+        if old.is_empty() || old.all({ l => l.trim().is_empty() }) { continue }
+        // One line is changed, and the others are quoted as before.
+        let k = t.pick(old.len())
+        if old[k].trim().is_empty() { continue }
+        let new = old.clone()
+        new[k] = "${indent_of(old[k])}CHANGED(${t.pick(100)})"
+        let (text, o, n) = (std.text.join(lines, "\n"), std.text.join(old, "\n"), std.text.join(new, "\n"))
+        let places = spots(text, o)
+        if near_place(text, o, n) is .Ok(p) {
+            taken += 1
+            // It is the place that it was taken from, or one that reads the same where that is the only one with these very letters.
+            let (from, to) = (bytes_to(lines, a), bytes_to(lines, z) - 1)
+            let (from, to) = (from + blank(text[from..to]), to)
+            let same = text.contains(o) || { let (x, y) = (solid(text[p.from..p.to].clone()), old.len() > 1); y && x == trimmed(o) && trimmed(text[from..to].clone()) != trimmed(o) }
+            assert places.contains(p.from) && ((p.from >= from && p.to <= to) || same)
+            // All but the one line is as it was.
+            let (was, now) = (solid(text[p.from..p.to].clone()), solid(p.words))
+            assert was.len() == now.len()
+            let other: u64 = 0
+            for i in 0..was.len() { if was[i] != now[i] {
+                other += 1
+                assert now[i].trim_start().starts_with("CHANGED(") && indent_of(now[i]) == indent_of(was[i])
+            } }
+            assert other == 1
+        } else if places.len() == 1 { clear += 1 }
+    }
+    // Seldom is it unsure where it needn't be.
+    assert taken * 3 >= clear
+}
+/// The lines that are quoted are not in the file (any more): one word or number in them is another one there.
+test "lines that aren't there are not taken for others" (seed: u64, mut t: std.Tape) {
+    let (tried, taken) = (0u64, 0u64)
+    for _ in 0u64..60 {
+        let lines = made_text(mut t, 2 + t.pick(20), "  ")
+        let a = t.pick(lines.len())
+        let z = std.num.min(a + 1 + t.pick(5), lines.len())
+        let part: Vec<str> = []
+        for i in a..z { part.push(lines[i].clone()) }
+        let old = std.text.join(part, "\n")
+        let k = a + t.pick(z - a)
+        let swaps = [("counter", "counters"), ("message", "massage"), ("window", "widget"), ("parent", "parents"), ("total", "totals"), ("x", "y"), (" + ", " - "), (">", "<"), ("or", "and"), ("first_line", "last_line"), ("readAll", "readall"), (" i ", " j "), ("return", "yield")]
+        let (x, y) = swaps[t.pick(swaps.len())]
+        let other = lines[k].replace(x, y)
+        if other == lines[k] || old.trim().is_empty() { continue }
+        // Twice, sometimes: then the word is one that the file has.
+        lines[k] = other
+        if t.pick(2) == 0 { lines.push("// massage") }
+        let (text, o) = (std.text.join(lines, "\n"), if t.pick(2) == 0 { old.replace("  ", "\t") } else { old.clone() })
+        tried += 1
+        if near_place(text, o, "CHANGED") is .Ok(p) {
+            taken += 1
+            // Only "massage" for "message" can be a slip, and only where the file has the word itself nowhere.
+            assert spots(text, o).contains(p.from) || (x == "message" && !text.contains("message"))
+        }
+    }
+    assert tried > 0 && taken * 2 <= tried + 4
+}
+/// Where the lines of `old` are, when spaces don't count and the slips of the test are put right: slowly, and plain to see.
+priv fn spots(text: str, old: str) -> Vec<u64> {
+    let (rows, want) = (text.split("\n"), solid(old))
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for i in 0..rows.len() {
+        let got: Vec<str> = []
+        for j in i..rows.len() { if got.len() < want.len() && !rows[j].trim().is_empty() { got.push(rows[j].clone()) } }
+        let hit = !rows[i].trim().is_empty() && got.len() == want.len()
+        if hit { for k in 0..got.len() { if plain_line(got[k]) != plain_line(want[k]) { hit = false } } }
+        if hit { out.push(at) }
+        at += rows[i].len() + 1
+    }
+    out
+}
+priv fn plain_line(s: str) -> str { s.replace(" ", "").replace("\t", "").replace("mesage", "message").replace("conuter", "counter") }
+/// The lines with something in them, without the spaces at their ends.
+priv fn trimmed(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.split("\n") { if !l.trim().is_empty() { out.push(l.trim_end().clone()) } }
+    out
+}
+priv fn solid(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.split("\n") { if !l.trim().is_empty() { out.push(l.clone()) } }
+    out
+}
+priv fn bytes_to(lines: Vec<str>, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..n { out += lines[i].len() + 1 }
+    out
+}
+/// The blank lines at the beginning.
+priv fn blank(s: str) -> u64 { for i in 0..s.len() { if s.byte(i) != '\n' { break i } } else { s.len() } }

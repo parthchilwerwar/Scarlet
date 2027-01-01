@@ -28,9 +28,10 @@ fn plain(s: str) -> bool {
 /// One question to the service. Without a body it only fetches.
 pub struct Call { pub url: str, pub key: Key, pub body: str, pub wire: Wire = .Chat }
 
-/// How a call ended: by itself, because nobody wants it any more, or with curl's own number for what went wrong.
+/// How a call ended: by itself, because nobody wants it any more, because nothing came over the open connection for too long, or with
+/// curl's own number for what went wrong.
 @derive(Copy, Eq, Show)
-pub enum Gone { Ended, Stopped, NoCurl, Lost(u8) }
+pub enum Gone { Ended, Stopped, NoCurl, Quiet, Lost(u8) }
 
 pub shareable service Net {
     /// Asks, and tells what comes as it comes, the answer's head too. It looks at `on` all the time and stops when that is false.
@@ -54,9 +55,14 @@ pub fn key_names() -> Vec<str> needs { std.sys.Env } {
 /// A value in the text that curl reads its settings from.
 priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
 
+/// So many seconds of silence end a call, 0 for none. A model at home may read for an hour before its first word, and nobody but the
+/// person waits for it: then only the end of the connection counts, and "Stop".
+fn patience(url: str) -> u64 { if is_near(url) { 0 } else { QUIET_MIN * 60 } }
+
 /// `loose` leaves the body out of it: then it has to follow after the last line, just as it is.
-fn settings(c: Call, loose: bool = false) -> str {
-    let out = "url = ${quoted(c.url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nspeed-limit = 1\nspeed-time = 600\n"
+fn settings(c: Call, loose: bool = false, quiet: u64 = 0) -> str {
+    let out = "url = ${quoted(c.url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = $CONNECT_S\n"
+    if quiet > 0 { out.push("speed-limit = 1\nspeed-time = $quiet\n") }
     out.push("proto = \"=${if c.url.lower().starts_with("https:") { "https" } else { "http" }}\"\n")
     // This computer is not reached through somebody else's.
     if is_here(c.url) { out.push("noproxy = \"*\"\n") }
@@ -79,18 +85,18 @@ const LONG_LINE: u8 = 26
 pub layer Curl(move env: Vec<str>, move tools: std.sync.Shared<std.sync.Mutex<scarlet.project.Tools>>): Net needs { std.sys.Process, std.sys.Fs } {
     fn call(c: Call, on: () -> bool, tell: ([u8]) -> ()) -> Gone {
         let .Some(curl) = tools.with_mutex({ mut t => t.clone() }).place("curl") else { return .NoCurl }
-        let gone = run_curl(curl, env, c, false, on, tell)
+        let gone = run_curl(curl, env, c, false, patience(c.url), on, tell)
         // What follows the settings may have any length. It isn't the first choice only because the other way is the older one.
-        if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(curl, env, c, true, on, tell) } else { gone }
+        if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(curl, env, c, true, patience(c.url), on, tell) } else { gone }
     }
 }
-priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
+priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, quiet: u64, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
     let cmd = std.sys.command(curl)
     // The first says that settings of the person's own, which may write a log, don't count.
     cmd.args = ["--disable", "--config", "-"]
     cmd.env = .Some(env.clone())
     let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { return .NoCurl }
-    let _ = try child.write_all(std.bytes.of_str(settings(c, loose)))
+    let _ = try child.write_all(std.bytes.of_str(settings(c, loose, quiet)))
     if loose { let _ = try child.write_all(std.bytes.of_str(c.body)) }
     child.close_stdin()
     loop {
@@ -106,8 +112,13 @@ priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, on: () -> bool,
         if n == 0 { break }
         tell(got.view_of())
     }
+    // It has one number for both waits, and only its words say which one it was.
+    let told = std.bytes.Bytes.new()
+    let _ = try child.read_stderr_within(mut told, LOOK_NS)
+    let slow = (told.view_of().to_str() ?? "").contains("too slow")
     match std.Result.ok(try child.close_exit()) {
         .Some(.Code { code: 0 }) => .Ended
+        .Some(.Code { code: 28 }) if slow => .Quiet
         .Some(.Code { code }) => .Lost(code)
         _ => .Lost(56)
     }
@@ -118,7 +129,8 @@ pub enum Ask {
     /// The next part of the talk `no`. Without a model the first one that the service has is taken.
     /// `by` is the agent of the person's own that answers, if it is one.
     /// `lore` is what the project says about itself.
-    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "" }
+    /// With `size` a service at home is asked first how much it can read; `seen` is what is known of that by now.
+    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "", size: Option<Size> = .None, bounds: Bounds = Bounds {}, seen: Size = Size {} }
     /// Looks into the project for a step.
     See { look: Look, step: Step }
     /// The text of a file that isn't open, for a change to it.
@@ -150,6 +162,12 @@ pub enum News {
     Forget { no: u64 }
     /// The service wants to be asked in another way than thought. It is, from now on.
     Learned { no: u64, to: Service }
+    /// Nothing of the reply is there yet.
+    Reads { no: u64, how: Pace }
+    /// So much the model can read, as its service says or as its refusal shows.
+    Sized { no: u64, size: Size }
+    /// That is another number than the question was made for. Nothing was asked: it has to be made anew.
+    Anew { no: u64 }
     /// It is asked again in so many seconds, because it is busy or can't be reached; with 0 it is asked now.
     Waits { no: u64, seconds: u64, busy: bool }
     /// The model can't use tools: it is asked again without them.
@@ -182,7 +200,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known, url: to.url.clone() })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t), url: to.url.clone() })
         }
-        .Say { no, talk, model, hands, by, lore } => {
+        .Say { no, talk, model, hands, by, lore, size, bounds, seen } => {
             if model.is_empty() {
                 match look_for_models(to, key, on) {
                     .Ok(known) => {
@@ -204,13 +222,29 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                 return
             }
             let way = to.clone()
+            let (at, was) = (if seen.is_of(to.url, model) { seen.clone() } else { Size {} }, size.clone())
+            if was is .Some(was) { if is_near(to.url) {
+                at = size_now(to, model, was, key, on)
+                if on() {
+                    tell(.Sized { no, size: at.clone() })
+                    if at.room != was.room {
+                        tell(.Anew { no })
+                        return
+                    }
+                }
+            } }
             let (tries, bare) = (0u64, false)
             loop {
-                let q = asking(talk, model, hands, by, lore, way, bare)
-                let (r, thought) = (Reader { wire: way.wire }, false)
+                let q = asking(talk, model, hands, by, lore, way, bare, bounds)
+                if at.by is .LlamaCpp && way.wire is .Chat && q.body.starts_with("{") { q.body = "{\"return_progress\":true,${q.body[1..]}" }
+                let (r, thought, read) = (Reader { wire: way.wire }, false, Pace {})
                 let gone = Net.call(Call { url: "${at_root(way.url)}${q.path}", key: Key { words: key.words.clone() }, body: q.body.clone(), wire: way.wire }, on) { bytes =>
                     let text: str = ""
                     r.feed(bytes, mut text)
+                    if r.read != read {
+                        read = r.read
+                        tell(.Reads { no, how: read })
+                    }
                     if !text.is_empty() { tell(.Words { no, text }) } else if r.thinks && !thought {
                         thought = true
                         tell(.Thinks { no })
@@ -234,7 +268,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                     tell(.Forget { no })
                     continue
                 }
-                if !(hands is .None | .Lines) && r.wants_no_tools() {
+                if !(hands is .None | .Lines | .Brief) && r.wants_no_tools() {
                     tell(.Plain { no, model: model.clone() })
                     hands = .None
                     continue
@@ -251,8 +285,17 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                     tell(.Waits { no, seconds: 0, busy })
                     continue
                 } }
+                // It says how much it can read. Less than was thought: then the question is made anew for that.
+                if end is .Failed(.TooLong) {
+                    if learned(at, way, model, r.room_told(), r.asked, talk.tokens(rules(hands, by, lore, bounds).len() + tools_weight(hands, bounds))) is .Some(x) {
+                        tell(.Sized { no, size: x })
+                        tell(.Anew { no })
+                        return
+                    }
+                }
                 if !text.is_empty() { tell(.Words { no, text }) }
                 if r.used != (Used {}) { tell(.Used { no, used: r.used }) }
+                if cut_short(r.used.into, turns(talk, hands, by, lore, bounds)) is .Some(sent) { tell(.Sized { no, size: Size { url: way.url.clone(), model: model.clone(), by: at.by, told: at.told, able: at.able, room: r.used.into, read: r.used.into, sent } }) }
                 if end is .Whole {
                     let thoughts = r.thoughts_of(of_whom(way, model), q.mark)
                     if !thoughts.all.is_empty() { tell(.Kept { no, thoughts }) }

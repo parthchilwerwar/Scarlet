@@ -1,0 +1,483 @@
+/// The place that a model means when it copied the lines to be changed almost right: with other spaces, tabs or blank lines, or with
+/// one wrong letter in a long word. Small models do that all the time. It is taken only when nothing else can be meant, and what the
+/// model didn't want to change stays as it is in the file. Otherwise the model gets to see the lines as they really are. Pure.
+namespace scarlet.agent
+
+/// A line with something in it: where it begins and ends, without its "\n", its number from 0, and the line without what doesn't count.
+priv struct Line { from: u64, to: u64, no: u64, key: str }
+
+/// What stands in the place of the bytes from `from` to `to`.
+struct Place { from: u64, to: u64, words: str }
+
+priv fn is_wordy(c: u32) -> bool { c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= 0x80 && !(c >= 0x2000 && c <= 0x206f)) }
+/// Spaces count only between two words, and quotes are quotes however they are drawn.
+priv fn key_of(line: str) -> str {
+    let out: str = ""
+    let (gap, last) = (false, 0x20u32)
+    for c in line.chars() {
+        let n: u32 = c
+        if c == ' ' || c == '\t' || c == '\r' || n == 0xa0 || n == 0x202f || n == 0x3000 {
+            gap = true
+            continue
+        }
+        if gap && !out.is_empty() && is_wordy(last) && is_wordy(n) { out.push(" ") }
+        if n == 0x201c || n == 0x201d { out.push("\"") } else if n == 0x2018 || n == 0x2019 { out.push("'") } else { out.push_char(c) }
+        gap = false
+        last = n
+    }
+    out
+}
+priv fn rows_of(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let (at, no) = (0u64, 0u64)
+    while at <= text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let key = key_of(text[at..end])
+        if !key.is_empty() { out.push(Line { from: at, to: end, no, key }) }
+        at = end + 1
+        no += 1
+    }
+    out
+}
+priv fn Line.line(r: Line, text: str) -> str { text[r.from..r.to].trim_end().clone() }
+
+/// The window waits for this search. So it looks only into a text of this many bytes, and compares this many letters and lines; beyond
+/// that nothing is changed, and the model has to copy the lines better.
+const NEAR_MOST: u64 = 1_000_000
+priv const WORK_MOST: u64 = 20_000_000
+
+/// How many letters have to change to make `b` of `a`; `most` + 1 when it is more than `most`.
+fn apart(a: str, b: str, most: u64) -> u64 {
+    let left = WORK_MOST
+    apart_within(a, b, most, mut left)
+}
+/// The same, with what it takes going off `left`. When that is used up it is 0, and the answer means nothing.
+priv fn apart_within(a: str, b: str, most: u64, mut left: u64) -> u64 {
+    let x: [u8] = a
+    let y: [u8] = b
+    let far = most + 1
+    if std.num.max(x.len, y.len) - std.num.min(x.len, y.len) > most { return far }
+    let same: u64 = 0
+    while same < x.len && same < y.len && x[same] == y[same] { same += 1 }
+    let (n, m) = (x.len, y.len)
+    while n > same && m > same && x[n - 1] == y[m - 1] {
+        n -= 1
+        m -= 1
+    }
+    left -= std.num.min(left, (x.len - n + same + m) / 8)
+    n -= same
+    m -= same
+    if n == 0 || m == 0 { return std.num.max(n, m) }
+    // Only what lies within `most` of the diagonal can be that near.
+    let row: Vec<u64> = []
+    for j in 0..m + 1 { row.push(std.num.min(j, far)) }
+    for i in 1..n + 1 {
+        let (from, to) = (if i > most { i - most } else { 1 }, std.num.min(m, i + most))
+        let corner = row[from - 1]
+        row[from - 1] = if from == 1 { std.num.min(i, far) } else { far }
+        let least = row[from - 1]
+        for j in from..to + 1 {
+            let up = row[j]
+            let here = if x[same + i - 1] == y[same + j - 1] { corner } else { 1 + std.num.min(corner, std.num.min(up, row[j - 1])) }
+            corner = up
+            row[j] = std.num.min(here, far)
+            least = std.num.min(least, row[j])
+        }
+        left -= std.num.min(left, to + 1 - from)
+        if least > most || left == 0 { return far }
+    }
+    row[m]
+}
+/// The same for all rows of `o` and those of `l` from `at` on.
+priv fn rows_apart(o: Vec<Line>, l: Vec<Line>, at: u64, most: u64, mut left: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..o.len() {
+        left -= std.num.min(left, 1)
+        n += apart_within(o[k].key, l[at + k].key, most - n, mut left)
+        if n > most || left == 0 { return most + 1 }
+    }
+    n
+}
+
+/// The words and signs of a line.
+priv fn tokens_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    for c in line.chars() {
+        if is_wordy(c) {
+            word.push_char(c)
+            continue
+        }
+        if !word.is_empty() { out.push(std.mem.take(mut word)) }
+        if c != ' ' {
+            let sign: str = ""
+            sign.push_char(c)
+            out.push(sign)
+        }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+/// "readAll_files" is read, All and files.
+priv fn word_parts(word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part: str = ""
+    let small = false
+    for c in word.chars() {
+        let big = c >= 'A' && c <= 'Z'
+        if (c == '_' || (big && small)) && !part.is_empty() { out.push(std.mem.take(mut part)) }
+        if c != '_' { part.push_char(c) }
+        small = c >= 'a' && c <= 'z'
+    }
+    if !part.is_empty() { out.push(part) }
+    out
+}
+priv fn has_digit(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= '0' && s.byte(i) <= '9' { break true } } else { false } }
+/// Whether one is the other with two letters that changed places.
+priv fn swapped(a: str, b: str) -> bool {
+    let x: [u8] = a
+    let y: [u8] = b
+    if x.len != y.len { return false }
+    let k: u64 = 0
+    while k < x.len && x[k] == y[k] { k += 1 }
+    if k + 1 >= x.len || x[k] != y[k + 1] || x[k + 1] != y[k] { return false }
+    for i in k + 2..x.len { if x[i] != y[i] { return false } }
+    true
+}
+/// Whether `wrong` can only be a slip of the pen for `right`: one letter of a long word, not its first or last one, that makes a word
+/// which the file doesn't have. What differs in a number, in a short word or at an end, like item and items or get and set, may be
+/// another thing with almost the same name.
+priv fn is_slip(wrong: str, right: str, small_text: str) -> bool {
+    let (a, b) = (word_parts(wrong), word_parts(right))
+    if a.len() != b.len() { return false }
+    let n: u64 = 0
+    for i in 0..a.len() {
+        if a[i] == b[i] { continue }
+        let x: [u8] = a[i]
+        let y: [u8] = b[i]
+        if x.len < 5 || y.len < 5 || x[0] != y[0] || x[x.len - 1] != y[y.len - 1] { return false }
+        if has_digit(a[i]) || has_digit(b[i]) { return false }
+        if !swapped(a[i], b[i]) && apart(a[i], b[i], 1) > 1 { return false }
+        if small_text.contains(std.text.ascii_lower_str(a[i])) { return false }
+        n += 1
+    }
+    n == 1
+}
+
+priv fn is_end(s: str) -> bool { s == ";" || s == "," }
+/// What the model got wrong besides spaces: whole words with what they really are, and the rows with a lost or an added sign at the end.
+priv struct Slips { words: Vec<(str, str)> = [], ends: Vec<u64> = [] }
+priv fn slips_in(o: Vec<Line>, l: Vec<Line>, at: u64, text: str) -> Option<Slips> {
+    let out = Slips {}
+    let small = std.text.ascii_lower_str(text)
+    let (sure, rows) = (0u64, 0u64)
+    for k in 0..o.len() {
+        let (a, b) = (o[k].key.clone(), l[at + k].key.clone())
+        if a == b {
+            sure += a.len()
+            continue
+        }
+        rows += 1
+        let (x, y) = (tokens_of(a), tokens_of(b))
+        if x.len() + 1 == y.len() && is_end(y[y.len() - 1]) {
+            let _ = y.pop() ?? ""
+            out.ends.push(k)
+        } else if y.len() + 1 == x.len() && is_end(x[x.len() - 1]) {
+            let _ = x.pop() ?? ""
+            out.ends.push(k)
+        }
+        if x.len() != y.len() { return .None }
+        for i in 0..x.len() {
+            if x[i] == y[i] {
+                sure += x[i].len()
+                continue
+            }
+            if !is_slip(x[i], y[i], small) { return .None }
+            if !out.words.any({ w => w.0 == x[i] }) { out.words.push((x[i].clone(), y[i].clone())) }
+        }
+    }
+    if rows > 1 + o.len() / 8 || sure < 16 { .None } else { .Some(out) }
+}
+
+/// The place in `text` that `old` means, and what comes there when `new` was meant to stand for it. Both have "\n" only, and `old` is
+/// not in the text letter for letter.
+fn near_place(text: str, old: str, new: str) -> std.Result<Place, Refusal> {
+    if text.len() > NEAR_MOST || old.len() > NEAR_MOST { return .Err(.Missing) }
+    let (o, l) = (rows_of(old), rows_of(text))
+    let m = o.len()
+    if m == 0 || l.is_empty() { return .Err(.Missing) }
+    if m > l.len() || o.fold(0u64, { n, r => n + r.key.len() }) < 3 { return shown(text, l, o) }
+    let (exact, alike) = ((0u64, 0u64), (0u64, 0u64))
+    for s in 0..l.len() - m + 1 {
+        let like = for k in 0..m { if l[s + k].key != o[k].key { break false } } else { true }
+        if !like { continue }
+        if alike.0 == 0 { alike.1 = s }
+        alike.0 += 1
+        if for k in 0..m { if l[s + k].line(text) != o[k].line(old) { break false } } else { true } {
+            if exact.0 == 0 { exact.1 = s }
+            exact.0 += 1
+        }
+    }
+    // With a single line the indentation alone doesn't tell enough.
+    if exact.0 == 1 && (m > 1 || alike.0 == 1) { return carried(text, old, new, l, o, exact.1, Slips {}) }
+    if alike.0 == 1 { return carried(text, old, new, l, o, alike.1, Slips {}) }
+    if alike.0 > 1 { return .Err(.Many(if exact.0 > 1 { exact.0 } else { alike.0 })) }
+    // Most lines have to be there just as they are.
+    let wrong = 1 + m / 8
+    let (most, left) = (wrong * 6, WORK_MOST)
+    let (best, at) = (most + 1, 0u64)
+    for s in 0..l.len() - m + 1 {
+        let (odd, k) = (0u64, 0u64)
+        while k < m && odd <= wrong {
+            if l[s + k].key != o[k].key { odd += 1 }
+            k += 1
+        }
+        left -= std.num.min(left, k)
+        if left == 0 { break }
+        if odd > wrong { continue }
+        let n = rows_apart(o, l, s, most, mut left)
+        if n < best {
+            best = n
+            at = s
+        }
+    }
+    if best * 3 > most { return shown(text, l, o) }
+    // No other place may be even roughly like it.
+    let clear = std.num.max(best * 3, 5)
+    for s in 0..l.len() - m + 1 { if s != at && (left == 0 || rows_apart(o, l, s, clear, mut left) <= clear) { return shown(text, l, o) } }
+    if left == 0 { return shown(text, l, o) }
+    match slips_in(o, l, at, text) {
+        .Some(x) => carried(text, old, new, l, o, at, x)
+        .None => shown(text, l, o)
+    }
+}
+
+/// Which lines of `old` are in `new` unchanged: for each row of `new` the row of `old`, or its number of rows.
+priv fn kept_rows(o: Vec<str>, n: Vec<str>) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for _ in 0..n.len() { out.push(o.len()) }
+    let (a, za, zn) = (0u64, o.len(), n.len())
+    while a < za && a < zn && o[a] == n[a] {
+        out[a] = a
+        a += 1
+    }
+    while za > a && zn > a && o[za - 1] == n[zn - 1] {
+        za -= 1
+        zn -= 1
+        out[zn] = za
+    }
+    let (h, w) = (za - a, zn - a)
+    if h * w > 1_000_000 { return .None }
+    // The longest row of lines that both have.
+    let t: Vec<u32> = []
+    for _ in 0..(h + 1) * (w + 1) { t.push(0) }
+    for i in 0..h { for j in 0..w {
+        let (x, y) = (h - 1 - i, w - 1 - j)
+        t[x * (w + 1) + y] = if o[a + x] == n[a + y] { t[(x + 1) * (w + 1) + y + 1] + 1 } else { std.num.max(t[(x + 1) * (w + 1) + y], t[x * (w + 1) + y + 1]) }
+    } }
+    let (x, y) = (0u64, 0u64)
+    while x < h && y < w {
+        if o[a + x] == n[a + y] {
+            out[a + y] = a + x
+            x += 1
+            y += 1
+        } else if t[(x + 1) * (w + 1) + y] >= t[x * (w + 1) + y + 1] { x += 1 } else { y += 1 }
+    }
+    .Some(out)
+}
+
+priv fn indent_of(line: str) -> str { line[0..line.len() - line.trim_start().len()].clone() }
+/// How the file writes the indentation that the model wrote as `ind`, as far as the lines that both have tell it: `pairs` are theirs.
+/// None when that isn't certain.
+fn indented(ind: str, pairs: Vec<(str, str)>, steps: Vec<u64>) -> Option<str> {
+    if pairs.all({ p => p.0 == p.1 }) { return .Some(ind.clone()) }
+    let known: Option<str> = .None
+    for (a, b) in pairs { if a == ind {
+        if known is .Some(k) { if k != b { return .None } }
+        known = .Some(b.clone())
+    } }
+    if known.is_some() { return known }
+    // The model left out what all lines begin with, or wrote too much of it.
+    let (a, b) = (pairs[0].0.clone(), pairs[0].1.clone())
+    if b.ends_with(a) {
+        let more = b[0..b.len() - a.len()].clone()
+        if pairs.all({ p => p.1 == "$more${p.0}" }) { return .Some("$more$ind") }
+    }
+    if a.ends_with(b) {
+        let less = a[0..a.len() - b.len()].clone()
+        if pairs.all({ p => p.0 == "$less${p.1}" }) { return if ind.starts_with(less) { .Some(ind[less.len()..].clone()) } else { .None } }
+    }
+    // Or it writes spaces where the file has tabs, or steps of another width.
+    let all: Vec<str> = [ind.clone()]
+    for p in pairs { all.push(p.0.clone()) }
+    let Some(mine) = sign_of(all) else { return .None }
+    all.clear()
+    for p in pairs { all.push(p.1.clone()) }
+    let Some(file) = sign_of(all) else { return .None }
+    if file.is_empty() { return .None }
+    let other = pairs.find({ p => p.0.len() != a.len() })
+    // So many of the model's signs are so many of the file's.
+    let (up, down) = if other is .Some(p) {
+        let (x, y) = (std.num.max(p.0.len(), a.len()) - std.num.min(p.0.len(), a.len()), std.num.max(p.1.len(), b.len()) - std.num.min(p.1.len(), b.len()))
+        if (p.0.len() > a.len()) != (p.1.len() > b.len()) || y == 0 { return .None }
+        (y, x)
+    } else if file == "\t" && mine == " " {
+        let u = steps.fold(0u64, { x, y => gcd(x, y) })
+        if !(u == 2 || u == 3 || u == 4 || u == 8) { return .None }
+        (1u64, u)
+    } else { return .None }
+    if !pairs.all({ p => on_line(p.0.len(), a.len(), b.len(), up, down) == p.1.len() }) { return .None }
+    let n = on_line(ind.len(), a.len(), b.len(), up, down)
+    if n == std.u64.MAX { .None } else { .Some(file.repeat(n)) }
+}
+/// The one sign that all of them are made of, "" when all are empty.
+priv fn sign_of(all: Vec<str>) -> Option<str> {
+    let out: str = ""
+    for s in all { for i in 0..s.len() {
+        if out.is_empty() { out = s[0..1].clone() }
+        if s.byte(i) != out.byte(0) { return .None }
+    } }
+    .Some(out)
+}
+/// Where `n` comes when `a` comes to `b` and each `down` more are `up` more; the largest number when it comes nowhere.
+priv fn on_line(n: u64, a: u64, b: u64, up: u64, down: u64) -> u64 {
+    let far = (std.num.max(n, a) - std.num.min(n, a)) * up
+    if far % down != 0 || (n < a && far / down > b) { std.u64.MAX } else if n >= a { b + far / down } else { b - far / down }
+}
+priv fn gcd(a: u64, b: u64) -> u64 {
+    let (x, y) = (a, b)
+    while y > 0 {
+        let z = x % y
+        x = y
+        y = z
+    }
+    x
+}
+
+/// `new` as it stands in the file: lines that the model left alone are the file's own, letter for letter, and the others get the
+/// indentation and the words of the file.
+priv fn carried(text: str, old: str, new: str, l: Vec<Line>, o: Vec<Line>, s: u64, slips: Slips) -> std.Result<Place, Refusal> {
+    let n = rows_of(new)
+    let (from, to) = (l[s].from, l[s + o.len() - 1].to)
+    // All of it goes, and the end of its last line with it.
+    if n.is_empty() { return .Ok(Place { from, to: std.num.min(to + 1, text.len()), words: "" }) }
+    let Some(same) = kept_rows(rows_text(o, old), rows_text(n, new)) else { return shown(text, l, o) }
+    let pairs: Vec<(str, str)> = []
+    for k in 0..o.len() { pairs.push((indent_of(o[k].line(old)), indent_of(l[s + k].line(text)))) }
+    let steps: Vec<u64> = []
+    for line in rows_text(o, old) { steps.push(off(line, pairs[0].0)) }
+    for line in rows_text(n, new) { steps.push(off(line, pairs[0].0)) }
+    let out = "\n".repeat(above(n, 0) - std.num.min(above(o, 0), above(n, 0)))
+    for j in 0..n.len() {
+        let i = same[j]
+        let kept = i < o.len()
+        if j > 0 {
+            let gap = above(n, j)
+            if kept && i > 0 {
+                let (mine, real) = (above(o, i), above(l, s + i))
+                if same[j - 1] + 1 == i && gap == mine {
+                    out.push(text[l[s + i - 1].to..l[s + i].from])
+                    gap = std.u64.MAX
+                } else { gap = gap + real - std.num.min(mine, gap + real) }
+            }
+            if gap != std.u64.MAX { out.push("\n".repeat(gap + 1)) }
+        }
+        if kept {
+            out.push(text[l[s + i].from..l[s + i].to])
+            continue
+        }
+        let line = n[j].line(new)
+        let Some(ind) = indented(indent_of(line), pairs, steps) else { return shown(text, l, o) }
+        // A sign that the model lost is lost in what it made of the line, too.
+        if !slips.ends.is_empty() && slips.ends.any({ k => !same.contains(k) }) { return shown(text, l, o) }
+        out.push(ind)
+        out.push(righted(line.trim_start(), slips.words))
+    }
+    out.push("\n".repeat(below(new, n) - std.num.min(below(old, o), below(new, n))))
+    if out == text[from..to] { shown(text, l, o) } else { .Ok(Place { from, to, words: out }) }
+}
+/// How much further in or out a line begins than `first` is long.
+priv fn off(line: str, first: str) -> u64 {
+    let w = indent_of(line).len()
+    std.num.max(w, first.len()) - std.num.min(w, first.len())
+}
+priv fn rows_text(rows: Vec<Line>, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.line(text)) }
+    out
+}
+/// How many blank lines stand above row `i`, and below the last one.
+priv fn above(rows: Vec<Line>, i: u64) -> u64 { if i == 0 { rows[0].no } else { rows[i].no - rows[i - 1].no - 1 } }
+priv fn below(text: str, rows: Vec<Line>) -> u64 { std.bytes.count_byte(std.bytes.of_str(text[rows[rows.len() - 1].to..]), '\n') }
+priv fn right_word(w: str, slips: Vec<(str, str)>) -> str { for (a, b) in slips { if a == w { break b.clone() } } else { w.clone() } }
+priv fn righted(line: str, slips: Vec<(str, str)>) -> str {
+    if slips.is_empty() { return line.clone() }
+    let (out, word): (str, str) = ("", "")
+    for c in line.chars() {
+        if is_wordy(c) {
+            word.push_char(c)
+            continue
+        }
+        out.push(right_word(word, slips))
+        word = ""
+        out.push_char(c)
+    }
+    out.push(right_word(word, slips))
+    out
+}
+
+/// So much of the file is shown to a model that got it wrong.
+const SHOWN_LINES: u64 = 40
+const SHOWN_MOST: u64 = 3000
+/// The refusal with the lines that are most like `o`, if there are such.
+priv fn shown(text: str, l: Vec<Line>, o: Vec<Line>) -> std.Result<Place, Refusal> {
+    let words: std.Map<str, bool> = std.Map.new()
+    for r in o { for w in tokens_of(r.key) { if w.len() > 1 { let _ = words.put(w.clone(), true) } } }
+    if words.is_empty() { return .Err(.Missing) }
+    let m = std.num.min(o.len(), l.len())
+    let hits: Vec<u64> = []
+    for r in l {
+        let seen: Vec<str> = []
+        for w in tokens_of(r.key) { if words.contains_str(w) && !seen.contains(w) { seen.push(w.clone()) } }
+        hits.push(seen.len())
+    }
+    let all: u64 = 0
+    for r in o {
+        let seen: Vec<str> = []
+        for w in tokens_of(r.key) { if w.len() > 1 && !seen.contains(w) { seen.push(w.clone()) } }
+        all += seen.len()
+    }
+    let (now, best, at) = (0u64, 0u64, 0u64)
+    for i in 0..l.len() {
+        now += hits[i]
+        if i >= m { now -= hits[i - m] }
+        if i + 1 >= m && now > best {
+            best = now
+            at = i + 1 - m
+        }
+    }
+    if best * 2 <= all { return .Err(.Missing) }
+    // Of the places around it the one where the same words are in the same lines.
+    let (near, here) = (at, 0u64)
+    for i in near - std.num.min(near, std.num.min(m, 50))..std.num.min(near + std.num.min(m, 50) + 1, l.len() - m + 1) {
+        let n: u64 = 0
+        for k in 0..std.num.min(m, SHOWN_LINES) {
+            let have = tokens_of(l[i + k].key)
+            for w in tokens_of(o[k].key) { if have.contains(w) { n += 1 } }
+        }
+        if n > here {
+            here = n
+            at = i
+        }
+    }
+    let (first, last) = (l[at].no, l[at + m - 1].no)
+    let lines = text.split("\n")
+    let out: str = ""
+    let end = first
+    while end <= last && end - first < SHOWN_LINES && (end == first || out.len() + lines[end].len() < SHOWN_MOST) {
+        out.push(lines[end][0..lines[end].floor_char_boundary(SHOWN_MOST)])
+        out.push("\n")
+        end += 1
+    }
+    .Err(.Near { from: first + 1, to: end, words: out })
+}

@@ -1,0 +1,49 @@
+/// What the system says while the window isn't in front: that the agent is done, came to nothing, or needs an answer. Each once, until the
+/// person was here again. A notice stands on other people's screens too, so it is one of these sentences and never holds a word of the project.
+namespace scarlet
+
+@derive(Copy, Eq, Show)
+pub enum Notice { Done, Changes, Asks, Failed }
+pub fn Notice.words(n: Notice) -> str {
+    match n {
+        .Done => "The agent is done."
+        .Changes => "The agent is done. Its changes wait for you."
+        .Asks => "The agent needs an answer."
+        .Failed => "The agent had to stop. Something went wrong."
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum Doing { Nothing, Talks, Checks, Asks }
+pub struct Notices {
+    priv doing: Doing = .Nothing
+    /// Those since the window was in front.
+    priv told: Vec<Notice> = []
+    /// For the thread that tells.
+    pub out: Vec<Notice> = []
+}
+
+/// After every message, when everything else has settled.
+fn State.tend_notices(mut s: State) {
+    let doing: Doing = if s.card.is_some() { .Asks } else if s.chat.busy { .Talks } else if s.wanted() != 0 { .Checks } else { .Nothing }
+    let was = std.mem.replace(mut s.notices.doing, doing)
+    if s.focused { s.notices.told = [] }
+    if s.focused || !s.settings.prefs.notify || was == doing { return }
+    let news: Notice = match doing {
+        .Asks => .Asks
+        .Talks | .Checks => return
+        .Nothing => {
+            let n = s.chat.talk.said.len()
+            if was is .Checks { if s.check_here() is .Some(x) { if x.trouble.is_some() { .Failed } else { .Done } } else { .Done } } else if n == 0 { return } else {
+                match s.chat.talk.said[n - 1].end {
+                    .Failed(_) => .Failed
+                    .Stopped | .Open => return
+                    .Whole => if s.changes().0 > 0 { .Changes } else { .Done }
+                }
+            }
+        }
+    }
+    if s.notices.told.contains(news) { return }
+    s.notices.told.push(news)
+    s.notices.out.push(news)
+}

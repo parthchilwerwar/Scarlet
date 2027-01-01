@@ -83,6 +83,10 @@ test "a letter that the file can't hold is told, and nothing is written" {
         assert now == stamp_of(out)
         assert std.sys.Fs.read("/p/a")? == out
         assert d.work(.Look { tab: 1, path: "/p/a", known: .Some(stamp_of(out)) }).is_empty()
+        // Somebody else wrote the same there, byte for byte. The same words in UTF-8 are something else.
+        assert d.work(.Save { tab: 1, path: "/p/a", text: "für!€", known: .Some(stamp), anyway: false, point: 3, coding })[0] is .Saved { .. }
+        std.sys.Fs.write("/p/a", std.bytes.of_str("für!€"))?
+        assert d.work(.Save { tab: 1, path: "/p/a", text: "für!€", known: .Some(stamp), anyway: false, point: 3, coding })[0] is .Clash { .. }
     }
 }
 

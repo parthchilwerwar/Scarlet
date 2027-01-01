@@ -49,6 +49,7 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
                 Choice { label: "Cut", msg: .Cut, line: true }, Choice { label: "Copy", msg: .Copy, sign: .Some(.Copy) }, Choice { label: "Paste", msg: .Paste }
                 Choice { label: "Choose all", msg: .All, line: true }
             ]
+            out.push(Choice { label: "Write a remark", msg: .Remark(.Here), sign: .Some(.Remark), keys: "Ctrl+Alt+M", line: true })
             if s.server_here() is .Some(k) { if able(s.serve.all[k].stand) is .Some(_) {
                 out.push(Choice { label: "Go to definition", msg: .Serve(.Go), sign: .Some(.Code), line: true })
                 out.push(Choice { label: "What is this?", msg: .Serve(.Say), sign: .Some(.Info) })
@@ -83,11 +84,12 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
         .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
         .Unfit { tab, at, .. } => unfit_words(s, tab, at)
         .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
-        .Form => ("Save this agent?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
+        .Deed(x) => ("Delete /$x?", "What you wrote for it is deleted for good.", "Delete", "")
+        .Form => ("Save this ${if s.is_deed_form() { "command" } else { "agent" }}?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
         .Service(id) => ("Remove ${if s.owned(id) is .Some(x) { called(x) } else { "it" }}?", if s.owned(id) is .Some(x) { if s.shares_door(x.url, id) is .Some(y) { "Its key stays, because ${called(y)} at the same address needs it." } else { "Its key is forgotten too. Your chats and agents stay." } } else { "" }, "Remove", "")
         .Setup => ("Save this service?", "What you changed is lost if you don't save it.", "Save", "Don't save")
     }
-    let grave = a is .Delete { .. } | .Persona(_) | .Service(_)
+    let grave = a is .Delete { .. } | .Persona(_) | .Service(_) | .Deed(_)
     let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 178.0 } else { 156.0 }
     float(mut v, "ask", (s.w - ASK_W) * 0.5, std.f32.round(s.h * 0.3), ASK_W, high) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { v =>

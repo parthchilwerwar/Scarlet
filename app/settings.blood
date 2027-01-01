@@ -7,9 +7,9 @@ const HOME_PAGE: str = "https://github.com/parthchilwerwar/Scarlet"
 
 /// The parts of the page.
 @derive(Copy, Eq, Show)
-pub enum Topic { Models, Agent, Editor, About }
-const TOPICS: [Topic; 4] = [.Models, .Agent, .Editor, .About]
-fn Topic.name(t: Topic) -> str { match t { .Models => "Models", .Agent => "Agent", .Editor => "Editor", .About => "About" } }
+pub enum Topic { Models, Agent, Tools, Allowed, Limits, Editor, About }
+const TOPICS: [Topic; 7] = [.Models, .Agent, .Tools, .Allowed, .Limits, .Editor, .About]
+fn Topic.name(t: Topic) -> str { match t { .Models => "Models", .Agent => "Agent", .Tools => "Tools", .Allowed => "Allowed", .Limits => "Limits", .Editor => "Editor", .About => "About" } }
 
 /// A service that the person set up. Its number stays the same when others go.
 @derive(Eq, Show, std.Json)
@@ -45,6 +45,8 @@ pub struct Settings {
     pub form: Option<Setup> = .None
     /// The first line of a list that is too long for the page.
     pub first: u64 = 0
+    /// The same for the lists of what is allowed.
+    pub along: [u64; 3] = [0, 0, 0]
     /// What the thread that asks knows as the service.
     pub told: Option<agent.Service> = .None
     /// What the service that answers says about its models.
@@ -140,6 +142,8 @@ pub enum SettingsMsg {
     Dismiss { who: str, root: str }
     /// Further down or up in a long list.
     Further(i64)
+    /// The same for one of the lists of what is allowed.
+    Along(u64, i64)
     Copy(str)
 }
 
@@ -310,8 +314,8 @@ priv fn State.facts(s: State, model: str) -> agent.Known {
 pub fn State.in_use(s: State) -> agent.Service { s.served(s.model()) }
 /// The same with this model of it.
 fn State.served(s: State, model: str) -> agent.Service {
-    if model == s.chat.service.model { return s.chat.service.clone() }
-    s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) })
+    if model == s.chat.service.model { return s.in_its_size(s.chat.service) }
+    s.in_its_size(s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) }))
 }
 /// Whether the service has this model, as far as anybody knows.
 fn State.has_model(s: State, model: str) -> bool {
@@ -353,7 +357,11 @@ fn State.model_taken(mut s: State, name: str) {
     s.model_heard(name)
 }
 /// The service named the one it has.
-fn State.model_heard(mut s: State, name: str) { s.amend(agent.Service { model: name.clone(), ..s.base() }.with_model(s.facts(name))) }
+fn State.model_heard(mut s: State, name: str) {
+    let k = s.facts(name)
+    if agent.is_near(s.base().url) { k.room = 0 }
+    s.amend(agent.Service { model: name.clone(), ..s.base() }.with_model(k))
+}
 /// Puts it into the list, or in the place of the one with this number.
 priv fn State.put_service(mut s: State, id: u64, to: agent.Service) -> u64 {
     for i in 0..s.settings.mine.len() { if s.settings.mine[i].id == id {
@@ -372,8 +380,11 @@ fn State.heard_models(mut s: State, known: Vec<agent.Known>) {
     if !known.is_empty() { s.settings.lost = false }
     let to = s.base()
     let k = s.facts(to.model)
-    if to.model.is_empty() || to.room != 0 || k.room == 0 { return }
-    s.amend(agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to })
+    // At home the room changes with every start of the service: it is asked anew each time, and never kept.
+    let near = agent.is_near(to.url)
+    if to.model.is_empty() || (!near && (to.room != 0 || k.room == 0)) { return }
+    let new = agent.Service { room: if near { to.room } else { k.room }, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to.clone() }
+    if new != to { s.amend(new) }
 }
 /// Something was learned about the service that answers: `to` is `s.base()` with that in it.
 fn State.amend(mut s: State, to: agent.Service) {
@@ -554,12 +565,17 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
         }
         .Close => s.leave_settings(mut c)
         .Show(t) => {
+            if !s.settings.open {
+                s.on_settings(.Open, mut c)
+                if !s.settings.open { return }
+            }
             if s.settings.form.is_some() {
                 s.leave_setup(mut c)
                 if s.settings.form.is_some() { return }
             }
             s.settings.topic = t
             s.settings.first = 0
+            s.settings.along = [0, 0, 0]
             c.focus(topic_id(t))
         }
         .To(id) => c.focus(id)
@@ -606,13 +622,16 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
             s.keep_settings()
         }
         .Prefs(x) => {
+            let turned = x.conceal != s.settings.prefs.conceal
             s.settings.prefs = x
+            if turned { s.conceal_turned() }
             s.keep_settings()
         }
         .Unallow(x) => s.on_run(.Forget(x), mut c)
         .Lore(yes) => s.let_lore(yes)
         .Distrust(root) => s.distrust(root)
         .Dismiss { who, root } => s.dismiss_guest(who, root)
+        .Along(list, by) => if list < s.settings.along.len() { s.settings.along[list] = std.num.max(s.settings.along[list].to_i64() + by, 0).to_u64() }
         .Further(by) => s.settings.first = std.num.max(s.settings.first.to_i64() + by, 0).to_u64()
         .Copy(x) => {
             s.wishes.push(.Copy(x.clone()))

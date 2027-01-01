@@ -1,0 +1,206 @@
+/// How much a model can really read. A service at home often gives it far less room than the model could use, and some of them cut off
+/// the beginning of what they get without a word. So the program that runs the model is asked, each in its own way.
+namespace scarlet.agent
+
+/// The programs that run models at home and say how much room they gave them.
+@derive(Copy, Eq, Show)
+pub enum Runner { Unknown, LlamaCpp, Ollama, LmStudio, Other }
+
+/// What was found out about one model of a service.
+@derive(Eq, Show)
+pub struct Size {
+    pub url: str = ""
+    pub model: str = ""
+    pub by: Runner = .Unknown
+    /// So many tokens it can read at the moment as its service says, and so many it could if it were given them; 0 when nobody said.
+    pub told: u64 = 0
+    pub able: u64 = 0
+    /// So many the next question may have as they are counted here: less than `told` when that turned out to be too much. 0 when nothing is known.
+    pub room: u64 = 0
+    /// The last question was cut: so many tokens were read, of roughly so many.
+    pub read: u64 = 0
+    pub sent: u64 = 0
+}
+pub fn Size.is_of(x: Size, url: str, model: str) -> bool { !x.url.is_empty() && x.url == url && same_model(x.model, model) }
+
+/// What is assumed for a service at home that doesn't say. Most of them give a model 4,000 to 16,000 tokens unless they are told otherwise.
+pub const NEAR_GUESS: u64 = 16_000
+/// So many tokens the next question may have: what the service said, or else a guess.
+pub fn room_for(to: Service) -> u64 { if to.room > 0 { to.room } else if is_near(to.url) { NEAR_GUESS } else { ROOM_GUESS } }
+/// With less than this every thousand tokens count: the rules are short then, and files come in small pieces.
+pub const TIGHT: u64 = 20_000
+pub fn is_tight(room: u64) -> bool { room > 0 && room <= TIGHT }
+
+/// How often `on` is asked in the seconds that a small question may take. It is asked every 40 milliseconds.
+const ASKS_MOST: u64 = 200
+
+/// Asks the service at home. `was` is what was found the last time: who it was then is asked first. Without an answer `room` is 0.
+pub fn size_now(to: Service, model: str, was: Size, key: Key, on: () -> bool) -> Size needs { Net } {
+    let root = api_root(to.url)
+    let out = Size { url: to.url.clone(), model: model.clone() }
+    let ways: Vec<Runner> = [.LlamaCpp, .Ollama, .LmStudio, .Other]
+    let first = if was.by != .Unknown { was.by } else if to.url.contains(":11434") { Runner.Ollama } else if to.url.contains(":1234") { Runner.LmStudio } else { Runner.LlamaCpp }
+    let order: Vec<Runner> = [first]
+    for w in ways { if w != first { order.push(w) } }
+    for w in order {
+        if !on() { return out }
+        let (here, room, able) = match w {
+            .LlamaCpp => match small(to, "$root/props?model=${in_url(model)}", "", key, false, on) {
+                .Some(x) => match room_in_props(x) {
+                    .Some(n) => (true, n, 0u64)
+                    .None => (false, 0u64, 0u64)
+                }
+                .None => (false, 0u64, 0u64)
+            }
+            .Ollama => ask_ollama(to, root, model, key, on)
+            .LmStudio => match small(to, "$root/api/v0/models", "", key, false, on) {
+                .Some(x) => room_in_studio(x, model)
+                .None => (false, 0u64, 0u64)
+            }
+            .Other | .Unknown => match small(to, "${at_root(to.url)}/models", "", key, false, on) {
+                .Some(x) => {
+                    let n: u64 = 0
+                    for k in known_in(x) { if same_model(k.name, model) { n = k.room } }
+                    (n > 0, n, 0u64)
+                }
+                .None => (false, 0u64, 0u64)
+            }
+        }
+        if here {
+            out.by = w
+            out.told = room
+            out.able = able
+            break
+        }
+    }
+    out.room = out.told
+    // What was learned the hard way still holds, as long as the service says nothing new.
+    if was.is_of(out.url, model) && was.room > 0 && was.told == out.told { Size { by: out.by, able: out.able, ..was.clone() } } else { out }
+}
+/// What a refusal teaches: the service named the room `n`, and how many tokens it was asked to read if it said that. `ours` is how many
+/// were counted here. None when nothing new follows from it.
+fn learned(was: Size, to: Service, model: str, n: u64, asked: u64, ours: u64) -> Option<Size> {
+    if n == 0 { return .None }
+    let now = room_for(to)
+    // It counts more tokens than we do: then less of what we count fits.
+    let fits = if asked > ours && ours > 0 { n / 100 * (ours * 100 / asked) } else if to.room > 0 && n >= to.room { now / 4 * 3 } else { n }
+    if fits >= now && to.room > 0 || fits < 500 { return .None }
+    .Some(Size { url: to.url.clone(), model: model.clone(), by: was.by, told: n, able: was.able, room: fits })
+}
+/// Ollama says what a model got only once it is loaded. It is loaded anyway for the question that follows.
+priv fn ask_ollama(to: Service, root: str, model: str, key: Key, on: () -> bool) -> (bool, u64, u64) needs { Net } {
+    let .Some(now) = small(to, "$root/api/ps", "", key, false, on) else { return (false, 0, 0) }
+    let .Some(loaded) = room_in_ps(now, model) else { return (false, 0, 0) }
+    let name = std.json.encode(model)
+    let able = room_in_show(small(to, "$root/api/show", "{\"model\":$name}", key, false, on) ?? [])
+    if loaded == 0 && on() {
+        let _ = small(to, "$root/api/generate", "{\"model\":$name}", key, true, on)
+        loaded = room_in_ps(small(to, "$root/api/ps", "", key, false, on) ?? [], model) ?? 0
+    }
+    (true, loaded, able)
+}
+/// One small question, and the answer if there is one. Only `long` ones may take as long as they want.
+priv fn small(to: Service, url: str, body: str, key: Key, long: bool, on: () -> bool) -> Option<Vec<u8>> needs { Net } {
+    let (r, none, asked) = (Reader { wire: .Chat }, "", 0u64)
+    let gone = Net.call(Call { url: url.clone(), key: Key { words: key.words.clone() }, body: body.clone(), wire: to.wire }, { =>
+        asked += 1
+        on() && (long || asked < ASKS_MOST)
+    }) { bytes => r.feed(bytes, mut none) }
+    if !r.rest.is_empty() { r.feed(['\n'], mut none) }
+    if r.status == 200 && gone is .Ended { .Some(r.plain.clone()) } else { .None }
+}
+/// The address without the part that belongs to the way of asking: these questions have their own places.
+fn api_root(url: str) -> str {
+    let u = at_root(url)
+    for end in ["/v1", "/api/v0", "/api/v1"] { if u.ends_with(end) { return u[0..u.len() - end.len()].clone() } }
+    u
+}
+/// A name as it may stand in an address.
+fn in_url(s: str) -> str {
+    let out: str = ""
+    for c in std.bytes.of_str(s) { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' { out.push_byte(c) } else { out.push("%${hex(c / 16)}${hex(c % 16)}") } }
+    out
+}
+priv fn hex(n: u8) -> str { "0123456789ABCDEF"[n.to_u64()..n.to_u64() + 1].clone() }
+
+/// llama.cpp: what one of its slots can hold.
+fn room_in_props(json: [u8]) -> Option<u64> {
+    (try {
+        let .Some(d) = std.json.Cursor.new(json).opt_field("default_generation_settings")? else { return .None }
+        if !(d.kind()? is .Object) { return .None }
+        count_in(d, "n_ctx")?
+    }).ok()
+}
+/// Ollama: 0 when the model isn't loaded, or when an old version doesn't say. None when it isn't Ollama.
+fn room_in_ps(json: [u8], model: str) -> Option<u64> {
+    (try {
+        // An empty list may be null, which counts as nothing here.
+        let .Some(all) = std.json.Cursor.new(json).opt_field("models")? else { return if (json.to_str() ?? "").contains("\"models\"") { .Some(0) } else { .None } }
+        if !(all.kind()? is .Array) { return .Some(0) }
+        let (left, n) = (all, 0u64)
+        while left.next_elem()? is .Some(x) { for key in ["name", "model"] { if n == 0 && same_tag(x.opt_str(key)? ?? "", model) { n = count_in(x, "context_length")? } } }
+        n
+    }).ok()
+}
+/// "llama3.2" is "llama3.2:latest".
+fn same_tag(a: str, b: str) -> bool { a == b || a == "$b:latest" || "$a:latest" == b }
+/// What the model could read, whoever runs it.
+fn room_in_show(json: [u8]) -> u64 {
+    (try {
+        let .Some(all) = std.json.Cursor.new(json).opt_field("model_info")? else { return 0 }
+        if !(all.kind()? is .Object) { return 0 }
+        let (left, n) = (all, 0u64)
+        while left.next_field()? is .Some(f) { if f.key_str()?.ends_with(".context_length") { n = std.num.max(n, (try f.value.as_u64()).ok() ?? 0) } }
+        n
+    }).ok() ?? 0
+}
+/// LM Studio: whether it is that, what the model got, and what it could have.
+fn room_in_studio(json: [u8], model: str) -> (bool, u64, u64) {
+    (try {
+        let .Some(all) = std.json.Cursor.new(json).opt_field("data")? else { return (false, 0, 0) }
+        if !(all.kind()? is .Array) { return (false, 0, 0) }
+        let (left, here, room, able) = (all, false, 0u64, 0u64)
+        while left.next_elem()? is .Some(x) { if x.opt_str("id")? == .Some(model.clone()) {
+            // Another program's list has no such word.
+            here = x.opt_str("state")?.is_some()
+            room = if x.opt_str("state")? == .Some("loaded") { count_in(x, "loaded_context_length")? } else { 0 }
+            able = count_in(x, "max_context_length")?
+        } }
+        (here, room, able)
+    }).ok() ?? (false, 0, 0)
+}
+
+/// The room that a refusal names, 0 when it names none: each service has its own sentence for it.
+fn room_in_words(told: str) -> u64 {
+    let low = told.lower()
+    for mark in ["context length is ", "context length of only ", "context length of ", "context size (", "context window of ", "context size of ", "tokens allowed (", "> "] {
+        let .Some(at) = (try low.find(mark)).ok() else { continue }
+        let n: u64 = 0
+        for c in std.bytes.of_str(low[at + mark.len()..]) { if c >= '0' && c <= '9' { if n < TOKENS_MOST { n = n * 10 + (c - '0').to_u64() } } else if c != ',' { break } }
+        if n >= 256 { return n }
+    }
+    0
+}
+
+/// The fewest tokens that this can be. Long rows of the same letter count once, for a model reads them as one; beyond that no model
+/// puts more than about six bytes into a token.
+fn least_tokens(words: str) -> u64 {
+    let (n, last) = (0u64, 0u8)
+    for c in std.bytes.of_str(words) {
+        if c != last { n += 1 }
+        last = c
+    }
+    n * 2 / 13
+}
+/// Whether the service left out a good part of what it was sent: then roughly how much that was. `into` is what it says it read. The
+/// tools don't count, for some leave them out on purpose, and a service that says nothing is believed.
+fn cut_short(into: u64, all: Vec<Turn>) -> Option<u64> {
+    if into < 500 { return .None }
+    let (least, most) = (0u64, 0u64)
+    for t in all {
+        least += least_tokens(t.words)
+        most += tokens(t.words.len())
+        for s in t.steps { most += tokens(s.args.len()) }
+    }
+    if into + 300 < least { .Some(most) } else { .None }
+}

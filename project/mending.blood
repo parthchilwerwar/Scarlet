@@ -164,17 +164,10 @@ pub fn mend(root: str, all: Vec<Mending>) -> std.Result<Vec<Mending>, str> needs
     }
     .Ok(back)
 }
-/// Writes a file beside the old one and swaps it in. Who may read, write and run it stays as it was. "" when it went well.
+/// Writes a file anew. "" when it went well.
 priv fn put_in_place(path: str, bytes: [u8]) -> str needs { std.sys.Fs } {
-    let mode = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }
     try {
-        std.sys.Fs.write_atomic(path, bytes)?
-        // Windows keeps this elsewhere.
-        if mode != 0 && !std.os.windows() { if (try std.sys.Fs.stat(path)).ok() is .Some(st) { if st.mode.to_u32() & 0o777 != mode {
-            let fd = std.sys.Fs.open(path, .Read)?
-            let _ = try std.sys.set_file_mode(fd, mode)
-            std.sys.Fs.close_quiet(move fd)
-        } } }
+        write_over(path, bytes)?
         ""
     } catch { std.sys.IoError { kind, .. } => why(kind) }
 }

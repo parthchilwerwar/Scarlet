@@ -43,6 +43,7 @@ function Look($name) {
         $p.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
         $words = [Convert]::ToBase64String($m.ToArray())
         Write-Host "::group::picture $script:n-$name"
+        Write-Host "Letters in the next lines: $($words.Length)"
         for ($i = 0; $i -lt $words.Length; $i += 4000) { Write-Host ("jpg:$script:n-${name}:" + $words.Substring($i, [Math]::Min(4000, $words.Length - $i))) }
         Write-Host "::endgroup::"
     }
@@ -337,12 +338,12 @@ public static class Lines {
         Say ($where.Count -eq 0) "the key is in no file of the app, the project or the temporary folder$(if ($where) { ', but in ' + ($where -join ', ') })"
 
         Keys "^," 1000
-        for ($i = 0; $i -lt 6; $i++) { Keys "{TAB}" 200 }
-        Say ((Focus) -match "^Change") "six times Tab, and the pencil has the focus: '$(Focus)'"
+        for ($n = 0; $n -lt 15 -and (Focus) -notmatch "^Change"; $n++) { Keys "{TAB}" 200 }
+        Say ((Focus) -match "^Change") "$n times Tab, and the pencil has the focus: '$(Focus)'"
         Keys "{ENTER}" 1000
-        for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
+        for ($n = 0; $n -lt 15 -and (Focus) -ne "Remove"; $n++) { Keys "{TAB}" 200 }
         Look "service-change"
-        Say ((Focus) -eq "Remove") "three times more: '$(Focus)'"
+        Say ((Focus) -eq "Remove") "$n times more: '$(Focus)'"
         Keys "{ENTER}" 1000
         for ($i = 0; $i -lt 3; $i++) { Keys "{TAB}" 200 }
         Look "service-remove"

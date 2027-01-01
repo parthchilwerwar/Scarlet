@@ -39,6 +39,8 @@ pub linear struct Look {
     /// Where the caret of the agent's box was drawn, for input methods.
     spot: std.sync.Mutex<ui.Rect>
     k: f32 = 1.0
+    /// The window is so low that what is only for show has no room.
+    low: bool = false
 }
 pub fn Look.new() -> Look { Look { signs: Signs.new(), flows: Flows.new(), spot: std.sync.Mutex.new(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } }
 pub fn Look.close(move l: Look) {
@@ -236,8 +238,10 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
 /// What to show where there is nothing yet: a sign, a few words and what can be done.
 fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { v =>
-        v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
-        gap(mut v, "g", 4.0)
+        if !look.low {
+            v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
+            gap(mut v, "g", 4.0)
+        }
         centered(mut v, "t", name, room - 32.0, type_of(if room > 420.0 { START_PT } else { EMPTY_PT }, TITLES, TEXT))
         centered(mut v, "w", words, room - 40.0, type_of(13.0, REGULAR, FAINT))
         gap(mut v, "g2", 6.0)

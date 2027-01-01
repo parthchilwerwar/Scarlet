@@ -33,6 +33,18 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | E. Guests, and projects made for Claude Code | done on Linux and on GitHub's Windows with a made-up guest; the real Claude Code on Linux only | the real Claude Code 2.1.358 with claude-agent-acp 0.120.1 in the real window on Linux, closed off from the rest of the computer, against a made-up service: a message, a change shown in the file and accepted, a command refused, Escape, closing |
 | F. Three reviews | 51 findings; all repaired but one, which stays as it is and is told below (Commands: a key in a variable). 455 tests | each finding has a test |
 
+### Version 2.0, early beta
+Built on the branch `v2` in six parts, each with its own tests, then put together. TESTS
+
+| Part | What came | Good to know |
+|---|---|---|
+| Messages | `@` stays in the sentence and goes along, also when it is typed; messages wait in line; `/` with the person's own commands; `/debug`; conceal; notices; all agents side by side | `app/mentions.blood`, `queue.blood`, `slash.blood`, `conceal.blood`, `notices.blood`, `agents.blood` |
+| Memory and tools | `/context`, `/compact` with a summary that can be changed, Ask/Always/Off for each tool, limits for cost and steps, slow models at home are waited for, nearly right quotes, a map of the project | `app/room.blood`, `shorter.blood`, `app/prefs.blood`, `agent/rough.blood`, `agent/map.blood` |
+| Review | going on after Accept, `/rewind`, what really happened, risky changes first, remarks on lines, OpenCode's changes shown clean and asked about once | `app/back.blood`, `proof.blood`, `remarks.blood`, `agent/risk.blood` |
+| Editor | go to a line, replace in the file and the project, several cursors, size, long lines that go on, files that aren't UTF-8, colours for HTML, CSS, Markdown, YAML, TOML | `text/many.blood`, `text/wrap.blood`, `text/coding.blood`, `project/swap.blood`, `tint/` |
+| Code and Git | all uses, another name everywhere, names of the file and the project, Go, C, C++ and Zig; branches, pull, push; the title of a commit | `app/uses.blood`, `names.blood`, `branches.blood`, `project/mending.blood` |
+| Speed | less memory, fewer pictures, a meter in the status bar; on Windows one painting for each picture instead of two | `app/meter.blood`, `native/window_windows.c` |
+
 ## Windows
 - Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
   `__asm__` is not allowed on MSVC x86 targets". The smallest example: `tools/blood-on-windows.ps1`, seen in
@@ -67,13 +79,16 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | Key, names, menus | 7.17 MB | 0.49 MB |
 | Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
-| **1.5** | **8.63 MB; on Windows 8.93 MB** | 0.49 MB |
+| 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
+| **2.0**, built with `--opt s` | **8.30 MB; on Windows 8.59 MB**, all files of the zip 9.32 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
 **1.5 added 1.38 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
+2.0 would have added about 2 MB (10.3 MB on Linux when built as before). So the release is built with `--opt s`: 1.7 MB smaller, a key and a picture take as long as before, lists
+15 % and colouring 27 % longer, which is a few milliseconds with large files.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -345,6 +360,22 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 
 - The shell of Windows runs one line only, so commands of several are refused there. A test that needs a long command takes a long line.
 - On Windows a folder has the name that the disk gives it (`C:\Users\RUNNER~1` becomes the long one). A test compares with `State.root`, not with what it opened.
+
+From 2.0:
+- **One line may have several rows** (long lines that go on, folds of a change). Places come from `Tab.spot_of`, `foot_of`, `y_of_row` and `Doc.rows_to`, never from
+  `y_of(line) + CODE_ROW` or `column_of`. How many rows a line has may be a guess until `count_on` has counted. Who changes `Tab.hunks`, `marks` or `fate` calls `measure()`.
+- Blood 0.0.26 loses memory when one thread makes many small texts and another drops them (`std/rt/slab.blood`, `slab_find_empty`). Lists go from a worker as one text.
+- `keep_little` has to come after Blood's first 128 KB and before the second thread. `Runner.font` has to come before the window opens.
+- A timer that is due fires after the keys of the same turn. So `.Blink` asks `beat_due`.
+- On Windows the toolkit asks for DirectComposition and then paints the whole window twice for each picture. `native/window_windows.c` answers that there is none.
+  With `SCARLET_COMPOSED=1` it is as before, for comparing.
+- In `on`, `tend_queue` and then `tend_notices` come last. Parts of the last block of a reply get new ids with every piece: remember the message and the place.
+- `heard_quick` and `heard_shorter` see news before the chat does: a new `News` that ends a question is handled there too. Every `.Say` carries `seen: s.size_known()`.
+- `State.back_for()` comes before `open` is changed. A text that `.Thin` deletes stays in `back_to.texts`.
+- `said_h` and `paint_said` have to agree in height; the same goes for every `*_h` beside its painter.
+- OpenCode sends `{filepath, diff}` besides the change, asks to write the same file after a yes, and then writes it itself as well.
+- A size that the program gives its window isn't reported back: post `EV_RESIZE`. `fit_sides()` comes before `settle` in `on.blood`.
+- `.blood` files anywhere in the folder are built, in `out/` too.
 
 ## Not tested
 - On Windows: saving over a file that another program holds.

@@ -5,6 +5,8 @@ namespace scarlet
 pub struct Chip {
     pub extra: agent.Extra
     pub pasted: bool = false
+    /// It goes because the message names it.
+    pub named: bool = false
     /// The file is still being read.
     pub waiting: bool = false
 }
@@ -17,6 +19,8 @@ pub struct Hint {
     /// Commands after a `/` in place of files after an `@`, each with what it is about.
     pub slash: bool = false
     pub about: Vec<str> = []
+    /// The file whose whole name stands there already.
+    pub whole: str = ""
 }
 
 pub struct Chat {
@@ -31,6 +35,8 @@ pub struct Chat {
     /// The open file whose chip was taken away.
     pub without: str = ""
     pub hint: Option<Hint> = .None
+    /// The files that the message names.
+    pub named: Names = Names {}
     /// The box has the keyboard.
     pub writing: bool = false
     /// The pointer went down in the box and is still held.
@@ -57,9 +63,15 @@ pub struct Chat {
     /// So many seconds until it is asked again, 0 when it isn't waiting, and whether the service is busy or can't be reached.
     pub waits: u64 = 0
     pub crowded: bool = false
+    /// How long the model has been reading.
+    pub reads: agent.Pace = agent.Pace {}
+    /// How much the model can read, as far as its service at home told it.
+    pub size: agent.Size = agent.Size {}
     /// The talk as it was kept the last time.
     priv rows: agent.Rows = agent.Rows.new()
     pub asks: Vec<agent.Ask> = []
+    /// What was opened although only what matters is shown.
+    pub opened: Opened = Opened {}
 }
 pub fn Chat.new() -> Chat { Chat { words: text.Doc.new("") } }
 
@@ -85,10 +97,14 @@ pub enum ChatMsg {
     /// Takes away what goes with the message: the open file, or a chip.
     NotHere
     Drop(u64)
+    /// This file, or this name that no file has, stays in the message only as a word.
+    Unname(str)
     HintMove(i64)
     HintTake(u64)
+    /// The same with Enter or a press: a command that needs nothing behind its name is done at once.
+    HintDo(u64)
     HintOff
-    /// An `@` where the caret is.
+    /// An `@` where the caret is, or away with it.
     AddFile
     /// The talk is scrolled; `most` is as far as it goes.
     Roll { dy: f32, most: f32 }
@@ -100,6 +116,9 @@ pub enum ChatMsg {
     Open(str)
     /// All that would be sent now, as a text to read.
     Show
+    /// Opens, or folds away, one block of code (its message, and its place in it), or the steps that only look from message `i` on.
+    TurnCode(u64, u64)
+    TurnSteps(u64)
     /// Any other text to read in full.
     Read { title: str, text: str }
     Turn(f32)
@@ -129,8 +148,9 @@ pub fn State.here_file(s: State) -> Here {
     if !s.has_tab() { return .Nothing }
     let t = s.tabs[s.at]
     let .Some(rel) = project.rel_of(s.root, t.path) else { return .Nothing }
-    if !(t.page is .Text) || rel == s.chat.without { return .Nothing }
-    for x in s.chat.chips { if x.extra.name == rel { return .Nothing } }
+    // A message from the line has with it what was open when it was written.
+    if !(t.page is .Text) || rel == s.chat.without || s.queue.editing != 0 { return .Nothing }
+    if t.doc.sel.is_empty() { for x in s.chat.chips { if x.extra.name == rel && x.extra.from == 0 { return .Nothing } } }
     if t.at.hidden || agent.is_secret(rel) { return .Kept(rel) }
     let sel = t.doc.sel
     if sel.to() - sel.from() > EXTRA_MOST || (sel.is_empty() && t.doc.buf.len() > EXTRA_MOST) { return .TooLarge(rel) }
@@ -140,7 +160,7 @@ pub fn State.here_file(s: State) -> Here {
     if last > t.doc.buf.line_of(sel.from()) && sel.to() == t.doc.buf.line_start(last) { last -= 1 }
     .Lines(rel, t.doc.buf.line_of(sel.from()) + 1, last + 1)
 }
-priv fn State.here_extra(s: State) -> Option<agent.Extra> {
+fn State.here_extra(s: State) -> Option<agent.Extra> {
     match s.here_file() {
         .Whole(rel) => .Some(agent.Extra { name: rel, text: s.tabs[s.at].proposed() })
         .Lines(rel, from, to) => {
@@ -179,13 +199,17 @@ pub fn State.sizes(s: State) -> str {
     let said = !s.chat.talk.said.is_empty()
     let after: str = ""
     let cost = s.chat.talk.cost()
-    if cost > 0 { after.push(" · ${money(cost)} so far") }
+    if s.chat.busy && !s.task_words().is_empty() { after.push(s.task_words()) } else if cost > 0 { after.push(" · ${money(cost)} so far") }
     if to.room > 0 && said { after.push(" · ${std.num.min(tokens * 100 / to.room, 100)}% full") }
     // The project's words are there from the first message on.
-    if files == 0 && !said { return if s.lore.words.is_empty() { "To ${to.called()}: only what you write" } else { "To ${to.called()}: the project's rules, about ${short(tokens)} tokens" } }
+    if files == 0 && !said { return if s.lore.words.is_empty() && !s.has_map() { "To ${to.called()}: only what you write" } else { "To ${to.called()}: ${if !s.has_map() { "the project's rules" } else if s.lore.words.is_empty() { "a map of the project" } else { "the project's rules, a map" }}, about ${short(tokens)} tokens" } }
     // The line is short: that the chat goes along is said when there is room for it.
-    "To ${to.called()}: ${if files == 0 { "" } else if files == 1 { "1 file, " } else { "$files files, " }}${if said && after.is_empty() { "this chat, " } else { "" }}about ${short(tokens)} tokens$after"
+    "To ${to.called()}: ${if files == 0 { "" } else if files == 1 { "1 file, " } else { "$files files, " }}${if said && after.is_empty() { "this chat, " } else if !said && s.has_map() { "a map of the project, " } else { "" }}${s.size_words(tokens)}$after"
 }
+/// How long a question is, or what it costs to read it when that may be much: less when the service remembers a part of it.
+priv fn State.size_words(s: State, tokens: u64) -> str { if s.to_start(tokens).0 >= DEAR && !s.chat.busy { "up to ${money(s.to_start(tokens).0)} to read" } else { "about ${short(tokens)} tokens" } }
+/// From here on the price of a question is said before it is asked.
+const DEAR: u64 = 100_000
 /// Dollars, from millionths of one.
 fn money(n: u64) -> str {
     if n < 5_000 { return "under $$0.01" }
@@ -195,22 +219,28 @@ fn money(n: u64) -> str {
 /// What stands where the reply will be, as long as nothing of it is there.
 pub fn State.waiting(s: State) -> str {
     if s.chat.waits > 0 { return "Waiting ${agent.count_of(s.chat.waits, "second")}, ${agent.host_of(s.chat.service.url)} ${if s.chat.crowded { "is busy" } else { "can't be reached" }}" }
+    if s.room.budget.held { return "Waiting for your answer" }
+    if s.room.brief is .Some(b) { if b.alone { return "Making the chat shorter${b.part_words()}" } }
     if s.chat.thinks { return "Thinking" }
-    let model = s.model()
-    "Waiting for ${if model.is_empty() { "the model" } else { model }}"
+    let model = if s.model().is_empty() { "the model" } else { s.model() }
+    let agent.Pace { seconds: secs, done, of } = s.chat.reads
+    if secs == 0 { return "Waiting for $model" }
+    // At home nobody else is waited for: what takes so long is the reading.
+    if !agent.is_near(s.chat.service.url) { return "Waiting for $model · ${took_words(secs * 1000)}" }
+    "$model is reading${if of > 0 { ", ${short(std.num.min(done, of))} of ${short(of)} tokens" } else { "" }} · ${took_words(secs * 1000)}"
 }
 /// Bytes that go along with every question.
-priv fn State.around(s: State, h: agent.Hands) -> u64 { agent.rules(h, s.who(), s.lore_now()).len() + agent.tools_weight(h) }
+fn State.around(s: State, h: agent.Hands) -> u64 { agent.rules(h, s.who(), s.lore_now(), s.bounds()).len() + agent.tools_weight(h, s.bounds()) }
+/// What the next question sends of the talk: as it is now while the agent works, and else with what is in the box.
+fn State.to_send(s: State) -> agent.Talk {
+    if s.chat.busy || (s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0) { s.chat.talk.clone() } else { s.next_talk() }
+}
 /// The talk with the message that is being written.
 priv fn State.next_talk(s: State) -> agent.Talk {
     let extras: Vec<agent.Extra> = []
+    if s.decided_extra() is .Some(e) { extras.push(e) }
     if s.here_extra() is .Some(e) { extras.push(e) }
-    for x in s.chat.chips {
-        let e = x.extra.clone()
-        // An open file goes as it is now.
-        if !x.pasted { for t in s.tabs { if project.rel_of(s.root, t.path) == .Some(e.name.clone()) && t.page is .Text { e.text = t.proposed() } } }
-        extras.push(e)
-    }
+    for x in s.chat.chips { extras.push(s.as_it_is(x)) }
     let t = s.chat.talk.clone()
     t.said.push(agent.Said { mine: true, text: s.chat.words.text().trim().clone(), extras })
     t
@@ -231,6 +261,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.wake()
             if !on {
                 s.composing = ""
+                s.chat.named.shut = if s.chat.hint is .Some(h) { if h.slash { 0 } else { s.now } } else { 0 }
                 s.chat.hint = .None
             }
         }
@@ -239,7 +270,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             d.place(at, keep)
             s.put_words(d)
             s.wake()
-            s.hinted()
+            s.hinted(false)
         }
         .PutWord(at) => {
             let d = s.take_words()
@@ -254,7 +285,10 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         }
         .LetGo => s.chat.held = false
         .Send => s.send(mut c)
-        .Stop => s.stop()
+        .Stop => if s.chat.busy {
+            s.stop()
+            s.rest_queue()
+        }
         .Retry => {
             let n = s.chat.talk.said.len()
             // A check, or a change to some lines that is still being written, would wait for ever once the numbers go on.
@@ -271,13 +305,18 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             // It was paid for all the same.
             s.chat.talk.said[n - 1].cost += cost
             s.chat.talk.said.truncate(n)
+            s.chat.talk.shed()
             s.chat.parts.truncate(n)
             s.chat.top = .None
+            // What waited for this reply goes after it.
+            s.wake_queue()
             s.question()
         }
         .New => {
+            s.rest_queue()
             s.stop()
             s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
+            s.look_for_map()
             s.menu = .None
             s.agent.shown = true
             s.jobs_for_list()
@@ -291,7 +330,11 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             c.focus(ask_id())
         }
         .Drop(i) => {
-            if i < s.chat.chips.len() { let _ = s.chat.chips.remove(i) ?? return }
+            if i < s.chat.chips.len() { if s.chat.chips[i].named { s.unname(s.chat.chips[i].extra.name.clone()) } else { let _ = s.chat.chips.remove(i) ?? return } }
+            c.focus(ask_id())
+        }
+        .Unname(name) => {
+            s.unname(name)
             c.focus(ask_id())
         }
         .HintMove(by) => {
@@ -304,13 +347,14 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.take_hint(i)
             c.focus(ask_id())
         }
+        .HintDo(i) => {
+            let does = if s.chat.hint is .Some(h) { h.slash && i < h.items.len() && s.needs_nothing(h.items[i]) } else { false }
+            on(mut s, .Chat(.HintTake(i)), mut c)
+            if does { s.send(mut c) }
+        }
         .HintOff => s.chat.hint = .None
         .AddFile => {
-            let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
-            let at = d.sel.from()
-            d.insert(if at > 0 && !(d.buf.byte(at - 1) == ' ' || d.buf.byte(at - 1) == '\n') { " @" } else { "@" })
-            s.chat.words = d
-            s.hinted()
+            s.press_at()
             c.focus(ask_id())
         }
         .Roll { dy, most } => {
@@ -341,20 +385,23 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Open(id) => {
             s.menu = .None
             if id == s.chat.talk.id { return }
+            s.rest_queue()
             s.stop()
             s.fetch(id)
             c.focus(ask_id())
         }
         .Show => {
-            let t = if s.chat.words.buf.len() == 0 && s.chat.talk.said.is_empty() && s.outgoing().0 == 0 { s.chat.talk.clone() } else { s.next_talk() }
+            let t = if s.chat.busy && s.has_guest() { s.next_talk() } else { s.to_send() }
             s.hush()
             if s.has_guest() {
                 s.sheet = .Some(Sheet { rows: rows_in(if t.said.is_empty() { s.guest_sheet(agent.Said { mine: true, text: "" }) } else { s.guest_sheet(t.said[t.said.len() - 1]) }) })
                 return
             }
-            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now())) })
+            s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now(), s.bounds())) })
         }
         .Read { title, text: x } => s.read_words(title, x)
+        .TurnCode(i, k) => s.turn_code(i, k)
+        .TurnSteps(i) => s.turn_steps(i)
         .Turn(dy) => {
             let .Some(x) = std.mem.take(mut s.sheet) else { return }
             x.top = std.f32.clamp(x.top + dy, 0.0, std.f32.max(x.rows.len().to_f32() * SHEET_ROW - s.sheet_h(), 0.0))
@@ -363,6 +410,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Heard(n) => {
             s.heard_reply(move n)
             s.form_came(mut c)
+            s.shorter_came(mut c)
         }
     }
 }
@@ -392,6 +440,11 @@ priv fn State.show_copied(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
 /// What is written in the box that has the keyboard: the instructions for an agent while their form is open, or the next message.
 /// It is taken out, and has to be put back.
 priv fn State.take_words(mut s: State) -> text.Doc {
+    if s.drafting() { if std.mem.take(mut s.room.brief) is .Some(b) {
+        let d = std.mem.replace(mut b.draft, text.Doc.new(""))
+        s.room.brief = .Some(b)
+        return d
+    } }
     if std.mem.take(mut s.crew.form) is .Some(f) {
         let d = std.mem.replace(mut f.orders, text.Doc.new(""))
         s.crew.form = .Some(f)
@@ -400,6 +453,14 @@ priv fn State.take_words(mut s: State) -> text.Doc {
     std.mem.replace(mut s.chat.words, text.Doc.new(""))
 }
 priv fn State.put_words(mut s: State, move d: text.Doc) {
+    if s.drafting() {
+        if std.mem.take(mut s.room.brief) is .Some(b) {
+            b.draft = d
+            b.free = false
+            s.room.brief = .Some(b)
+        }
+        return
+    }
     if std.mem.take(mut s.crew.form) is .Some(f) {
         f.orders = d
         s.crew.form = .Some(f)
@@ -415,7 +476,7 @@ fn State.write_ask(mut s: State, m: Msg) {
             d.insert(x, .Typing)
         }
         .Composing(x) => s.composing = x.clone()
-        .Pasted(x) => if x.len() > PASTE_MOST && s.crew.form.is_none() {
+        .Pasted(x) => if x.len() > PASTE_MOST && s.crew.form.is_none() && !s.drafting() {
             let words = x.replace("\r\n", "\n")
             if words.len() > EXTRA_MOST { s.tell("That is too much to paste here", "More than 200 KB at once is more than a model reads well.") } else { s.chat.chips.push(Chip { pasted: true, extra: agent.Extra { name: "pasted text", text: words } }) }
         } else { d.paste(x) }
@@ -433,85 +494,60 @@ fn State.write_ask(mut s: State, m: Msg) {
     }
     s.put_words(d)
     s.wake()
-    if !(m is .Copy | .Paste | .Composing(_)) { s.hinted() }
+    if !(m is .Copy | .Paste | .Composing(_)) { s.hinted(m is .Typed(_) | .Backspace(_) | .Delete(_)) }
 }
 
-/// Looks whether the caret stands in an `@` with the beginning of a file's name after it.
-fn State.hinted(mut s: State) {
-    let had = s.chat.hint.is_some()
-    let was = if s.chat.hint is .Some(h) { if h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
-    s.chat.hint = .None
-    let sel = s.chat.words.sel
-    if !sel.is_empty() || s.root.is_empty() || s.crew.form.is_some() { return }
-    if s.slash_hint() is .Some(h) {
-        s.chat.hint = .Some(h)
-        return
-    }
-    let b = s.chat.words.buf
-    let from = b.snap(sel.caret - std.num.min(sel.caret, 120))
-    let before = b.slice(from, sel.caret)
-    let at = (try before.rfind("@")).ok() ?? return
-    let q = before[at + 1..].clone()
-    if q.contains(" ") || q.contains("\n") { return }
-    // An `@` inside a word is part of an address.
-    if at > 0 { if !(before.byte(at - 1) == ' ' || before.byte(at - 1) == '\n' || before.byte(at - 1) == '(') { return } }
-    let items: Vec<str> = []
-    if q.is_empty() {
-        for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { if items.len() < HINTS { items.push(rel) } } }
-        for n in s.names { if items.len() < HINTS && !items.contains(n) { items.push(n.clone()) } }
-    } else {
-        let m = fuzzy.Matcher.new(.Smart)
-        for x in m.rank_lines(q, s.names, HINTS, .Fuzzy) { items.push(s.names[x.index].clone()) }
-    }
-    if !had { s.asks.push(.Names { no: s.no, root: s.root.clone() }) }
-    // The chosen one stays chosen when only the list came anew.
-    let i = for k in 0..items.len() { if items[k] == was { break k } } else { 0u64 }
-    s.chat.hint = .Some(Hint { from: from + at, items, at: i })
+/// After a change of the message: what it names, and the list for the `@` or the `/` at the caret. `opens`: somebody wrote.
+fn State.hinted(mut s: State, opens: bool = true) {
+    let was = std.mem.take(mut s.chat.hint)
+    if s.crew.form.is_some() || s.drafting() { return }
+    s.mentions_wait()
+    s.tend_mentions()
+    if !s.chat.words.sel.is_empty() || s.drafting() { return }
+    let slash = s.slash_hint(was)
+    // The person may have put one into the folder meanwhile.
+    if slash.is_some() && was.is_none() { s.look_for_deeds() }
+    s.chat.hint = if slash.is_some() { slash } else if s.root.is_empty() { .None } else { s.mention_hint(was, opens) }
 }
 priv fn State.take_hint(mut s: State, i: u64) {
     let .Some(h) = std.mem.take(mut s.chat.hint) else { return }
     if i >= h.items.len() { return }
-    let rel = h.items[i].clone()
-    let end = s.chat.words.sel.caret
-    s.chat.words.select(text.Sel { anchor: h.from, caret: end })
-    if h.slash {
-        s.chat.words.insert("$rel ")
+    if !h.slash {
+        s.take_mention(h, h.items[i])
         return
     }
-    s.chat.words.insert("")
-    for x in s.chat.chips { if x.extra.name == rel { return } }
-    s.chat.chips.push(Chip { waiting: true, extra: agent.Extra { name: rel.clone(), text: "" } })
-    s.jobs.push(.Take { no: s.no, rel })
-}
-/// The file for a chip was read.
-fn State.taken(mut s: State, rel: str, move content: project.Content) {
-    let i = for k in 0..s.chat.chips.len() { if s.chat.chips[k].waiting && s.chat.chips[k].extra.name == rel { break k } } else { return }
-    let why = match move content {
-        .Text { text: t, .. } => if t.len() > EXTRA_MOST { "It is larger than 200 KB. Open it, and choose the part that matters." } else {
-            s.chat.chips[i].extra.text = t
-            s.chat.chips[i].waiting = false
-            return
-        }
-        .Large { .. } => "It is larger than 200 KB. Open it, and choose the part that matters."
-        .Binary { .. } => "It is not text."
-        .Gone => "It is no longer there."
-        .Failed(x) => x
-    }
-    let _ = s.chat.chips.remove(i) ?? return
-    s.tell("$rel was not added", why)
+    s.chat.words.select(text.Sel { anchor: h.from, caret: s.chat.words.sel.caret })
+    s.chat.words.insert("${h.items[i]} ")
 }
 
-fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
-    if s.wanted() != 0 && !s.chat.busy {
-        s.tell("One thing at a time", s.busy_words())
+fn State.send(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.chat.words.text().trim().is_empty() { return }
+    if s.slash_typed(mut c) || !s.mentions_ready() { return }
+    for x in s.chat.chips { if x.waiting { return } }
+    // The reply is there, and only the servers still look at it.
+    if s.runs.check.is_some() && s.queue.all.is_empty() { s.stop() }
+    if s.is_at_work() || s.queue.editing != 0 {
+        if s.slash_ready() { s.wait_in_line() }
         return
     }
-    // The reply is there, and only the servers still look at it.
-    if s.runs.check.is_some() && !s.chat.words.text().trim().is_empty() { s.stop() }
-    if s.chat.busy || s.chat.words.text().trim().is_empty() { return }
-    for x in s.chat.chips { if x.waiting { return } }
     if !s.guest_may_hear() || !s.slash_ready() { return }
     let t = s.next_talk()
+    s.empty_box()
+    s.post(t.said[t.said.len() - 1].clone())
+}
+/// After its message went.
+fn State.empty_box(mut s: State) {
+    s.chat.words = text.Doc.new("")
+    s.chat.chips = []
+    s.chat.hint = .None
+    s.tend_mentions()
+    s.composing = ""
+    if s.note is .Some(n) { if n.what == WAITS { s.note = .None } }
+}
+/// A message goes out.
+fn State.post(mut s: State, move x: agent.Said) {
+    let t = s.chat.talk.clone()
+    t.said.push(x)
     let mine = t.said[t.said.len() - 1].text.clone()
     if t.id.is_empty() {
         // Names that sort as they were begun.
@@ -524,46 +560,50 @@ fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
     for e in t.said[t.said.len() - 1].extras {
         if e.from == 0 { s.saw(e.name, agent.mark_of(e.text)) } else if s.tab_at(project.join(s.root, e.name)) is .Some(i) { s.saw(e.name, agent.mark_of(s.tabs[i].proposed())) }
     }
+    s.chat.parts.push(said_parts(t.said[t.said.len() - 1], mut s.chat.next))
     s.chat.talk = t
-    s.chat.parts.push(plain_parts(mine, mut s.chat.next))
-    s.chat.words = text.Doc.new("")
-    s.chat.chips = []
-    s.chat.hint = .None
-    s.composing = ""
+    s.told_decisions()
     s.chat.top = .None
     s.runs.rounds = 0
+    s.new_task()
     s.question()
 }
-/// Sends the talk as it stands, and makes room for the reply.
-fn State.question(mut s: State) {
+/// Sends the talk as it stands, and makes room for the reply. With `look` a service at home is asked first how much the model can read.
+fn State.question(mut s: State, look: bool = true) {
     s.chat.no += 1
     s.chat.busy = true
     s.chat.thinks = false
     s.chat.waits = 0
+    s.chat.reads = agent.Pace {}
     let fits = true
     if s.has_guest() { s.ask_guest() } else {
         s.tune()
         s.team_begins()
         let h = s.hands(s.chat.talk.used())
         let (room, rest) = (s.in_use().room, s.around(h))
-        let _ = s.chat.talk.make_room(room, rest)
-        fits = s.chat.talk.fits(room, rest)
-        if fits { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now() }) }
+        let _ = s.chat.talk.make_room(agent.room_for(s.in_use()), rest)
+        // It may need a summary of what was said so far first. Then the question goes out when that is there.
+        let first = s.over_budget(s.chat.talk.tokens(rest)) || s.shortens(rest)
+        fits = first || s.chat.talk.fits(room, rest)
+        if fits && !first { s.chat.asks.push(.Say { no: s.chat.no, talk: s.chat.talk.clone(), model: s.model(), hands: h, by: s.who(), lore: s.lore_now(), bounds: s.bounds(), seen: s.size_known(), size: if look && s.chat.talk.used() == 0 { .Some(s.size_known()) } else { .None } }) }
     }
     s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
-    s.chat.parts.push(agent.Parts.new())
+    s.chat.parts.push(agent.Parts.quiet(s.conceals()))
     if fits { s.keep_talk() } else { s.end_reply(.Failed(.TooLong)) }
 }
 /// Ends the reply at once; what came so far stays.
 fn State.stop(mut s: State) {
     if !s.chat.busy { return }
     s.stop_run()
+    s.stop_shorter()
     s.end_reply(if s.drop_check() { .Whole } else { .Stopped })
     s.hush_guest()
 }
 fn State.end_reply(mut s: State, move how: agent.End) {
+    if !(how is .Whole) { s.rest_queue() }
     s.chat.busy = false
     s.chat.thinks = false
+    s.settle_parts()
     let n = s.chat.talk.said.len()
     s.chat.talk.said[n - 1].end = how
     s.chat.waits = 0
@@ -572,7 +612,7 @@ fn State.end_reply(mut s: State, move how: agent.End) {
 }
 priv fn State.heard_reply(mut s: State, move n: agent.News) {
     let last = s.chat.talk.said.len()
-    if s.heard_quick(n) { return }
+    if s.heard_quick(n) || s.heard_shorter(n) { return }
     match move n {
         .Locked { url, there, kept } => s.heard_lock(url, there, kept)
         .Tested { no, trial } => s.heard_test(no, trial)
@@ -598,18 +638,32 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
         .Used { no, used } => if s.chat.busy && no == s.chat.no {
             s.chat.talk.said[last - 1].used = used
-            s.chat.talk.said[last - 1].cost += s.in_use().price.of(used)
+            let cost = s.in_use().price.of(used)
+            s.chat.talk.said[last - 1].cost += cost
+            s.spend(used, cost)
+            s.room.budget.asked = 0
         }
         .Kept { no, thoughts } => if s.chat.busy && no == s.chat.no { s.chat.talk.said[last - 1].thoughts = thoughts }
         .Forget { no } => if s.chat.busy && no == s.chat.no { for i in 0..last { s.chat.talk.said[i].thoughts = agent.Thoughts {} } }
         .Learned { no: _, to } => if to.url == s.chat.service.url {
             s.amend(agent.Service { wire: to.wire, counts: to.counts, ..s.base() })
         }
+        .Reads { no, how } => if s.chat.busy && no == s.chat.no { s.chat.reads = how }
+        .Sized { no, size } => if s.chat.busy && no == s.chat.no { s.heard_size(size) }
+        .Anew { no } => if s.chat.busy && no == s.chat.no {
+            s.chat.talk.said.truncate(last - 1)
+            s.chat.parts.truncate(last - 1)
+            s.question(false)
+        }
         .Waits { no, seconds, busy } => if s.chat.busy && no == s.chat.no {
+            s.chat.reads = agent.Pace {}
             s.chat.waits = seconds
             s.chat.crowded = busy
         }
-        .Done { no, end } => if s.chat.busy && no == s.chat.no { if !(end is .Whole && s.begin_check()) { s.end_reply(end) } }
+        .Done { no, end } => if s.chat.busy && no == s.chat.no {
+            if end is .Whole { s.count_reply() }
+            if !(end is .Whole && s.begin_check()) { s.end_reply(end) }
+        }
         .Plain { no, model } => {
             s.chat.plain = model
             if s.chat.busy && no == s.chat.no { s.chat.thinks = false }
@@ -620,7 +674,9 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
                 s.end_reply(.Failed(.Enough))
                 return
             }
+            s.settle_parts()
             s.chat.talk.said[last - 1].steps = steps
+            s.count_reply()
             s.take_steps()
         }
         .Seen { no, nth, seen } => if s.chat.busy && no == s.chat.no && nth < s.chat.talk.said[last - 1].steps.len() {
@@ -661,8 +717,12 @@ fn State.take_steps(mut s: State) {
             return
         }
         if waits && !want.is_apart() { return }
-        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else if s.is_barred(want) { refuse_in_plan(mut step) } else if s.only_looks() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Skill { .. } | .Not(_, _)) { step.finish("Refused: you only look here, and change or run nothing. Say what should be done.", "Not done: this agent only looks", true) } else {
+        if before + nth >= agent.STEPS_MOST { step.finish(agent.Refusal.Enough.words("").0, agent.Refusal.Enough.words("").1, true) } else if s.bounds().is_off(step.name) { refuse_off(mut step) } else if s.is_barred(want) { refuse_in_plan(mut step) } else if s.only_looks() && !(want is .List { .. } | .Read { .. } | .Search { .. } | .Skill { .. } | .Not(_, _)) { step.finish("Refused: you only look here, and change or run nothing. Say what should be done.", "Not done: this agent only looks", true) } else {
             step.did = want.doing()
+            if !(want is .Not(_, _)) && s.asks_first(step.name, nth) {
+                s.chat.talk.said[last].steps[nth] = step.clone()
+                return
+            }
             match want {
                 .Not(r, rel) => step.refuse(r, rel)
                 .Edit { rel, old, new } => if !s.propose(mut step, rel, old, new, .None) { s.chat.asks.push(.Fetch { no: s.chat.no, nth, root: s.root.clone(), rel: rel.clone(), given: s.chat.talk.given() }) }
@@ -671,7 +731,7 @@ fn State.take_steps(mut s: State) {
                 .Helper { .. } => s.take_helper(mut step, nth, want)
                 .Skill { .. } => s.take_skill(mut step, nth, want)
                 .Agent { .. } => s.take_agent(mut step, want)
-                _ => s.chat.asks.push(.See { step: step.clone(), look: agent.Look { no: s.chat.no, nth, root: s.root.clone(), want: want.clone(), given: s.chat.talk.given(), open: s.unwritten(want) } })
+                _ => s.chat.asks.push(.See { step: step.clone(), look: agent.Look { no: s.chat.no, nth, root: s.root.clone(), want: want.clone(), given: s.chat.talk.given(), open: s.unwritten(want), most: agent.look_for(agent.room_for(s.in_use())) } })
             }
         }
         step.out = !step.done
@@ -711,16 +771,18 @@ fn title_of(words: str) -> str {
     let cut = (try l[0..at].rfind(" ")).ok() ?? at
     "${l[0..if cut > 30 { cut } else { at }]}…"
 }
-/// What a person wrote is shown as it was written.
-priv fn plain_parts(words: str, mut next: u64) -> agent.Parts {
+/// What a person wrote is shown as it was written, with a mark for each file that it names.
+priv fn said_parts(x: agent.Said, mut next: u64) -> agent.Parts {
     next += 1
-    agent.Parts.plain(words, next)
+    let files: Vec<str> = []
+    for e in x.extras { if !e.is_command() { files.push(e.name.clone()) } }
+    agent.Parts.said(x.text, files, next)
 }
 
 // Talks are kept in the app's own folder, one file for each
 
 fn State.keep_talk(mut s: State) {
-    if s.chat.dir.is_empty() || s.chat.talk.id.is_empty() || s.chat.talk.said.is_empty() { return }
+    if s.chat.dir.is_empty() || s.chat.talk.id.is_empty() { return }
     s.chat.rows.follow(s.chat.talk)
     s.jobs.push(.Keep { path: project.in_dir(s.chat.dir, "${s.chat.talk.id}.jsonl"), text: s.chat.rows.words() })
 }
@@ -731,15 +793,22 @@ priv fn State.fetch(mut s: State, id: str) {
 }
 fn State.put_talk(mut s: State, move t: agent.Talk) {
     s.guest_leaves()
+    s.guest.looked = .None
+    // What waits was written for the talk before, and perhaps for somebody else.
+    s.rest_queue()
     s.chat.parts = []
     for x in t.said {
-        if x.mine { s.chat.parts.push(plain_parts(x.text, mut s.chat.next)) } else {
-            let p = agent.Parts.new()
+        if x.mine { s.chat.parts.push(said_parts(x, mut s.chat.next)) } else {
+            let p = agent.Parts.quiet(s.conceals())
             p.grow(x.text, mut s.chat.next)
             s.chat.parts.push(p)
         }
     }
     s.chat.talk = t
+    s.chat.opened = Opened {}
+    s.drop_shorter()
+    s.room.again = 0
+    s.room.budget = Budget {}
     s.runs.outs = []
     s.runs.checked = []
     // Whatever it read before was in another talk, or before a pause in which anything may have changed.
@@ -747,20 +816,28 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
     s.chat.top = .None
     s.chat.fetching = ""
     s.chat.fresh = false
+    s.back_for()
 }
 /// Another folder was opened: its own talks belong to it.
 fn State.chat_for(mut s: State) {
     s.stop()
+    s.edit_done()
     s.leave_check()
     s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
     s.chat.chips = []
     s.chat.hint = .None
+    s.chat.named = Names {}
+    s.tend_mentions()
     s.chat.without = ""
     s.chat.earlier = []
     s.chat.dir = ""
-    if s.shelf.is_empty() { return }
+    if s.shelf.is_empty() {
+        s.queue_for()
+        return
+    }
     s.chat.dir = project.in_dir(project.in_dir(s.shelf, "chats"), "${s.folder}-${std.hash.wyhash(std.bytes.of_str(s.root), 0) % 1_000_000_000}")
     s.chat.fresh = true
+    s.queue_for()
     s.jobs_for_list()
 }
 fn State.heard_heads(mut s: State, dir: str, heads: Vec<(str, str)>) {
@@ -771,7 +848,7 @@ fn State.heard_heads(mut s: State, dir: str, heads: Vec<(str, str)>) {
     s.chat.fresh = false
 }
 fn State.heard_talk(mut s: State, path: str, words: str) {
-    if path != s.chat.fetching || s.chat.busy { return }
+    if s.heard_way(path, words) || path != s.chat.fetching || s.chat.busy { return }
     let id = project.title_of(path)
     if id.len() < 6 { return }
     if agent.talk_in(id[0..id.len() - 6].clone(), words) is .Some(t) { s.put_talk(t) } else { s.tell("This chat can't be read", "Its file is damaged or gone.") }

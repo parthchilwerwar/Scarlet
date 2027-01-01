@@ -19,6 +19,8 @@ pub enum Ask {
     /// An agent of the person's own is deleted, or its form left with something new in it.
     Persona(u64)
     Form
+    /// The same with a command of theirs.
+    Deed(str)
     /// A service is taken out of the settings, or its form left.
     Service(u64)
     Setup
@@ -33,7 +35,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None, pub wish: Option<project.Coding> = .None }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None, pub wish: Option<project.Coding> = .None, pub line: Option<LineCol> = .None }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -173,6 +175,8 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
 
 /// Says what went wrong, until it is taken away.
 fn State.tell(mut s: State, what: str, why: str) { s.note = .Some(Note { what: what.clone(), why: why.clone() }) }
+/// The same about something that went well.
+fn State.tell_fine(mut s: State, what: str, why: str) { s.note = .Some(Note { what: what.clone(), why: why.clone(), fine: true }) }
 
 fn State.ask(mut s: State, move a: Ask, mut c: ui.Cmds<Msg>) {
     s.ask = .Some(a)
@@ -240,6 +244,7 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
             if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.choose(i, from, place.caret) }
         }
         if place.point is .Some(p) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_point(i, p) } }
+        if place.line is .Some(x) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_line(i, x) } }
         return
     }
     s.next_id += 1
@@ -301,6 +306,8 @@ fn State.close_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
 }
 
 priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    s.note_closed(i)
+    s.keep_remarks(i)
     let _ = s.tabs.remove(i) ?? return
     if s.at > i || s.at >= s.tabs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
     if s.tabs.is_empty() { s.find = .None } else { s.show(s.at, mut c) }
@@ -321,10 +328,15 @@ priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
     // A new name is in all files or in none, so that comes to an end first.
     if s.then.is_none() || s.serve.mending.is_some() { return }
     for t in s.tabs { if t.saving || t.is_unsaved() { return } }
+    if s.is_sweeping() {
+        s.tell(if s.then is .Some(.Quit) { "Scarlet closes when the replacement is done" } else { "The folder opens when the replacement is done" }, "Otherwise some files would be changed and others not. You can stop it.")
+        return
+    }
     match std.mem.take(mut s.then) {
         .Some(.Quit) => s.ending = true
         .Some(.Open(path)) => {
             s.asked_no += 1
+            s.folder_due = true
             s.jobs.push(project.Job.Open { no: s.asked_no, path })
         }
         .None => {}
@@ -367,6 +379,7 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
         }
         .Some(.Unfit { tab, at, closing }) => s.fit(tab, at, closing, yes, mut c)
         .Some(.Persona(id)) => if yes { s.delete_persona(id, mut c) }
+        .Some(.Deed(name)) => if yes { s.delete_deed(name, mut c) }
         .Some(.Form) => if yes { s.save_form(mut c) } else { s.shut_form(mut c) }
         .Some(.Service(id)) => if yes { s.remove_service(id, mut c) }
         .Some(.Setup) => if yes { s.save_setup(mut c) } else { s.drop_setup(mut c) }
@@ -393,9 +406,11 @@ priv fn State.reload(mut s: State, i: u64) {
 // News
 
 priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
+    s.back_hears(n)
     match move n {
         .Opened { no, root, file, entries } => {
             if no != s.asked_no { return }
+            s.folder_due = false
             s.no = no
             s.root = root
             s.folder = project.title_of(s.root)
@@ -405,10 +420,12 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.naming = .None
             s.names = []
             s.pick = .None
+            s.sweep_for()
             s.chat_for()
             s.git_for()
             s.serve_for()
             s.lore_for()
+            s.map_for_folder()
             s.open_panels(mut c)
             // What was written since the question stays, whatever folder it belongs to.
             s.tabs.retain { t => t.is_unsaved() || t.saving }
@@ -417,6 +434,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 s.tabs[i].fate = .Stays
                 s.tabs[i].guest = 0
                 s.tabs[i].moving = false
+                s.tabs[i].remarks = []
+                s.tabs[i].saying = .None
                 s.tabs[i].put_blocks([])
             }
             s.at = 0
@@ -426,6 +445,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             if !file.is_empty() { s.open_file(file, mut c) }
         }
         .NotOpened { no, path, why } => if no == s.asked_no {
+            s.folder_due = false
             s.back = []
             s.tell("$path was not opened", why)
         }
@@ -504,7 +524,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 if s.mark_seen(rel) is .Some(m) { s.saw(now, m) }
                 s.landed(i)
             }
-            if s.row == from { s.row = to }
+            if s.row == from { s.row = to.clone() }
+            s.mentions_renamed(from, to)
         }
         .Removed { no, rel } => if no == s.no {
             // It was asked, and answered; but nobody was asked about text that isn't saved.
@@ -517,6 +538,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 }
             }
             s.look_at(rel)
+            s.mentions_removed(rel)
         }
         .NotDone { what, why, rel } => {
             s.tell(what, why)
@@ -529,14 +551,22 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
+            s.mentions_touched(rels)
             s.touched_for_servers(rels, gone)
             s.look_git()
         }
-        .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
+        .Taken { no, rel, content, stands } => if no == s.no { s.taken(rel, stands, move content, mut c) }
+        .Pages { dir, pages } => if dir == s.deed_dir() { on(mut s, .Slash(.Pages(pages)), mut c) }
         .Heads { dir, heads } => if !s.heard_crew(dir, heads) { s.heard_heads(dir, heads) }
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
-        .Fetched { path, text: x } => s.heard_talk(path, x)
+        .Fetched { path, text: x } => if !s.heard_queue(path, x) { s.heard_talk(path, x) }
+        .Peeked { .. } | .Brought { .. } => {}
+        .Rewritten { no, all } => {
+            s.heard_sweep(no, all)
+            // Somebody wanted to leave while it went on. What was written since is asked about.
+            if !s.is_sweeping() && s.ask.is_none() { if std.mem.take(mut s.then) is .Some(x) { s.leave(x, mut c) } }
+        }
         .Mended { no, q, back, why } => if no == s.no {
             s.mended(q, back, why)
             if s.serve.mending.is_some() || s.ask.is_some() { return }
@@ -555,6 +585,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.read_so(i, coding)
             if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
             if s.tabs[i].place.point is .Some(p) { s.to_point(i, p) }
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
@@ -564,6 +595,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].doc.locked = true
             s.tabs[i].page = .Large(len)
             s.tabs[i].known = .Some(stamp)
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
         }
         .Binary { len, stamp } => {
             s.tabs[i].page = .Binary(len)
@@ -668,13 +700,16 @@ pub fn State.kept(s: State, places: bool) -> str {
     for t in s.tabs {
         // A name with a line break in it would make two lines.
         if t.path.is_empty() || t.path.contains("\n") || t.fate is .New { continue }
-        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
+        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top_in_lines().to_u64()) }
         out.push("tab\t$caret\t$top\t${t.path}\n")
         let wish = if t.page is .Waiting { t.place.wish } else { t.wish }
         if wish is .Some(x) { out.push("as\t${x.name().0}\n") }
     }
     out
 }
+
+/// Whether the folder or the file in front is still being read.
+pub fn State.awaits_files(s: State) -> bool { s.folder_due || (s.has_tab() && s.tabs[s.at].page is .Waiting) }
 
 /// Opens what was open last. False when there was nothing.
 pub fn State.bring_back(mut s: State, kept: str, mut c: ui.Cmds<Msg>) -> bool {

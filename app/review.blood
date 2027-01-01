@@ -18,6 +18,10 @@ pub enum ReviewMsg {
     /// To the next change, or the one before, also in other files.
     Go(Way)
     Open(u64)
+    /// The agent is told what was decided, and goes on.
+    GoOn
+    /// All that is known about what happened, or only the head of it.
+    Proof
 }
 
 /// The box for a change to some lines, over the text of its tab.
@@ -30,6 +34,8 @@ pub struct Quick {
     pub no: u64 = 0
     pub reply: str = ""
     pub trouble: Option<(str, str)> = .None
+    /// It was asked once more with less around the lines, for a model that can't read so much.
+    pub anew: bool = false
 }
 pub enum QuickMsg { Open, Text(str), Send, Close }
 
@@ -56,23 +62,28 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
     t.blocks = blocks
     t.heed()
     t.measure()
+    if t.has_remarks() { t.seat_remarks() }
 }
 fn Tab.measure(mut t: Tab) {
     t.hunks = []
+    t.folds = []
     if t.fate is .Goes {
         t.hunks.push(Hunk { first: 0, line: text.lines_in(t.doc.text()), rows: 0 })
+        t.folds.push([])
         return
     }
     if t.compared && t.blocks.is_empty() { for m in t.marks { t.hunks.push(Hunk { first: m.from, line: m.from, rows: text.lines_in(m.gone), to: m.to }) } }
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
+    if t.doc.wraps() { t.fold_hunks() }
 }
 /// The text tells how its places move only while somebody keeps some.
-fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() }
+fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() || t.has_remarks() }
 /// Brings the places of the proposed changes up to date with the text. Those whose lines were changed are gone.
 fn Tab.follow(mut t: Tab) {
     if !t.doc.followed { return }
     let changes = t.doc.take_changes()
     if changes.is_empty() { return }
+    let was = if t.has_remarks() { t.blocks.clone() } else { [] }
     t.dropped += text.follow(mut t.blocks, changes, t.doc.buf)
     t.move_faults(changes)
     if t.quick is .Some(q) { if q.span is .Some((a, z)) {
@@ -85,6 +96,10 @@ fn Tab.follow(mut t: Tab) {
         }
     } }
     t.measure()
+    if t.has_remarks() {
+        t.carry_remarks(was, changes)
+        t.seat_remarks()
+    }
 }
 
 /// Puts changes into the text, or away: those that `which` names, by their number.
@@ -96,6 +111,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
         let b = t.blocks[i]
         if !which(i) { left.push(b.clone()) } else if yes { edits.push(text.Edit { from: b.from, to: b.to, text: b.text.clone() }) }
     }
+    let said = t.settle_remarks(yes, which)
     if edits.is_empty() {
         t.put_blocks(left)
         return
@@ -108,6 +124,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
     t.doc.apply(rev, edits, after, .Other) ?? {}
     t.lent = true
     t.follow()
+    t.settled_remarks(said)
     t.heed()
 }
 
@@ -143,11 +160,13 @@ fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
     if s.tabs.len() != n && s.has_tab() { s.show(s.at, mut c) }
 }
 priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
+    if m is .One { .. } | .Here(_) | .File { .. } | .Go(_) | .Open(_) { s.reads_lineup() }
     match m {
         .One { id, nth, from, yes } => if s.tab_of(id) is .Some(i) {
             // Something else may have happened since it was drawn.
             if nth >= s.tabs[i].blocks.len() { return }
             if s.tabs[i].blocks[nth].from != from || s.guest_decides(i, yes) { return }
+            s.note_lines(i, if yes { .Yes } else { .No }) { k => k == nth }
             s.tabs[i].decide(yes) { k => k == nth }
             s.is_there(i, yes)
             c.focus(code_id())
@@ -155,6 +174,7 @@ priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
         .Here(yes) => if s.has_tab() { if s.tabs[s.at].block_here() is .Some(nth) {
             if s.guest_decides(s.at, yes) { return }
             let id = s.tabs[s.at].id
+            s.note_lines(s.at, if yes { .Yes } else { .No }) { k => k == nth }
             s.tabs[s.at].decide(yes) { k => k == nth }
             s.is_there(s.at, yes)
             // On to the next one, if there is one.
@@ -167,15 +187,19 @@ priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
         } }
         .File { id, yes } => if s.tab_of(id) is .Some(i) {
             if s.guest_decides(i, yes) { return }
-            s.decide_file(i, yes)
+            let kept = if yes && !(s.tabs[i].fate is .Goes) && !s.tabs[i].blocks.is_empty() { s.tabs[i].kept_back() } else { 0 }
+            if kept > 0 { s.accept_rest(i) } else { s.decide_file(i, yes) }
+            s.tell_kept_back(kept)
             c.focus(code_id())
         }
         .All(yes) => {
+            let kept = if yes { s.all_kept_back() } else { 0 }
             s.decide_all(yes)
+            s.tell_kept_back(kept)
             c.focus(code_id())
         }
         // Without proposals the keys go through what changed since the last commit.
-        .Go(way) => if s.changes().0 > 0 { s.jump(way, mut c) } else {
+        .Go(way) => if s.tabs.any({ t => t.is_proposed() }) { s.jump(way, mut c) } else {
             s.go_mark(way)
             c.focus(code_id())
         }
@@ -184,21 +208,38 @@ priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
             if !s.tabs[i].blocks.is_empty() { s.go_to(i, 0) }
             c.focus(code_id())
         }
+        .GoOn => if s.may_say() { s.go_onward() }
+        .Proof => {
+            s.proof.open = !s.proof.open
+            // It stands at the end of the talk.
+            s.agent.shown = true
+            s.chat.top = .None
+        }
     }
 }
 /// A new file is one as soon as something in it was taken, or nothing is left to take.
 priv fn State.is_there(mut s: State, i: u64, yes: bool) { if s.tabs[i].fate is .New && (yes || s.tabs[i].blocks.is_empty()) { s.settle_fate(i, yes) } }
 priv fn State.decide_file(mut s: State, i: u64, yes: bool) {
     // What was changed in a file that goes, goes with it.
+    s.note_lines(i, if yes { .Yes } else { .No }) { _k => true }
     s.tabs[i].decide(yes && !(s.tabs[i].fate is .Goes)) { _k => true }
     s.settle_fate(i, yes)
+}
+/// A yes to all of the tab `i`. What the person has said something about, and nobody has answered, isn't meant by it.
+priv fn State.accept_rest(mut s: State, i: u64) {
+    if s.tabs[i].kept_back() == 0 { s.decide_file(i, true) } else if s.tabs[i].fate is .Stays {
+        let free: Vec<u64> = []
+        for k in 0..s.tabs[i].blocks.len() { if !s.tabs[i].is_remarked(k) { free.push(k) } }
+        s.note_lines(i, .Yes) { k => free.contains(k) }
+        s.tabs[i].decide(true) { k => free.contains(k) }
+    }
 }
 fn State.decide_all(mut s: State, yes: bool) {
     // The button goes, and its tip with it.
     s.hush()
     let ids: Vec<u64> = []
     for t in s.tabs { if t.is_proposed() && t.guest == 0 { ids.push(t.id) } }
-    for id in ids { if s.tab_of(id) is .Some(i) { s.decide_file(i, yes) } }
+    for id in ids { if s.tab_of(id) is .Some(i) { if yes { s.accept_rest(i) } else { s.decide_file(i, false) } } }
 }
 /// Puts the caret on a change and brings it in sight.
 priv fn State.go_to(mut s: State, i: u64, nth: u64) {
@@ -210,12 +251,11 @@ priv fn State.go_to(mut s: State, i: u64, nth: u64) {
     // Its new lines, too, as far as there is room.
     let h = s.code_h()
     let k = s.tabs[i].hunks[nth]
-    let foot = s.tabs[i].y_of(k.first) + (k.line - k.first + k.rows).to_f32() * CODE_ROW + CODE_ROW * 1.5
+    let foot = s.tabs[i].y_of(k.first) + (s.tabs[i].doc.rows_to(k.line) - s.tabs[i].doc.rows_to(k.first) + k.rows).to_f32() * CODE_ROW + CODE_ROW * 1.5
     if foot > h { s.tabs[i].top += std.f32.min(foot - h, std.f32.max(s.tabs[i].y_of(k.first) - CODE_ROW * 1.5, 0.0)).to_f64() }
 }
 priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
-    let n = s.tabs.len()
-    if n == 0 { return }
+    if s.tabs.is_empty() { return }
     let line = s.tabs[s.at].doc.buf.line_start(s.tabs[s.at].doc.buf.line_of(s.tabs[s.at].doc.sel.caret))
     // In the open file first, then in the others and around.
     let bs = s.tabs[s.at].blocks
@@ -229,15 +269,11 @@ priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
         c.focus(code_id())
         return
     }
-    for k in 1..n + 1 {
-        let i = if way is .Ahead { (s.at + k) % n } else { (s.at + n * 2 - k) % n }
-        if !s.tabs[i].is_proposed() { continue }
-        if i != s.at { s.show(i, mut c) }
-        // A file that would go, or go elsewhere, may have no changes in its text.
-        if !s.tabs[i].blocks.is_empty() { s.go_to(i, if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }) }
-        c.focus(code_id())
-        return
-    }
+    let .Some(i) = s.next_lined_up(way is .Ahead) else { return }
+    if i != s.at { s.show(i, mut c) }
+    // A file that would go, or go elsewhere, may have no changes in its text.
+    if !s.tabs[i].blocks.is_empty() { s.go_to(i, if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }) }
+    c.focus(code_id())
 }
 
 // What the agent proposes
@@ -327,7 +363,7 @@ fn State.tab_beside(mut s: State, path: str, spot: project.Whereabouts) -> u64 {
 // A change to some lines, with Ctrl+K
 
 /// The question that may still be answered; 0 for none.
-pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { s.team_wants() } }
+pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.shorter_wants() != 0 { s.shorter_wants() } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { s.team_wants() } }
 /// The tab whose lines are being changed right now.
 priv fn State.quick_at(s: State) -> Option<u64> {
     for i in 0..s.tabs.len() { if s.tabs[i].quick is .Some(q) { if q.no != 0 { return .Some(i) } } }
@@ -372,12 +408,8 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             let .Some(q) = std.mem.take(mut s.tabs[i].quick) else { return }
             if q.no == 0 && !q.words.trim().is_empty() {
                 if s.chat.busy || s.team_wants() != 0 { q.trouble = .Some(("The agent is busy", "Wait for its reply, or stop it.")) } else if q.span is .Some((a, z)) { if !s.tabs[i].is_free((a, z)) { q.trouble = .Some(("There is a proposed change in these lines", "Accept or reject it first.")) } else {
-                    s.chat.no += 1
-                    q.no = s.chat.no
-                    q.reply = ""
-                    q.trouble = .None
-                    s.tune()
-                    s.chat.asks.push(.Say { no: q.no, talk: s.tabs[i].quick_talk(s.root, a, z, q.words), model: s.chat.service.model.clone(), hands: .Lines })
+                    q.anew = false
+                    s.ask_quick(i, mut q, a, z)
                 } } else { q.trouble = .Some(LOST) }
             }
             s.tabs[i].quick = .Some(q)
@@ -388,6 +420,16 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         }
     }
+}
+priv fn State.ask_quick(mut s: State, i: u64, mut q: Quick, a: u64, z: u64) {
+    s.chat.no += 1
+    q.no = s.chat.no
+    q.reply = ""
+    q.trouble = .None
+    s.tune()
+    // At most half of what the model can read: as many bytes on each side as it has tokens.
+    let around = std.num.min(AROUND, agent.room_for(s.in_its_size(s.chat.service)))
+    s.chat.asks.push(.Say { no: q.no, talk: s.tabs[i].quick_talk(s.root, a, z, q.words, around), model: s.chat.service.model.clone(), hands: .Lines, seen: s.size_known() })
 }
 const LOST: (str, str) = ("The lines have changed", "Close this, and choose them again.")
 
@@ -408,12 +450,12 @@ priv fn Tab.is_free(t: Tab, span: (u64, u64)) -> bool {
 }
 /// So much of a large file goes along: this many bytes before the lines, and after them.
 const AROUND: u64 = 40_000
-priv fn Tab.quick_talk(t: Tab, root: str, a: u64, z: u64, words: str) -> agent.Talk {
+priv fn Tab.quick_talk(t: Tab, root: str, a: u64, z: u64, words: str, around_it: u64 = AROUND) -> agent.Talk {
     let b = t.doc.buf
     let name = project.rel_of(root, t.path) ?? t.name.clone()
     let (from, to) = (b.line_of(a) + 1, b.line_of(a) + std.num.max(text.lines_in(b.slice(a, z)), 1))
-    let first = if a > AROUND { b.line_of(b.snap(a - AROUND)) } else { 0 }
-    let last = if z + AROUND < b.len() { b.line_of(b.snap(z + AROUND)) } else { b.lines() - 1 }
+    let first = if a > around_it { b.line_of(b.snap(a - around_it)) } else { 0 }
+    let last = if z + around_it < b.len() { b.line_of(b.snap(z + around_it)) } else { b.lines() - 1 }
     let whole = first == 0 && last + 1 == b.lines()
     let around = agent.Extra { name: name.clone(), from: if whole { 0 } else { first + 1 }, to: if whole { 0 } else { last + 1 }, text: b.slice(b.line_start(first), b.line_end(last)).replace("\r\n", "\n") }
     agent.Talk { said: [agent.Said { mine: true, text: "Change ${if from == to { "line $from" } else { "lines $from to $to" }} of $name: ${words.trim()}", extras: [around, agent.Extra { name, from, to, text: b.slice(a, z).replace("\r\n", "\n") }] }] }
@@ -427,6 +469,16 @@ fn State.heard_quick(mut s: State, n: agent.News) -> bool {
     match n {
         .Words { no, text: x } => if no == q.no { q.reply.push(x) } else { mine = false }
         .Model { no, name } => if no == q.no { s.model_heard(name) } else { mine = false }
+        .Sized { no, size } => if no == q.no { s.heard_size(size) } else { mine = false }
+        // It can read less than was thought: once more with less around the lines.
+        .Anew { no } => if no == q.no {
+            q.no = 0
+            if q.span is .Some((a, z)) { if !q.anew {
+                q.anew = true
+                s.ask_quick(i, mut q, a, z)
+            } }
+            if q.no == 0 { q.trouble = .Some(("Too much at once", "These lines are more than the model can read. Choose fewer, or another model.")) }
+        } else { mine = false }
         .Steps { no, .. } => if no == q.no {
             q.no = 0
             q.trouble = .Some(("No code came back", "The model asked for something else."))

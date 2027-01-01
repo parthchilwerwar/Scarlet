@@ -1,0 +1,189 @@
+/// The agent goes on once the person has decided, and only when something is left to do.
+namespace scarlet
+
+/// `/p` with ten numbered lines, the agent asked, and what the disk needs told.
+fn decided_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    let ten: str = ""
+    for i in 1u64..11 { ten.push("line $i\n") }
+    put("/p/ten.rs", ten)?
+    k.does(.Got(.Touched { no: k.r.s.no, rels: ["ten.rs"] }))
+    k.does(.Row("a.rs"))
+    k.r.s.chat.without = "a.rs"
+    k.asks("Fix it")
+    let _ = k.question()
+    k
+}
+/// The agent says this, and its reply is whole.
+fn Desk.says(mut k: Desk, words: str) needs { std.sys.Fs } {
+    // What went out after its steps.
+    k.r.s.chat.asks = []
+    k.hear(.Words { no: k.r.s.chat.no, text: words.clone() })
+    k.done()
+}
+/// The last message that Scarlet wrote by itself, all of it.
+priv fn Desk.news(k: Desk) -> str {
+    let n = k.r.s.chat.talk.said.len()
+    while n > 0 {
+        n -= 1
+        let x = k.r.s.chat.talk.said[n]
+        if x.mine { return if x.is_scarlets() { x.extras[0].text.clone() } else { "" } }
+    }
+    ""
+}
+const LATER: str = "I proposed it. Please accept the change, then I'll run the tests."
+
+test "the agent goes on after the last yes, and the command it wants asks to save first" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), read("b.rs"), edit("ten.rs", "line 2\n", "two\n"), edit("ten.rs", "line 8\n", "eight\n"), edit("b.rs", "bee", "cow")])
+        k.says(LATER)
+        k.type_in("")
+        // While something waits it is quiet.
+        k.review(.File { id: k.r.s.tabs[k.tab_named("ten.rs")].id, yes: true })
+        assert !k.r.s.chat.busy && k.news().is_empty()
+        k.review(.File { id: k.r.s.tabs[k.tab_named("b.rs")].id, yes: false })
+        assert k.r.s.chat.busy
+        let told = k.news()
+        assert told.starts_with("The person has decided about what you proposed: accepted 2 changes, rejected 1.\n")
+        assert told.contains("- accepted: 2 changes in ten.rs\n") && told.contains("- rejected: b.rs, line 1, “bee” to “cow”") && told.contains("Not saved to the disk yet: ten.rs")
+        // The file that was taken is as the agent knows it, the other one isn't.
+        assert told.contains("Not as you last saw it: b.rs.") && !told.contains("them")
+        // In the talk it is one row, and the message goes out with its words.
+        let said = k.r.s.chat.talk.said
+        assert by_itself(said[said.len() - 2]) == .Some("You accepted 2 changes, rejected 1. It goes on")
+        let (_, t) = k.question()
+        assert agent.sent_words(t, .Open).contains("- accepted: 2 changes in ten.rs")
+        // The command still waits for its own yes, and the text is saved with the same press.
+        let _ = k.takes([a_run("cargo test")])
+        assert k.ran() == "" && k.card() == "Save and run* | Run without saving | Don't run"
+        k.press_card(0)
+        assert on_disk("/p/ten.rs").starts_with("line 1\ntwo\n") && k.ran().contains("cargo test")
+        k.ends(.Code(0), "ok")
+        k.says("All tests pass.")
+        assert !k.r.s.chat.busy && !k.r.s.has_decided()
+    }
+}
+
+test "when everything is done nothing is asked, and the person's next message carries the news" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 2\n", "two\n"), edit("ten.rs", "line 4\n", "four\n")])
+        k.says("I made two lines shorter.")
+        k.review(.Open(k.r.s.tabs[k.tab_named("ten.rs")].id))
+        k.r.ctrl_alt('y')
+        k.r.ctrl_alt('n')
+        assert !k.r.s.chat.busy && k.r.s.has_decided()
+        k.r.s.chat.without = "ten.rs"
+        k.asks("And now?")
+        let (_, t) = k.question()
+        let x = t.said[t.said.len() - 1]
+        assert x.text == "And now?" && x.extras.len() == 1 && x.extras[0].name == agent.DECIDED && x.extras[0].text.contains("rejected: ten.rs, line 4, “line 4” to “four”")
+        assert by_itself(x).is_none() && !x.is_scarlets() && !k.r.s.has_decided()
+        // By its name it goes on all the same, also when it is switched off.
+        k.says("Nothing more.")
+        k.r.s.settings.prefs.go_on = false
+        k.asks("Once more")
+        let _ = k.question()
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 6\n", "six\n")])
+        k.says(LATER)
+        k.review(.All(true))
+        assert !k.r.s.chat.busy
+        assert commands(k.r.s).any { x => x.name == "Have the agent go on" }
+        k.review(.GoOn)
+        assert k.r.s.chat.busy && k.news().contains("accepted: 1 change in ten.rs")
+    }
+}
+
+test "rejected altogether, stopped, or in another chat it stays quiet" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 2\n", "two\n")])
+        k.says(LATER)
+        k.review(.All(false))
+        assert !k.r.s.chat.busy && k.r.s.has_decided()
+        // Stopped: the person says how it goes on.
+        k.asks("Again")
+        let _ = k.question()
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 2\n", "two\n")])
+        k.hear(.Words { no: k.r.s.chat.no, text: LATER })
+        k.tells(.Chat(.Stop))
+        k.review(.All(true))
+        assert !k.r.s.chat.busy
+        // Proposed by a chat that is no longer open.
+        k.asks("Again")
+        let _ = k.question()
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 4\n", "four\n")])
+        k.says(LATER)
+        k.tells(.Chat(.New))
+        k.review(.All(true))
+        assert !k.r.s.chat.busy && !k.r.s.has_decided() && k.r.s.chat.talk.said.is_empty()
+    }
+}
+
+test "every round needs a new yes, what is typed stays, and after Stop it is over" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        for i in 1u64..ONWARD_MOST + 2 {
+            let _ = k.takes([read("ten.rs"), edit("ten.rs", "line $i\n", "$i\n")])
+            k.says(LATER)
+            assert !k.r.s.chat.busy && k.r.s.changes().0 == 1
+            k.r.s.chat.words = text.Doc.new("half a thought")
+            k.review(.All(true))
+            assert k.r.s.chat.words.text() == "half a thought" && k.r.s.chat.busy == (i <= ONWARD_MOST)
+        }
+        // By its name it goes on, and says the same again without proposing anything: nobody decides, so nothing happens.
+        k.review(.GoOn)
+        assert k.r.s.chat.busy
+        k.says(LATER)
+        assert !k.r.s.chat.busy
+        k.r.s.chat.words = text.Doc.new("")
+        k.asks("Go on")
+        assert k.r.s.decisions.times == 0
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 10", "ten")])
+        k.says(LATER)
+        k.review(.All(true))
+        assert k.r.s.chat.busy
+        k.tells(.Chat(.Stop))
+        assert !k.r.s.chat.busy && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 1].end is .Stopped
+    }
+}
+
+test "new, deleted and renamed files are told as such, also when the disk refuses" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), read("b.rs"), new_file("new.rs", "fn new() {}\n"), del_file("b.rs"), ren_file("ten.rs", "eleven.rs")])
+        k.says(LATER)
+        assert k.r.s.changes().0 == 3 || "${k.r.s.changes()}" == ""
+        // Somebody writes into it meanwhile, so it isn't deleted.
+        put("/p/b.rs", "not the same\n")?
+        k.review(.All(true))
+        assert k.r.s.chat.busy
+        let told = k.news()
+        assert told.contains("- accepted: the new file new.rs") && told.contains("- accepted: to rename ten.rs to eleven.rs") && !told.contains("old name")
+        assert told.contains("- accepted: to delete b.rs. But the file is still there")
+        assert on_disk("/p/b.rs") == "not the same\n" && on_disk("/p/eleven.rs").starts_with("line 1")
+    }
+}
+
+test "lines that the person changed, a closed tab and an undone yes are told as they are" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), read("b.rs"), edit("ten.rs", "line 1\n", "one\n"), edit("ten.rs", "line 5\n", "five\n"), edit("b.rs", "bee", "cow")])
+        k.says(LATER)
+        let i = k.tab_named("ten.rs")
+        k.review(.Open(k.r.s.tabs[i].id))
+        k.r.ctrl_alt('y')
+        k.keys('z')
+        // The person's own word in the line of the other change.
+        let at = k.tab().blocks[0].from
+        k.r.s.tabs[i].doc.place(at + 2, false)
+        k.type_in("x")
+        assert k.text().contains("lixne 5")
+        assert k.tab().blocks.is_empty()
+        k.does(.CloseTab(k.r.s.tabs[k.tab_named("b.rs")].id))
+        assert k.r.s.chat.busy
+        let told = k.news()
+        assert told.contains("accepted 1 change, lost 2") && told.contains("for its lines were edited or its file was closed: a change in ten.rs") && told.contains(": b.rs, line 1") && told.contains("Not as you last saw it: ten.rs")
+    }
+}

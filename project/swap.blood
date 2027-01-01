@@ -1,0 +1,77 @@
+/// Putting other words in the place of some in many files. What was done comes back as the same thing the other way round, so
+/// that all of it can be taken back.
+namespace scarlet.project
+
+/// What changes in one file: the text in these places, which are in order and don't overlap. It is about what the file held
+/// when somebody looked through it, `stamp`, and only that is changed.
+@derive(Eq, Show)
+pub struct Rewrite { pub rel: str, pub stamp: Stamp, pub edits: Vec<scarlet.text.Edit> }
+
+/// What became of it.
+@derive(Eq, Show)
+pub enum Rewritten {
+    /// `back` takes it back. Without an edit in it, the file held the new words before and wasn't touched.
+    Done { back: Rewrite }
+    Left { rel: str, why: str }
+}
+
+pub const CHANGED_SINCE: str = "It changed since it was searched."
+
+/// The text after the edits, and the edits that lead back. None when they aren't about this text.
+pub fn rewritten(words: str, edits: Vec<scarlet.text.Edit>) -> Option<(str, Vec<scarlet.text.Edit>)> {
+    let out: str = ""
+    let back: Vec<scarlet.text.Edit> = []
+    let at: u64 = 0
+    for e in edits {
+        if e.from < at || e.to < e.from || e.to > words.len() || !words.is_char_boundary(e.from) || !words.is_char_boundary(e.to) { return .None }
+        if words[e.from..e.to] == e.text { continue }
+        out.push(words[at..e.from])
+        back.push(scarlet.text.Edit { from: out.len(), to: out.len() + e.text.len(), text: words[e.from..e.to].clone() })
+        out.push(e.text)
+        at = e.to
+    }
+    out.push(words[at..])
+    .Some((out, back))
+}
+
+priv fn left(r: Rewrite, why: str) -> Rewritten { .Left { rel: r.rel.clone(), why: why.clone() } }
+
+/// Changes one file of the folder on the disk.
+pub fn rewrite(root: str, r: Rewrite) -> Rewritten needs { std.sys.Fs } {
+    let path = join(root, r.rel)
+    // A link that was put there since may lead anywhere.
+    let real = std.Result.ok(try std.sys.Fs.resolve(path)) ?? return left(r, "It is not there any more.")
+    if rel_of(root, real) != .Some(r.rel.clone()) { return left(r, "The way to it leads to another place now.") }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) }
+    if stamp_of(bytes) != r.stamp { return left(r, CHANGED_SINCE) }
+    let words = std.Result.ok(try std.bytes.to_str(bytes)) ?? return left(r, "It is not text in UTF-8.")
+    let .Some((text, edits)) = rewritten(words, r.edits) else { return left(r, CHANGED_SINCE) }
+    if !edits.is_empty() { try { write_over(path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) } }
+    .Done { back: Rewrite { rel: r.rel.clone(), stamp: stamp_of(std.bytes.of_str(text)), edits } }
+}
+
+/// Writes a file anew beside the old one and swaps it in, as `std.sys.Fs.write_atomic` does, but who may read, write and run it
+/// stays as it was: a script that could be started still can.
+pub fn write_over(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mode = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }
+    // A new file, or a system that knows no such thing. Windows keeps this elsewhere.
+    if mode == 0 || std.os.windows() {
+        std.sys.Fs.write_atomic(path, bytes)?
+        return
+    }
+    let f = std.sys.AtomicFile.create(path, mode)?
+    let wrong: Option<std.sys.IoError> = try {
+        f.write_all(bytes)?
+        .None
+    } catch { e => .Some(e) }
+    if wrong is .Some(e) {
+        f.abort()
+        fail e
+    }
+    f.commit()?
+    // What the system's own rule for new files took away comes back. Where it can't, the text still counts for more.
+    if (try std.sys.Fs.stat(path)).ok() is .Some(st) { if st.mode.to_u32() & 0o777 != mode { if (try std.sys.Fs.open(path, .Read)).ok() is .Some(fd) {
+        let _ = try std.sys.set_file_mode(fd, mode)
+        std.sys.Fs.close_quiet(move fd)
+    } } }
+}

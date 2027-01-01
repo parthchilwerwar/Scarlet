@@ -12,9 +12,13 @@ pub fn Talk.kept(t: Talk) -> str {
 const WIRES: [Wire; 3] = [.Chat, .Messages, .Responses]
 
 /// The fake service, as long as `use_` runs with its address.
-priv fn serving(use_: (str) -> () fails E) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+priv fn serving(use_: (str) -> () fails E) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } { serving_as([]) { url => use_(url)? }? }
+/// `more` says which program it plays, and how much room that gives.
+fn serving_as(more: Vec<str>, use_: (str) -> () fails E) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
     let cmd = std.sys.command("python3")
     cmd.args = ["tools/fake-ai.py"]
+    if !more.is_empty() { cmd.args.push("0") }
+    for x in more { cmd.args.push(x.clone()) }
     let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     defer server.abort()
     let line = std.bytes.Bytes.new()
@@ -77,7 +81,7 @@ test "what goes wrong has the same name in all three ways" {
         let x = told_by(.Say { no: 1, talk: talk_of("hello"), model: "sad", hands: .None }, to, "")
         assert x.end == .Failed(.Server(0, "The engine is overloaded")) && x.text == "Some of it" && x.waits.is_empty()
         let x = told_by(.Models, to, "right-key")
-        assert x.models.len() == 27 && x.models[0] == "good" && x.trouble.is_none()
+        assert x.models.len() == 30 && x.models[0] == "good" && x.trouble.is_none()
         assert told_by(.Models, to, "wrong").trouble == .Some(.WrongKey)
     } }? }
 }
@@ -361,17 +365,17 @@ test "old results make room, the oldest first and many at once" {
     let rest = 6000u64
     assert t.tokens(rest) > 80_000 && !t.make_room(200_000, rest) && !t.make_room(0, 100) == false
     // Down to the half, and the newest stay.
-    assert t.tokens(100) <= 50_000 && t.said[1].steps[0].result == "Taken out to make room: 8 KB of what read_file gave. Read src/file0.rs. Use the tool again if you still need it." && t.said[40].steps[0].result.len() == 8000 && t.said[30].steps[0].result.len() == 8000
+    assert t.tokens(100) <= 50_000 && t.said[1].steps[0].sent() == "Taken out to make room: 8 KB of what read_file gave. Read src/file0.rs. Use the tool again if you still need it." && t.said[40].steps[0].sent().len() == 8000 && t.said[30].steps[0].sent().len() == 8000
     // Then nothing changes for a while.
     let now = t.clone()
     assert !t.make_room(0, 100) && t == now
     // What the service counted is what counts.
     let t = long_talk(4, 2000)
     t.said[4].used = Used { into: 90_000, out: 1000 }
-    assert t.tokens(0) == 91_000 + 500 && t.make_room(100_000, 0) && t.said[4].used == Used {} && t.said[4].steps[0].result.len() == 2000
+    assert t.tokens(0) == 91_000 + 500 && t.make_room(100_000, 0) && t.said[4].used == Used {} && t.said[4].steps[0].sent().len() == 2000
     // One look that is larger than everything loses its middle.
     let t = long_talk(1, 60_000)
-    assert t.make_room(8000, 0) && t.said[1].steps[0].result.len() < 17_000 && t.said[1].steps[0].result.contains(" KB left out here]\n") && t.fits(8000, 0)
+    assert t.make_room(8000, 0) && t.said[1].steps[0].sent().len() < 17_000 && t.said[1].steps[0].sent().contains(" KB left out here]\n") && t.fits(8000, 0)
     assert !long_talk(1, 60_000).fits(8000, 0) && long_talk(1, 60_000).fits(0, 0)
 }
 

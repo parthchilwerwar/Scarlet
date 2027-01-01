@@ -26,6 +26,8 @@ pub struct Picker {
     pub case: bool = false
     pub word: bool = false
     pub items: Vec<Item> = []
+    /// The line that was written behind a file's name.
+    pub to: Option<LineCol> = .None
     /// The chosen one, and how far the list is scrolled.
     pub at: u64 = 0
     pub top: f32 = 0.0
@@ -37,8 +39,16 @@ pub struct Picker {
     pub full: bool = false
     /// What is shown belongs to the words before; it goes when the first new results or the end come.
     pub old: bool = false
+    /// The names of the files are still being read for the first time.
+    pub reading: bool = false
+    /// Enter was pressed before there was anything to take: the first one is taken as soon as it comes.
+    pub wants: bool = false
+    /// With the row that replaces, and which places are ticked: for each file one after the other, and how many in all.
+    pub swap: bool = false
+    pub ticks: Vec<Vec<bool>> = []
+    pub ticked: u64 = 0
     /// With uses and names, which servers tell (`app/names.blood`).
-    pub more: Names = Names {}
+    pub more: NameHunt = NameHunt {}
 }
 
 pub enum PickMsg {
@@ -62,6 +72,7 @@ pub fn commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = [
         Command { name: "Go to file", msg: .Pick(.Open(.Files)) }
         Command { name: "Search in project", msg: .Pick(.Open(.Words)) }
+        Command { name: "Replace in project", msg: .Basic(.Sweep(.Open)) }
         Command { name: "Open folder", msg: .Files(.Choose) }
         Command { name: "New file", msg: .Files(.New { dir: s.here(), folder: false }) }
         Command { name: "New folder", msg: .Files(.New { dir: s.here(), folder: true }) }
@@ -72,19 +83,29 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Ask the agent", msg: .Chat(.Go) }
         Command { name: "New chat", msg: .Chat(.New) }
         Command { name: "See what is sent", msg: .Chat(.Show) }
+        Command { name: "See what fills the model's memory", msg: .Room(.Open) }
+        Command { name: "Make the chat shorter", msg: .Room(.Compact("")) }
         Command { name: "Choose who answers", msg: .Crew(.Menu) }
         Command { name: "Choose the model", msg: .Chat(.Models) }
         Command { name: "Earlier chats", msg: .MenuOpen { x: s.w, y: 40.0, of: .Talks } }
         Command { name: "Choose the model that checks", msg: .Team(.Checkers) }
         Command { name: "New agent", msg: .Crew(.New) }
+        Command { name: "New command of your own", msg: .Slash(.New("")) }
+        Command { name: "All commands and keys", msg: .Slash(.Help) }
         Command { name: "Set the key", msg: .Key(.Open) }
         Command { name: "Settings", msg: .Settings(.Open) }
+        Command { name: if s.settings.prefs.speed { "Hide the speed" } else { "Show the speed" }, msg: .Speed(.Turn) }
+        Command { name: "Choose which tools the agent may use", msg: .Settings(.Show(.Tools)) }
+        Command { name: "Limit what a task may cost", msg: .Settings(.Show(.Limits)) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
     if s.lore_allowed() is .Some(yes) { out.push(Command { name: if yes { "Don't follow this project's instructions" } else { "Follow this project's instructions" }, msg: .Guest(.Lore(!yes)) }) }
     for x in s.guest_commands() { out.push(x.clone()) }
     if !s.has_guest() { out.push(Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }) }
     if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", msg: .Crew(.Edit(p.id)) }) } }
+    if s.can_sweep_back() { if s.basics.sweep is .Some(w) { out.push(Command { name: if w.undoes { "Replace in the project again" } else { "Take back the replacement in the project" }, msg: .Basic(.Sweep(.Back)) }) } }
+    out.push(Command { name: if s.settings.prefs.wrap { "Long lines stay in one row" } else { "Long lines go on in the next row" }, msg: .Basic(.Wrap) })
+    for (name, way) in [("Make everything larger", ZoomStep.Larger), ("Make everything smaller", ZoomStep.Smaller), ("Everything in its usual size", ZoomStep.Same)] { out.push(Command { name: name.clone(), msg: .Basic(.Zoom(way)) }) }
     let (changed, _, _) = s.changes()
     if s.shells.shown && s.has_shell() {
         out.push(Command { name: "Clear the terminal", msg: .Shell(.Clear) })
@@ -104,10 +125,13 @@ pub fn commands(s: State) -> Vec<Command> {
     }
     for x in s.listed_ways() { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
+    for x in s.slash_commands() { out.push(x.clone()) }
+    for x in s.queue_commands() { out.push(x.clone()) }
     if s.has_tab() && !s.root.is_empty() { out.push(Command { name: "Check this file", msg: .Team(.Check(.File)) }) }
     if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
     if changed > 0 { out.push(Command { name: "Check the changes", msg: .Team(.Check(.Changes)) }) }
     for x in s.team_commands() { out.push(x.clone()) }
+    for x in s.decision_commands() { out.push(x.clone()) }
     if changed > 0 {
         for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), (if s.to_go().is_empty() { "Accept all changes" } else { "Accept all changes and delete ${agent.count_of(s.to_go().len(), "file")}" }, ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
@@ -130,9 +154,10 @@ pub fn commands(s: State) -> Vec<Command> {
     if s.can_unname() { out.push(Command { name: "Take back the new name", msg: .Serve(.Unname) }) }
     if s.has_tab() {
         out.push(Command { name: "Change these lines", msg: .Quick(.Open) })
+        out.push(Command { name: "Write a remark on this line", msg: .Remark(.Here) })
         for (name, msg) in [
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
-            ("Find in file", Msg.FindOpen), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
+            ("Find in file", Msg.FindOpen), ("Replace in file", Msg.Basic(.SwapOpen)), ("Go to line", Msg.Basic(.LineOpen)), ("Choose the next same words", Msg.Basic(.NextSame)), ("Choose all the same words", Msg.Basic(.AllSame)), ("One more cursor above", Msg.Basic(.LineMore(false))), ("One more cursor below", Msg.Basic(.LineMore(true))), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
         ] { out.push(Command { name: name.clone(), msg: msg.clone() }) }
         if !s.tabs[s.at].path.is_empty() {
             out.push(Command { name: "Read this file in another encoding", msg: .MenuOpen { x: s.width_of(.Files) + 60.0, y: 60.0, of: .Codings(false) } })
@@ -153,12 +178,14 @@ pub fn key_of(name: str) -> str {
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
         "Ask the agent" => "Ctrl+L"
         "Settings" => "Ctrl+,"
+        "Show only what matters of a reply" | "Show all of a reply" => "Ctrl+Shift+E"
         "Plan first" | "Don't plan first" => "Shift+Tab"
         "Hide the terminals" | "Show the terminals" => "Ctrl+`"
         "New terminal" => "Ctrl+Shift+`"
         "List the changes" | "Back to the files" => "Ctrl+Shift+G"
         "Show what changed" | "Hide what changed" => "Ctrl+Alt+G"
         "Change these lines" => "Ctrl+K"
+        "Write a remark on this line" => "Ctrl+Alt+M"
         "Next change" => "F7"
         "Previous change" => "Shift+F7"
         "Accept this change" => "Ctrl+Alt+Y"
@@ -176,6 +203,7 @@ pub fn key_of(name: str) -> str {
         "Go to file" => "Ctrl+P"
         "Commands" => "Ctrl+Shift+P"
         "Search in project" => "Ctrl+Shift+F"
+        "Replace in project" => "Ctrl+Shift+H"
         "Open folder" => "Ctrl+O"
         "New file" => "Ctrl+N"
         "Save" => "Ctrl+S"
@@ -184,6 +212,16 @@ pub fn key_of(name: str) -> str {
         "Next tab" => "Ctrl+Tab"
         "Previous tab" => "Ctrl+Shift+Tab"
         "Find in file" => "Ctrl+F"
+        "Replace in file" => "Ctrl+H"
+        "Go to line" => "Ctrl+G"
+        "Long lines stay in one row" | "Long lines go on in the next row" => "Ctrl+Alt+Z"
+        "Make everything larger" => "Ctrl+Plus"
+        "Make everything smaller" => "Ctrl+Minus"
+        "Everything in its usual size" => "Ctrl+0"
+        "Choose the next same words" => "Ctrl+D"
+        "Choose all the same words" => "Ctrl+Shift+L"
+        "One more cursor above" => "Ctrl+Alt+Up"
+        "One more cursor below" => "Ctrl+Alt+Down"
         "Undo" => "Ctrl+Z"
         "Redo" => "Ctrl+Y"
         "Cut" => "Ctrl+X"
@@ -230,6 +268,8 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             s.pick = .Some(p)
             // Files may have come and gone. Until the new list is here the last one does.
             if kind is .Files { s.ask_for(.Names { no: s.no, root: s.root.clone() }) }
+            let none = kind is .Files && s.names.is_empty()
+            s.change_pick { mut p => p.reading = none }
             if kind is .Names | .All { s.ask_names() }
             s.ranked()
             c.focus(pick_id())
@@ -262,9 +302,12 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             let most = std.f32.max((p.items.len() - std.num.min(p.items.len(), PICK_ROWS)).to_f32() * PICK_ROW, 0.0)
             s.roll_pick(std.f32.clamp(p.top + dy, 0.0, most))
         }
-        .Take => if s.pick is .Some(p) { if p.kind is .Rename { s.rename_on() } else { s.take(p.at, mut c) } }
-        .TakeAt(i) => s.take(i, mut c)
-        .Heard(a) => s.heard_answer(move a)
+        .Take => if s.pick is .Some(p) { if p.swap { s.tick(p.at) } else if p.kind is .Rename { s.rename_on() } else { s.take_chosen(mut c) } }
+        .TakeAt(i) => if s.pick is .Some(p) { if p.swap { s.tick(i) } else { s.take(i, mut c) } }
+        .Heard(a) => {
+            s.heard_answer(move a)
+            if s.pick is .Some(p) { if p.wants && !p.old && !p.reading && (!p.items.is_empty() || !p.busy) { s.take_chosen(mut c) } }
+        }
     }
 }
 
@@ -273,8 +316,17 @@ priv fn State.change_pick(mut s: State, how: |mut Picker| -> ()) {
     how(mut p)
     p.at = 0
     p.top = 0.0
+    p.wants = false
     s.pick = .Some(p)
     s.ranked()
+}
+/// Somebody who types fast presses Enter before the list is there. Then it waits for that, and never takes what belongs to the words before.
+priv fn State.take_chosen(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    p.wants = p.reading || p.old || (p.busy && p.items.is_empty())
+    let (at, waits) = (p.at, p.wants)
+    s.pick = .Some(p)
+    if !waits { s.take(at, mut c) }
 }
 priv fn State.roll_pick(mut s: State, top: f32) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
@@ -284,18 +336,23 @@ priv fn State.roll_pick(mut s: State, top: f32) {
 priv fn State.ask_for(mut s: State, move a: project.Ask) { s.asks.push(a) }
 
 /// Makes the list for what is written: at once for files and commands, by asking the worker for words.
-priv fn State.ranked(mut s: State) {
+fn State.ranked(mut s: State) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
     match p.kind {
         .Files => {
             p.items = []
-            if p.text.trim().is_empty() {
+            // `main.rs:120` is about that line of it, and `:120` about the open file.
+            let (name, to) = name_and_line(p.text)
+            p.to = to
+            if name.is_empty() && to.is_some() {
+                if s.has_tab() { if project.rel_of(s.root, s.tabs[s.at].path) is .Some(rel) { p.items.push(.File(rel)) } }
+            } else if name.trim().is_empty() {
                 // What is open comes first, the last one before this one at the top.
                 for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { if t.id != s.tabs[s.at].id { p.items.push(.File(rel)) } } }
                 for r in s.names { if p.items.len() >= FILES_MOST { break } else if !p.items.contains(Item.File(r.clone())) { p.items.push(.File(r.clone())) } }
             } else {
                 let m = fuzzy.Matcher.new(.Smart)
-                for x in m.rank_lines(p.text, s.names, FILES_MOST, .Fuzzy) { p.items.push(.File(s.names[x.index].clone())) }
+                for x in m.rank_lines(name, s.names, FILES_MOST, .Fuzzy) { p.items.push(.File(s.names[x.index].clone())) }
             }
         }
         .Uses | .Names | .All | .Rename => {
@@ -324,6 +381,8 @@ priv fn State.ranked(mut s: State) {
             if p.text.is_empty() {
                 p.items = []
                 p.found = []
+                p.ticks = []
+                p.ticked = 0
                 p.places = 0
                 p.busy = false
                 p.old = false
@@ -334,7 +393,7 @@ priv fn State.ranked(mut s: State) {
                 p.old = true
                 let open: Vec<(str, str)> = []
                 for t in s.tabs { if t.differs() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
-                s.ask_for(.Words { no: p.no, root: s.root.clone(), query: s.sought.clone(), open })
+                s.ask_for(.Words { no: p.no, root: s.root.clone(), query: s.sought.clone(), open, most: if p.swap { SWAP_MOST } else { project.PLACES_MOST } })
             }
         }
     }
@@ -346,8 +405,9 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     match move a {
         .Uses { no, found, beyond, alone } => s.heard_lines(.Uses { no, found, beyond, alone })
         .Planned { no, all, found, why, alone } => s.heard_lines(.Planned { no, all, found, why, alone })
-        .Names { no, rels } => if no == s.no {
-            s.names = rels
+        .Names { no, all } => if no == s.no {
+            s.names = project.names_in(all)
+            s.names_changed()
             if s.chat.hint.is_some() { s.hinted() }
             if s.pick is .Some(p) { if p.kind is .Files {
                 let (at, top) = (p.at, p.top)
@@ -355,6 +415,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
                 let .Some(p) = std.mem.take(mut s.pick) else { return }
                 p.at = std.num.min(at, std.num.max(p.items.len(), 1) - 1)
                 p.top = top
+                p.reading = false
                 s.pick = .Some(p)
             } }
         }
@@ -365,6 +426,8 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
                     p.old = false
                     p.items = []
                     p.found = []
+                    p.ticks = []
+                    p.ticked = 0
                     p.places = 0
                     p.at = 0
                     p.top = 0.0
@@ -374,6 +437,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
                     p.items.push(.Head(n))
                     for i in 0..f.places.len() { p.items.push(.Hit(n, i)) }
                     p.places += f.places.len()
+                    p.tick_new(f)
                     p.found.push(f.clone())
                 }
                 // The first place, not the name over it.
@@ -393,8 +457,8 @@ priv fn State.move_pick(mut s: State, by: i64) {
         let at = p.at.to_i64() + by
         // One step past an end comes in at the other; a page stops there.
         if by == 1 || by == -1 { at = (at + n) % n } else { at = std.num.max(std.num.min(at, n - 1), 0) }
-        // A file's name is no place to be.
-        if p.items[at.to_u64()] is .Head(_) { at = if by < 0 { if at == 0 { n - 1 } else { at - 1 } } else { at + 1 } }
+        // A file's name is no place to be, but where there are ticks it has one for all its places.
+        if !p.swap && p.items[at.to_u64()] is .Head(_) { at = if by < 0 { if at == 0 { n - 1 } else { at - 1 } } else { at + 1 } }
         p.at = std.num.max(std.num.min(at, n - 1), 0).to_u64()
         let y = p.at.to_f32() * PICK_ROW
         let room = PICK_ROWS.to_f32() * PICK_ROW
@@ -429,7 +493,7 @@ priv fn State.take(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
             s.does_far(.Make(name.clone()))
         }
         .Name(n) => s.open_file(p.more.names[n].path, mut c, Place { point: .Some(p.more.names[n].at) })
-        .File(rel) => s.open_file(project.join(s.root, rel), mut c)
+        .File(rel) => s.open_file(project.join(s.root, rel), mut c, Place { line: p.to })
         .Command(name) => {
             c.focus(code_id())
             for x in commands(s) {

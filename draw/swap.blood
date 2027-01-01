@@ -1,0 +1,100 @@
+/// What replacing in the project adds to the picker, and the card that tells how it went.
+namespace scarlet
+
+const SWAP_ROW: f32 = 42.0
+const SWAP_FOOT: f32 = 44.0
+
+/// The row under the words to find: what comes in their place.
+priv fn draw_swap_row(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
+    v.row("swap", ui.Box { h: px(SWAP_ROW), gap: 6.0, pad: ui.Insets { left: 44.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+        field(mut v, look, "q", "Replace with", s.basics.with, .None, { mut v => pick_keys(mut v, p) }) { move t => .Basic(.SwapText(t)) }
+    }
+}
+
+/// How much would change, and the button that does it.
+priv fn draw_swap_foot(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
+    v.row("foot", ui.Box { h: px(SWAP_FOOT), gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
+        line(mut v, "t", swap_told(p), .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.text.is_empty() { AMBER } else { FAINT }))
+        let busy = s.is_sweeping()
+        pill(mut v, look, "go", if busy { "Still replacing" } else if p.can_swap() { "Replace ${thousands(p.ticked)}" } else { "Replace" }, .Basic(.Sweep(.Go)), .None, if p.can_swap() && !busy { .Main } else { .Resting })
+    }
+}
+fn swap_told(p: Picker) -> str {
+    if p.text.is_empty() { return "Every place is shown before anything changes. What Git ignores isn't searched." }
+    if p.old { return "Searching" }
+    if p.busy { return "${thousands(p.places)} places so far, still searching" }
+    if p.items.is_empty() { return "Not found in this project." }
+    let all = "${if p.ticked < p.places { "${thousands(p.ticked)} of " } else { "" }}${thousands(p.places)} ${if p.places == 1 { "place" } else { "places" }} in ${thousands(p.found.len())} ${if p.found.len() == 1 { "file" } else { "files" }}"
+    if p.full { "The first $all. Replace these, then search again." } else { "$all. Enter leaves one out." }
+}
+
+/// The box before a place or a file: whether it is replaced.
+priv fn draw_tick(mut v: ui.View<Msg>, look: Look, p: Picker, x: Item, on: bool) {
+    let (all, any) = match x {
+        .Head(n) => p.file_ticked(n)
+        .Hit(n, k) => (p.ticks[n][k], p.ticks[n][k])
+        _ => (false, false)
+    }
+    v.col("tick", ui.Box { w: px(14.0), h: px(14.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(if any { white(if on { 0.4 } else { 0.24 }) } else { clear() }), border_w: 1.0, border: .Some(white(if any { 0.3 } else { 0.4 })) }) }) { v =>
+        v.decorative()
+        if all { sign(mut v, look, "i", .Check, 12.0, 10.0, TEXT) } else if any { v.rect("some", ui.Box { w: px(8.0), h: px(2.0), style: v.style(ui.Style { bg: .Some(ink(TEXT)) }) }) }
+    }
+}
+
+/// So much of the new words is shown.
+const SWAP_SHOWN: u64 = 80
+
+/// A line with the old words struck out and the new ones behind them.
+priv fn draw_swapped(mut v: ui.View<Msg>, h: project.Place, with: str, w: f32, on: bool) {
+    let font = ui.Font.sized(13.0, MONO)
+    let full = ink(0xffffff)
+    let x: f32 = 0.0
+    for i in 0u64..4 {
+        let part: str = if i == 0 { h.part[0..h.at].clone() } else if i == 1 { h.part[h.at..h.at + h.len].clone() } else if i == 2 { with[0..with.floor_char_boundary(SWAP_SHOWN)].clone() } else { h.part[h.at + h.len..].clone() }
+        let words = part.replace("\t", " ")
+        let fg = if on { full } else if i == 1 { ink(BRIGHT) } else if i == 2 { ink(ADDED) } else { ink(DIM) }
+        let bg = if i == 1 { if on { ink(0x000000, 0.3) } else { ink(BLOOD, 0.22) } } else { if on { white(0.4) } else { ink(ADDED, 0.14) } }
+        if words.is_empty() || x > w { continue }
+        let wide_ = v.measure_text(words, font)
+        if i == 1 || i == 2 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 1.0, y: 6.0, w: wide_ + 1.0, h: PICK_ROW - 12.0 }, fill: bg, radius: 3.0 }) }
+        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y: 7.0, w: std.f32.max(w - x, 1.0), h: 18.0 }, color: fg, font })
+        if i == 1 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: PICK_ROW * 0.5 - 0.5, w: wide_, h: 1.0 }, fill: fg, radius: 0.0 }) }
+        x += wide_ + if i == 1 { 2.0 } else { 0.0 }
+    }
+}
+
+/// So many of the files that were left alone are named.
+const LEFT_SHOWN: u64 = 4
+
+/// How a replacement in the project goes, or went.
+priv fn draw_sweep(mut v: ui.View<Msg>, look: Look, s: State) {
+    let .Some(w) = s.basics.sweep else { return }
+    if !w.shown && !w.busy() { return }
+    let (what, why) = w.told()
+    let wide_ = std.f32.min(400.0, s.mid_w() - 32.0)
+    let names = if w.busy() { 0u64 } else { std.num.min(w.left.len(), LEFT_SHOWN) }
+    let button = w.busy() || s.can_sweep_back()
+    let words = type_of(12.5, REGULAR, DIM)
+    let rows = if why.is_empty() { 0u64 } else { rows_of(mut v, why, wide_ - 62.0, words.font).len() }
+    let h = 44.0 + rows.to_f32() * 17.0 + names.to_f32() * 18.0 + (if w.left.len() > names && names > 0 { 18.0 } else { 0.0 }) + if button { 36.0 } else { 0.0 }
+    // A note of another kind stands in the same corner.
+    let y = s.floor() - h - 12.0 - if s.note.is_some() { 96.0 } else { 0.0 }
+    float(mut v, "sweep", s.width_of(.Files) + s.mid_w() - wide_ - 16.0, y, wide_, h) { v =>
+        v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
+            let fine = w.busy() || (w.left.is_empty() && !w.stopped)
+            sign(mut v, look, "i", if w.busy() { .Search } else if fine { .Check } else { .Warning }, 20.0, 17.0, if w.busy() { DIM } else if fine { ADDED } else { AMBER })
+            v.col("t", ui.Box { gap: 3.0 }) { v =>
+                line(mut v, "a", what, .Fill, type_of(13.0, HALF, TEXT))
+                if !why.is_empty() { lines(mut v, "b", why, words) }
+                for i in 0..names { line(mut v, "left$i", "${w.left[i].0}: ${w.left[i].1}", .Fill, type_of(12.0, REGULAR, FAINT)) }
+                if w.left.len() > names && names > 0 { line(mut v, "more", "and ${thousands(w.left.len() - names)} more", .Fill, type_of(12.0, REGULAR, FAINT)) }
+                if button {
+                    gap(mut v, "g", 4.0)
+                    if w.busy() { tiny(mut v, "stop", "Stop", "", .Basic(.Sweep(.Stop))) } else { tiny(mut v, "back", if w.undoes { "Replace again" } else { "Take it all back" }, "", .Basic(.Sweep(.Back))) }
+                }
+            }
+            if !w.busy() { icon(mut v, look, "x", .Close, "Close", .Basic(.Sweep(.Hide)), 24.0, 12.0) }
+        }
+        v.describe_live_polite()
+    }
+}

@@ -1,0 +1,82 @@
+/// The quiet talk: long code is one line, the steps that only look are one line together, and no signs of Markdown or HTML are left. One press
+/// opens a single one. What asks for a yes has its own cards and is never made shorter here.
+namespace scarlet
+
+pub struct Opened {
+    /// Blocks of code, by their message and their place in it, for a part gets a new number while it comes in; and lists of steps, by the
+    /// message they begin with.
+    pub code: Vec<(u64, u64)> = []
+    pub steps: Vec<u64> = []
+}
+/// Code with more rows than this is one line.
+pub const CODE_STAYS: u64 = 6
+
+pub fn State.conceals(s: State) -> bool { s.settings.prefs.conceal }
+fn State.with_conceal(s: State, on: bool) -> Msg { .Settings(.Prefs(Prefs { conceal: on, ..s.settings.prefs.clone() })) }
+
+fn State.turn_code(mut s: State, i: u64, k: u64) { if s.chat.opened.code.contains((i, k)) { s.chat.opened.code.retain { x => x != (i, k) } } else { s.chat.opened.code.push((i, k)) } }
+fn State.turn_steps(mut s: State, i: u64) { if s.chat.opened.steps.contains(i) { s.chat.opened.steps.retain { x => x != i } } else { s.chat.opened.steps.push(i) } }
+/// Another way to show it was chosen: the replies are read once more.
+fn State.conceal_turned(mut s: State) {
+    s.chat.opened = Opened {}
+    for i in 0..s.chat.talk.said.len() { if !s.chat.talk.said[i].mine {
+        let p = agent.Parts.quiet(s.conceals())
+        p.grow(s.chat.talk.said[i].text, mut s.chat.next)
+        s.chat.parts[i] = p
+    } }
+}
+/// A reply came to its end: whatever was only guessed of its last words while they came in is read as it stands.
+fn State.settle_parts(mut s: State) {
+    let n = s.chat.talk.said.len()
+    if n == 0 || !s.conceals() || s.chat.talk.said[n - 1].mine { return }
+    s.chat.parts[n - 1].grow(s.chat.talk.said[n - 1].text, mut s.chat.next, true)
+}
+
+/// A step that only looked at something. Changes, commands and helpers are always seen.
+fn is_look(t: agent.Step) -> bool { match t.name { "list_files" | "read_file" | "search" | "problems" | "use_skill" | "guest:read" | "guest:search" | "guest:fetch" | "guest:think" | "guest:thought" => true, _ => false } }
+/// Steps that follow steps read as one list. Whether it begins with this message.
+priv fn State.begins_steps(s: State, i: u64) -> bool { i == 0 || s.chat.talk.said[i - 1].mine || !s.chat.talk.said[i].text.is_empty() }
+/// In place of the steps that only look, of the whole list that begins with message `i`, and whether it was opened. None when there are fewer
+/// than two: one says more by itself.
+fn State.looks_of(s: State, i: u64) -> Option<(str, bool)> {
+    if !s.conceals() || !s.begins_steps(i) { return .None }
+    let (read, listed, searched, other, thought, failed, n) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let k = i
+    loop {
+        for t in s.chat.talk.said[k].steps { if is_look(t) {
+            n += 1
+            if t.refused { failed += 1 }
+            match t.name { "read_file" | "guest:read" => read += 1, "list_files" => listed += 1, "search" | "guest:search" => searched += 1, "guest:think" | "guest:thought" => thought += 1, _ => other += 1 }
+        } }
+        k += 1
+        if k >= s.chat.talk.said.len() || s.begins_steps(k) { break }
+    }
+    if n < 2 { return .None }
+    let all: Vec<str> = []
+    if read > 0 { all.push("read ${agent.count_of(read, "file")}") }
+    if searched > 0 { all.push("searched ${times(searched)}") }
+    if listed > 0 { all.push("listed ${agent.count_of(listed, "folder")}") }
+    if other > 0 { all.push("looked up ${agent.count_of(other, "thing")}") }
+    if thought > 0 { all.push("thought ${times(thought)}") }
+    if failed > 0 { all.push("$failed came to nothing") }
+    let words = std.text.join(all, ", ")
+    .Some(("${words[0..1].upper()}${words[1..]}", s.chat.opened.steps.contains(i)))
+}
+priv fn times(n: u64) -> str { if n == 1 { "once" } else if n == 2 { "twice" } else { "$n times" } }
+/// Whether the steps of message `i` that only look are folded away.
+fn State.hides_looks(s: State, i: u64) -> bool {
+    if !s.conceals() { return false }
+    let k = i
+    while !s.begins_steps(k) { k -= 1 }
+    if s.chat.opened.steps.contains(k) { return false }
+    // Asked for every message in every frame, so it counts no further than it has to.
+    let n: u64 = 0
+    loop {
+        for t in s.chat.talk.said[k].steps { if is_look(t) {
+            n += 1
+            if n == 2 { return true }
+        } }
+        k += 1
+        if k >= s.chat.talk.said.len() || s.begins_steps(k) { return false }
+    }
+}

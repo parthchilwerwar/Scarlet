@@ -1,0 +1,538 @@
+/// A word of the person on a line of a proposed change. Remarks stand in the text beside their line and in the agent's panel, move with
+/// the text, and go back to the agent all together, so that it proposes again.
+namespace scarlet
+
+/// What the line is: it stays as it is, it would go, or it would come.
+@derive(Copy, Eq, Show)
+pub enum LineIs { Stays, Goes, Comes }
+
+@derive(Eq, Show)
+pub struct Remark {
+    pub id: u64 = 0
+    pub rel: str = ""
+    /// The byte where its line begins. For one that would come: where its change stands, and the so-manieth of its lines.
+    pub from: u64 = 0
+    pub row: Option<u64> = .None
+    /// As it was last seen: its number, counted from 1. Lines that would come, or stay, are counted with all proposed changes.
+    pub line: u64 = 0
+    pub is: LineIs = .Stays
+    /// The line itself when the remark was written.
+    pub quote: str = ""
+    pub words: str = ""
+    /// What the check found there.
+    pub about: str = ""
+    /// Its line is gone, or its file closed. It is still sent.
+    pub loose: bool = false
+    /// The agent has it, and hasn't finished yet.
+    pub sent: bool = false
+}
+pub struct Remarks {
+    priv no: u64 = 0
+    priv root: str = ""
+    /// Those whose file is closed.
+    pub left: Vec<Remark> = []
+    /// The box is to open at this line as soon as its file is there.
+    priv want: Option<Remark> = .None
+    /// The pointer is beside this row of the picture.
+    pub over: Option<u64> = .None
+}
+pub enum RemarkMsg {
+    /// At the caret, or at the change that it is in.
+    Here
+    /// At the first line of the change `nth` of the tab `id`.
+    Change { id: u64, nth: u64 }
+    /// At what the check found.
+    Found(u64)
+    Text(str)
+    /// The line above, or below.
+    Step(Way)
+    Keep
+    Close
+    /// The one with this number: its place, and the box with its words.
+    Edit(u64)
+    Drop(u64)
+    /// All of them go to the agent.
+    Send
+    Over(Option<f32>)
+}
+/// So much of a line is shown and told.
+priv const QUOTE_MOST: u64 = 200
+
+fn remark_id() -> ui.Id { ui.key("window").child("remark").child("panel").child("in").child("q").child("f") }
+
+// Places
+
+/// The first row of the picture of a place, counted with the lines that would come, and with long lines that go on in the next row.
+pub fn Tab.row_of(t: Tab, x: Remark) -> u64 {
+    if x.row is .Some(r) {
+        let before: u64 = 0
+        for i in 0..t.blocks.len() {
+            if t.blocks[i].from == x.from {
+                let at = r
+                if t.doc.wraps() { at = for k in 0..t.folds[i].len() { if t.folds[i][k].0 == r { break k } } else { 0 } }
+                return t.doc.rows_to(t.hunks[i].line) + before + at
+            }
+            before += t.hunks[i].rows
+        }
+    }
+    let line = t.doc.buf.line_of(std.num.min(x.from, t.doc.buf.len()))
+    t.doc.rows_to(line) + t.rows_before(line)
+}
+/// The place of a row of the picture.
+fn Tab.place_at(t: Tab, n: u64) -> (u64, Option<u64>) {
+    let before: u64 = 0
+    for i in 0..t.hunks.len() {
+        let k = t.hunks[i]
+        let at = t.doc.rows_to(k.line) + before
+        if n < at { break }
+        if n < at + k.rows {
+            // A line that the last commit had is none of these: the one behind it.
+            if i >= t.blocks.len() { return (t.doc.buf.line_start(std.num.min(k.line, t.doc.buf.lines() - 1)), .None) }
+            return (t.blocks[i].from, .Some(if t.doc.wraps() { t.folds[i][n - at].0 } else { n - at }))
+        }
+        before += k.rows
+    }
+    (t.doc.buf.line_start(t.doc.line_at_row(n - before).0), .None)
+}
+priv fn come_line(b: text.Block, r: u64) -> str {
+    let all = b.text.split("\n")
+    if r < all.len() { all[r].trim_end().clone() } else { "" }
+}
+/// What stands there, what becomes of it, and its number.
+priv fn Tab.look_up(t: Tab, x: Remark) -> (str, LineIs, u64) {
+    let b = t.doc.buf
+    let line = b.line_of(std.num.min(x.from, b.len()))
+    if t.fate is .Goes { return (b.line(line).trim_end().clone(), .Goes, line + 1) }
+    // Lines are counted as the agent reads them: with its own changes in them.
+    let (more, less) = (0u64, 0u64)
+    for i in 0..t.blocks.len() {
+        let k = t.hunks[i]
+        if x.row is .Some(r) { if t.blocks[i].from == x.from { return (come_line(t.blocks[i], r), .Comes, k.first + more - less + r + 1) } }
+        if k.first > line { break }
+        if line < k.line { return (b.line(line).trim_end().clone(), .Goes, line + 1) }
+        more += t.blocks[i].come()
+        less += k.line - k.first
+    }
+    (b.line(line).trim_end().clone(), .Stays, line + more - less + 1)
+}
+/// The line is the first one of its change, where its buttons stand.
+pub fn Tab.heads(t: Tab, x: Remark) -> bool {
+    for i in 0..t.blocks.len() {
+        let k = t.hunks[i]
+        if x.row is .Some(r) { if t.blocks[i].from == x.from { return r == 0 && k.line == k.first } } else if k.line > k.first && t.blocks[i].from == x.from { return true }
+    }
+    false
+}
+/// The line as it is now.
+fn Tab.line_said(t: Tab, x: Remark) -> str { t.look_up(x).0 }
+/// Brings the place of `x` up to date after changes to the text. `was`: the proposed changes before them.
+priv fn Tab.carry(t: Tab, mut x: Remark, was: Vec<text.Block>, changes: Vec<Vec<text.Shift>>) {
+    if x.loose { return }
+    let b = t.doc.buf
+    if x.row.is_some() {
+        for k in was { if k.from == x.from {
+            let one: Vec<text.Block> = [k.clone()]
+            let _ = text.follow(mut one, changes, b)
+            if !one.is_empty() {
+                x.from = one[0].from
+                return
+            }
+        } }
+        x.loose = true
+        return
+    }
+    let at = x.from
+    for c in changes { at = text.stretched(at, at + 1, c).0 }
+    x.from = b.line_start(b.line_of(std.num.min(at, b.len())))
+}
+/// Finds the line of `x` among the changes as they are now, or in the text, when it is no longer where it was.
+priv fn Tab.seat(t: Tab, mut x: Remark) {
+    if x.loose { return }
+    let b = t.doc.buf
+    if x.row is .Some(r) {
+        let near: Option<(u64, u64, u64)> = .None
+        for k in t.blocks {
+            let all = k.text.split("\n")
+            for n in 0..k.come() { if all[n].trim_end() == x.quote {
+                // The same change before any other, and there the same row.
+                let far = if k.from == x.from { if n > r { n - r } else { r - n } } else { 1_000_000 + (if k.from > x.from { k.from - x.from } else { x.from - k.from }) }
+                if near is .Some((_, _, f)) { if f <= far { continue } }
+                near = .Some((k.from, n, far))
+            } }
+        }
+        if near is .Some((from, n, _)) {
+            x.from = from
+            x.row = .Some(n)
+        } else { x.loose = true }
+    } else { x.from = b.line_start(b.line_of(std.num.min(x.from, b.len()))) }
+    if x.loose { return }
+    let (_, is, line) = t.look_up(x)
+    x.is = is
+    x.line = line
+}
+/// After the proposed changes were replaced, or the text was changed.
+fn Tab.seat_remarks(mut t: Tab) {
+    let all = std.mem.replace(mut t.remarks, [])
+    for i in 0..all.len() {
+        let x = all[i].clone()
+        t.seat(mut x)
+        t.remarks.push(x)
+    }
+    if std.mem.take(mut t.saying) is .Some(x) {
+        let y = x.clone()
+        t.seat(mut y)
+        t.saying = .Some(y)
+    }
+}
+fn Tab.has_remarks(t: Tab) -> bool { !t.remarks.is_empty() || t.saying.is_some() }
+fn Tab.carry_remarks(mut t: Tab, was: Vec<text.Block>, changes: Vec<Vec<text.Shift>>) {
+    let all = std.mem.replace(mut t.remarks, [])
+    for i in 0..all.len() {
+        let x = all[i].clone()
+        t.carry(mut x, was, changes)
+        t.remarks.push(x)
+    }
+    if std.mem.take(mut t.saying) is .Some(x) {
+        let y = x.clone()
+        t.carry(mut y, was, changes)
+        t.saying = .Some(y)
+    }
+}
+/// The remark is about the change `i`.
+priv fn Tab.is_about(t: Tab, x: Remark, i: u64) -> bool {
+    if x.loose { return false }
+    let b = t.blocks[i]
+    if x.row.is_some() { x.from == b.from } else { x.from >= b.from && x.from < b.to }
+}
+/// An open remark of the person about the change `i`.
+pub fn Tab.is_remarked(t: Tab, i: u64) -> bool { t.remarks.any { x => t.is_about(x, i) } }
+/// Before the changes that `which` names go into the text or away: where the remarks on their lines will be.
+fn Tab.settle_remarks(mut t: Tab, yes: bool, which: (u64) -> bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for j in 0..t.remarks.len() {
+        let (more, less) = (0u64, 0u64)
+        for i in 0..t.blocks.len() {
+            if which(i) && t.is_about(t.remarks[j], i) {
+                let b = t.blocks[i]
+                if t.remarks[j].row is .Some(r) { if yes {
+                    let at = b.from + more - less
+                    let rows = b.text.split("\n")
+                    for n in 0..std.num.min(r, rows.len()) { at += rows[n].len() + 1 }
+                    out.push((t.remarks[j].id, at))
+                    break
+                } }
+                // A line that went is nowhere, and one that stays just stays.
+                if yes || t.remarks[j].row.is_some() { t.remarks[j].loose = true }
+                break
+            }
+            if which(i) && yes {
+                more += t.blocks[i].text.len()
+                less += t.blocks[i].to - t.blocks[i].from
+            }
+        }
+    }
+    out
+}
+/// And after it.
+fn Tab.settled_remarks(mut t: Tab, all: Vec<(u64, u64)>) {
+    for (id, at) in all { for j in 0..t.remarks.len() { if t.remarks[j].id == id {
+        t.remarks[j].from = at
+        t.remarks[j].row = .None
+        t.remarks[j].loose = false
+    } } }
+    t.seat_remarks()
+}
+
+// What is open
+
+/// All that the agent hasn't got yet, in the order of their files and lines.
+pub fn State.remarks_open(s: State) -> Vec<Remark> {
+    let out: Vec<Remark> = []
+    for t in s.tabs {
+        let from = out.len()
+        for x in t.remarks { if !x.sent {
+            let at = out.len()
+            while at > from && out[at - 1].line > x.line { at -= 1 }
+            out.insert(at, x.clone()) ?? {}
+        } }
+    }
+    for x in s.remarks.left { out.push(x.clone()) }
+    out
+}
+/// So many proposed changes of a tab, or all of them, stay when everything is accepted, for somebody has said something about them.
+fn Tab.kept_back(t: Tab) -> u64 {
+    if t.remarks.is_empty() || t.guest != 0 { return 0 }
+    if !(t.fate is .Stays) { return if t.remarks.any({ x => !x.loose }) { t.count_proposed() } else { 0 } }
+    let n: u64 = 0
+    for i in 0..t.blocks.len() { if t.is_remarked(i) { n += 1 } }
+    n
+}
+fn State.all_kept_back(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.tabs { n += t.kept_back() }
+    n
+}
+fn State.tell_kept_back(mut s: State, n: u64) { if n > 0 { s.tell("${agent.count_of(n, "change")} with your remark ${if n == 1 { "stays" } else { "stay" }} open", "Send the remark, or accept the change by itself.") } }
+
+/// What the person said about the change `k`, as the reason of a no. The remarks are told with it, and go.
+fn State.take_why(mut s: State, i: u64, which: (Remark) -> bool) -> str {
+    let all: Vec<Remark> = []
+    let left: Vec<Remark> = []
+    for x in std.mem.replace(mut s.tabs[i].remarks, []) { if !x.sent && which(x) { all.push(x.clone()) } else { left.push(x.clone()) } }
+    s.tabs[i].remarks = left
+    let out: Vec<str> = []
+    for x in all { out.push("${if x.quote.trim().is_empty() { "" } else { "on ${quoted(x.quote)}: " }}${x.words.trim()}${if x.about.is_empty() { "" } else { " (The check had said: ${x.about.trim()})" }}") }
+    std.text.join(out, "\n  ")
+}
+fn State.why_lines(mut s: State, i: u64, k: u64) -> str {
+    let ids: Vec<u64> = []
+    for x in s.tabs[i].remarks { if s.tabs[i].is_about(x, k) { ids.push(x.id) } }
+    if ids.is_empty() { "" } else { s.take_why(i) { x => ids.contains(x.id) } }
+}
+priv fn quoted(l: str) -> str {
+    let x = l.trim().replace("`", "'")
+    "`${if x.len() > QUOTE_MOST { "${x[0..x.floor_char_boundary(QUOTE_MOST)]}…" } else { x }}`"
+}
+
+/// The tab in place `i` is going to be closed: what was written there stays in the panel.
+fn State.keep_remarks(mut s: State, i: u64) {
+    if s.tabs[i].saying is .Some(x) { if !x.words.trim().is_empty() && !s.tabs[i].remarks.any({ y => y.id == x.id && y.words == x.words }) {
+        s.tabs[i].remarks.retain { y => y.id != x.id }
+        if x.id == 0 { s.remarks.no += 1 }
+        s.tabs[i].remarks.push(Remark { id: if x.id == 0 { s.remarks.no } else { x.id }, ..x.clone() })
+    } }
+    for x in s.tabs[i].remarks { if !x.sent { s.remarks.left.push(Remark { loose: true, ..x.clone() }) } }
+}
+
+/// After every message.
+fn State.tend_remarks(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.remarks.root != s.root { s.remarks = Remarks { no: s.remarks.no, root: s.root.clone() } }
+    if !s.chat.busy { for i in 0..s.tabs.len() { if s.tabs[i].remarks.any({ x => x.sent }) {
+        s.tabs[i].remarks.retain { x => !x.sent }
+        s.tabs[i].heed()
+    } } }
+    if s.remarks.want is .Some(x) { if s.tab_at(project.join(s.root, x.rel)) is .Some(i) { if s.at == i && s.tabs[i].page is .Text {
+        let y = x.clone()
+        s.remarks.want = .None
+        s.tabs[i].follow()
+        // Where the line is by now.
+        let line = agent.line_with(s.tabs[i].proposed(), y.quote, y.line) ?? y.line
+        let (from, r) = s.tabs[i].place_read(line)
+        s.say_at(i, from, r, y.about, mut c)
+    } } }
+}
+/// The place of the line `line`, counted from 1 in the text with all proposed changes.
+priv fn Tab.place_read(t: Tab, line: u64) -> (u64, Option<u64>) {
+    let (left, at) = (std.num.max(line, 1) - 1, 0u64)
+    for i in 0..t.blocks.len() {
+        let k = t.hunks[i]
+        if left < k.first - at { break }
+        left -= k.first - at
+        if left < k.rows { return (t.blocks[i].from, .Some(left)) }
+        left -= k.rows
+        at = k.line
+    }
+    (t.doc.buf.line_start(std.num.min(at + left, t.doc.buf.lines() - 1)), .None)
+}
+
+// The box
+
+/// Opens it at this place. What the person has said there before stands in it.
+priv fn State.say_at(mut s: State, i: u64, from: u64, row: Option<u64>, about: str, mut c: ui.Cmds<Msg>) {
+    let rel = project.rel_of(s.root, s.tabs[i].path) ?? ""
+    if s.root.is_empty() || rel.is_empty() {
+        s.tell("This file isn't in the open folder", "The agent can only look at files there.")
+        return
+    }
+    if (s.tabs[i].at.hidden || agent.is_secret(rel)) && !s.chat.talk.given().contains(rel) {
+        s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
+        return
+    }
+    s.menu = .None
+    s.pick = .None
+    s.hush()
+    if s.tabs[i].quick is .Some(q) { if q.no == 0 { s.tabs[i].quick = .None } }
+    s.put_said(i)
+    let x = Remark { rel, from, row, about: about.clone() }
+    for y in s.tabs[i].remarks { if !y.loose && !y.sent && y.from == from && y.row == row { x = y.clone() } }
+    s.tabs[i].saying = .Some(x)
+    s.tabs[i].heed()
+    s.place_box(i)
+    c.focus(remark_id())
+}
+/// The line it is about is read anew, and comes in sight.
+priv fn State.place_box(mut s: State, i: u64) {
+    let .Some(x) = std.mem.take(mut s.tabs[i].saying) else { return }
+    if !x.loose {
+        let (quote, is, line) = s.tabs[i].look_up(x)
+        x.quote = quote
+        x.is = is
+        x.line = line
+        let y = row_y(s.tabs[i], s.tabs[i].row_of(x))
+        let room = s.code_h() - CODE_ROW * 6.0
+        if y < 4.0 { s.tabs[i].top += (y - CODE_ROW * 4.0).to_f64() } else if y > room { s.tabs[i].top += (y - std.f32.max(room * 0.6, CODE_ROW)).to_f64() }
+        s.tabs[i].top = std.f64.max(s.tabs[i].top, 0.0)
+    }
+    s.tabs[i].saying = .Some(x)
+}
+
+fn State.on_remark(mut s: State, move m: RemarkMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Over(y) => s.remarks.over = if y is .Some(at) { if s.has_tab() { s.changed_row(at) } else { .None } } else { .None }
+        .Here => {
+            if !s.has_tab() || s.ask.is_some() || !(s.tabs[s.at].page is .Text) { return }
+            let i = s.at
+            if s.tabs[i].saying.is_some() {
+                c.focus(remark_id())
+                return
+            }
+            s.tabs[i].follow()
+            let t = s.tabs[i]
+            let line = t.doc.buf.line_start(t.doc.buf.line_of(t.doc.sel.caret))
+            let (from, row): (u64, Option<u64>) = (line, .None)
+            // In a change the new lines count more than the old ones.
+            for b in t.blocks { if (b.from == line || (line >= b.from && line < b.to)) && b.come() > 0 {
+                from = b.from
+                row = .Some(0)
+            } }
+            s.say_at(i, from, row, "", mut c)
+        }
+        .Change { id, nth } => if s.tab_of(id) is .Some(i) {
+            if nth >= s.tabs[i].blocks.len() { return }
+            let b = s.tabs[i].blocks[nth].clone()
+            s.say_at(i, b.from, if b.come() > 0 { .Some(0) } else { .None }, "", mut c)
+        }
+        .Found(k) => {
+            let .Some(x) = s.team.check else { return }
+            if k >= x.found.len() || x.root != s.root { return }
+            let f = x.found[k].0.clone()
+            s.remarks.want = .Some(Remark { rel: f.rel.clone(), line: f.line, quote: f.quote.clone(), about: f.wrong.clone() })
+            on(mut s, .Team(.GoTo(k)), mut c)
+        }
+        .Text(x) => if s.has_tab() { if std.mem.take(mut s.tabs[s.at].saying) is .Some(y) {
+            y.words = x
+            s.tabs[s.at].saying = .Some(y)
+        } }
+        .Step(way) => if s.has_tab() { if std.mem.take(mut s.tabs[s.at].saying) is .Some(x) {
+            let t = s.tabs[s.at]
+            if !x.loose {
+                // Over the other rows of a long line.
+                let (to, all) = (t.row_of(x), t.doc.rows_all() + t.rows_before(std.u64.MAX))
+                let (from, row) = (x.from, x.row)
+                while from == x.from && row == x.row && (if way is .Ahead { to + 1 < all } else { to > 0 }) {
+                    to = if way is .Ahead { to + 1 } else { to - 1 }
+                    let (f, r) = t.place_at(to)
+                    from = f
+                    row = r
+                }
+                x.from = from
+                x.row = row
+            }
+            s.tabs[s.at].saying = .Some(x)
+            s.place_box(s.at)
+        } }
+        .Keep => if s.has_tab() { s.keep_said(mut c) }
+        .Close => if s.has_tab() {
+            s.tabs[s.at].saying = .None
+            s.tabs[s.at].heed()
+            c.focus(code_id())
+        }
+        .Edit(id) => {
+            for i in 0..s.tabs.len() { for x in s.tabs[i].remarks { if x.id == id {
+                let y = x.clone()
+                if i != s.at { s.show(i, mut c) }
+                // Its own words in the box count, and others there stay as a remark.
+                if s.tabs[i].saying is .Some(z) { if z.id == id {
+                    s.place_box(i)
+                    c.focus(remark_id())
+                    return
+                } }
+                s.put_said(i)
+                s.tabs[i].saying = .Some(y)
+                s.tabs[i].heed()
+                s.place_box(i)
+                c.focus(remark_id())
+                return
+            } } }
+            // Its file is closed: it opens there again.
+            for x in s.remarks.left { if x.id == id {
+                s.open_file(project.join(s.root, x.rel), mut c, Place { point: .Some(text.Point { line: std.num.max(x.line, 1) - 1 }) })
+                return
+            } }
+        }
+        .Drop(id) => {
+            s.hush()
+            for i in 0..s.tabs.len() {
+                s.tabs[i].remarks.retain { x => x.id != id }
+                if s.tabs[i].saying is .Some(x) { if x.id == id { s.tabs[i].saying = .None } }
+                s.tabs[i].heed()
+            }
+            s.remarks.left.retain { x => x.id != id }
+            s.go_home(mut c)
+        }
+        .Send => s.send_remarks(mut c)
+    }
+}
+/// What stands in the box is a remark from now on. Without a word it is none.
+priv fn State.keep_said(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.tabs[s.at].saying.is_none() { return }
+    s.put_said(s.at)
+    c.focus(code_id())
+}
+priv fn State.put_said(mut s: State, i: u64) {
+    let .Some(x) = std.mem.take(mut s.tabs[i].saying) else { return }
+    s.tabs[i].remarks.retain { y => y.id != x.id || x.id == 0 }
+    if !x.words.trim().is_empty() {
+        if x.id == 0 {
+            s.remarks.no += 1
+            x.id = s.remarks.no
+        }
+        x.sent = false
+        s.tabs[i].remarks.push(x)
+    }
+    s.tabs[i].heed()
+}
+/// The row of the picture at this height, if its line would come or go.
+fn State.changed_row(s: State, y: f32) -> Option<u64> {
+    let t = s.tabs[s.at]
+    if t.blocks.is_empty() || !(t.page is .Text) { return .None }
+    let at = y.to_f64() + t.top - CODE_TOP.to_f64()
+    if at < 0.0 { return .None }
+    let n = (at / CODE_ROW.to_f64()).to_u64()
+    if n >= t.doc.rows_all() + t.rows_before(std.u64.MAX) { return .None }
+    let (from, row) = t.place_at(n)
+    let x = Remark { from, row }
+    if t.look_up(x).1 is .Stays { .None } else { .Some(t.row_of(x)) }
+}
+/// Left of the number of a changed line.
+fn State.is_beside(s: State, x: f32, y: f32) -> bool { s.has_tab() && x < s.tabs[s.at].gutter() - 18.0 && s.changed_row(y).is_some() }
+fn State.press_beside(mut s: State, y: f32, mut c: ui.Cmds<Msg>) {
+    let .Some(n) = s.changed_row(y) else { return }
+    let (from, row) = s.tabs[s.at].place_at(n)
+    s.say_at(s.at, from, row, "", mut c)
+}
+
+// To the agent
+
+fn remark_place(x: Remark) -> str {
+    let at = "${x.rel}, line ${x.line}"
+    if x.loose { "$at, which may be gone" } else { match x.is { .Comes => "$at as you propose it", .Goes => "$at, which would go", .Stays => at } }
+}
+priv fn State.send_remarks(mut s: State, mut c: ui.Cmds<Msg>) {
+    // What is being written goes along.
+    if s.has_tab() { if s.tabs[s.at].saying.is_some() { s.keep_said(mut c) } }
+    let all = s.remarks_open()
+    if all.is_empty() || !s.may_say() { return }
+    let words: str = ""
+    for k in 0..all.len() {
+        let x = all[k]
+        words.push("\n\n${k + 1}. ${remark_place(x)}${if x.quote.trim().is_empty() { "" } else { ": ${quoted(x.quote)}" }}\n${if x.about.is_empty() { "" } else { "The check said: ${x.about.trim()}\n" }}${x.words.trim()}")
+    }
+    let n = all.len()
+    let head = if s.is_reviewing() { "I have ${agent.count_of(n, "remark")} on what you proposed. Change it accordingly and propose it again." } else { "I have ${agent.count_of(n, "remark")}. Propose what ${if n == 1 { "it asks" } else { "they ask" }} for." }
+    s.say_this("$head ${if n == 1 { "If it is a question, answer it" } else { "If one is a question, answer it" }} instead.$words", mut c)
+    // Nobody may be there to send them to.
+    if !s.chat.busy { return }
+    s.remarks.left = []
+    for i in 0..s.tabs.len() { for j in 0..s.tabs[i].remarks.len() { s.tabs[i].remarks[j].sent = true } }
+}

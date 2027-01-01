@@ -135,7 +135,10 @@ fn talk_on(asks: std.sync.Channel<agent.Ask>, news: std.sync.Channel<agent.News>
             continue
         }
         let no = match a { .Say { no: n, .. } => n, .See { look, .. } => look.no, .Fetch { no: n, .. } => n, .Models | .Turn(_) | .Lock { .. } | .Test { .. } => 0 }
-        agent.answer(a, at.to, at.key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }) { move n =>
+        agent.answer_aloud(a, at.to, at.key, { => !asks.is_closed() && (no == 0 || wanted.with { mut w => w } == no) }, { how =>
+            let _ = news.try_send(.Reads { no, how })
+            wake(window)
+        }) { move n =>
             if n is .Learned { to, .. } { door.with { mut d => if d.to.url == to.url { d.to = to.clone() } } }
             let _ = news.try_send(move n)
             wake(window)
