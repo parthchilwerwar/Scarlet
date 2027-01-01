@@ -1,0 +1,73 @@
+/// What fills the model's room: what is known of its size, the page that shows it, and talks made shorter. The service is played by hand.
+namespace scarlet
+
+/// The question that waits to be asked, if there is one.
+priv fn Desk.next_say(mut k: Desk) -> Option<(u64, agent.Talk, Option<agent.Size>)> {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { no, talk, size, .. } { return .Some((no, talk.clone(), size.clone())) } }
+    .None
+}
+priv fn sized(k: Desk, room: u64) -> agent.Size { agent.Size { room, told: room, by: .Ollama, ..k.r.s.size_known() } }
+
+test "a model at home that reads for long says so, with what its service tells of it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        assert k.r.s.waiting() == "Waiting for m"
+        k.hear(.Reads { no: 1, how: agent.Pace { seconds: 12 } })
+        assert k.r.s.waiting() == "m is reading · 12 s"
+        k.hear(.Reads { no: 1, how: agent.Pace { seconds: 125, done: 4096, of: 22_000 } })
+        assert k.r.s.waiting() == "m is reading, 4.0k of 22k tokens · 2 min 5 s"
+        // Of another question.
+        k.hear(.Reads { no: 9, how: agent.Pace { seconds: 1 } })
+        assert k.r.s.waiting().ends_with("2 min 5 s")
+        // Stop ends it at once, and the next question begins anew.
+        k.r.hit(.Escape)
+        assert k.r.s.wanted() == 0
+        k.asks("Why?")
+        assert k.r.s.waiting() == "Waiting for m"
+        k.r.s.chat.service.url = "https://api.example.com/v1"
+        k.hear(.Reads { no: k.r.s.chat.no, how: agent.Pace { seconds: 60 } })
+        assert k.r.s.waiting() == "Waiting for m · 1 min"
+    }
+}
+
+test "a service at home is asked for its room with each request, and the question is made anew when that is another one" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        let assert .Some((no, _, .Some(was))) = k.next_say()
+        assert no == 1 && was.room == 0 && was.model == "m"
+        k.hear(.Sized { no: 1, size: sized(k, 8000) })
+        k.hear(.Anew { no: 1 })
+        let assert .Some((no, t, size)) = k.next_say()
+        assert no == 2 && size.is_none() && t.said.len() == 1 && k.r.s.chat.talk.said.len() == 2 && k.r.s.chat.parts.len() == 2 && k.r.s.in_use().room == 8000
+        // What the person set counts when it is less.
+        k.r.s.chat.service.room = 5000
+        assert k.r.s.in_use().room == 5000
+        k.r.s.chat.service.room = 50_000
+        assert k.r.s.in_use().room == 8000
+        k.hear(.Words { no: 2, text: "So." })
+        k.hear(.Done { no: 2, end: .Whole })
+        // It may have been started again with more.
+        k.asks("And?")
+        let assert .Some((_, _, .Some(was))) = k.next_say()
+        assert was.room == 8000
+        // Another model has its own.
+        k.r.s.chat.service.model = "n"
+        assert k.r.s.size_known().room == 0 && k.r.s.in_use().room == 50_000
+    }
+}
+
+test "a text that was cut without a word is told, once" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Why?")
+        let x = agent.Size { read: 4000, sent: 9000, ..sized(k, 4000) }
+        k.hear(.Sized { no: 1, size: x.clone() })
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "The model didn't read all of it" && n.why.contains("about 4.0k of 9.0k tokens") && n.why.contains("OLLAMA_CONTEXT_LENGTH") && k.r.s.in_use().room == 4000
+        k.r.s.note = .None
+        k.hear(.Sized { no: 1, size: x.clone() })
+        assert k.r.s.note.is_none()
+    }
+}

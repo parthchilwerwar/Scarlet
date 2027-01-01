@@ -23,7 +23,18 @@ pub fn Extra.label(e: Extra) -> str {
 @derive(Eq, Show)
 pub enum Trouble {
     NoCurl
+    /// The computer is there, or its name is known, and nobody answers at this address.
     NoServer
+    /// Nobody knows a computer of this name.
+    NoHost
+    /// No connection came about in the time there was for it.
+    Mute
+    /// There was a connection, and for so many minutes nothing came over it.
+    Quiet(u64)
+    /// The connection was closed before anything came.
+    Hung
+    /// curl has another number for it, which says little to a person.
+    Odd(u8)
     NoKey
     WrongKey
     /// The key would travel where others can read it.
@@ -134,7 +145,12 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
     let here = is_here(to.url)
     match t {
         .NoCurl => ("curl is missing", "Scarlet reaches the network with the system's curl. Windows 10 and 11 have it; elsewhere install it. One that lies in the open folder is never used.")
-        .NoServer => if here { ("Nothing answers on this computer", "Is Ollama running? Start it, or choose another service in the settings.") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoServer => if here { ("Nothing answers on this computer", "Is ${if maker_of(to.url) is .Some(m) { m.name.clone() } else { "the service" }} running? Start it, or choose another one in the settings.") } else if is_near(to.url) { ("Nothing answers at $where_", "Is the service running there, and may other computers reach it?") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoHost => ("$where_ can't be found", "Nobody knows a computer of this name. Is the address right, and is this computer online?")
+        .Mute => ("$where_ doesn't answer", "No connection in ${count_of(CONNECT_S, "second")}. Is the address right, and is the computer there switched on?")
+        .Quiet(n) => ("$where_ went quiet", "Nothing came for ${count_of(n, "minute")}, so I stopped waiting. What came before is still here.")
+        .Hung => if here { ("The model gave up", "The service on this computer closed the connection before a word came. It may need more memory than there is: try a smaller model, or look at what the service says.") } else { ("$where_ hung up", "It closed the connection before a word came. Try again in a moment.") }
+        .Odd(n) => ("The question didn't go through", "curl ended with number $n. Try again, and if it stays like this look at the address in the settings.")
         .NoKey => ("$where_ wants a key", "Give it one with “Set the key”.")
         .WrongKey => ("$where_ refused the key", "Give it another one with “Set the key”.")
         .OpenKey => ("The key was not sent", "$where_ would get it over http, where others can read it. Use an address that begins with https.")

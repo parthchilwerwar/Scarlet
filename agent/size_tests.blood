@@ -1,0 +1,115 @@
+/// How much a model can read: what each program at home says, what a refusal says, and a text that was cut without a word.
+namespace scarlet.agent
+
+priv fn ask_sized(words: str, model: str, was: Size) -> Ask { .Say { no: 1, talk: talk_of(words), model: model.clone(), hands: .None, size: .Some(was.clone()) } }
+
+test "each program at home says how much room it gives" {
+    provide { std.sys.Host } { for (by, name, able) in [(Runner.LlamaCpp, "llamacpp", 0u64), (.Ollama, "ollama", 131_072), (.LmStudio, "lmstudio", 131_072), (.Other, "vllm", 0)] { serving_as([name.clone(), "9000"]) { url =>
+        let to = Service { url: url.clone() }
+        let x = told_by(ask_sized("hello", "good", Size {}), to, "")
+        // LM Studio loads a model only when it is asked something.
+        let first = if by is .LmStudio { 0u64 } else { 9000u64 }
+        assert x.sizes.len() == 1 && x.sizes[0].by == by && x.sizes[0].room == first && x.sizes[0].able == able && x.sizes[0].url == url && x.sizes[0].model == "good"
+        // The question was made for a room that nobody knew: it isn't asked before it is made for this one.
+        assert x.anew == (first > 0) && (first == 0 || x.text.is_empty())
+        let y = told_by(ask_sized("hello", "good", x.sizes[0]), to, "")
+        if by is .LmStudio {
+            assert y.anew && y.sizes[0].room == 9000
+            y = told_by(ask_sized("hello", "good", y.sizes[0]), to, "")
+        }
+        assert !y.anew && y.end == .Whole && y.sizes == [Size { url: url.clone(), model: "good", by, told: 9000, room: 9000, able }]
+    }? } }
+}
+
+test "a service that says nothing is asked all the same, and one on the internet isn't bothered" {
+    provide { std.sys.Host } { serving_as([]) { url =>
+        let x = told_by(ask_sized("hello", "good", Size {}), Service { url: url.clone() }, "")
+        assert x.sizes == [Size { url: url.clone(), model: "good" }] && !x.anew && x.end == .Whole
+    }? }
+    provide { Silent, std.sys.MemFs } {
+        let asked = 0u64
+        answer(ask_sized("hello", "m", Size {}), Service { url: "https://api.example.com/v1" }, Key.new(""), { => true }) { move n => if n is .Sized { .. } { asked += 1 } }
+        assert asked == 0
+    }
+}
+priv layer Silent: Net {
+    fn call(c: Call, _on: () -> bool, tell: ([u8]) -> ()) -> Gone {
+        assert c.url == "https://api.example.com/v1/chat/completions"
+        tell(std.bytes.of_str("HTTP/2 200\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n"))
+        .Ended
+    }
+}
+
+test "a refusal teaches how much there is room for" {
+    let long: str = ""
+    for i in 0u64..3000 { long.push("word $i, ") }
+    provide { std.sys.Host } { for name in ["llamacpp", "lmstudio", "vllm"] { serving_as([name.clone(), "4000"]) { url =>
+        // Nobody asked before, as with a service that isn't at home.
+        let x = told_by(.Say { no: 1, talk: talk_of(long), model: "good", hands: .None }, Service { url: url.clone() }, "")
+        assert x.anew && x.sizes.len() == 1 && x.sizes[0].told == 4000 && x.sizes[0].room <= 4000 && x.sizes[0].room > 3500 && x.text.is_empty()
+        // Told to go on with the same, it ends.
+        let to = Service { url: url.clone(), room: 4000 }
+        for _ in 0u64..12 {
+            let y = told_by(.Say { no: 1, talk: talk_of(long), model: "good", hands: .None }, to, "")
+            if !y.anew {
+                assert y.end == .Failed(.TooLong)
+                break
+            }
+            assert y.sizes[0].room < to.room
+            to.room = y.sizes[0].room
+        } else { assert false }
+    }? } }
+}
+
+test "the sentence of each service names its room" {
+    for (told, n) in [
+        ("request (16583 tokens) exceeds the available context size (8192 tokens), try increasing it", 8192u64)
+        ("This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.", 128_000)
+        ("prompt is too long: 210000 tokens > 200000 maximum", 200_000)
+        ("The input token count (1100000) exceeds the maximum number of tokens allowed (1048576).", 1_048_576)
+        ("Trying to keep the first 4684 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough.", 4096)
+        ("Your input exceeds the context window of this model. Please adjust your input and try again.", 0)
+        ("maximum context length is 32,768 tokens", 32_768)
+        ("", 0), ("context length is 12", 0), ("context length is 99999999999999999999999999", 10_000_000_000)
+    ] { assert room_in_words(told) == n || (n > TOKENS_MOST && room_in_words(told) > 0) }
+}
+
+test "a text that was cut without a word is noticed, and one that wasn't never is" {
+    let long: str = ""
+    for i in 0u64..3000 { long.push("fn part_$i(x: u64) -> u64 { x * $i }\n") }
+    provide { std.sys.Host } { serving_as(["silent", "4000"]) { url =>
+        let to = Service { url: url.clone() }
+        let x = told_by(ask_sized(long, "good", Size { url: url.clone(), model: "good" }), to, "")
+        assert x.end == .Whole && x.used.into == 4000 && x.sizes.len() == 2
+        let s = x.sizes[1]
+        assert s.read == 4000 && s.sent > 25_000 && s.room == 4000
+        // What was learned this way stays, for the service still says nothing.
+        let y = told_by(ask_sized("hello", "good", s), to, "")
+        assert !y.anew && y.sizes == [s.clone()]
+        for words in ["hello", long[0..12_000].clone()] { assert told_by(ask_sized(words, "good", Size {}), to, "").sizes.len() == 1 }
+    }? }
+    // What a model counts for such texts is far less than a quarter of their bytes.
+    let dots: str = ""
+    for _ in 0u64..400 { dots.push("........................................................................ [ 11%]\n                                        x = 1\n") }
+    assert cut_short(6000, [Turn { who: "user", words: dots }]).is_none()
+    assert cut_short(0, [Turn { who: "user", words: long.clone() }]).is_none() && cut_short(long.len() / 5, [Turn { who: "user", words: long.clone() }]).is_none()
+    assert cut_short(4000, [Turn { who: "system", words: long.clone() }]).is_some()
+}
+
+test "what a service at home answers is read whatever it looks like" {
+    for odd in ["", "[]", "null", "{}", "\"x\"", "{\"data\":{}}", "{\"models\":3}", "{\"default_generation_settings\":7}", "{\"models\":[3,null]}", "{\"data\":[{\"id\":5}]}"] {
+        let b = std.bytes.of_str(odd)
+        assert (room_in_props(b) ?? 0) == 0 && (room_in_ps(b, "m") ?? 0) == 0 && room_in_show(b) == 0 && room_in_studio(b, "m") == (false, 0, 0)
+    }
+    // Another program that only names the same model is not LM Studio.
+    assert room_in_studio(std.bytes.of_str("{\"data\":[{\"id\":\"m\",\"context_length\":5}]}"), "m") == (false, 0, 0)
+    assert room_in_ps(std.bytes.of_str("{\"models\":null}"), "m") == .Some(0)
+    assert room_in_ps(std.bytes.of_str("{\"models\":[{\"name\":\"llama3.2:latest\",\"context_length\":4096}]}"), "llama3.2") == .Some(4096)
+    assert room_in_ps(std.bytes.of_str("{\"models\":[{\"name\":\"llama3.2:1b\",\"context_length\":4096}]}"), "llama3.2") == .Some(0)
+    // What a model was made for is not what it got.
+    let k = known_in(std.bytes.of_str("{\"data\":[{\"id\":\"a\",\"meta\":{\"n_ctx_train\":262144,\"n_ctx\":8192}},{\"id\":\"b\",\"max_model_len\":4096},{\"id\":\"c\",\"meta\":null}]}"))
+    assert k.len() == 3
+    assert k[0].room == 8192
+    assert k[1].room == 4096 && k[2].room == 0
+    assert in_url("a/b c?ü") == "a%2Fb%20c%3F%C3%BC" && api_root("http://localhost:1234/v1/") == "http://localhost:1234" && api_root("http://box/x") == "http://box/x"
+}

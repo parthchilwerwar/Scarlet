@@ -20,3 +20,31 @@ fn State.on_room(mut s: State, move m: RoomMsg, mut _c: ui.Cmds<Msg>) {
         .Compact(_) => {}
     }
 }
+
+// How much the model can read
+
+/// What is known of the one that answers.
+fn State.size_known(s: State) -> agent.Size {
+    let (url, model) = (s.chat.service.url.clone(), s.model())
+    if s.chat.size.is_of(url, model) { s.chat.size.clone() } else { agent.Size { url, model } }
+}
+/// The service with the room that it really gave its model, if it told that. What the person set counts as long as it is less.
+fn State.in_its_size(s: State, to: agent.Service) -> agent.Service {
+    if !s.chat.size.is_of(to.url, to.model) || s.chat.size.room == 0 { return to.clone() }
+    agent.Service { room: if to.room > 0 { std.num.min(to.room, s.chat.size.room) } else { s.chat.size.room }, ..to.clone() }
+}
+fn State.heard_size(mut s: State, x: agent.Size) {
+    let before = s.size_known()
+    s.chat.size = x.clone()
+    if x.read == 0 || before.read == x.read { return }
+    s.tell("The model didn't read all of it", "${s.chat.service.called()} left out the beginning: about ${short(x.read)} of ${short(x.sent)} tokens were read. From now on less is sent. ${more_room(x)}")
+}
+/// What the person can do for a model with little room, in the words of the program that runs it.
+fn more_room(x: agent.Size) -> str {
+    match x.by {
+        .Ollama => "Ollama gives it more when it is started with OLLAMA_CONTEXT_LENGTH=32000, or when you set the context length in its settings."
+        .LlamaCpp => "llama.cpp gives it more when it is started with -c 32000."
+        .LmStudio => "LM Studio gives it more when you load it with a larger context length."
+        _ => "Most services have a setting for the context length: 32,000 is a good number for work on a project."
+    }
+}

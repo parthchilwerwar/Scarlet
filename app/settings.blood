@@ -310,8 +310,8 @@ priv fn State.facts(s: State, model: str) -> agent.Known {
 pub fn State.in_use(s: State) -> agent.Service { s.served(s.model()) }
 /// The same with this model of it.
 fn State.served(s: State, model: str) -> agent.Service {
-    if model == s.chat.service.model { return s.chat.service.clone() }
-    s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) })
+    if model == s.chat.service.model { return s.in_its_size(s.chat.service) }
+    s.in_its_size(s.with_effort(agent.Service { effort: s.base().effort, ..s.chat.service.with_model(s.facts(model)) }))
 }
 /// Whether the service has this model, as far as anybody knows.
 fn State.has_model(s: State, model: str) -> bool {
@@ -372,7 +372,8 @@ fn State.heard_models(mut s: State, known: Vec<agent.Known>) {
     if !known.is_empty() { s.settings.lost = false }
     let to = s.base()
     let k = s.facts(to.model)
-    if to.model.is_empty() || to.room != 0 || k.room == 0 { return }
+    // At home that changes with every start of the service: it is asked anew each time, and nothing of it is kept.
+    if to.model.is_empty() || to.room != 0 || k.room == 0 || agent.is_near(to.url) { return }
     s.amend(agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to })
 }
 /// Something was learned about the service that answers: `to` is `s.base()` with that in it.

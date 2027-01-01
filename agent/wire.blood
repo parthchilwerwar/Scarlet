@@ -232,6 +232,10 @@ pub struct Reader {
     pub steps: Vec<Step> = []
     priv nths: Vec<u64> = []
     pub used: Used = Used {}
+    pub read: Pace = Pace {}
+    /// So many tokens the model can read and was asked to read, when it refused.
+    priv room: u64 = 0
+    pub asked: u64 = 0
     /// Bytes of the text so far.
     priv size: u64 = 0
     /// What the service wants back with the next question, and how much of it there is.
@@ -286,7 +290,8 @@ priv fn Reader.line(mut r: Reader, line: Vec<u8>, mut out: str) {
         if d == "[DONE]" { if r.finish.is_empty() { r.finish = "stop" } } else if d.starts_with("{") { r.piece(std.bytes.of_str(d), mut out) }
         return
     }
-    if r.streamed || words.starts_with(":") || words.starts_with("event:") { return }
+    // An empty line ends a piece; before anything else came it is no answer by itself.
+    if r.streamed || words.starts_with(":") || words.starts_with("event:") || (words.is_empty() && r.plain.is_empty()) { return }
     if r.plain.len() + line.len() < LINE_MOST {
         r.plain.push_bytes(line)
         r.plain.push('\n')
@@ -310,6 +315,8 @@ priv fn Reader.piece(mut r: Reader, json: [u8], mut out: str) {
 fn Reader.fault(mut r: Reader, e: std.json.Cursor) fails { std.json.Bad } {
     if e.kind()? is .Str { r.told = e.as_str()? } else if e.kind()? is .Object {
         r.told = e.opt_str("message")? ?? ""
+        r.room = count_in(e, "n_ctx")?
+        r.asked = count_in(e, "n_prompt_tokens")?
         for key in ["code", "type"] { if r.kind.is_empty() { if e.opt_field(key)? is .Some(k) { if k.kind()? is .Str { r.kind = k.as_str()? } } } }
     }
     if r.finish.is_empty() || r.finish == "stop" { r.finish = "error" }
@@ -427,11 +434,18 @@ pub fn Reader.end(mut r: Reader, gone: Gone, model: str, key: Key, mut out: str)
     if r.wire is .Chat { r.chat_ends() }
     let low = r.told.lower()
     match r.status {
+        // Each of curl's numbers has its own meaning; what it said about a wait is told apart where it runs.
         0 => return .Failed(match gone {
+            .Quiet => .Quiet(QUIET_MIN)
             .Lost(3) => .BadUrl
+            .Lost(5) | .Lost(6) => .NoHost
+            .Lost(7) => .NoServer
+            .Lost(28) => .Mute
             .Lost(35) | .Lost(51) | .Lost(58) | .Lost(60) | .Lost(77) | .Lost(80) | .Lost(83) => .NotSafe
-            .Lost(18) | .Lost(52) | .Lost(55) | .Lost(56) => .Cut
-            _ => .NoServer
+            .Ended | .Lost(16 | 18 | 52 | 55 | 56 | 92) => .Hung
+            .Lost(1) | .Lost(8) => .Server(0, "What came back is not a reply.")
+            .Lost(n) => .Odd(n)
+            .Stopped | .NoCurl => .NoCurl
         })
         // What it says about a key can hold the key, so it isn't shown.
         401 | 403 => return .Failed(if key.is_empty() { .NoKey } else { .WrongKey })
@@ -452,7 +466,7 @@ pub fn Reader.end(mut r: Reader, gone: Gone, model: str, key: Key, mut out: str)
     // A piece is missing, whatever the end says.
     if r.odd { return .Failed(.Cut) }
     match r.finish {
-        "" => .Failed(.Cut)
+        "" => .Failed(if gone is .Quiet { .Quiet(QUIET_MIN) } else { .Cut })
         "length" => .Failed(.Full)
         "window" => .Failed(.TooLong)
         "content_filter" => .Failed(.Server(0, if r.told.is_empty() { "It held the reply back." } else { r.quoted(key) }))
@@ -468,6 +482,8 @@ priv fn plain_fault(whole: [u8]) -> str {
     }).ok()
     out
 }
+/// The room that a refusal names.
+pub fn Reader.room_told(r: Reader) -> u64 { if r.room > 0 { r.room } else { room_in_words(r.told) } }
 /// What the service said, for the person. Nothing, when it says the key back: that is looked for before anything is cut off.
 priv fn Reader.quoted(r: Reader, key: Key) -> str { if key.is_in(r.told) { "" } else { in_short(r.told) } }
 /// What a stranger says, on one line and not too long.

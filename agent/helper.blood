@@ -81,17 +81,18 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
     let rest = rules(t.hands, .None, lore).len() + tools_weight(t.hands)
     // It was told that there are no more looks.
     let last = false
+    let room = if t.room > 0 { t.room } else { way.room }
     loop {
         // Long ones go on without the oldest of what they saw.
-        let _ = talk.make_room(t.room, rest)
-        if !talk.fits(t.room, rest) {
+        let _ = talk.make_room(room, rest)
+        if !talk.fits(room, rest) {
             out.trouble = .Some(.TooLong)
             return .Some(out)
         }
         let text: str = ""
         let steps: Vec<Step> = []
         let end: End = .Open
-        let (thoughts, spent) = (Thoughts {}, Used {})
+        let (thoughts, spent, anew) = (Thoughts {}, Used {}, false)
         answer(.Say { no: 0, talk: talk.clone(), model: out.model.clone(), hands: t.hands, lore: lore.clone() }, way.clone(), key, on) { move n =>
             match move n {
                 .Model { name, .. } => {
@@ -108,6 +109,11 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
                     tell(.Used { used, model: out.model.clone() })
                 }
                 .Learned { to: x, .. } => way = x
+                .Sized { size, .. } => {
+                    room = size.room
+                    way.room = size.room
+                }
+                .Anew { .. } => anew = true
                 .Kept { thoughts: x, .. } => thoughts = x
                 .Forget { .. } => for i in 0..talk.said.len() { talk.said[i].thoughts = Thoughts {} }
                 .Waits { seconds, .. } => if seconds > 0 { tell(.Looks { looks: out.looked.len(), now: "Waiting ${count_of(seconds, "second")} for the service" }) } else { tell(.Looks { looks: out.looked.len(), now: "Thinking" }) }
@@ -117,6 +123,7 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
             }
         }
         if !on() || end is .Stopped { return .None }
+        if anew { continue }
         if end is .Failed(.NoModel(_)) && !t.other.is_empty() && out.model != t.other {
             out.model = t.other.clone()
             continue

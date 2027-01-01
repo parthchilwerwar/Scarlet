@@ -1,7 +1,7 @@
 /// The talk with a service: against `tools/fake-ai.py` through the real curl, and without either.
 namespace scarlet.agent
 
-struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false, used: Used = Used {}, thoughts: Thoughts = Thoughts {}, forgot: bool = false, learned: Vec<Service> = [], waits: Vec<(u64, bool)> = [], stop_ns: u64 = 0 }
+struct Told { text: str = "", model: str = "", thought: bool = false, end: End = .Open, models: Vec<str> = [], trouble: Option<Trouble> = .None, pieces: u64 = 0, steps: Vec<Step> = [], plain: bool = false, reads: Vec<Pace> = [], sizes: Vec<Size> = [], anew: bool = false, used: Used = Used {}, thoughts: Thoughts = Thoughts {}, forgot: bool = false, learned: Vec<Service> = [], waits: Vec<(u64, bool)> = [], stop_ns: u64 = 0 }
 
 /// Starts the fake service and asks it one thing.
 priv fn asked(move a: Ask, key: str, most: u64 = 100_000, at: str = "", wire: Wire = .Chat) -> Told needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -34,6 +34,12 @@ fn told_by(move a: Ask, to: Service, key: str, most: u64 = 100_000) -> Told need
                 .Forget { .. } => out.forgot = true
                 .Learned { to, .. } => out.learned.push(to)
                 .Waits { seconds, busy, .. } => out.waits.push((seconds, busy))
+                .Reads { how, .. } => out.reads.push(how)
+                .Sized { size, .. } => out.sizes.push(size)
+                .Anew { .. } => {
+                    out.anew = true
+                    out.end = .Failed(.TooLong)
+                }
                 .Words { text, .. } => {
                     out.text.push(text)
                     out.pieces += 1
@@ -128,7 +134,7 @@ test "the key goes to the service, and nothing in a message can become a setting
         let c = std.json.Cursor.new(std.bytes.of_str(t.text))
         assert c.bool_or("key", false)? && c.field("messages")?.index(1)?.str_or("content", "")? == odd
         let t = asked(.Models, "")?
-        assert t.models.len() == 27 && t.models[0] == "good" && t.trouble.is_none()
+        assert t.models.len() == 30 && t.models[0] == "good" && t.trouble.is_none()
         assert asked(.Models, "wrong")?.trouble == .Some(.WrongKey)
     }
 }
