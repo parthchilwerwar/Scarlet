@@ -226,6 +226,20 @@ test "another branch is opened when nothing is lost by it" {
     }
 }
 
+test "of some thousand branches none is missing" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let at = std.text.trim(p.git("a", ["rev-parse", "HEAD"])).clone()
+            let all = "# pack-refs with: peeled fully-peeled sorted \n"
+            for i in 1000..6001 { all.push("$at refs/heads/topic/n$i\n") }
+            p.puts("a/.git/packed-refs", all)?
+            let names = (branches_of(p.a(), p.env).ok() ?? []).map({ b => b.name.clone() })
+            assert names.len() >= 5002 && names.contains("topic/n1000") && names.contains("topic/n6000") && names.contains("main")
+        }?
+    }
+}
+
 test "what Git has begun is told" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("branches") { dir =>
