@@ -355,6 +355,18 @@ test "a change as OpenCode asks for it is shown once, clean, and asked about onc
                 assert g.until(l) { s => !s.chat.busy } && g.k.r.s.cards == cards && g.reply() == "Written." && g.file("a.txt") == "one\n2\nthree\n"
                 assert !g.k.r.s.tabs.any { t => t.is_unsaved() || t.is_proposed() }
             }
+            // One that names only the part of the file, and then writes all of it: that is one change.
+            put("${g.dir}/p/a.txt", "one\ntwo\nthree\n") ?? {}
+            while !g.k.r.s.tabs.is_empty() { g.k.does(.CloseTab(g.k.r.s.tabs[0].id)) }
+            g.k.does(.Row("a.txt"))
+            // The keys go to it, too.
+            g.asks_it(l, "opencode-part")
+            g.k.r.s.tabs[g.k.r.s.at].doc.place(0, false)
+            g.k.review(.Go(.Ahead))
+            assert g.k.r.s.tabs[g.k.r.s.at].doc.sel.caret == 4
+            g.presses("Allow once")
+            assert g.until(l) { s => !s.chat.busy } && g.reply() == "Written." && g.file("a.txt") == "one\n2\nthree\n"
+            assert "${g.k.r.s.proof.now}".contains("You let it change 1 file +1 −1")
             // A no is a no.
             put("${g.dir}/p/a.txt", "one\ntwo\nthree\n") ?? {}
             g.asks_it(l, "opencode")

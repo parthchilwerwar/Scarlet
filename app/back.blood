@@ -100,6 +100,8 @@ fn back_main() -> ui.Id { ui.key("window").child("back").child("panel").child("i
 fn State.on_back(mut s: State, move m: BackMsg, mut c: ui.Cmds<Msg>) {
     match m {
         .Open => {
+            // Of a talk in which nothing was accepted yet nobody asked for the way.
+            s.back_for()
             s.back_to.open = true
             s.back_to.at = 0
             s.menu = .None
@@ -159,10 +161,12 @@ fn State.heard_way(mut s: State, path: str, words: str) -> bool {
     if t.scarlet != 1 { return true }
     let now = std.mem.replace(mut s.back_to.legs, t.legs.clone())
     for l in now { s.back_to.legs.push(l.clone()) }
+    if s.back_to.open { s.peek_back() }
     true
 }
-fn State.hold_text(mut s: State, x: str, mute: bool) -> str {
-    if x.len() > project.BACK_FILE { return "" }
+fn State.hold_text(mut s: State, x: str, mute: bool) -> str { if x.len() > project.BACK_FILE { "" } else { s.hold_all(x, mute) } }
+/// Also a very long one: messages that are taken out of a talk have no other copy.
+priv fn State.hold_all(mut s: State, x: str, mute: bool) -> str {
     let key = project.key_of(x)
     for (k, t) in s.back_to.texts { if k == key && t.is_some() { return key } }
     s.back_to.texts.push((key.clone(), .Some(x.clone())))
@@ -222,7 +226,7 @@ fn State.fate_yes(mut s: State, i: u64) {
     let mute = s.is_mute(rel)
     match s.tabs[i].fate {
         .Goes => {
-            let was: str = if s.tabs[i].page is .Large(_) { "" } else if s.tabs[i].known is .Some(k) { "${k.len}-${k.hash}" } else { "" }
+            let was: str = if s.tabs[i].page is .Large(_) { "" } else if s.tabs[i].known is .Some(k) { if k.len > project.BACK_FILE { "" } else { "${k.len}-${k.hash}" } } else { "" }
             if !s.tabs[i].is_unsaved() && s.tabs[i].page is .Text { if project.key_of(s.tabs[i].doc.text()) == was { let _ = s.hold_text(s.tabs[i].doc.text(), mute) } }
             s.add_turn(Turned { rel, act: "went", was, mute })
         }
@@ -279,6 +283,8 @@ fn State.tend_back(mut s: State) {
     s.jobs.push(.Keep { path: project.in_dir(dir, "way"), text: std.json.encode(Trail { scarlet: 1, legs }) })
     if old || first {
         let names = s.back_keys(0)
+        // What goes from the disk is forgotten here, too, or it would never be written again.
+        s.back_to.texts.retain { x => names.contains(x.0) }
         names.push("way")
         s.jobs.push(.Thin { dir: s.chat.dir.clone(), end: ".back", own: s.back_name(), names })
     }
@@ -299,14 +305,12 @@ priv fn State.thin_back(mut s: State) -> bool {
     loop {
         let all: u64 = 0
         for k in s.back_keys(0) { all += len_in(k) }
+        // The messages that were just taken out may be as long as they are.
+        all -= len_in(s.back_to.legs[s.back_to.legs.len() - 1].cut)
         if s.back_to.legs.len() <= 1 || (all <= project.BACK_ALL && s.back_to.legs.len() <= LEGS_MOST) { break }
         let _ = s.back_to.legs.remove(0) ?? break
         for i in 0..s.back_to.legs.len() { if s.back_to.legs[i].to > 0 { s.back_to.legs[i].to -= 1 } }
         went = true
-    }
-    if went {
-        let names = s.back_keys(0)
-        s.back_to.texts.retain { x => names.contains(x.0) }
     }
     went
 }
@@ -405,10 +409,9 @@ fn State.ran_since(s: State) -> Vec<str> {
 
 // What going back does
 
-/// Asks for what isn't known yet: files without a tab, and kept texts.
+/// Asks for what isn't known yet: files without a tab, and kept texts. What was ticked is asked of the old plan when they are there.
 priv fn State.peek_back(mut s: State) {
     s.back_to.ready = false
-    s.back_to.plan = []
     let (rels, keys) = (Vec<str>.new(), Vec<str>.new())
     for l in s.back_to.legs { for f in l.files { for r in [f.rel.clone(), f.to.clone()] { if !r.is_empty() && !rels.contains(r) { rels.push(r.clone()) } } } }
     for k in s.back_keys(0) { if !s.back_to.texts.any({ x => x.0 == k }) { keys.push(k.clone()) } }
@@ -430,7 +433,10 @@ fn State.back_hears(mut s: State, n: project.News) {
             s.look_at(rel)
         }
         .Removed { rel, .. } => { let _ = s.landed_back(rel) }
-        .Renamed { from, .. } => { let _ = s.landed_back(from) }
+        .Renamed { no, from, to, .. } => if !s.landed_back(from) && no == s.no {
+            s.follow_name(from, to)
+            if s.back_to.open { s.peek_back() }
+        }
         _ => {}
     }
 }
@@ -440,6 +446,38 @@ priv fn State.landed_back(mut s: State, rel: str) -> bool {
     let n = s.back_to.going.len()
     s.back_to.going.retain { x => x != rel }
     s.back_to.going.len() != n
+}
+
+/// The person gave a file another name, or the folder around it: the way finds it under the new one. Names from before a step that is
+/// about another file of this name stay as they are.
+priv fn State.follow_name(mut s: State, from: str, to: str) {
+    let all: Vec<str> = []
+    for l in s.back_to.legs { for f in l.files { for n in [f.rel.clone(), f.to.clone()] { if (n == from || n.starts_with("$from/")) && !all.contains(n) { all.push(n.clone()) } } } }
+    for old in all {
+        let new = "$to${old[from.len()..]}"
+        let k = s.back_to.legs.len()
+        let met = false
+        while k > 0 && !met {
+            k -= 1
+            let j = s.back_to.legs[k].files.len()
+            while j > 0 && !met {
+                j -= 1
+                let f = s.back_to.legs[k].files[j].clone()
+                if f.act == "moved" && f.to == old {
+                    s.back_to.legs[k].files[j].to = new.clone()
+                    s.back_to.changed = true
+                    met = true
+                } else if f.rel == old {
+                    // Before it came, and once it was gone, the name was another file's.
+                    met = f.act != "text"
+                    if f.act == "text" || f.act == "came" {
+                        s.back_to.legs[k].files[j].rel = new.clone()
+                        s.back_to.changed = true
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A file on the way back: where it is by now, and what it holds.
@@ -621,7 +659,7 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
     s.tend_back()
     let (at, leg) = (s.back_to.legs.len(), m.leg)
     let new = Leg { said: s.chat.talk.said.len(), ran: s.count_ran(), back: true, to: if files { leg } else { at } }
-    let words: str = ""
+    let (words, untold): (str, str) = ("", "")
     if talk {
         let .Some(then) = s.said_then(m) else {
             s.tell("The chat can't go back there", "Scarlet has no copy of the messages that were taken out of it.")
@@ -631,10 +669,17 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
         while same < then.len() && same < s.chat.talk.said.len() && s.chat.talk.said[same] == then[same] { same += 1 }
         let rows = agent.Rows.new()
         rows.follow(agent.Talk { said: s.chat.talk.said[same..].to_vec() })
-        if same < s.chat.talk.said.len() { new.cut = s.hold_text(rows.words(), false) }
+        if same < s.chat.talk.said.len() { new.cut = s.hold_all(rows.words(), false) }
         new.said = same
-        if m.said is .Some(i) { words = s.chat.talk.said[i].text.clone() }
+        if m.said is .Some(i) {
+            words = s.chat.talk.said[i].text.clone()
+            // What the agent was told with it about earlier proposals it doesn't know any more.
+            for e in s.chat.talk.said[i].extras { if e.name == agent.DECIDED { untold = e.text.clone() } }
+        }
         s.cut_talk(then, mut c)
+        s.forget_denied(same)
+        // The commands are counted in the talk as it is from now on.
+        new.ran = s.count_ran()
     }
     let done: Vec<str> = []
     let all = if files { s.back_to.plan.clone() } else { [] }
@@ -652,7 +697,7 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
             s.chat.words.place(words.len(), false)
         }
     }
-    s.decisions = Decisions { talk: s.chat.talk.id.clone(), taken: if files && !talk { done.clone() } else { [] } }
+    s.decided_back(done, if talk { .Some(untold) } else { .None }, m.said.is_some())
     s.back_to.open = false
     s.back_to.there = []
     s.back_to.plan = []

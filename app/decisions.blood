@@ -38,6 +38,8 @@ pub struct Decisions {
     pub times: u64 = 0
     /// Files that the person took back to what they were before, while the chat stayed.
     pub taken: Vec<str> = []
+    /// What the agent was told with a message that was taken out of the chat.
+    pub again: str = ""
 }
 /// After that it waits for the person's own words. Every round needs somebody who decides, so this is a second lock.
 const ONWARD_MOST: u64 = 8
@@ -109,7 +111,7 @@ priv fn first_line(x: str) -> str {
 /// The proposals that wait for an answer, of the agent and of Ctrl+K. Those of a guest are its own.
 fn State.is_reviewing(s: State) -> bool { s.tabs.any { t => t.guest == 0 && (t.is_proposed() || t.moving) } }
 /// Something was decided that the agent of the open chat doesn't know.
-pub fn State.has_decided(s: State) -> bool { (!s.decisions.all.is_empty() || !s.decisions.taken.is_empty()) && s.decisions.talk == s.chat.talk.id && !s.has_guest() }
+pub fn State.has_decided(s: State) -> bool { (!s.decisions.all.is_empty() || !s.decisions.taken.is_empty() || !s.decisions.again.is_empty()) && s.decisions.talk == s.chat.talk.id && !s.has_guest() }
 
 /// After every message: goes on when everything is decided and something is left.
 fn State.tend_decisions(mut s: State) {
@@ -143,6 +145,7 @@ fn State.go_onward(mut s: State) {
     s.chat.parts.push(agent.Parts.new())
     s.decisions.all = []
     s.decisions.taken = []
+    s.decisions.again = ""
     s.decisions.fresh = false
     s.decisions.times += 1
     s.runs.rounds = 0
@@ -171,10 +174,29 @@ priv fn tally(all: Vec<Decision>) -> str {
     for (n, what) in [(yes, "accepted"), (no, "rejected"), (gone, "lost")] { if n > 0 { out.push("${if out.is_empty() { "" } else { ", " }}$what ${if out.is_empty() { agent.count_of(n, "change") } else { "$n" }}") } }
     out
 }
+/// The person went back. `done`: files that were taken back. `told`: what went with the message that was taken out of the chat, when
+/// some were. `before`: to before a message, and not to before a yes.
+fn State.decided_back(mut s: State, done: Vec<str>, told: Option<str>, before: bool) {
+    if told is .Some(x) { s.decisions = Decisions { talk: s.chat.talk.id.clone(), again: x.clone() } }
+    if s.decisions.talk != s.chat.talk.id { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
+    if told.is_some() && before { return }
+    // Of what is still in the chat.
+    for rel in done { if told.is_none() || s.proposed_here(rel) {
+        if !s.decisions.taken.contains(rel) { s.decisions.taken.push(rel.clone()) }
+        s.decisions.all.retain { d => !(d.how is .Yes) || (d.rel != rel && d.of != .Moves(rel.clone())) }
+    } }
+}
+
 /// All of it, for the agent. The first line is what the person sees of it.
 priv fn State.decision_words(s: State) -> str {
+    let new = s.newly_decided()
+    if s.decisions.again.is_empty() { new } else if new.is_empty() { s.decisions.again.clone() } else { "${s.decisions.again}\n\nAnd since then:\n$new" }
+}
+priv fn State.newly_decided(s: State) -> str {
     let all = s.decisions.all
-    let out: str = if all.is_empty() { "" } else { "The person has decided about what you proposed: ${tally(all)}.\n" }
+    let back = s.decisions.taken.len()
+    if all.is_empty() && back == 0 { return "" }
+    let out: str = "The person has decided about what you proposed: ${tally(all)}${if back == 0 { "" } else { "${if all.is_empty() { "" } else { ", " }}took back ${agent.count_of(back, "file")}" }}.\n"
     if !s.decisions.taken.is_empty() { out.push("The person has taken back changes. These files are as they were before, and what you changed there is gone: ${std.text.join(s.decisions.taken, ", ")}. Read them again before you change anything there, and don't bring the changes back unless you are asked for it.\n") }
     let rows: Vec<str> = []
     for d in all {

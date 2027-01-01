@@ -1,9 +1,9 @@
 /// A word of the person on a line: it keeps to its line, and goes back to the agent.
 namespace scarlet
 
-priv fn Desk.remark(mut k: Desk, move m: RemarkMsg) needs { std.sys.Fs } { k.tells(.Remark(move m)) }
+priv fn Desk.remark(mut k: Desk, move m: RemarkMsg) { k.tells(.Remark(move m)) }
 /// Writes a remark at the caret, `down` lines below the first one.
-priv fn Desk.remarks(mut k: Desk, words: str, down: u64 = 0) needs { std.sys.Fs } {
+priv fn Desk.remarks(mut k: Desk, words: str, down: u64 = 0) {
     k.remark(.Here)
     for _ in 0..down { k.remark(.Step(.Ahead)) }
     k.remark(.Text(words.clone()))
@@ -220,5 +220,39 @@ test "a remark on what the check found opens at its line, also in a file that is
         assert k.open_ones() == "ten.rs, line 3 as you propose it [two and a half] Round it\na.rs, line 2 [two] Louder\n"
         k.remark(.Send)
         assert k.wrote().contains("2. a.rs, line 2: `two`\nThe check said: Too quiet.\nLouder")
+    }
+}
+test "what is half written stays when the box opens at another line" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remark(.Here)
+        k.remark(.Text("Half written"))
+        k.remark(.Change { id: k.r.s.tabs[k.r.s.at].id, nth: 1 })
+        assert k.open_ones() == "ten.rs, line 2 as you propose it [two] Half written\n" && k.r.s.tabs[k.r.s.at].saying is .Some(x) && x.words.is_empty()
+        k.remark(.Text("This too"))
+        k.remark(.Edit(k.r.s.remarks_open()[0].id))
+        assert k.r.s.remarks_open().len() == 2 && k.r.s.tabs[k.r.s.at].saying is .Some(x) && x.words == "Half written"
+        // Opened anew at its own line it is the same one.
+        k.remark(.Text("Whole now"))
+        k.remark(.Change { id: k.r.s.tabs[k.r.s.at].id, nth: 0 })
+        assert k.r.s.remarks_open().len() == 2 && k.r.s.tabs[k.r.s.at].saying is .Some(x) && x.words == "Whole now"
+    }
+}
+test "own edits are saved before a command also when every change has a remark" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.does(.Row("b.rs"))
+        k.r.s.review_first()
+        k.remarks("No")
+        k.does(.Row("a.rs"))
+        k.type_in("mine ")
+        k.asks("Run it")
+        let _ = k.question()
+        let _ = k.takes([a_run("make")])
+        assert k.card() == "Save and run* | Run without saving | Don't run" && k.asked().1.contains("Your own edits in a.rs aren't saved.") && !k.asked().1.contains("saved with them")
+        k.press_card(0)
+        assert k.ran() == "[1 /p 120 make]" && on_disk("/p/a.rs").starts_with("mine ") && on_disk("/p/b.rs") == "bee\n" && k.r.s.changes().0 == 1
     }
 }

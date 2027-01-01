@@ -24,6 +24,8 @@ pub struct GuestPlea {
     pub mixed: bool = false
     /// The file is still being read.
     pub waiting: bool = false
+    /// The person has just said yes to the same, and that was noted.
+    priv agreed: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -764,6 +766,7 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
         }
     }
     if trouble.is_empty() {
+        s.guest.pleas[k].agreed = agreed
         if agreed { s.answer_guest(q, "yes") }
         return
     }
@@ -806,7 +809,7 @@ priv fn State.answer_guest(mut s: State, q: u64, option: str) {
     }
     for i in 0..s.tabs.len() { if s.tabs[i].guest == q {
         s.tabs[i].guest = 0
-        for d in p.act.diffs { s.note_let(d) }
+        if !p.agreed { for d in p.act.diffs { s.note_let(d) } }
         s.tabs[i].decide_all()
         s.guest.saves.push((q, s.tabs[i].id, p.then == s.tabs[i].doc.text()))
         // A file that isn't there yet is made also when nothing is to be in it, but only where there still is none.

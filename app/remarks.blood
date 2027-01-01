@@ -348,6 +348,7 @@ priv fn State.say_at(mut s: State, i: u64, from: u64, row: Option<u64>, about: s
     s.pick = .None
     s.hush()
     if s.tabs[i].quick is .Some(q) { if q.no == 0 { s.tabs[i].quick = .None } }
+    s.put_said(i)
     let x = Remark { rel, from, row, about: about.clone() }
     for y in s.tabs[i].remarks { if !y.loose && !y.sent && y.from == from && y.row == row { x = y.clone() } }
     s.tabs[i].saying = .Some(x)
@@ -430,6 +431,13 @@ fn State.on_remark(mut s: State, move m: RemarkMsg, mut c: ui.Cmds<Msg>) {
             for i in 0..s.tabs.len() { for x in s.tabs[i].remarks { if x.id == id {
                 let y = x.clone()
                 if i != s.at { s.show(i, mut c) }
+                // Its own words in the box count, and others there stay as a remark.
+                if s.tabs[i].saying is .Some(z) { if z.id == id {
+                    s.place_box(i)
+                    c.focus(remark_id())
+                    return
+                } }
+                s.put_said(i)
                 s.tabs[i].saying = .Some(y)
                 s.tabs[i].heed()
                 s.place_box(i)
@@ -457,7 +465,11 @@ fn State.on_remark(mut s: State, move m: RemarkMsg, mut c: ui.Cmds<Msg>) {
 }
 /// What stands in the box is a remark from now on. Without a word it is none.
 priv fn State.keep_said(mut s: State, mut c: ui.Cmds<Msg>) {
-    let i = s.at
+    if s.tabs[s.at].saying.is_none() { return }
+    s.put_said(s.at)
+    c.focus(code_id())
+}
+priv fn State.put_said(mut s: State, i: u64) {
     let .Some(x) = std.mem.take(mut s.tabs[i].saying) else { return }
     s.tabs[i].remarks.retain { y => y.id != x.id || x.id == 0 }
     if !x.words.trim().is_empty() {
@@ -469,7 +481,6 @@ priv fn State.keep_said(mut s: State, mut c: ui.Cmds<Msg>) {
         s.tabs[i].remarks.push(x)
     }
     s.tabs[i].heed()
-    c.focus(code_id())
 }
 /// The row of the picture at this height, if its line would come or go.
 fn State.changed_row(s: State, y: f32) -> Option<u64> {

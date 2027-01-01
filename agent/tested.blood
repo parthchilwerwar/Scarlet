@@ -7,6 +7,8 @@ pub struct Tested {
     pub sure: bool
     /// Its exit code is that of the tests, and not of something behind them.
     pub tells: bool
+    /// And nothing else in the line can have failed instead of them.
+    pub alone: bool = true
 }
 
 /// A part of a command line, and what comes behind it: "&&", "||", "|", ";", "&" or "".
@@ -129,28 +131,45 @@ priv fn is_test(words: Vec<str>) -> Option<bool> {
     .None
 }
 
+/// Behind or before tests these don't fail, as good as ever.
+priv fn is_mild(words: Vec<str>) -> bool {
+    let w = plain_words(words)
+    w.is_empty() || any_of(program(w[0]), "cd pushd popd echo printf export set source . true mkdir touch tee sleep date pwd clear")
+}
+
 /// None: it ran no tests, as far as can be seen.
 pub fn tests_in(command: str) -> Option<Tested> {
     let all = command_parts(command)
     let best: Option<Tested> = .None
     let safe = command.contains("pipefail")
     for i in 0..all.len() { if is_test(all[i].words) is .Some(sure) {
-        let tells = true
+        let (tells, alone) = (true, true)
+        for k in 0..all.len() {
+            if k < i && !any_of(all[k].then, "&& || |") {
+                // What a `;` ends has no say in the end of the line.
+                tells = true
+                alone = true
+            } else if k < i && all[k].then == "||" {
+                // They only ran when that failed.
+                tells = false
+            } else if k != i && !is_mild(all[k].words) && is_test(all[k].words) != .Some(true) { alone = false }
+        }
         for k in i..all.len() { if !(all[k].then.is_empty() || all[k].then == "&&" || (all[k].then == ";" && k + 1 == all.len()) || (all[k].then == "|" && safe)) { tells = false } }
-        let now = Tested { sure, tells }
-        best = if best is .Some(b) { if b.sure && !sure { .Some(b) } else if sure && !b.sure { .Some(now) } else { .Some(Tested { sure, tells: b.tells && tells }) } } else { .Some(now) }
+        let now = Tested { sure, tells, alone }
+        best = if best is .Some(b) { if b.sure && !sure { .Some(b) } else if sure && !b.sure { .Some(now) } else { .Some(Tested { sure, tells: b.tells && tells, alone: b.alone && alone }) } } else { .Some(now) }
     } }
     best
 }
 
 /// What it printed says that there was nothing to test.
 pub fn found_none(printed: str) -> bool {
-    for x in ["Ran 0 tests", "collected 0 items", "no tests ran", "No tests found", "No test files found", "no tests to run", "No tests were found"] { if printed.contains(x) { return !printed.contains(" passed") } }
+    for x in ["Ran 0 tests", "collected 0 items", "no tests ran", "No tests found", "No test files found", "No tests were found"] { if printed.contains(x) { return !has_any(printed, [" passed", " failed", " error"]) } }
     let (none, some) = (false, false)
     for l in printed.split("\n") {
         let l = l.trim()
         if l.starts_with("running ") && (l.ends_with(" tests") || l.ends_with(" test")) { if l == "running 0 tests" { none = true } else { some = true } }
-        if l.ends_with("[no test files]") { none = true } else if l.starts_with("ok ") || l.starts_with("FAIL") || l.starts_with("--- ") { some = true }
+        // Go says it of each of its packages.
+        if l.ends_with("[no test files]") || l.ends_with("no tests to run") || l.ends_with("[no tests to run]") { none = true } else if l.starts_with("ok ") || l.starts_with("FAIL") || l.starts_with("--- ") { some = true }
     }
     none && !some
 }

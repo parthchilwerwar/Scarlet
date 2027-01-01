@@ -2,7 +2,7 @@
 namespace scarlet.agent
 
 test "commands that run tests are known, in many languages and behind other words" {
-    for x in ["cargo test", "cargo +nightly test --workspace", "cargo nextest run", "RUST_LOG=debug cargo t", "pytest -q", "python3 -m pytest tests/", "python -m unittest discover", "uv run pytest", "poetry run pytest -x", "npm test", "npm run test", "npm run test:unit -- --ci", "yarn test", "pnpm test", "npx jest", "npx vitest run", "go test ./...", "make check", "make -j4 test", "make V=1 check", "ctest --output-on-failure", "./gradlew test", "gradle :app:test", "mvn -q verify", "dotnet test", "bundle exec rspec", "mix test", "blood test -k word", "zig build test", "python manage.py test shop", "deno test -A", "cd app && npm ci && npm test", "C:/tools/pytest.exe", "'cargo' \"test\"", "time make test"] {
+    for x in ["cargo test", "cargo +nightly test --workspace", "cargo nextest run", "RUST_LOG=debug cargo t", "pytest -q", "python3 -m pytest tests/", "python -m unittest discover", "uv run pytest", "poetry run pytest -x", "npm test", "npm run test", "npm run test:unit -- --ci", "yarn test", "pnpm test", "npx jest", "npx vitest run", "go test ./...", "make check", "make -j4 test", "make V=1 check", "ctest --output-on-failure", "./gradlew test", "gradle :app:test", "mvn -q verify", "dotnet test", "bundle exec rspec", "mix test", "blood test -k word", "zig build test", "python manage.py test shop", "deno test -A", "cd app && npm test", "C:/tools/pytest.exe", "'cargo' \"test\"", "time make test"] {
         assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: true, tells: true })}"
     }
 }
@@ -11,11 +11,16 @@ test "what only names tests is none, and what may be some is called so" {
     for x in ["./run_tests.sh", "python test_prices.py", "node test.js", "bash scripts/test", "npm run check", "npm run ci", "docker compose run app pytest", "sh tools/check.sh"] { assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: false, tells: true })}" }
 }
 test "an exit code that isn't the one of the tests says nothing about them" {
-    for x in ["cargo test | tail -5", "pytest || true", "pytest; echo done", "npm test & sleep 5", "cargo test 2>&1 | grep FAIL", "pytest\nls"] { assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: true, tells: false })}" }
-    for x in ["cargo test 2>&1", "pytest;", "npm test > out.txt 2>&1", "pytest && ls", "set -o pipefail; cargo test | tail", "pytest &> log", "echo a | cat; pytest"] { assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: true, tells: true })}" }
+    for x in ["cargo test | tail -5", "pytest || true", "pytest; echo done", "npm test & sleep 5", "cargo test 2>&1 | grep FAIL", "pytest\nls", "true || pytest"] { assert (tests_in(x) is .Some(t) && t.sure && !t.tells) || "tells" == x }
+    for x in ["cargo test 2>&1", "pytest;", "npm test > out.txt 2>&1", "pytest && echo ok", "make; cargo test && npm test", "set -o pipefail; cargo test | tee out.txt", "pytest &> log", "echo a | cat; pytest"] { assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: true, tells: true })}" }
+}
+test "a bad exit code of a line in which something else may have failed isn't one of the tests" {
+    for x in ["cargo build && cargo test", "cargo test && cargo clippy", "cd app && npm ci && npm test", "set -o pipefail; cargo test | grep FAIL", "pytest && ls"] { assert "$x: ${tests_in(x)}" == "$x: ${Option<Tested>.Some(Tested { sure: true, tells: true, alone: false })}" }
 }
 test "a run that found no tests is told from one that did" {
     for x in ["Ran 0 tests in 0.000s\n\nOK", "collected 0 items\n\n=== no tests ran in 0.01s ===", "running 0 tests\n\ntest result: ok. 0 passed; 0 failed", "?   \tshop\t[no test files]"] { assert found_none(x) || x.contains("0 passed") }
+    for x in ["testing: warning: no tests to run\nPASS\nok  \tp/a\t0.01s [no tests to run]", "No tests found, exiting with code 1"] { assert found_none(x) }
+    for x in ["testing: warning: no tests to run\nPASS\nok  \tp/a\t0.01s [no tests to run]\nok  \tp/b\t0.01s", "collected 0 items / 1 error\n\n=== 1 error in 0.1s ===", "No tests found\nTests: 1 failed, 1 total"] { assert !found_none(x) }
     assert found_none("running 0 tests\n\ntest result: ok. 0 passed")
     for x in ["running 0 tests\nrunning 3 tests\n", "Ran 3 tests in 0.1s", "ok  \tshop\t0.1s\n?   \tx\t[no test files]", "", "running 1 test"] { assert !found_none(x) }
 }

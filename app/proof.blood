@@ -54,6 +54,8 @@ fn State.note_denied(mut s: State, rel: str) {
     let one = (s.chat.talk.said.len(), rel.clone())
     if !s.proof.denied.contains(one) { s.proof.denied.push(one) }
 }
+/// Only the first `n` messages are still there.
+fn State.forget_denied(mut s: State, n: u64) { s.proof.denied.retain { x => x.0 <= n } }
 /// The person let a guest make this change.
 fn State.note_let(mut s: State, d: project.GuestDiff) {
     let rel = project.rel_of(s.root, d.path) ?? s.place_shown(d.path)
@@ -227,7 +229,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
         let name = agent.in_marks(command)
         let maybe = if x.sure { "" } else { ", if that ran tests" }
         let head = printed[0..printed.floor_char_boundary(std.num.min(printed.len(), 600))]
-        if !all.is_empty() && at <= changed_at { out.rows.push((.Mind, "No tests were run after the last change. $name ran before it: $how")) } else if head.contains("not in the files") { out.rows.push((.Mind, "$name ran without all of the changes: $how$maybe")) } else if loose > 0 { out.rows.push((.Mind, "$name ran without what isn't saved: $how$maybe")) } else if agent.found_none(printed) { out.rows.push((.Mind, "$name ran, but found no tests")) } else if !x.tells { out.rows.push((.Mind, "$name ran, but its exit code doesn't say how the tests ended")) } else {
+        if !all.is_empty() && at <= changed_at { out.rows.push((.Mind, "No tests were run after the last change. $name ran before it: $how")) } else if head.contains("not in the files") { out.rows.push((.Mind, "$name ran without all of the changes: $how$maybe")) } else if loose > 0 { out.rows.push((.Mind, "$name ran without what isn't saved: $how$maybe")) } else if agent.found_none(printed) { out.rows.push((.Mind, "$name ran, but found no tests")) } else if !x.tells { out.rows.push((.Mind, "$name ran, but its exit code doesn't say how the tests ended")) } else if how == "exit code 127" || how == "exit code 126" { out.rows.push((.Mind, "Tests didn't run: $name, $how")) } else if !good && !how.starts_with("exit code ") { out.rows.push((.Mind, "Tests didn't end: $name, $how")) } else if !good && !x.alone { out.rows.push((.Mind, "$name failed: $how. That may not have been the tests")) } else {
             out.rows.push((if good && x.sure { .Good } else if good { .Told } else { .Mind }, "${if x.sure { if good { "Tests passed" } else { "Tests failed" } } else { "Maybe tests" }}${if all.is_empty() { "" } else { " after the last change" }}: $name, $how${if other == 0 { "" } else { ". ${agent.count_of(other, "file")} changed once more since" }}"))
         }
     } else if about { out.rows.push((if code { .Mind } else { .Told }, "No tests were run")) } else if ran > 0 {
