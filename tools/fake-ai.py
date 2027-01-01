@@ -755,7 +755,8 @@ class Fake(BaseHTTPRequestHandler):
             v.ask([("list_files", {})])
         elif m in ("steps", "newer", "deep", "signed"):
             words = q["messages"][last]["content"]
-            plan = json.loads(words[words.index('{"steps"') :])["steps"]
+            # Something may follow it, as the next message that waited; and the question of /compact has none.
+            plan = json.JSONDecoder().raw_decode(words, words.index('{"steps"'))[0]["steps"] if '{"steps"' in words else []
             if m in ("deep", "signed") and not (m == "signed" and type(v) is Voice):
                 v.think(f"Round {rounds}.")
             if rounds < len(plan):
@@ -763,7 +764,7 @@ class Fake(BaseHTTPRequestHandler):
                 if m == "signed":
                     v.say(f"Step {rounds}.")
                 return v.ask(plan[rounds])
-            v.say("\n===\n".join(results))
+            v.say("\n===\n".join(results) or "So far: " + words[:200])
         elif m in ("loop", "stubborn"):
             if not closed or m == "stubborn":
                 return v.ask([("list_files", {})] * 4)
