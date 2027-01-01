@@ -9,8 +9,8 @@ pub struct Query { pub text: str, pub case: bool = false, pub word: bool = false
 @derive(Copy, Eq, Show)
 pub struct Hit { pub from: u64, pub to: u64 }
 
-/// Every place at or after `from`, in order and apart, but at most `most`.
-pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0) -> Vec<Hit> {
+/// Every place that begins at or after `from` and before `to`, in order and apart, but at most `most`.
+pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0, to: u64 = std.u64.MAX) -> Vec<Hit> {
     let out: Vec<Hit> = []
     if q.text.is_empty() || most == 0 { return out }
     // Letters like É have a small and a large form too, but only the plain ones have a fast search.
@@ -22,6 +22,7 @@ pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0) -> Vec<Hit
     let free: u64 = from
     for i in last_at_most(b.starts, std.num.min(from, b.len()))..b.blocks.len() {
         let start = b.starts[i]
+        if start >= to { break }
         let end = b.starts[i + 1]
         let far = b.snap(std.num.min(end + more, b.len()))
         let s: str = b.blocks[i].clone()
@@ -38,7 +39,7 @@ pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0) -> Vec<Hit
                 k = if q.case { s.find_from(q.text, at) ?? break } else { std.text.find_fold_from(s, q.text, at) ?? break }
                 stop = k + q.text.len()
             }
-            if k >= end - start { break }
+            if k >= end - start || start + k >= to { break }
             if q.word && !b.is_word(start + k, start + stop) {
                 at = k + std.text.decode_char(s, k).len
                 continue
@@ -87,6 +88,27 @@ pub fn hit_from(hits: Vec<Hit>, at: u64, back: bool) -> Option<u64> {
     }
     for i in 0..n { if hits[i].from >= at { return .Some(i) } }
     .Some(0)
+}
+
+/// The same where `hits` are only the first of so many: past the last of them the text itself is looked through.
+pub fn Buffer.hit_near(b: Buffer, q: Query, hits: Vec<Hit>, at: u64, back: bool) -> Option<Hit> {
+    if hits.is_empty() { return .None }
+    let last = hits[hits.len() - 1]
+    if !back && at > last.from {
+        let next = b.find_all(q, 1, std.num.max(at, last.to))
+        return .Some(if next.is_empty() { hits[0] } else { next[0] })
+    }
+    if !back || at > hits[0].from && at <= last.to { return hit_from(hits, at, back).map({ move i => hits[i] }) }
+    // Backwards, from the end when none is before `at`.
+    let end = if at <= hits[0].from { b.len() } else { at }
+    let (from, part) = (end, 65_536u64)
+    while from > last.to {
+        from = std.num.max(last.to, b.snap(from.saturating_sub(part)))
+        let all = b.find_all(q, std.u64.MAX, from, end)
+        if !all.is_empty() { return .Some(all[all.len() - 1]) }
+        part *= 4
+    }
+    .Some(last)
 }
 
 /// Whether `h` is one of them, which are in order.

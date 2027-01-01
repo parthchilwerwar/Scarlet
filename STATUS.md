@@ -382,6 +382,15 @@ From 2.0:
 - A process that is just becoming another program shows an empty `/proc/PID/environ`, so one look for what a command started isn't enough.
 - `write_atomic` makes files that everybody on the computer can read. Only the app's folder (700) protects chats and unsaved texts.
 - A project with a link in it under `out/` makes `blood test` refuse to load: keep such folders elsewhere.
+- `std.sys.Fs.stat` tells about the link itself: follow it with `led_to` first.
+- `ui.ListAt.top` is negative when a list is scrolled by a part of a row: `first * ROW - scroll`.
+- `on_input` on a row also takes the wheel from the list around it: `on_input_masked`.
+- `v.key` at the window is off behind a backdrop over the whole window: give the focus to the button, or bind it inside of the panel.
+- `Found.stamp`, `Rewrite.stamp` and `Mending.stamp` are of the letters, a tab's `known` is of the bytes.
+- `tools/drive.sh` sets only the size of the screen. For a window of 900x600: `xdotool ... windowsize` first. And `xdotool type` with a line break sends Linefeed, which Scarlet doesn't take: `key Return`.
+- A file's name in a message may hold `\`, but the disk answers with `/`: compare with `as_place`.
+- In tests `.Done { end: .Whole }` without words is "No reply came" now: `k.replies(no)`.
+- A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.
 - While `serve.mending` is set (a new name is being written), leaving the folder or the program waits.

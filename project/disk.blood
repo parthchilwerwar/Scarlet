@@ -475,8 +475,10 @@ fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { s
         if e.name == ".git" || e.name == "." || e.name == ".." { continue }
         let at = under(rel, e.name)
         // A link is shown as what it points to.
-        let dir = e.kind is .Dir || (e.kind is .Symlink && is_folder(join(d.root, at)))
-        out.push(Entry { name: e.name.clone(), dir, ignored: d.ignores.hides(at, dir) })
+        let link = e.kind is .Symlink
+        let dir = e.kind is .Dir || (link && is_folder(led_to(join(d.root, at))))
+        // To Git a link is no folder.
+        out.push(Entry { name: e.name.clone(), dir, ignored: d.ignores.hides(at, dir && !link), link })
     }
     out
 }
@@ -529,6 +531,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     if led is .Some(x) { if now.is_empty() || now != x { return .NotSaved { tab, why: "$ELSEWHERE${if now.is_empty() { "" } else { ": $now" }}. Nothing was written there." } } }
     // The swap would put a file in the place of a link, so it goes to where the link points.
     let to = if now.is_empty() { path.clone() } else { now }
+    if is_locked(to) { return .NotSaved { tab, why: "It can only be read. Allow writing into it, and save again." } }
     if !anyway {
         let now = content_of(to, wish)
         let fits = match now {
@@ -593,6 +596,12 @@ priv fn Disk.remove(mut d: Disk, no: u64, rel: str, shown: Option<Shown>, keep: 
     if no != d.no || rel.is_empty() { return [] }
     let path = join(d.root, rel)
     if shown is .Some(x) {
+        // Somebody was faster, and it is as it should be.
+        if (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
+            let out: Vec<News> = [News.Removed { no, rel: rel.clone() }]
+            if (try d.list(folder_of(rel))) is .Ok(entries) { out.push(News.Listed { no, rel: folder_of(rel), entries }) }
+            return out
+        }
         if differs(path, x)? is .Some(why) { return [News.NotDone { what: "${name_of(rel)} was not deleted", why, rel: rel.clone() }] }
         keep_bytes(path, keep)
         // Never a folder, even if one takes its place this very moment.

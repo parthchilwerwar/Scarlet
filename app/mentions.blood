@@ -106,7 +106,7 @@ fn State.tend_mentions(mut s: State) {
                     mark.rel = rel.clone()
                 }
                 .Several(all) => mark.bar = .Some(.Several(all.clone()))
-                .Nobody => mark.bar = s.bar_of(m.name)
+                .Nobody => mark.bar = s.bar_of(as_place(m.name))
             }
             marks.push(mark)
         }
@@ -115,11 +115,13 @@ fn State.tend_mentions(mut s: State) {
     if had == 0 && marks.is_empty() { return }
     if had == 0 { s.look_for_names() }
     s.chat.named.marks = marks.clone()
-    s.chat.named.barred.retain { b => marks.any { m => m.rel == b.0 || m.name == b.0 } }
+    s.chat.named.barred.retain { b => marks.any { m => m.rel == b.0 || as_place(m.name) == b.0 } }
     s.chat.named.picked.retain { p => marks.any { m => m.rel == p } }
     s.chat.chips.retain { x => !x.named || marks.any { m => m.rel == x.extra.name && m.bar.is_none() } }
     for m in marks { if !m.rel.is_empty() && m.bar.is_none() && !s.chat.chips.any({ x => !x.pasted && x.extra.from == 0 && x.extra.name == m.rel }) { s.bring_along(m.rel) } }
 }
+/// A name as the disk is asked for it. People on Windows write `src\a.rs`.
+priv fn as_place(name: str) -> str { name.replace("\\", "/") }
 priv fn State.bar_of(s: State, key: str) -> Option<Bar> {
     for (k, b) in s.chat.named.barred { if k == key { return .Some(b.clone()) } }
     .None
@@ -145,7 +147,7 @@ priv fn State.bar(mut s: State, key: str, why: Bar) {
     s.chat.named.barred.retain { b => b.0 != key }
     s.chat.named.barred.push((key.clone(), why.clone()))
     s.chat.chips.retain { x => !(x.named && x.extra.name == key) }
-    for i in 0..s.chat.named.marks.len() { if s.chat.named.marks[i].rel == key || (s.chat.named.marks[i].rel.is_empty() && s.chat.named.marks[i].name == key) { s.chat.named.marks[i].bar = .Some(why.clone()) } }
+    for i in 0..s.chat.named.marks.len() { if s.chat.named.marks[i].rel == key || (s.chat.named.marks[i].rel.is_empty() && as_place(s.chat.named.marks[i].name) == key) { s.chat.named.marks[i].bar = .Some(why.clone()) } }
 }
 
 /// The text that goes, or why it can't. `hand`: the person chose this file from the list.
@@ -238,10 +240,10 @@ fn State.mentions_ready(mut s: State) -> bool {
     if s.chat.named.plain { return true }
     s.tend_mentions()
     let words = s.chat.words.text()
-    for m in s.chat.named.marks.clone() { if m.rel.is_empty() && m.bar.is_none() && agent.looks_like_file(m.name) && !s.chat.named.looking.contains(m.name) {
-        let name = m.name.replace("\\", "/")
+    for m in s.chat.named.marks.clone() { if m.rel.is_empty() && m.bar.is_none() && agent.looks_like_file(m.name) && !s.chat.named.looking.contains(as_place(m.name)) {
+        let name = as_place(m.name)
         // A way out of the folder is never looked at.
-        if name.starts_with("/") || name.contains(":") || name.split("/").any({ x => x == ".." || x == "." || x.is_empty() }) { s.bar(m.name, .Gone) } else {
+        if name.starts_with("/") || name.contains(":") || name.split("/").any({ x => x == ".." || x == "." || x.is_empty() }) { s.bar(name, .Gone) } else {
             s.chat.named.looking.push(name.clone())
             s.jobs.push(.Take { no: s.no, rel: name })
         }

@@ -299,8 +299,8 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
         }
         .Move(by) => if s.pick is .Some(p) { if p.kind is .Rename { s.on_pick(.Roll(by.to_f32() * PICK_ROW), mut c) } else { s.move_pick(by) } }
         .Roll(dy) => if s.pick is .Some(p) {
-            let most = std.f32.max((p.items.len() - std.num.min(p.items.len(), PICK_ROWS)).to_f32() * PICK_ROW, 0.0)
-            s.roll_pick(std.f32.clamp(p.top + dy, 0.0, most))
+            let most = std.f32.max((p.items.len() - s.pick_rows(p)).to_f32() * PICK_ROW, 0.0)
+            s.roll_pick(std.f32.clamp(std.f32.min(p.top, most) + dy, 0.0, most))
         }
         .Take => if s.pick is .Some(p) { if p.swap { s.tick(p.at) } else if p.kind is .Rename { s.rename_on() } else { s.take_chosen(mut c) } }
         .TakeAt(i) => if s.pick is .Some(p) { if p.swap { s.tick(i) } else { s.take(i, mut c) } }
@@ -450,7 +450,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     }
 }
 
-priv fn State.move_pick(mut s: State, by: i64) {
+fn State.move_pick(mut s: State, by: i64) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
     let n = p.items.len().to_i64()
     if n > 0 {
@@ -461,7 +461,7 @@ priv fn State.move_pick(mut s: State, by: i64) {
         if !p.swap && p.items[at.to_u64()] is .Head(_) { at = if by < 0 { if at == 0 { n - 1 } else { at - 1 } } else { at + 1 } }
         p.at = std.num.max(std.num.min(at, n - 1), 0).to_u64()
         let y = p.at.to_f32() * PICK_ROW
-        let room = PICK_ROWS.to_f32() * PICK_ROW
+        let room = s.pick_rows(p).to_f32() * PICK_ROW
         // With the name over the first place.
         let above = if p.at == 1 { 0.0 } else { y }
         if above < p.top { p.top = above } else if y + PICK_ROW > p.top + room { p.top = y + PICK_ROW - room }

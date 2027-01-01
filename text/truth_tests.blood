@@ -1,0 +1,169 @@
+/// Any keys on any text, with everything that is kept beside the text held against the plain string: where its lines are, how its rows
+/// break, what was told to those who keep places, whether there is something to save, and what undoing and redoing bring back.
+namespace scarlet.text
+
+priv const PARTS: [str; 24] = ["a", "b", "word", " ", "    ", "\t", "\n", "\r\n", "\r", "é", "e\u{301}", "नमस्ते", "न", "漢字", "👩‍👩‍👧‍👦", "🇮🇳", "(", ")", "{\n", "}", "\"", "'", "\u{200b}", "مرحبا"]
+priv fn some_words(mut t: std.Tape, n: u64) -> str {
+    let out: str = ""
+    for _ in 0..n { out.push(PARTS[t.pick(PARTS.len())]) }
+    out
+}
+
+/// The lines and places that the buffer tells are those of its text, counted anew.
+priv fn counts_right(b: Buffer, mut t: std.Tape) {
+    let words = b.to_str()
+    assert b.len() == words.len() && b.lines() == std.bytes.count_byte(words, '\n') + 1
+    let (at, line) = (0u64, 0u64)
+    for l in words.split("\n") {
+        let end = at + l.len()
+        assert b.line_start(line) == at
+        assert b.line_end(line) == (if line + 1 < b.lines() && l.ends_with("\r") { end - 1 } else { end })
+        assert b.line_of(at) == line && b.line_of(end) == line
+        at = end + 1
+        line += 1
+    }
+    for _ in 0u64..4 {
+        let (x, y) = (words.floor_char_boundary(t.pick(words.len() + 1)), words.floor_char_boundary(t.pick(words.len() + 1)))
+        if x <= y { assert b.slice(x, y) == words[x..y] }
+        x = b.whole(x)
+        let l = b.left_of(x)
+        assert x == 0 || (l < x && b.is_boundary(l))
+        let r = b.right_of(x)
+        assert x == b.len() || (r > x && b.is_boundary(r))
+        assert b.word_left(x) <= x && b.word_right(x) >= x && b.is_boundary(b.word_left(x)) && b.is_boundary(b.word_right(x))
+        let w = b.word_at(x)
+        assert w.from() <= x && x <= w.to() && b.is_boundary(w.from()) && b.is_boundary(w.to())
+    }
+}
+
+/// What was told about the changes leads from the old text to the new one: everything between them stayed.
+priv fn told_right(old: str, new: str, all: Vec<Vec<Shift>>) {
+    if all.len() != 1 { return }
+    let (at, to) = (0u64, 0u64)
+    for s in all[0] {
+        assert old[at..s.from] == new[to..to + s.from - at]
+        to += s.from - at + s.len
+        at = s.to
+    }
+    assert old[at..] == new[to..]
+}
+priv fn lines_kept(old: str, new: str, x: Touched) {
+    let (a, b) = (old.split("\n"), new.split("\n"))
+    assert x.head + x.tail <= a.len() && x.head + x.tail <= b.len()
+    for i in 0..x.head { assert a[i] == b[i] }
+    for i in 0..x.tail { assert a[a.len() - 1 - i] == b[b.len() - 1 - i] }
+}
+
+priv fn press_any(mut d: Doc, mut t: std.Tape) {
+    let (a, b, keep) = (d.buf.whole(t.pick(d.buf.len() + 1)), d.buf.whole(t.pick(d.buf.len() + 1)), t.pick(2) == 0)
+    let (k, n, i) = (t.pick(34), 1 + t.pick(4), t.pick(6))
+    let words = some_words(mut t, t.pick(6))
+    match k {
+        0 | 1 => d.place(a, keep)
+        2 => d.select(Sel { anchor: a, caret: b })
+        3 | 4 => d.add_cursor(Sel.at(a))
+        5 => d.add_cursor(Sel { anchor: a, caret: std.num.min(a + 3 * i, d.buf.len()) })
+        6 => d.add_line(keep)
+        7 => { let _ = d.add_next() }
+        8 => if i == 0 { let _ = d.add_all_same() }
+        9 | 10 | 11 | 12 | 13 => for g in words.chars() {
+            let one = ""
+            std.text.push_char(mut one, g)
+            d.type_text(one)
+        }
+        14 | 15 => for _ in 0..n { d.type_text("x") }
+        16 => d.newline()
+        17 => for _ in 0..n { d.backspace(if keep { .Word } else { .Char }) }
+        18 => for _ in 0..n { d.delete(if keep { .Word } else { .Char }) }
+        19 => d.indent_in()
+        20 => d.indent_out()
+        21 => d.toggle_comment(if keep { "//" } else { "#" })
+        22 => d.go([Move.Left, .Right, .WordLeft, .WordRight, .Up, .Down][i], keep)
+        23 => d.go([Move.Home, .End, .PageUp(3), .PageDown(3), .Top, .Bottom][i], keep)
+        24 => d.paste(words)
+        25 => {
+            let all = d.pieces()
+            d.paste_each(all)
+        }
+        26 => { let _ = d.cut() }
+        27 => {
+            let now = d.text()
+            let (x, y) = (std.num.min(a, b), std.num.max(a, b))
+            d.become("${now[0..x]}$words${now[y..]}")
+        }
+        28 => {
+            // Like replacing all, or a change from the agent.
+            let edits: Vec<Edit> = []
+            let what = ["a", "É", "word", "न", "\r\n", " "][i].clone()
+            for h in d.buf.find_all(Query { text: what, case: keep }, std.u64.MAX) { edits.push(Edit { from: h.from, to: h.to, text: words.clone() }) }
+            let sel = d.sel
+            d.apply(d.rev(), edits, Sel { anchor: moved(sel.anchor, edits), caret: moved(sel.caret, edits) }, .Other) ?? {}
+        }
+        29 | 30 => { let _ = d.undo_once() }
+        31 => { let _ = d.redo_once() }
+        32 => d.only_one()
+        _ => {
+            let at = d.sel.from()
+            d.put_alike(Edit { from: at, to: at, text: "offered" })
+        }
+    }
+}
+
+priv fn one_run(mut t: std.Tape, size: u64, steps: u64) {
+    let first = some_words(mut t, t.pick(size + 1))
+    let d = Doc.new(first)
+    d.followed = true
+    if t.pick(2) == 0 { d.wrap_at(6 + t.pick(40)) }
+    // A row has to fit into it, and a family is 25 bytes.
+    if t.pick(3) == 0 { d.wrap.far = 700 }
+    // What lies on the disk, and what was sent there but hasn't been heard of.
+    let (disk, sent) = (first.clone(), (0u64, ""))
+    let waits = false
+    for _ in 0..steps {
+        let old = d.text()
+        press_any(mut d, mut t)
+        let new = d.text()
+        let (changes, touched) = (d.take_changes(), d.take_touched())
+        told_right(old, new, changes)
+        if touched is .Some(x) { lines_kept(old, new, x) } else { assert old == new }
+        assert changes.is_empty() == touched.is_none()
+        counts_right(d.buf, mut t)
+        for c in d.all_chosen() { assert d.buf.is_boundary(c.anchor) && d.buf.is_boundary(c.caret) }
+        assert d.all_chosen().len() == d.cursors()
+        match t.pick(8) {
+            0 => if !waits {
+                sent = (d.point(), new.clone())
+                waits = true
+            }
+            1 => if waits {
+                d.mark_saved_at(sent.0)
+                disk = sent.1.clone()
+                waits = false
+            }
+            2 => if d.wraps() { let _ = d.count_on(t.pick(300)) }
+            _ => {}
+        }
+        // Nothing may look saved that isn't.
+        assert d.is_changed() || d.text() == disk
+        if d.wraps() {
+            let sum = 0u64
+            for l in 0..d.buf.lines() {
+                assert d.rows_to(l) == sum
+                sum += d.rows_in(l)
+                if d.wrap.rows[l] & GUESS == 0 { assert d.rows_in(l) == d.cut_up(l).len() + 1 }
+            }
+            assert d.rows_all() == sum
+        }
+    }
+    // All the way back and there again.
+    let way: Vec<str> = [d.text()]
+    while d.undo_once() { way.push(d.text()) }
+    assert d.text() == first
+    for i in 1..way.len() {
+        assert d.redo_once() && d.text() == way[way.len() - 1 - i]
+        assert d.is_changed() || d.text() == disk
+    }
+}
+
+test "whatever is done to a small text, all that is known of it is right, and undoing leads back" (seed: u64, mut t: std.Tape) { one_run(mut t, 40, 25) }
+test "the same in a text of several blocks" (seed: u64, mut t: std.Tape) { one_run(mut t, 900, 3) }

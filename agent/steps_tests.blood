@@ -22,6 +22,10 @@ test "steps that can't be understood are refused" {
     for (name, args) in [("read_file", "{}"), ("read_file", ""), ("read_file", "not json"), ("read_file", "[1]"), ("search", "{}"), ("propose_edit", "{\"path\":\"a\"}"), ("propose_edit", "{\"path\":\"a\",\"old_text\":\"x\"}"), ("propose_edit", "{\"path\":\"a\",\"old_text\":\"x"), ("run", "{\"path\":\"a\"}"), ("", "{}"), ("read_file", "{\"path\":3}")] {
         assert Step { id: "", name: name.clone(), args: args.clone() }.want() is .Not(.Odd, _)
     }
+    // A tool that there isn't is called that, for who sees it and for the model, which would try other arguments for ever.
+    let step = Step { id: "", name: "make_coffee", args: "{\"sugar\":2}" }
+    step.refuse(.Odd, "")
+    assert step.did == "Not done: make_coffee. There is no such tool." && step.result.starts_with("There is no tool called make_coffee.")
     assert Step { id: "", name: "list_files", args: "" }.want() == .List { folder: "" }
     assert Step { id: "", name: "read_file", args: "{\"path\":\"a\",\"from_line\":\"3\",\"to_line\":9}" }.want() == .Read { rel: "a", from: 3, to: 9 }
 }
@@ -248,4 +252,16 @@ test "what somebody else says can't pass for words of ours" {
     let long = as_said("so many words ".repeat(700))
     assert long.starts_with("“so many words so") && long.ends_with("…”") && long.len() < 320
     assert as_said("é".repeat(400)).ends_with("é…”") && as_said("") == "“”"
+}
+
+test "a tool asked for in words is told from an answer that talks about tools" {
+    for x in [
+        "I'll look at it.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}\n</tool_call>", "[TOOL_CALLS][{\"name\": \"search\", \"arguments\": {\"text\": \"x\"}}]"
+        "[TOOL_CALLS]read_file[ARGS]{\"path\": \"a.rs\"}", "<function=run_command>\n<parameter=command>ls</parameter>\n</function>", "{\"name\": \"list_files\", \"parameters\": {}}"
+        "```json\n{\"name\": \"propose_edit\", \"arguments\": {\"path\": \"a.rs\"}}\n```\n", "<start_function_call>call:read_file{path:<escape>a.rs<escape>}<end_function_call>"
+    ] { assert asks_in_words(x) }
+    for x in [
+        "", "```", "}", "```json\n```", "The file is a.rs.", "{\"name\": \"scarlet\", \"arguments\": []}", "```json\n{\"read_file\": true}\n```"
+        "A model writes <tool_call>{\"name\": \"read_file\"}</tool_call> for it, and the service takes that out.", "Use this:\n```rust\nfn read_file() {}\n```"
+    ] { assert !asks_in_words(x) }
 }

@@ -671,6 +671,10 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
         }
         .Done { no, end } => if s.chat.busy && no == s.chat.no {
             if end is .Whole { s.count_reply() }
+            // After steps, silence is a way to say "done". To a message it is no answer, and would look as if nothing had happened.
+            let x = s.chat.talk.said[last - 1]
+            if end is .Whole && !s.has_guest() && x.text.trim().is_empty() && x.steps.is_empty() && last > 1 && s.chat.talk.said[last - 2].mine { end = .Failed(.Missed) }
+            if end is .Whole && !s.has_guest() && x.steps.is_empty() && agent.asks_in_words(x.text) { end = .Failed(.AsWords) }
             if !(end is .Whole && s.begin_check()) { s.end_reply(end) }
         }
         .Plain { no, model } => {

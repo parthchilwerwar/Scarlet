@@ -226,6 +226,20 @@ test "any keys with any cursors leave them in order, and undoing everything brin
     let _ = sels
 }
 
+test "signs and blanks that a cursor stands at are found again beside letters, too, and the chosen ones stay among them" {
+    for (at, n) in [(3u64, 4u64), (10, 4), (6, 2)] {
+        let d = Doc.new("a = b;\nc = (d);")
+        d.place(at, false)
+        assert d.add_next()
+        let was = d.sel
+        assert d.add_all_same() == n && d.sel == was && d.cursors() == n
+        let d = Doc.new("a = b;\nc = (d);")
+        d.place(at, false)
+        for _ in 0..n { assert d.add_next() }
+        assert !d.add_next() && d.cursors() == n
+    }
+}
+
 test "Ctrl+D takes the word, then the next place with the same whole word, round at the end, and no more than there are" {
     let d = Doc.new("cat concat cat\nCat cat.")
     d.place(12, false)

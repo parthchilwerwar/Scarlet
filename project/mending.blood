@@ -156,8 +156,7 @@ pub fn mend(root: str, all: Vec<Mending>) -> std.Result<Vec<Mending>, str> needs
     for m in all {
         let path = join(root, m.rel)
         if !(v.stands_at(m.rel, false) is .File) { return .Err("${m.rel} is not where it was.") }
-        // Swapping a new file in would work, and is not what whoever locked it wants.
-        if (try std.sys.Fs.stat(path)).ok() is .Some(st) { if st.mode.to_u32() & 0o777 != 0 && st.mode.to_u32() & 0o200 == 0 { return .Err("${m.rel} can only be read.") } }
+        if is_locked(path) { return .Err("${m.rel} can only be read.") }
         let was = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return .Err("${m.rel}: ${why(kind)}") }
         let now = text_in(was, .Some(m.coding))
         let done: Option<(str, Mending)> = if now is .Some((words, c)) { if c == m.coding { m.on(words) } else { .None } } else { .None }

@@ -26,6 +26,11 @@ fn Desk.hear(mut k: Desk, move n: agent.News) needs { std.sys.Fs } {
     k.r.show()
     k.settle()
 }
+/// The reply `no` comes, and ends well.
+fn Desk.replies(mut k: Desk, no: u64) needs { std.sys.Fs } {
+    k.hear(.Words { no, text: "Yes." })
+    k.hear(.Done { no, end: .Whole })
+}
 /// Writes into the box and sends it.
 fn Desk.asks(mut k: Desk, words: str) needs { std.sys.Fs } {
     k.keys('l')
@@ -100,7 +105,22 @@ test "Retry asks the same again in place of the reply that failed" {
         k.r.press(at.x + 10.0, at.y + 10.0)
         let (no, again) = k.question()
         assert no == 2 && again == t && k.r.s.chat.talk.said.len() == 2 && said(k, 1) == ""
+        // An answer without a word isn't one, and that is said.
+        k.hear(.Words { no: 2, text: "\n" })
         k.hear(.Done { no: 2, end: .Whole })
+        assert k.r.s.chat.talk.said[1].end == .Failed(.Missed)
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("talk").index(1).child("retry")) else { fail std.sys.io_of(2, "no button") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        assert k.question().0 == 3
+        // Nor is a tool that it asks for where nobody takes it.
+        k.hear(.Words { no: 3, text: "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}</tool_call>" })
+        k.hear(.Done { no: 3, end: .Whole })
+        assert k.r.s.chat.talk.said[1].end == .Failed(.AsWords)
+        let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("talk").index(1).child("retry")) else { fail std.sys.io_of(2, "no button") }
+        k.r.press(at.x + 10.0, at.y + 10.0)
+        assert k.question().0 == 4
+        k.hear(.Words { no: 4, text: "Because." })
+        k.hear(.Done { no: 4, end: .Whole })
         // There is nothing to try again now.
         let c = ui.Cmds.new<Msg>()
         let n = k.r.s.chat.no

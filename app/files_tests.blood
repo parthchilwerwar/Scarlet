@@ -254,6 +254,15 @@ test "a file changed on the disk and here asks which" {
         assert k.tab().clash.is_none() && k.names() == "a.rs* " && on_disk("/p/a.rs") == "theirs again\n"
         k.keys('s')
         assert on_disk("/p/a.rs") == "xone\n" && k.names() == "a.rs "
+        // Changed by somebody and changed back, as another branch of Git and the way back do: there is nothing to ask any more.
+        k.type_in("y")
+        put("/p/a.rs", "theirs\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+        assert k.tab().clash.is_some()
+        put("/p/a.rs", "xone\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+        assert k.tab().clash.is_none() && k.text() == "xyone\n" && k.names() == "a.rs* "
+        k.r.ctrl('z')
         // Changed once more after that answer: asked again.
         k.type_in("z")
         put("/p/a.rs", "new\n")?
@@ -296,6 +305,31 @@ test "late news for a closed tab or another folder does nothing" {
     }
 }
 
+test "Enter takes the main answer of a question, Tab goes to the others, and nothing is deleted for good by an Enter" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.type_in("x")
+        k.does(.CloseHere)
+        assert k.r.s.ask.is_some()
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_none() && k.names() == "" && on_disk("/p/a.rs") == "xone\n"
+        k.does(.Row("a.rs"))
+        k.type_in("y")
+        k.does(.CloseHere)
+        // "Don't save" comes round from the last one.
+        k.r.hit(.Tab)
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_none() && on_disk("/p/a.rs") == "xone\n"
+        k.does(.Delete("a.rs"))
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_some() && std.sys.Fs.exists("/p/a.rs")?
+    }
+}
+
 test "new, renamed and deleted from the tree" {
     provide { std.sys.MemFs } {
         let k = desk()?
@@ -322,6 +356,14 @@ test "new, renamed and deleted from the tree" {
         k.does(.Delete("a.rs"))
         k.does(.Yes)
         assert k.names() == "d.rs* " && k.text() == "mine!"
+        // A name that isn't changed stays, whatever blanks are in it.
+        put("/p/ a ", "")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: [" a "] }))
+        k.does(.Rename(" a "))
+        k.does(.NameDone)
+        assert std.sys.Fs.exists("/p/ a ")?
+        k.does(.Delete(" a "))
+        k.does(.Yes)
         for bad in ["../x", "a:b", "/x", ".", "a/../b", "x."] {
             k.does(.New { dir: "", folder: false })
             k.does(.NameText(bad.clone()))
@@ -379,6 +421,47 @@ test "tabs: Ctrl+Tab, pulling one along, and one that is far to the right" {
         k.settle()
         let p = k.r.s.strip()
         assert k.r.s.at >= p.first && k.r.s.at < p.first + p.shown
+        // In a full strip a tab stays under the pointer that takes it, and goes where it is pulled.
+        k.r.show()
+        let strip = ui.key("window").child("all").child("mid").child("tabs").child("open")
+        let assert .Some(all) = k.r.w.rect_of(strip)
+        let assert .Some(end) = k.r.w.rect_of(strip.index(k.r.s.tabs[p.first + p.shown - 1].id))
+        assert end.x + end.w <= all.x + all.w
+        let w = p.w + TAB_GAP
+        let id = k.r.s.tabs[p.first + 1].id
+        k.r.turn(.Down { x: x + w, y: 20.0 })
+        assert k.r.s.at == p.first + 1 && k.r.s.strip() == p
+        k.r.turn(.Move { x: x + w * 2.2, y: 20.0 })
+        assert k.r.s.tabs[p.first + 2].id == id && k.r.s.strip() == p
+        // Past the left end, the strip goes on.
+        k.r.turn(.Move { x: 5.0, y: 20.0 })
+        k.r.turn(.Move { x: 4.0, y: 20.0 })
+        k.r.turn(.Up { x: 4.0, y: 20.0 })
+        assert k.r.s.tabs[p.first - 2].id == id && k.r.s.strip().first == p.first - 2
+    }
+}
+
+test "a file whose changes were not saved at the end is open again at the next start" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.does(.Row("b.rs"))
+        k.type_in("y")
+        k.does(.Leave)
+        k.does(.No)
+        assert k.r.s.ending && k.names() == "a.rs " && on_disk("/p/b.rs") == "two\n"
+        let next = Desk { r: rig(State {}), d: project.Disk {} }
+        let c = ui.Cmds.new<Msg>()
+        assert next.r.s.bring_back(k.r.s.last, mut c)
+        next.settle()
+        assert next.names() == "a.rs b.rs " && next.r.s.at == 1 && next.text() == "two\n"
+        // Somebody who stays after all, and ends it later with everything saved, finds what was open then.
+        next.type_in("y")
+        next.does(.Leave)
+        next.r.hit(.Escape)
+        next.keys('s')
+        next.does(.Leave)
+        assert next.r.s.ending && next.r.s.last.is_empty()
     }
 }
 

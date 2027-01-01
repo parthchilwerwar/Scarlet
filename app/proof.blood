@@ -224,7 +224,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     if all.is_empty() && waits.is_empty() && denied.is_empty() && ran == 0 { return .None }
     let wait: str = if waits.is_empty() { "" } else { "${agent.count_of(waits.len(), "file")} ${if waits.len() == 1 { "waits" } else { "wait" }} for your answer" }
     let state: str = if loose == 0 { if away == 0 { ", saved" } else { "" } } else if loose == all.len() { ", not saved" } else { ", $loose not saved" }
-    out.rows.push(if all.is_empty() { (.Told, if !wait.is_empty() { "Nothing is changed yet: $wait" } else if !denied.is_empty() { "Nothing was changed: you turned it down" } else { "No file was changed" }) } else { (if loose > 0 { Weighs.Mind } else { Weighs.Good }, "${if back == all.len() { "You took back ${agent.count_of(back, "file")}" } else { "${agent.count_of(all.len(), "file")} changed" }}${if vague { "" } else { lines_words(more, less) }}$state${if wait.is_empty() { "" } else { ". $wait" }}") })
+    out.rows.push(if all.is_empty() { (.Told, if !wait.is_empty() { "Nothing is changed yet: $wait" } else if !denied.is_empty() { "Nothing was changed: you turned it down" } else { "No change was proposed" }) } else { (if loose > 0 { Weighs.Mind } else { Weighs.Good }, "${if back == all.len() { "You took back ${agent.count_of(back, "file")}" } else { "${agent.count_of(all.len(), "file")} changed" }}${if vague { "" } else { lines_words(more, less) }}$state${if wait.is_empty() { "" } else { ". $wait" }}") })
     // How many commands had run when something was accepted last.
     let changed_at: u64 = 0
     for k in s.legs_after(from)..s.back_to.legs.len() { if !s.back_to.legs[k].files.is_empty() { changed_at = s.back_to.legs[k].ran } }
@@ -252,6 +252,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     } } }
     if !where_.is_empty() { out.rows.push((.Mind, "${counted_faults(wrong, careful)} in ${few_named(where_)}")) }
     if !names.is_empty() { out.more.push((.Told, if looked == 0 { "No language server looked at the changed files" } else { "Language servers looked at $looked of ${agent.count_of(names.len(), "changed file")}: ${counted_faults(wrong, careful)}" })) }
+    if ran > 0 { out.more.push((.Told, "What a command changed in files by itself isn't counted here.")) }
     out.more.push((.Told, "This is what Scarlet did and saw itself. Nothing of it comes from the agent."))
     .Some(out)
 }

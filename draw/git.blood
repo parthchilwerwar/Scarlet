@@ -79,6 +79,9 @@ fn draw_marks(mut v: ui.View<Msg>, t: Tab, h: f32) {
     }
 }
 
+/// How high the part is where the list of changes is seen.
+fn State.listed_room(s: State, r: project.RepoState) -> f32 { std.f32.max(s.h - TABS_H - commit_h(s, r) - 8.0, TREE_ROW) }
+
 /// The list of changes, in the place of the files.
 fn draw_listed(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(r) = s.git.now else { return }
@@ -89,12 +92,12 @@ fn draw_listed(mut v: ui.View<Msg>, look: Look, s: State) {
         empty(mut v, look, "none", s.width_of(.Files), .Check, "Nothing changed", "All files are as they were at the last commit.") { _v => }
         return
     }
-    let room = std.f32.max(s.h - TABS_H - commit_h(s, r) - 8.0, TREE_ROW)
+    let room = s.listed_room(r)
     let count = rows.len()
     let top = std.f32.clamp(s.git.top, 0.0, std.f32.max(count.to_f32() * TREE_ROW - room, 0.0))
     let first = std.num.min((top / TREE_ROW).to_u64(), count)
     let end = std.num.min(first + (room / TREE_ROW).to_u64() + 2, count)
-    v.list("changes", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * TREE_ROW, sticky: .None, count }) { v =>
+    v.list("changes", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * TREE_ROW - top, sticky: .None, count }) { v =>
         for i in first..end {
             match rows[i] {
                 .Head { part, n } => draw_part(mut v, look, part, n, i)

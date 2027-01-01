@@ -306,6 +306,24 @@ test "up and down keep their column" {
     assert d.sel == Sel { anchor: 16, caret: 0 }
 }
 
+test "where only the first places are kept the others are found from where one stands" (seed: u64, mut t: std.Tape) {
+    let words: str = ""
+    for _ in 0..t.pick(4000) { words.push(["cat", "Cat", " ", "न", "dog dog dog dog dog ", "\n"][t.pick(6)]) }
+    if t.pick(2) == 0 { words.push(std.text.repeat("-", 70_000)) }
+    if t.pick(2) == 0 { words.push("cat") }
+    let b = Buffer.new(words)
+    let q = Query { text: "cat", case: t.pick(2) == 0, word: t.pick(3) == 0 }
+    let all = b.find_all(q, std.u64.MAX)
+    let few = b.find_all(q, 1 + t.pick(20))
+    for _ in 0u64..8 {
+        let (at, back) = (b.snap(t.pick(b.len() + 1)), t.pick(2) == 0)
+        let want = hit_from(all, at, back).map({ move i => all[i] })
+        // One that begins inside another is none.
+        let inside = all.any({ x => x.from < at && at < x.to })
+        assert inside && !back || b.hit_near(q, few, at, back) == want
+    }
+}
+
 test "finding" (seed: u64, mut t: std.Tape) {
     let b = Buffer.new("Cat cat concat\ncat's CAT")
     assert b.find_all(Query { text: "cat" }, 99).len() == 5

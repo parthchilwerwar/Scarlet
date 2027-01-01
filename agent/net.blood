@@ -238,9 +238,13 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                 let q = asking(talk, model, hands, by, lore, way, bare, bounds)
                 if at.by is .LlamaCpp && way.wire is .Chat && q.body.starts_with("{") { q.body = "{\"return_progress\":true,${q.body[1..]}" }
                 let (r, thought, read) = (Reader { wire: way.wire }, false, Pace {})
-                let gone = Net.call(Call { url: "${at_root(way.url)}${q.path}", key: Key { words: key.words.clone() }, body: q.body.clone(), wire: way.wire }, on) { bytes =>
+                // A model that repeats itself may never end, and no reply that is meant is as long as this.
+                let much = std.cell.Cell.new(false)
+                let gone = Net.call(Call { url: "${at_root(way.url)}${q.path}", key: Key { words: key.words.clone() }, body: q.body.clone(), wire: way.wire }, { => on() && !much.get() }) { bytes =>
+                    if much.get() { return }
                     let text: str = ""
                     r.feed(bytes, mut text)
+                    much.set(r.size > REPLY_MOST)
                     if r.read != read {
                         read = r.read
                         tell(.Reads { no, how: read })
@@ -251,7 +255,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                     }
                 }
                 let text: str = ""
-                let end = r.end(gone, model, key, mut text)
+                let end = if much.get() && on() { End.Failed(.Full) } else { r.end(gone, model, key, mut text) }
                 // Asked again in another way; each of these can happen once.
                 if end is .Failed(_) && r.wants_responses() {
                     way.wire = .Responses

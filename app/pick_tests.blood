@@ -132,6 +132,50 @@ test "the chosen line goes past the names of files, and a page stops at the end"
     assert picked(r).at == 17
 }
 
+/// Where row `i` of a list is drawn.
+priv fn line_y(r: Rig, list: ui.Id, i: u64) -> f32 { if r.w.rect_of(list.index(i)) is .Some(x) { x.y } else { -1000.0 } }
+
+test "a list that is scrolled by a part of a row is drawn that part higher, and its last line can be seen, also in a low window" {
+    for h in [800.0f32, 480.0] {
+        let s = made()
+        s.h = h
+        s.tree = project.Tree {}
+        let all: Vec<project.Entry> = []
+        for i in 0u64..60 { all.push(project.Entry { name: "f$i" }) }
+        s.tree.put("", move all)
+        let r = rig(move s)
+        let tree = ui.key("window").child("all").child("files").child("tree")
+        let y = line_y(r, tree, 3)
+        r.turn(.Wheel { x: 100.0, y: 300.0, dy: 10.0 })
+        assert r.s.tree_top == 10.0 && line_y(r, tree, 3) == y - 10.0
+        r.turn(.Wheel { x: 100.0, y: 300.0, dy: 9000.0 })
+        assert line_y(r, tree, 59) + TREE_ROW <= h
+        r.turn(.Wheel { x: 100.0, y: 300.0, dy: -10.0 })
+        assert line_y(r, tree, 59) + TREE_ROW <= h + 10.0
+        r.ctrl_shift('p')
+        let n = picked(r).items.len()
+        let list = ui.key("window").child("pick").child("panel").child("in").child("list")
+        let y = line_y(r, list, 0)
+        r.turn(.Wheel { x: 640.0, y: 250.0, dy: 10.0 })
+        assert line_y(r, list, 1) == y + PICK_ROW - 10.0
+        r.turn(.Wheel { x: 640.0, y: 250.0, dy: 9000.0 })
+        let last = line_y(r, list, n - 1)
+        assert last > y && last + PICK_ROW <= y + PICK_ROW * r.s.pick_rows(picked(r)).to_f32()
+        // With the keys too, and back to the first with the wheel, whatever is chosen.
+        r.turn(.Wheel { x: 640.0, y: 250.0, dy: -9000.0 })
+        for _ in 0u64..20 { r.hit(.Down) }
+        let at = line_y(r, list, picked(r).at)
+        assert at >= y && at + PICK_ROW <= y + PICK_ROW * r.s.pick_rows(picked(r)).to_f32()
+        r.turn(.Wheel { x: 640.0, y: 250.0, dy: -9000.0 })
+        assert line_y(r, list, 0) == y
+        for _ in 0u64..10 { r.hit(.Down) }
+        let c = ui.Cmds.new<Msg>()
+        on(mut r.s, .Resized { w: 900.0, h: 380.0, scale: 1.0, focused: true }, mut c)
+        r.show()
+        assert line_y(r, list, picked(r).at) > 0.0
+    }
+}
+
 test "Enter opens the file at the place that was found" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/p/src")?

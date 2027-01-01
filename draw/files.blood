@@ -20,12 +20,11 @@ fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             return
         }
         if s.naming is .Some(n) { draw_naming(mut v, look, n) }
-        let room = std.f32.max(s.h - TABS_H - 8.0 - (if s.naming.is_some() { NAMING_H } else { 0.0 }), TREE_ROW)
-        let count = s.tree.rows.len()
-        let top = std.f32.clamp(s.tree_top, 0.0, std.f32.max(count.to_f32() * TREE_ROW - room, 0.0))
+        let (room, count) = (s.tree_room(), s.tree.rows.len())
+        let top = std.f32.min(s.tree_top, s.tree_most())
         let first = std.num.min((top / TREE_ROW).to_u64(), count)
         let end = std.num.min(first + (room / TREE_ROW).to_u64() + 2, count)
-        v.list("tree", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * TREE_ROW, sticky: .None, count }) { v =>
+        v.list("tree", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * TREE_ROW - top, sticky: .None, count }) { v =>
             for i in first..end { draw_row(mut v, look, s, s.tree.rows[i], i) }
         }
         v.on_input { move e => match e.kind {
@@ -35,6 +34,10 @@ fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         } }
     }
 }
+
+/// How high the part is where the tree is seen, and how far it can be scrolled.
+fn State.tree_room(s: State) -> f32 { std.f32.max(s.h - TABS_H - 8.0 - (if s.naming.is_some() { NAMING_H } else { 0.0 }), TREE_ROW) }
+fn State.tree_most(s: State) -> f32 { std.f32.max(s.tree.rows.len().to_f32() * TREE_ROW - s.tree_room(), 0.0) }
 
 priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u64) {
     let on = s.row == r.rel
@@ -52,7 +55,8 @@ priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u
     let state = if s.git.kinds.get_cloned(r.rel) is .Some(k) { say_kind(k) } else if r.ignored { "left out by Git" } else { "" }
     v.describe((if on { ui.SELECTED } else { ui.SELECTABLE }) | (if r.dir && r.open { ui.EXPANDED } else { 0u8 }), if r.dir { "${if r.open { "open folder" } else { "folder" }}${if state.is_empty() { "" } else { ", $state" }}" } else { state })
     let (rel, dir) = (r.rel.clone(), r.dir)
-    v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }
+    // Only presses: what a row listens to doesn't reach the list, and the wheel is for that.
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }
 }
 
 const NAMING_H: f32 = 62.0

@@ -50,6 +50,24 @@ test "a yes to deleting a file never deletes a folder that took its place" {
     }
 }
 
+test "a yes to deleting a file that is gone already leaves no tab that would bring it back" {
+    provide { std.sys.MemFs } { for seen in [false, true] {
+        let k = review_desk()?
+        assert !k.takes([del_file("b.rs")])[0].refused
+        std.sys.Fs.remove("/p/b.rs")?
+        if seen {
+            k.does(.Got(.Touched { no: k.r.s.no, rels: ["b.rs"] }))
+            assert k.r.s.tabs[k.tab_named("b.rs")].gone
+        }
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert on_disk("/p/b.rs") == "(none)" && !k.r.s.tabs.any({ t => t.name == "b.rs" }) && k.noted() != "b.rs was not deleted. It is not there any more."
+        // Going back brings it.
+        let old = k.r.s.back_to.legs[k.r.s.back_to.legs.len() - 1].files[0]
+        assert old.act == "went" && k.r.s.text_kept(old.was) == .Some("bee\n")
+    } }
+}
+
 test "a yes to deleting a file doesn't delete one that was changed since" {
     provide { std.sys.MemFs } {
         let k = review_desk()?
