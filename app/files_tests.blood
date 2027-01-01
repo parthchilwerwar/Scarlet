@@ -305,6 +305,31 @@ test "late news for a closed tab or another folder does nothing" {
     }
 }
 
+test "Enter takes the main answer of a question, Tab goes to the others, and nothing is deleted for good by an Enter" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.type_in("x")
+        k.does(.CloseHere)
+        assert k.r.s.ask.is_some()
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_none() && k.names() == "" && on_disk("/p/a.rs") == "xone\n"
+        k.does(.Row("a.rs"))
+        k.type_in("y")
+        k.does(.CloseHere)
+        // "Don't save" comes round from the last one.
+        k.r.hit(.Tab)
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_none() && on_disk("/p/a.rs") == "xone\n"
+        k.does(.Delete("a.rs"))
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.ask.is_some() && std.sys.Fs.exists("/p/a.rs")?
+    }
+}
+
 test "new, renamed and deleted from the tree" {
     provide { std.sys.MemFs } {
         let k = desk()?
