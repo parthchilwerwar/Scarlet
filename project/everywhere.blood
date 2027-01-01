@@ -41,7 +41,8 @@ fn usual_ignores(env: Vec<str>) -> str { in_dir(git_folder(env), "ignore") }
 priv fn ignores_for(move root: str, env: Vec<str>, known: std.sync.Shared<std.sync.Mutex<(str, str)>>) -> str needs { std.sys.Fs, std.sys.Process } {
     let files = settings_files(root, env)
     let key = root.clone()
-    for x in files { if (try std.sys.Fs.stat(x)).ok() is .Some(st) { key.push("\n$x ${st.len} ${st.modified.ns}") } }
+    // Settings that are kept elsewhere, with a link in their place, change there.
+    for x in files { if (try std.sys.Fs.stat(led_to(x))).ok() is .Some(st) { key.push("\n$x ${st.len} ${st.modified.ns}") } }
     let had: Option<str> = known.with_mutex { mut k => if k.0 == key { .Some(k.1.clone()) } else { .None } }
     if had is .Some(x) { return x }
     let other = files.any({ x =>

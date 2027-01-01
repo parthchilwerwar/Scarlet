@@ -7,8 +7,10 @@ test "what the person leaves out of all repositories is left out here, too" {
             let (r, home) = ("$d/r", "$d/home")
             for (f, t) in [
                 ("$r/.git/HEAD", "ref: refs/heads/main\n"), ("$r/.git/objects/x", ""), ("$r/.git/refs/x", ""), ("$r/.git/config", "[core]\n\trepositoryformatversion = 0\n"), ("$r/.gitignore", "!kept.mine\n")
-                ("$r/a.txt", "a"), ("$r/a.mine", "a"), ("$r/kept.mine", "a"), ("$r/in/b.mine", "a"), ("$r/in/b.other", "a"), ("$home/.config/git/ignore", "# all\n*.mine\n"), ("$home/rest", "*.other\n")
+                ("$r/a.txt", "a"), ("$r/a.mine", "a"), ("$r/kept.mine", "a"), ("$r/in/b.mine", "a"), ("$r/in/b.other", "a"), ("$home/.config/git/ignore", "# all\n*.mine\n"), ("$home/rest", "*.other\n"), ("$home/dots/gitconfig", "")
             ] { lay(f, std.bytes.of_str(t))? }
+            // Windows doesn't let everybody make links.
+            let linked = (try std.sys.Fs.symlink("$home/dots/gitconfig", "$home/.gitconfig")).ok().is_some()
             let env: Vec<str> = ["HOME=$home", "GIT_CONFIG_NOSYSTEM=1"]
             for (k, v) in std.sys.Env.vars() { if !k.starts_with("GIT_") && !k.starts_with("XDG_") && k != "HOME" && !k.is_empty() { env.push("$k=$v") } }
             let known = std.sync.Shared.new_mutex(("", ""))
@@ -26,11 +28,13 @@ test "what the person leaves out of all repositories is left out here, too" {
                 assert seen == [".gitignore", "a.txt", "in/b.other", "kept.mine"]
                 // Another file is named, in settings that the person's own ones bring in. That is noticed while the window is open.
                 lay("$home/more", std.bytes.of_str("[core]\n\texcludesFile = ~/rest\n"))?
-                lay("$home/.gitconfig", std.bytes.of_str("[include]\n\tpath = more\n"))?
+                lay(if linked { "$home/dots/gitconfig" } else { "$home/.gitconfig" }, std.bytes.of_str("[include]\n\tpath = more\n"))?
                 assert standing(r, "a.mine") is .File && standing("$r/in", "b.other") is .Hidden
                 // Any other link leads where it did.
-                std.sys.Fs.symlink("a.txt", "$r/link")?
-                assert std.sys.Fs.read_link("$r/link")? == "a.txt"
+                if linked {
+                    std.sys.Fs.symlink("a.txt", "$r/link")?
+                    assert std.sys.Fs.read_link("$r/link")? == "a.txt"
+                }
             }
         }?
     }
