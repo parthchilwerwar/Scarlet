@@ -319,10 +319,12 @@ fn State.tend_servers(mut s: State) {
 fn State.saved_for_server(mut s: State, id: u64) { for (x, k) in s.serve.given { if x == id { s.serve.asks.push((k, s.no, .Saved(id))) } } }
 /// Files changed on the disk; each with whether it is still there.
 fn State.touched_for_servers(mut s: State, rels: Vec<str>, gone: Vec<str>) {
+    let lost: std.Set<str> = std.Set.new()
+    for x in gone { lost.insert(x.clone()) }
     for k in 0..s.serve.all.len() {
         if !is_up(s.serve.all[k].stand) || rels.is_empty() { continue }
         let all: Vec<(str, bool)> = []
-        for x in rels { all.push((x.clone(), !gone.contains(x))) }
+        for x in rels { all.push((x.clone(), !lost.contains(x))) }
         s.serve.asks.push((k, s.no, .Touched(all)))
     }
 }

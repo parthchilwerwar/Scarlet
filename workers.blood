@@ -74,7 +74,11 @@ priv fn watch_folder(no: u64, root: str, inbox: std.sync.Channel<(u64, str)>, ne
         let _ = w.next_batch(mut out, ROUND_MS)?
         let lost: Vec<watch.Overflow> = []
         let rels: Vec<str> = []
-        for e in out { if project.rel_of(root, e.path) is .Some(rel) { if !rels.contains(rel) { rels.push(rel) } } }
+        let seen: std.Set<str> = std.Set.new()
+        for e in out { if project.rel_of(root, e.path) is .Some(rel) { if !seen.contains(rel) {
+            seen.insert(rel.clone())
+            rels.push(rel)
+        } } }
         if w.take_overflow(mut lost) > 0 { rels = [] } else if rels.is_empty() { continue }
         let gone: Vec<str> = []
         for x in rels { if !(std.sys.Fs.exists(project.join(root, x)) ?? true) { gone.push(x.clone()) } }

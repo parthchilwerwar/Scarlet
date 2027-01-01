@@ -657,7 +657,9 @@ fn State.touched(mut s: State, rels: Vec<str>) {
         s.look_at("")
         s.look_for_lore()
     }
+    let all: std.Set<str> = std.Set.new()
     for rel in rels {
+        all.insert(rel.clone())
         if project.name_of(rel) == ".gitignore" {
             // What is left out may be anywhere below.
             s.jobs.push(project.Job.Forget { no: s.no })
@@ -666,7 +668,13 @@ fn State.touched(mut s: State, rels: Vec<str>) {
         s.lore_touched(rel)
         let dir = project.folder_of(rel)
         if open.contains(dir) && !dirs.contains(dir) { dirs.push(dir) }
-        s.look_at(rel)
+    }
+    // Another branch changes tens of thousands of files at once: each tab is looked at once, and not for each of them.
+    for t in s.tabs {
+        if t.path.is_empty() || t.page is .Waiting { continue }
+        let .Some(x) = project.rel_of(s.root, t.path) else { continue }
+        while !x.is_empty() && !all.contains(x) { x = project.folder_of(x) }
+        if all.contains(x) { s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.wish }) }
     }
     for d in dirs { s.jobs.push(project.Job.List { no: s.no, rel: d.clone() }) }
 }
