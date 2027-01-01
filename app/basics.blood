@@ -9,6 +9,8 @@ pub struct Basics {
     /// What was copied from several cursors, and the one text that it became for others.
     pub pieces: Vec<str> = []
     pub copied: str = ""
+    /// How far the wheel was turned for a step of the size.
+    pub turned: f32 = 0.0
     /// The last replacement in the project.
     pub sweep: Option<Sweep> = .None
 }
@@ -19,6 +21,9 @@ pub struct LineBox { pub words: str = "", pub tab: u64, pub sel: text.Sel, pub t
 /// A line and a place in it, as people count: both begin with 1.
 @derive(Copy, Eq, Show)
 pub struct LineCol { pub line: u64 = 1, pub col: u64 = 1 }
+
+@derive(Copy, Eq, Show)
+pub enum ZoomStep { Larger, Smaller, Same }
 
 pub enum BasicMsg {
     /// The box that goes to a line: opened, written in, taken, left.
@@ -39,6 +44,9 @@ pub enum BasicMsg {
     AllSame
     LineMore(bool)
     PressMore { x: f32, y: f32, clicks: u32 }
+    /// The whole window larger or smaller.
+    Zoom(ZoomStep)
+    ZoomWheel(f32)
 }
 
 fn line_box_id() -> ui.Id { ui.key("window").child("to-line").child("panel").child("in").child("q").child("f") }
@@ -103,6 +111,12 @@ fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
             s.reveal()
             s.wake()
             c.focus(code_id())
+        }
+        .Zoom(x) => s.zoom_by(x)
+        .ZoomWheel(dy) => {
+            // One step for a notch of a wheel, which is 24 to 40 points; a touchpad comes in many small ones.
+            s.basics.turned += dy
+            if s.basics.turned.abs() >= 24.0 { s.zoom_by(if std.mem.replace(mut s.basics.turned, 0.0) < 0.0 { .Larger } else { .Smaller }) }
         }
         .PressMore { x, y, clicks } => if s.has_text() {
             let at = s.tabs[s.at].byte_at(x, y)

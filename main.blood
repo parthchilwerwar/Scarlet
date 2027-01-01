@@ -55,6 +55,23 @@ fn told(what: str, took: Vec<u64>) -> str {
     "$what: middle ${ms(v[v.len() / 2])} ms, 99 of 100 within ${ms(v[v.len() * 99 / 100])} ms, longest ${ms(v[v.len() - 1])} ms, $late of ${v.len()} frames over 16.7 ms\n"
 }
 
+/// How large the window is in points of 100 percent, when it has `w` by `h` at `zoom`. Points are whole, so a small difference is none.
+fn whole_of(was: ui.Size, w: f32, h: f32, zoom: u32) -> ui.Size {
+    let k = zoom.to_f32() / 100.0
+    if (w * k - was.w).abs() <= k && (h * k - was.h).abs() <= k { was } else { ui.Size { w: w * k, h: h * k } }
+}
+/// Draws everything in the window larger or smaller, and keeps the window as large as it is. The toolkit's own way changes its size with the
+/// content, so that is undone: what shrinks it comes first, for what grows it beyond the screen would be cut.
+fn zoom_window(mut w: ui.Window, was: u32, to: u32, whole: ui.Size) needs { ui.WindowHost } {
+    let k = to.to_f32() / 100.0
+    let (pw, ph) = (std.f32.round(whole.w / k).to_u32(), std.f32.round(whole.h / k).to_u32())
+    if to < was { let _ = w.set_ui_scale(to.to_u64() * 10) } else { let _ = w.set_min_size(WINDOW_MIN.w / k, WINDOW_MIN.h / k) }
+    w.set_logical_size(pw, ph)
+    if to < was { let _ = w.set_min_size(WINDOW_MIN.w / k, WINDOW_MIN.h / k) } else { let _ = w.set_ui_scale(to.to_u64() * 10) }
+    // Nobody is told of a size that was set by the program itself.
+    let _ = w.post_event(ui.engine.EV_RESIZE, 0, pw.to_i32() * 16, ph.to_i32() * 16)
+}
+
 /// Does at once what the last message asked of the window, so that it happens before the next key.
 /// Before the window is open it does nothing, and the wishes stay.
 fn grant(mut s: State, window: u64, mut c: ui.Cmds<Msg>) needs { ui.WindowHost } {
@@ -236,6 +253,9 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     s.w = how.w
     s.h = how.h
     let dressed = false
+    // What the window is drawn at, in percent, and its size in points of 100 percent.
+    let zoomed: u32 = 100
+    let whole = ui.Size { w: how.w, h: how.h }
     let pulled = false
     let turns: u64 = 0
     let took: Vec<u64> = []
@@ -257,7 +277,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             spent.with { mut n => n = mine.elapsed_ns() }
             r.wake_now()
         }
-        look.k = s.scale
+        look.k = s.scale * zoomed.to_f32() / 100.0
+        look.low = s.h < 470.0
         if turns < 8 { r.wake_now() }
         // On X11 a key that comes in just while a picture is handed over is noticed only at the next wake: about one in a thousand stood still
         // until the caret blinked. So after each picture the window looks three times by itself, which costs nothing when there is nothing.
@@ -404,6 +425,12 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         if !dressed {
             dressed = true
             let _ = r.with_window(ui.app.MAIN) { mut w => set_type(mut w, fonts_dir()) }
+            r.invalidate(ui.app.MAIN)
+        }
+        if s.zoom() != zoomed {
+            whole = whole_of(whole, s.w, s.h, zoomed)
+            let _ = r.with_window(ui.app.MAIN) { mut w => zoom_window(mut w, zoomed, s.zoom(), whole) }
+            zoomed = s.zoom()
             r.invalidate(ui.app.MAIN)
         }
         let _ = r.with_window(ui.app.MAIN) { mut w =>

@@ -88,6 +88,7 @@ fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 /// The keys that work anywhere in the window. Ctrl comes as `cmd` everywhere but on the Mac.
 priv fn keys(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
+    for (key, mods, msg) in zoom_keys() { v.key(key, mods, msg.clone()) }
     if s.key.is_some() { return }
     // The form has its own.
     if (s.crew.form.is_some() || s.settings.open) && s.ask.is_none() { return }
@@ -202,8 +203,11 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
-            word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            // A small window that is drawn larger has room for the first things only.
+            if s.mid_w() > 340.0 {
+                word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
+                word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            }
             draw_server(mut v, look, s)
         }
     }

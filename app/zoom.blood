@@ -1,0 +1,39 @@
+/// The size of everything in the window. The toolkit draws larger or smaller by itself, with sharp letters, and everything in `State` stays
+/// in its points: at 160 percent a window simply has fewer of them.
+namespace scarlet
+
+/// The steps of Ctrl+Plus and Ctrl+Minus, in percent. The toolkit goes no further.
+const ZOOMS: [u32; 9] = [75, 80, 90, 100, 110, 120, 130, 145, 160]
+
+/// In percent, as the window can be drawn.
+pub fn State.zoom(s: State) -> u32 { std.num.clamp(s.settings.prefs.zoom, ZOOMS[0], ZOOMS[ZOOMS.len() - 1]) }
+
+/// One step larger, one smaller, or as it was made.
+fn State.zoom_by(mut s: State, way: ZoomStep) {
+    let now = s.zoom()
+    let to = 100u32
+    match way {
+        .Larger => {
+            to = ZOOMS[ZOOMS.len() - 1]
+            for z in ZOOMS { if z > now && z < to { to = z } }
+        }
+        .Smaller => {
+            to = ZOOMS[0]
+            for z in ZOOMS { if z < now && z > to { to = z } }
+        }
+        .Same => {}
+    }
+    if to == s.settings.prefs.zoom { return }
+    s.settings.prefs = Prefs { zoom: to, ..s.settings.prefs.clone() }
+    s.keep_settings()
+}
+
+/// Where both panels and the editor don't fit, the panel that was opened last stays, or the agent. The other comes back with the room.
+fn State.fit_sides(mut s: State) {
+    let narrow = s.w < FILES_MIN + AGENT_MIN + MID_MIN
+    if narrow && s.files.shown && s.agent.shown {
+        s.tucked = .Some(if s.files_were { .Files } else { .Agent })
+        if s.files_were { s.files.shown = false } else { s.agent.shown = false }
+    } else if !narrow { if std.mem.take(mut s.tucked) is .Some(x) { if x is .Files { s.files.shown = true } else { s.agent.shown = true } } }
+    s.files_were = s.files.shown
+}
