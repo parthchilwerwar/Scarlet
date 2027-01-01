@@ -1,0 +1,156 @@
+/// Whether a command ran tests, and whether its exit code says how they ended. Plain rules: what they aren't sure of is called unsure.
+namespace scarlet.agent
+
+@derive(Copy, Eq, Show)
+pub struct Tested {
+    /// It is known to run tests. Otherwise it only looks like it.
+    pub sure: bool
+    /// Its exit code is that of the tests, and not of something behind them.
+    pub tells: bool
+}
+
+/// A part of a command line, and what comes behind it: "&&", "||", "|", ";", "&" or "".
+priv struct CommandPart { words: Vec<str>, then: str }
+
+/// The commands of a line. Quotes hold together what is in them.
+priv fn command_parts(line: str) -> Vec<CommandPart> {
+    let b: [u8] = line
+    let out: Vec<CommandPart> = []
+    let words: Vec<str> = []
+    let (word, in_word, quote, i): (str, bool, u8, u64) = ("", false, 0, 0)
+    while i < b.len() {
+        let c = b[i]
+        let n = scarlet.text.after(line, i)
+        if quote != 0 {
+            if c == quote { quote = 0 } else { word.push(line[i..n]) }
+            i = n
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+            in_word = true
+            i = n
+            continue
+        }
+        if c == '\\' && n < b.len() && !on_windows() {
+            let z = scarlet.text.after(line, n)
+            if b[n] != '\n' { word.push(line[n..z]) }
+            in_word = true
+            i = z
+            continue
+        }
+        let next: u8 = if i + 1 < b.len() { b[i + 1] } else { 0 }
+        let before: u8 = if i > 0 { b[i - 1] } else { 0 }
+        // `2>&1` and `&>` are no ends.
+        let end: str = if c == '&' && next == '&' { "&&" } else if c == '|' && next == '|' { "||" } else if c == '|' { "|" } else if c == ';' || c == '\n' { ";" } else if c == '&' && before != '>' && next != '>' { "&" } else { "" }
+        if !end.is_empty() || c == ' ' || c == '\t' {
+            if in_word { words.push(std.mem.replace(mut word, "")) }
+            in_word = false
+            if !end.is_empty() {
+                if !words.is_empty() { out.push(CommandPart { words: std.mem.replace(mut words, []), then: end.clone() }) } else if !out.is_empty() && end != ";" { out[out.len() - 1].then = end.clone() }
+                i += end.len()
+                continue
+            }
+            i = n
+            continue
+        }
+        word.push(line[i..n])
+        in_word = true
+        i = n
+    }
+    if in_word { words.push(word) }
+    if !words.is_empty() { out.push(CommandPart { words, then: "" }) }
+    out
+}
+
+priv fn any_of(x: str, all: str) -> bool { all.split(" ").contains(x) }
+/// The name of a program without its place and its ending.
+priv fn program(x: str) -> str {
+    let n = x.replace("\\", "/").split("/")
+    let last = n[n.len() - 1].lower()
+    for end in [".exe", ".cmd", ".bat"] { if last.ends_with(end) { return last[0..last.len() - end.len()].clone() } }
+    last
+}
+/// Without what stands before the program itself: `CI=1`, `time`, `npx`, `uv run`, `python -m`.
+priv fn plain_words(words: Vec<str>) -> Vec<str> {
+    let w = words.clone()
+    for _ in 0u64..8 {
+        if w.is_empty() { return w }
+        let p = program(w[0])
+        let next = if w.len() > 1 { w[1].clone() } else { "" }
+        let is_set = w[0].contains("=") && !w[0].starts_with("=") && !w[0].starts_with("-")
+        let n: u64 = if is_set || any_of(p, "time env sudo npx bunx nice command exec xvfb-run") { 1 } else if any_of(p, "uv poetry pipenv pdm hatch rye") && next == "run" { 2 } else if p == "bundle" && next == "exec" { 2 } else if any_of(p, "pnpm yarn") && next == "exec" { 2 } else if (p.starts_with("python") || p == "py") && next == "-m" { 2 } else if p == "cargo" && next.starts_with("+") { 0 } else { 0 }
+        if p == "cargo" && next.starts_with("+") {
+            let _ = w.remove(1) ?? return w
+            continue
+        }
+        if n == 0 { return w }
+        w = w[n..].to_vec()
+        // What `env` and the like take for themselves.
+        while !w.is_empty() { if w[0].starts_with("-") { w = w[1..].to_vec() } else { break } }
+    }
+    w
+}
+/// None: no tests. Otherwise whether that is sure.
+priv fn is_test(words: Vec<str>) -> Option<bool> {
+    let w = plain_words(words)
+    if w.is_empty() { return .None }
+    let p = program(w[0])
+    // What only looks, tells or builds.
+    if any_of(p, "echo printf cat ls grep rg find git rm mkdir cp mv touch head tail less more sed awk wc cd test [ which diff type dir curl wget chmod open code vim nano export set pip pip3 apt brew") { return .None }
+    for x in w { if any_of(x, "--help --version --collect-only --co --no-run --list --list-tests --listTests --dry-run --fixtures") { return .None } }
+    if any_of(p, "make gmake ninja") { if w.any({ x => x == "-n" || x == "--just-print" }) { return .None } }
+    // The first word that isn't a switch says what it does.
+    let does: str = ""
+    for x in w[1..] { if !x.starts_with("-") && !(x.contains("=") && any_of(p, "make gmake ninja")) {
+        does = x.clone()
+        break
+    } }
+    let then = if w.len() > 2 { w[2].clone() } else { "" }
+    if any_of(p, "pytest py.test unittest tox nox jest vitest mocha ava phpunit rspec ctest bats busted prove elm-test nosetests testem karma gotestsum cargo-nextest tap") { return .Some(true) }
+    let knows = match p {
+        "cargo" => any_of(does, "test t nextest") && !w.any({ x => x == "list" })
+        "go" => does == "test" && !w.contains("-c") && !w.contains("-list")
+        "npm" | "pnpm" | "yarn" | "bun" => any_of(does, "test t tst") || (any_of(does, "run run-script") && (then == "test" || then.starts_with("test:"))) || (p != "npm" && does.starts_with("test:"))
+        "deno" | "dotnet" | "swift" | "mix" | "dart" | "flutter" | "bazel" | "bazelisk" | "stack" | "cabal" | "sbt" | "lein" | "blood" | "meson" | "playwright" | "crystal" | "rails" | "composer" | "nx" | "turbo" | "xcodebuild" | "moon" | "gleam" | "forge" => any_of(does, "test tests spec") || (p == "xcodebuild" && w.contains("test"))
+        "cypress" => does == "run"
+        "zig" => does == "test" || (does == "build" && then == "test")
+        "make" | "gmake" | "ninja" | "just" | "task" | "rake" | "invoke" => w[1..].to_vec().any({ x => any_of(x, "test tests check spec unittest") || x.starts_with("test-") || x.starts_with("test:") })
+        "gradle" | "gradlew" | "mvn" | "mvnw" => w[1..].to_vec().any({ x => any_of(x, "test check verify integrationTest") || x.ends_with(":test") })
+        _ => if p.starts_with("python") || p == "py" { does.ends_with("manage.py") && w.contains("test") } else { false }
+    }
+    if knows { return .Some(true) }
+    // `cargo check` checks types. Others say of a check of their own that they test.
+    if any_of(p, "cargo go deno blood ruff mypy tsc eslint") { return .None }
+    for x in w {
+        let l = x.lower()
+        if l.contains("test") || l.contains("spec.") || l.contains("_spec") || any_of(l, "spec ci verify") || (l == "check" && any_of(p, "npm pnpm yarn bun")) || l.ends_with("check.sh") { return .Some(false) }
+    }
+    .None
+}
+
+/// None: it ran no tests, as far as can be seen.
+pub fn tests_in(command: str) -> Option<Tested> {
+    let all = command_parts(command)
+    let best: Option<Tested> = .None
+    let safe = command.contains("pipefail")
+    for i in 0..all.len() { if is_test(all[i].words) is .Some(sure) {
+        let tells = true
+        for k in i..all.len() { if !(all[k].then.is_empty() || all[k].then == "&&" || (all[k].then == ";" && k + 1 == all.len()) || (all[k].then == "|" && safe)) { tells = false } }
+        let now = Tested { sure, tells }
+        best = if best is .Some(b) { if b.sure && !sure { .Some(b) } else if sure && !b.sure { .Some(now) } else { .Some(Tested { sure, tells: b.tells && tells }) } } else { .Some(now) }
+    } }
+    best
+}
+
+/// What it printed says that there was nothing to test.
+pub fn found_none(printed: str) -> bool {
+    for x in ["Ran 0 tests", "collected 0 items", "no tests ran", "No tests found", "No test files found", "no tests to run", "No tests were found"] { if printed.contains(x) { return !printed.contains(" passed") } }
+    let (none, some) = (false, false)
+    for l in printed.split("\n") {
+        let l = l.trim()
+        if l.starts_with("running ") && (l.ends_with(" tests") || l.ends_with(" test")) { if l == "running 0 tests" { none = true } else { some = true } }
+        if l.ends_with("[no test files]") { none = true } else if l.starts_with("ok ") || l.starts_with("FAIL") || l.starts_with("--- ") { some = true }
+    }
+    none && !some
+}

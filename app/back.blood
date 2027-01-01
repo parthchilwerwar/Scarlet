@@ -181,7 +181,7 @@ priv fn State.is_mute(s: State, rel: str) -> bool {
 /// So many commands ran in this talk.
 priv fn State.count_ran(s: State) -> u64 {
     let n: u64 = 0
-    for x in s.chat.talk.said { for t in x.steps { if t.name == "run_command" && t.done && !t.refused { n += 1 } } }
+    for x in s.chat.talk.said { for t in x.steps { if ran_how(t).is_some() { n += 1 } } }
     n
 }
 fn State.add_turn(mut s: State, t: Turned) {
@@ -315,7 +315,7 @@ const LEGS_MOST: u64 = 200
 // The places to go back to
 
 /// The first leg that was after the message in place `i`.
-priv fn State.legs_after(s: State, i: u64) -> u64 {
+fn State.legs_after(s: State, i: u64) -> u64 {
     let t = s.back_to.legs.len()
     while t > 0 && s.back_to.legs[t - 1].said > i { t -= 1 }
     t
@@ -395,7 +395,7 @@ fn State.ran_since(s: State) -> Vec<str> {
     let out: Vec<str> = []
     let n: u64 = 0
     let from = if m.leg < s.back_to.legs.len() { s.back_to.legs[m.leg].ran } else { s.count_ran() }
-    for i in 0..s.chat.talk.said.len() { for t in s.chat.talk.said[i].steps { if t.name == "run_command" && t.done && !t.refused {
+    for i in 0..s.chat.talk.said.len() { for t in s.chat.talk.said[i].steps { if ran_how(t).is_some() {
         n += 1
         let since = if m.said is .Some(k) { i > k } else { n > from }
         if since { if t.want() is .Run { command, .. } { if !out.contains(command) { out.push(command.clone()) } } }

@@ -44,6 +44,8 @@ priv enum Deed {
     Helper(u64, u64)
     /// The step `nth` of the message `said` printed something, which can be read: over so many points of width and height.
     Output { said: u64, nth: u64, w: f32, h: f32 }
+    /// What really happened: pressed, it shows more of it.
+    Proof { w: f32, h: f32 }
 }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
@@ -52,6 +54,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
     // How high everything is comes first, for the talk stands at its end.
     let all: f32 = 6.0
     for i in 0..ch.talk.said.len() { all += said_h(mut v, look, s, i, room) }
+    all += proof_h(mut v, s, room)
     let most = std.f32.max(all - h, 0.0)
     let top = look.snap(std.f32.min(ch.top ?? most, most))
     v.stack("talk", ui.Box { h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
@@ -61,6 +64,11 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
             let tall = said_h(mut v, look, s, i, room)
             if y < h && y + tall > 0.0 { paint_said(mut v, look, s, i, y, h, room, mut deeds) }
             y += tall
+        }
+        if s.proof.now.is_some() {
+            let tall = proof_h(mut v, s, room) - PROOF_GAP
+            paint_proof(mut v, s, y, h, room)
+            if y >= 0.0 && y < h && tall > 0.0 { deeds.push((.Proof { w: room, h: tall }, SIDE_PAD, y)) }
         }
         if most > 0.0 {
             let long = std.f32.max(h * h / all, 28.0)
@@ -73,6 +81,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Code(id) => icon(mut v, look, "copy", if ch.copied == id { .Check } else { .Copy }, if ch.copied == id { "Copied" } else { "Copy code" }, .Chat(.CopyCode(id)), 26.0, 14.0)
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
+                    .Proof { w: long, h: tall } => draw_proof(mut v, look, s, long, tall)
                     .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
                     .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))

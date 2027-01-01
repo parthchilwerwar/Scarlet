@@ -1,0 +1,271 @@
+/// What really happened in a task, told by Scarlet itself and not by the model: which files are changed and saved, what ran and how it
+/// ended, whether tests ran after the last change, and what the servers still find. Only what Scarlet did or saw stands there.
+namespace scarlet
+
+/// A row of it: good, to be looked at, or just told.
+@derive(Copy, Eq, Show)
+pub enum Weighs { Good, Mind, Told }
+@derive(Eq, Show)
+pub struct Proof { pub rows: Vec<(Weighs, str)> = [], pub more: Vec<(Weighs, str)> = [] }
+
+pub struct Proofs {
+    pub now: Option<Proof> = .None
+    /// All of it is shown.
+    pub open: bool = false
+    /// What it was made of, to make it only once.
+    priv of: u64 = 0
+    priv talk: str = ""
+    /// Files of which the person turned something down, each with how many messages the talk had.
+    priv denied: Vec<(u64, str)> = []
+    /// Lines that were counted, by the names of the two texts.
+    priv counted: Vec<(str, u64, u64)> = []
+    /// Tabs with accepted changes: at which step of editing they were looked at, what was accepted, and whether they are something else now.
+    priv others: Vec<(u64, u64, str, bool)> = []
+    /// What the person let a guest change: how many messages the talk had, the file, its new text by its name, and the lines.
+    priv allowed: Vec<(u64, str, str, u64, u64)> = []
+}
+
+/// Whether the command of this step ran, and how it ended in a few words. None: it didn't run.
+fn ran_how(t: agent.Step) -> Option<(bool, str)> {
+    if t.name != "run_command" || !t.done { return .None }
+    let r = t.result
+    if r.starts_with("Exit code 0 after ") { return .Some((true, "exit code 0")) }
+    if r.starts_with("Exit code ") {
+        let rest = r[10..].clone()
+        let n = (try rest.find(" ")).ok() ?? rest.len()
+        return .Some((false, "exit code ${rest[0..n]}"))
+    }
+    if r.starts_with("It was ended by signal ") { return .Some((false, "ended by a signal")) }
+    if r.starts_with("It hadn't ended after ") { return .Some((false, "stopped, for it took too long")) }
+    if r.starts_with("The person stopped it before it ended") || r.starts_with("It was stopped after ") { return .Some((false, "stopped before its end")) }
+    .None
+}
+
+/// The last message that the person wrote themselves: with it the task began.
+priv fn State.task_from(s: State) -> Option<u64> {
+    let n = s.chat.talk.said.len()
+    while n > 0 {
+        n -= 1
+        if s.chat.talk.said[n].mine && !s.chat.talk.said[n].is_scarlets() { return .Some(n) }
+    }
+    .None
+}
+fn State.note_denied(mut s: State, rel: str) {
+    let one = (s.chat.talk.said.len(), rel.clone())
+    if !s.proof.denied.contains(one) { s.proof.denied.push(one) }
+}
+/// The person let a guest make this change.
+fn State.note_let(mut s: State, d: project.GuestDiff) {
+    let rel = project.rel_of(s.root, d.path) ?? s.place_shown(d.path)
+    let (said, key) = (s.chat.talk.said.len(), project.key_of(d.new))
+    if s.proof.allowed.any({ x => x.0 == said && x.1 == rel && x.2 == key }) { return }
+    let (more, less) = (0u64, 0u64)
+    if d.large == 0 { for b in text.blocks_between(d.old, d.new) {
+        more += b.come()
+        less += text.lines_in(d.old[b.from..b.to])
+    } }
+    s.proof.allowed.push((said, rel, key, more, less))
+}
+
+/// What became of a file since the task began: its name before, and the names of its texts before and now.
+priv struct Net { rel: str, from: str, was: str = "", now: str = "", came: bool = false, went: bool = false, large: bool = false }
+priv fn State.net_since(s: State, from: u64) -> Vec<Net> {
+    let out: Vec<Net> = []
+    for k in s.legs_after(from)..s.back_to.legs.len() { for f in s.back_to.legs[k].files {
+        let at: Option<u64> = for i in 0..out.len() { if out[i].rel == f.rel { break .Some(i) } } else { .None }
+        if at.is_none() { out.push(Net { rel: f.rel.clone(), from: f.rel.clone(), was: f.was.clone(), now: f.was.clone() }) }
+        let i = at ?? out.len() - 1
+        match f.act {
+            "came" => {
+                if !out[i].went { out[i].came = true }
+                out[i].went = false
+                out[i].now = f.now.clone()
+            }
+            "went" => {
+                out[i].went = true
+                out[i].now = ""
+            }
+            "moved" => out[i].rel = f.to.clone()
+            _ => {
+                // The text of a very long file isn't kept.
+                if f.was.is_empty() || f.now.is_empty() { out[i].large = true }
+                out[i].now = f.now.clone()
+            }
+        }
+    } }
+    out.retain { n => !(n.came && n.went) && (n.came || n.went || n.large || n.from != n.rel || n.was != n.now) }
+    out
+}
+/// Lines added and taken out between two kept texts. None when one of them isn't known any more.
+priv fn State.lines_turned(mut s: State, was: str, now: str, came: bool, went: bool) -> Option<(u64, u64)> {
+    if was == now && !came && !went { return if was.is_empty() { .None } else { .Some((0, 0)) } }
+    let key = "$was>$now"
+    for (k, a, b) in s.proof.counted { if k == key { return .Some((a, b)) } }
+    let x = if came { "" } else { s.text_kept(was)? }
+    let y = if went { "" } else { s.text_kept(now)? }
+    let (a, b) = (0u64, 0u64)
+    for k in text.blocks_between(x, y) {
+        a += k.come()
+        b += text.lines_in(x[k.from..k.to])
+    }
+    s.proof.counted.push((key, a, b))
+    .Some((a, b))
+}
+/// The open file `i` is no longer what was accepted. Once that is so, it isn't looked at again with every letter.
+priv fn State.is_other(mut s: State, i: u64, key: str) -> bool {
+    if key.is_empty() { return false }
+    let (id, rev) = (s.tabs[i].id, s.tabs[i].doc.rev())
+    for (t, r, k, x) in s.proof.others { if t == id && k == key && (x || r == rev) { return x } }
+    let x = project.key_of(s.tabs[i].doc.text()) != key
+    s.proof.others.retain { o => o.0 != id }
+    s.proof.others.push((id, rev, key.clone(), x))
+    x
+}
+priv fn lines_words(more: u64, less: u64) -> str { "${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}" }
+/// "a.rs", "a.rs and b.rs", "a.rs and 3 more"
+priv fn few_named(all: Vec<str>) -> str {
+    if all.len() == 2 { "${project.name_of(all[0])} and ${project.name_of(all[1])}" } else { "${project.name_of(all[0])}${if all.len() > 1 { " and ${all.len() - 1} more" } else { "" }}" }
+}
+
+/// Makes it anew when something in it has changed.
+fn State.tend_proof(mut s: State) {
+    if s.proof.talk != s.chat.talk.id {
+        // A talk gets its name with its first message.
+        if s.proof.talk.is_empty() { s.proof.talk = s.chat.talk.id.clone() } else {
+            let open = s.proof.open
+            s.proof = Proofs { talk: s.chat.talk.id.clone(), open }
+        }
+    }
+    let n = s.chat.talk.said.len()
+    if s.chat.busy || n == 0 || !s.back_to.read {
+        s.proof.now = .None
+        s.proof.of = 0
+        return
+    }
+    let of: str = "$n ${s.chat.talk.id} ${s.proof.denied.len()} ${s.proof.allowed.len()} ${s.back_to.legs.len()} ${s.tabs.len()} "
+    if s.back_to.legs.len() > 0 {
+        let l = s.back_to.legs[s.back_to.legs.len() - 1]
+        of.push("${l.files.len()} ${if l.files.is_empty() { "" } else { l.files[l.files.len() - 1].now }} ")
+    }
+    for (id, rev, _, x) in s.proof.others { if !x { if s.tab_of(id) is .Some(i) { if s.tabs[i].doc.rev() != rev { of.push("$id changed ") } } } }
+    for i in 0..s.tabs.len() { if s.tabs[i].is_proposed() || s.tabs[i].is_unsaved() || !s.tabs[i].faults.is_empty() { of.push("${s.tabs[i].id} ${s.tabs[i].is_proposed()} ${s.tabs[i].is_unsaved()} ${s.tabs[i].faults.len()} ${s.is_judged(i)} ") } }
+    let mark = std.hash.wyhash(std.bytes.of_str(of), 1) | 1
+    if mark == s.proof.of { return }
+    s.proof.of = mark
+    s.proof.now = if s.has_guest() { s.guest_proof() } else { s.proof_now() }
+}
+
+/// Something that tests could be about. Words and pictures aren't.
+fn is_code(rel: str) -> bool { !any_end(rel, ".md .txt .rst .adoc .png .jpg .jpeg .gif .svg .ico .webp .pdf .csv .lock .log LICENSE") }
+fn any_end(rel: str, ends: str) -> bool { ends.split(" ").any({ e => rel.lower().ends_with(e.lower()) }) }
+
+priv fn State.proof_now(mut s: State) -> Option<Proof> {
+    let from = s.task_from()?
+    let out = Proof {}
+    // The files.
+    let (more, less, loose, code) = (0u64, 0u64, 0u64, false)
+    // Files whose lines can't be counted, that aren't open, and that are no longer what was accepted.
+    let (vague, away, other) = (false, 0u64, 0u64)
+    let all = s.net_since(from)
+    let names: Vec<str> = []
+    for f in all {
+        names.push(f.rel.clone())
+        if is_code(f.rel) { code = true }
+        let (a, b) = (0u64, 0u64)
+        if s.lines_turned(if f.came { "" } else { f.was }, if f.went { "" } else { f.now }, f.came, f.went) is .Some((x, y)) {
+            a = x
+            b = y
+        } else { vague = true }
+        more += a
+        less += b
+        let what: str = if f.went { "deleted" } else if f.came { "new" } else if f.from != f.rel { "renamed, was ${f.from}" } else { "changed" }
+        let state: str = "accepted"
+        if !f.went { if s.tab_at(project.join(s.root, f.rel)) is .Some(i) {
+            if s.tabs[i].gone {
+                state.push(", no longer on the disk")
+                other += 1
+            } else if s.tabs[i].is_unsaved() {
+                state.push(", not saved")
+                loose += 1
+            } else if !s.tabs[i].moving { state.push(", saved") }
+            if s.is_other(i, f.now) {
+                state.push(", and changed since")
+                other += 1
+            }
+        } else { away += 1 } }
+        out.more.push((.Told, "${f.rel}: $what${lines_words(a, b)}, $state"))
+    }
+    let waits: Vec<str> = []
+    for t in s.tabs { if t.guest == 0 && t.is_proposed() {
+        let rel = project.rel_of(s.root, t.path) ?? t.name.clone()
+        if s.mark_seen(rel).is_none() && t.fate is .Stays { continue }
+        let (a, b) = t.counts()
+        waits.push(rel.clone())
+        if is_code(rel) { code = true }
+        out.more.push((.Told, "$rel: proposed${lines_words(a, b)}, waits for your answer"))
+    } }
+    let denied: Vec<str> = []
+    for (said, rel) in s.proof.denied { if said > from && !denied.contains(rel) { denied.push(rel.clone()) } }
+    for rel in denied { out.more.push((.Told, "$rel: ${if names.contains(rel) || waits.contains(rel) { "some of it " } else { "" }}turned down")) }
+    // The commands, and the last one of them that ran tests.
+    let (nth, ran, bad) = (0u64, 0u64, 0u64)
+    let last: Option<(u64, str, agent.Tested, bool, str, str)> = .None
+    for i in 0..s.chat.talk.said.len() { for t in s.chat.talk.said[i].steps { if ran_how(t) is .Some((good, how)) {
+        nth += 1
+        if i <= from { continue }
+        ran += 1
+        if !good { bad += 1 }
+        let .Run { command, .. } = t.want() else { continue }
+        out.more.push((if good { .Told } else { .Mind }, "${t.did}${if good { ": $how" } else { "" }}"))
+        if agent.tests_in(command) is .Some(x) { last = .Some((nth, command, x, good, how, t.result.clone())) }
+    } } }
+    if all.is_empty() && waits.is_empty() && denied.is_empty() && ran == 0 { return .None }
+    let wait: str = if waits.is_empty() { "" } else { "${agent.count_of(waits.len(), "file")} ${if waits.len() == 1 { "waits" } else { "wait" }} for your answer" }
+    let state: str = if loose == 0 { if away == 0 { ", saved" } else { "" } } else if loose == all.len() { ", not saved" } else { ", $loose not saved" }
+    out.rows.push(if all.is_empty() { (.Told, if !wait.is_empty() { "Nothing is changed yet: $wait" } else if !denied.is_empty() { "Nothing was changed: you turned it down" } else { "No file was changed" }) } else { (if loose > 0 { Weighs.Mind } else { Weighs.Good }, "${agent.count_of(all.len(), "file")} changed${if vague { "" } else { lines_words(more, less) }}$state${if wait.is_empty() { "" } else { ". $wait" }}") })
+    // How many commands had run when something was accepted last.
+    let changed_at: u64 = 0
+    for k in s.legs_after(from)..s.back_to.legs.len() { if !s.back_to.legs[k].files.is_empty() { changed_at = s.back_to.legs[k].ran } }
+    let about = !all.is_empty() || !waits.is_empty()
+    if last is .Some((at, command, x, good, how, printed)) {
+        let name = agent.in_marks(command)
+        let maybe = if x.sure { "" } else { ", if that ran tests" }
+        let head = printed[0..printed.floor_char_boundary(std.num.min(printed.len(), 600))]
+        if !all.is_empty() && at <= changed_at { out.rows.push((.Mind, "No tests were run after the last change. $name ran before it: $how")) } else if head.contains("not in the files") { out.rows.push((.Mind, "$name ran without all of the changes: $how$maybe")) } else if loose > 0 { out.rows.push((.Mind, "$name ran without what isn't saved: $how$maybe")) } else if agent.found_none(printed) { out.rows.push((.Mind, "$name ran, but found no tests")) } else if !x.tells { out.rows.push((.Mind, "$name ran, but its exit code doesn't say how the tests ended")) } else {
+            out.rows.push((if good && x.sure { .Good } else if good { .Told } else { .Mind }, "${if x.sure { if good { "Tests passed" } else { "Tests failed" } } else { "Maybe tests" }}${if all.is_empty() { "" } else { " after the last change" }}: $name, $how${if other == 0 { "" } else { ". ${agent.count_of(other, "file")} changed once more since" }}"))
+        }
+    } else if about { out.rows.push((if code { .Mind } else { .Told }, "No tests were run")) } else if ran > 0 {
+        out.rows.push((if bad > 0 { .Mind } else { .Told }, "${agent.count_of(ran, "command")} ran${if bad == 0 { "" } else if ran == 1 { ", and not well" } else { ", $bad of them not well" }}. No tests"))
+    }
+    // What the servers say of the texts as they are now.
+    let (wrong, careful, where_, looked) = (0u64, 0u64, Vec<str>.new(), 0u64)
+    for rel in names { if s.tab_at(project.join(s.root, rel)) is .Some(i) { if s.is_judged(i) {
+        looked += 1
+        let here: u64 = 0
+        for (_, f) in s.tabs[i].faults {
+            if f.grave is .Wrong { wrong += 1 } else { careful += 1 }
+            here += 1
+        }
+        if here > 0 { where_.push(rel.clone()) }
+    } } }
+    if !where_.is_empty() { out.rows.push((.Mind, "${counted_faults(wrong, careful)} in ${few_named(where_)}")) }
+    if !names.is_empty() { out.more.push((.Told, if looked == 0 { "No language server looked at the changed files" } else { "Language servers looked at $looked of ${agent.count_of(names.len(), "changed file")}: ${counted_faults(wrong, careful)}" })) }
+    out.more.push((.Told, "This is what Scarlet did and saw itself. Nothing of it comes from the agent."))
+    .Some(out)
+}
+/// Of a guest only what went through Scarlet's hands.
+priv fn State.guest_proof(s: State) -> Option<Proof> {
+    let from = s.task_from()?
+    let out = Proof {}
+    let (names, more, less) = (Vec<str>.new(), 0u64, 0u64)
+    for (said, rel, _, a, b) in s.proof.allowed { if said > from {
+        if !names.contains(rel) { names.push(rel.clone()) }
+        more += a
+        less += b
+        out.more.push((.Told, "$rel:${lines_words(a, b)}, you said yes"))
+    } }
+    if names.is_empty() { return .None }
+    out.rows.push((.Told, "You let it change ${agent.count_of(names.len(), "file")}${lines_words(more, less)}"))
+    out.rows.push((.Told, "What ${s.guest_called()} did by itself, and whether tests ran, Scarlet can't see"))
+    .Some(out)
+}

@@ -1,0 +1,142 @@
+/// The card that says what really happened.
+namespace scarlet
+
+priv fn Desk.proof(k: Desk) -> str {
+    let .Some(p) = k.r.s.proof.now else { return "" }
+    let out: str = ""
+    for (w, x) in p.rows { out.push("${match w { .Good => "+", .Mind => "!", .Told => "." }} $x\n") }
+    out
+}
+priv fn Desk.proof_more(k: Desk) -> str {
+    let .Some(p) = k.r.s.proof.now else { return "" }
+    let out: str = ""
+    for (_, x) in p.more { out.push("$x\n") }
+    out
+}
+/// The agent runs a command that ends with this exit code.
+priv fn Desk.runs(mut k: Desk, command: str, code: u8, words: str = "ok") needs { std.sys.Fs } {
+    let _ = k.takes([a_run(command)])
+    k.tells(.Run(.Answer(k.r.s.runs.no, .Yes)))
+    let _ = k.ran()
+    k.ends(.Code(code), words)
+}
+priv fn proof_desk(ask: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    put("/p/old.rs", "old\n")?
+    k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.rs"] }))
+    k.r.s.chat.without = "a.rs"
+    k.asks(ask)
+    let _ = k.question()
+    k
+}
+
+test "a reply that only answered has no card" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("What is this?")?
+        let _ = k.takes([read("b.rs")])
+        assert k.proof() == ""
+        k.says("A file.")
+        assert k.proof() == ""
+    }
+}
+test "what was changed, whether it is saved, and that no tests were run, whatever the agent says" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow\nmoo"), del_file("old.rs")])
+        k.says("All done, and I ran the tests, they pass!")
+        assert k.proof() == ". Nothing is changed yet: 2 files wait for your answer\n! No tests were run\n"
+        k.review(.All(true))
+        assert k.proof() == "! 2 files changed +2 −2, 1 not saved\n! No tests were run\n"
+        assert k.proof_more() == "old.rs: deleted −1, accepted\nb.rs: changed +2 −1, accepted, not saved\nNo language server looked at the changed files\nThis is what Scarlet did and saw itself. Nothing of it comes from the agent.\n"
+        k.does(.SaveAll)
+        assert k.proof() == "+ 2 files changed +2 −2, saved\n! No tests were run\n"
+        k.looks()
+        k.review(.Proof)
+        k.looks()
+        // The next task has nothing of it.
+        k.asks("Why?")
+        k.says("Because.")
+        assert k.proof() == ""
+    }
+}
+test "tests count when they ran after the last change, with everything, and told how they ended" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        k.runs("cargo test", 0)
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.runs("cargo test -q", 0)
+        k.says("All tests pass.")
+        assert k.proof() == ". Nothing is changed yet: 1 file waits for your answer\n! “cargo test -q” ran without all of the changes: exit code 0\n"
+        k.review(.All(true))
+        k.does(.SaveAll)
+        assert k.proof() == "+ 1 file changed +1 −1, saved\n! No tests were run after the last change. “cargo test -q” ran before it: exit code 0\n"
+        k.asks("And now?")
+        let _ = k.takes([edit("b.rs", "cow", "ant")])
+        k.says(LATER)
+        k.review(.All(true))
+        k.does(.SaveAll)
+        k.runs("cargo test", 101)
+        assert k.proof() == ""
+        k.says("They fail.")
+        assert k.proof() == "+ 1 file changed +1 −1, saved\n! Tests failed after the last change: “cargo test”, exit code 101\n"
+    }
+}
+test "commands alone are told too, and an exit code that says nothing isn't taken for a yes" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Run things")?
+        k.runs("ls", 0)
+        k.runs("make", 2)
+        k.says("Done.")
+        assert k.proof() == ". No file was changed\n! 2 commands ran, 1 of them not well. No tests\n"
+        for (c, code, words, told) in [("cargo test | tail -3", 0u8, "", "! “cargo test | tail -3” ran, but its exit code doesn't say how the tests ended"), ("pytest", 0, "collected 0 items", "! “pytest” ran, but found no tests"), ("./run_tests.sh", 0, "", ". Maybe tests: “./run_tests.sh”, exit code 0"), ("npm test", 0, "", "+ Tests passed: “npm test”, exit code 0")] {
+            k.asks("Again")
+            k.runs(c, code, words)
+            k.says("They all pass.")
+            assert k.proof() == ". No file was changed\n$told\n"
+        }
+    }
+}
+test "what was taken back, turned down, closed without saving, or changed once more isn't told as done" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), read("a.rs"), edit("b.rs", "bee", "cow"), edit("a.rs", "two", "TWO")])
+        k.says(LATER)
+        k.review(.File { id: k.r.s.tabs[k.r.s.tab_at("/p/a.rs") ?? 99].id, yes: false })
+        assert k.proof() == ". Nothing is changed yet: 1 file waits for your answer\n! No tests were run\n"
+        assert k.proof_more().starts_with("b.rs: proposed +1 −1, waits for your answer\na.rs: turned down\n")
+        k.does(.Row("b.rs"))
+        k.review(.All(true))
+        k.does(.SaveAll)
+        // The agent went on by itself.
+        k.runs("cargo test", 0)
+        k.says("They pass.")
+        assert k.proof() == "+ 1 file changed +1 −1, saved\n+ Tests passed after the last change: “cargo test”, exit code 0\n"
+        // Undo after the yes.
+        k.does(.Row("b.rs"))
+        k.keys('z')
+        assert k.proof() == "! 1 file changed +1 −1, not saved\n! “cargo test” ran without what isn't saved: exit code 0\n" && k.proof_more().contains("b.rs: changed +1 −1, accepted, not saved, and changed since")
+        k.keys('s')
+        assert k.proof() == "+ 1 file changed +1 −1, saved\n+ Tests passed after the last change: “cargo test”, exit code 0. 1 file changed once more since\n"
+    }
+}
+test "a file that is closed isn't called saved" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.review(.All(true))
+        k.does(.SaveAll)
+        let i = k.r.s.tab_at("/p/b.rs") ?? 99
+        k.does(.CloseTab(k.r.s.tabs[i].id))
+        assert k.proof() == "+ 1 file changed +1 −1\n! No tests were run\n"
+    }
+}
+test "when everything was turned down that is all there is to say, and a guest's card says only what Scarlet saw" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow")])
+        k.says("Done.")
+        k.review(.All(false))
+        assert k.proof() == ". Nothing was changed: you turned it down\n"
+    }
+}

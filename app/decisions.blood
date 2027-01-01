@@ -59,6 +59,7 @@ priv fn State.proposed_here(s: State, rel: str) -> bool {
 }
 priv fn State.decided(mut s: State, rel: str, of: Matter, how: Ruling) {
     if s.decisions.talk != s.chat.talk.id { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
+    if how is .No { s.note_denied(rel) }
     s.decisions.all.push(Decision { rel: rel.clone(), of: of.clone(), how })
     s.decisions.fresh = true
 }
@@ -153,6 +154,7 @@ fn State.told_decisions(mut s: State) { s.decisions = Decisions { talk: s.chat.t
 fn State.decision_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
     if s.has_decided() && !s.chat.busy { out.push(Command { name: "Have the agent go on", msg: .Review(.GoOn) }) }
+    if s.proof.now.is_some() { out.push(Command { name: if s.proof.open { "Show less of what really happened" } else { "Show what really happened" }, msg: .Review(.Proof) }) }
     if !s.chat.talk.said.is_empty() { out.push(Command { name: "Go back to before a change", msg: .Back(.Open) }) }
     out
 }
