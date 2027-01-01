@@ -1,0 +1,240 @@
+/// What somebody meets who starts Scarlet for the first time: nothing is silent, cut off or drawn on top of something else.
+namespace scarlet
+
+/// The words that are painted and not laid out, in which box, and how far down in it.
+priv fn painted(r: Rig) -> Vec<(u32, str, f32)> {
+    let out: Vec<(u32, str, f32)> = []
+    let d = r.w.slab.v.decl
+    for t in d.paint_texts {
+        let (from, n) = (t.byte_off.to_u64(), t.byte_len.to_u64())
+        out.push((t.node, std.bytes.to_str(d.bytes[from..from + n]) ?? "", t.y))
+    }
+    out
+}
+
+test "code that is half out of sight doesn't stand under its own head" {
+    let s = pretend("chat")
+    s.h = 420.0
+    let r = rig(s)
+    let met = 0u64
+    for _ in 0u64..60 {
+        r.tell(.Chat(.Roll { dy: -5.0, most: 300.0 }))
+        for (box_, head, y) in painted(r) { if head == "rust" {
+            met += 1
+            for (b, words, at) in painted(r) { if b == box_ && words != "rust" && std.f32.abs(at - y) < 12.0 && y < 20.0 { assert "$words at $at, the head at $y" == "" } }
+        } }
+    }
+    assert met > 10
+}
+priv fn Rig.tell(mut r: Rig, move m: Msg) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, m, mut c)
+    r.show()
+}
+
+/// What doesn't have its whole width because its row is too full, and what stands on each other.
+priv fn squeezed(r: Rig) -> str {
+    let all = r.w.a11y.update.nodes
+    for a in all {
+        let says = r.w.a11y.speak(a.id)
+        if says == "group" { continue }
+        if r.w.rect_of(a.id) is .Some(x) { if r.w.rect_of(a.parent) is .Some(p) { if x.w > 0.0 && x.x + x.w > p.x + p.w + 0.5 { return "$says: ${x.w} wide at ${x.x}, in ${p.w} at ${p.x}" } } }
+    }
+    ""
+}
+test "whatever stands in the status bar has its room" {
+    // The letters of the tests are wider than the real ones, so the narrowest window that there is isn't asked here.
+    let bad: str = ""
+    for w in [940.0f32, 1060.0, 1280.0] { for branch in ["main", "feature/a-very-long-name-for-a-branch-that-somebody-made"] { for more in 0u64..6 {
+        let s = pretend("git")
+        s.w = w
+        s.h = 600.0
+        s.settings.prefs.speed = more > 2
+        s.speed.keys = [4_000_000]
+        s.speed.memory = 120_000_000
+        if s.git.now is .Some(was) {
+            let r = was.clone()
+            r.branch = branch.clone()
+            if more % 2 == 1 { r.halfway = .Some(.Rebase { at: 12, of: 120 }) }
+            s.git.now = .Some(r)
+        }
+        if s.server_here() is .Some(k) { s.serve.all[k].stand = if more < 2 { .Again(2) } else if more < 4 { .Reading(project.Can {}) } else { .Broken("") } }
+        let c = ui.Cmds.new<Msg>()
+        if more > 3 {
+            s.tabs[0].doc.select(text.Sel { anchor: 0, caret: 2 })
+            for _ in 0u64..3 { on(mut s, .Basic(.NextSame), mut c) }
+        }
+        let x = squeezed(rig(s))
+        if !x.is_empty() { bad.push("$w $branch $more: $x\n") }
+    } } }
+    assert bad == ""
+}
+test "with several cursors all that they have chosen is counted" {
+    assert voiced("cursors").contains("3 cursors, text") && voiced("cursors").contains("15 chosen, text")
+}
+
+test "the line under the box never loses how full the model is" {
+    for name in ["paid", "busy"] {
+        let r = rig(pretend(name))
+        // A letter of the tests is 6.9 points wide here, and there are 300 at most.
+        let longest = 0u64
+        for a in r.w.a11y.update.nodes {
+            let says = r.w.a11y.speak(a.id)
+            if says.starts_with("To ") && says.contains(": ") && says.ends_with("% full, text") { longest = std.num.max(longest, says.len() - ", text".len()) }
+        }
+        assert longest > 0 && longest <= 42
+    }
+}
+/// What went wrong is never cut off: neither in the box over the code nor in a note.
+test "words about trouble have as many lines as they need" {
+    for w in [900.0f32, 1280.0] {
+        let s = pretend("quicker")
+        s.w = w
+        let r = rig(s)
+        assert squeezed(r) == ""
+        let told = r.w.rect_of(ui.key("window").child("quick").child("panel").child("in").child("told").child("t"))
+        assert told.is_some()
+        if told is .Some(x) { assert x.h > 30.0 }
+    }
+}
+test "without a folder the keys for files say what is missing" {
+    for i in 0u64..5 {
+        let r = rig(State {})
+        r.tell(match i { 0 => .Pick(.Open(.Files)), 1 => .Pick(.Open(.Words)), 2 => .Basic(.Sweep(.Open)), 3 => .Files(.New { dir: "", folder: false }), _ => .Files(.New { dir: "", folder: true }) })
+        assert r.s.note.is_some() && r.s.pick.is_none() && r.s.naming.is_none()
+        if r.s.note is .Some(n) { assert n.what == "Open a folder first" }
+        // Escape takes it away, once there is nothing else that it could close.
+        r.tell(.Pick(.Open(.Commands)))
+        r.tell(.Close)
+        assert r.s.note.is_some()
+        r.tell(.Close)
+        assert r.s.note.is_none()
+    }
+}
+test "the box for a name is seen, whatever the left panel showed" {
+    for hidden in [true, false] {
+        for m in 0u64..2 {
+            let r = rig(pretend("git"))
+            r.s.root = "/made-up"
+            r.s.git.shown = true
+            r.s.files.shown = !hidden
+            r.tell(if m == 0 { .Files(.New { dir: "src", folder: false }) } else { .Files(.Rename("src/main.rs")) })
+            assert r.w.rect_of(naming_id()).is_some()
+        }
+    }
+}
+test "what fills the memory is listed in one row, each with its room" {
+    let s = pretend("room")
+    s.w = 900.0
+    assert squeezed(rig(s)) == ""
+}
+test "the head of a note goes on in the next row" {
+    let s = State { w: 900.0, h: 600.0 }
+    s.tell("There is no window to choose with", "Start Scarlet with the folder's path: scarlet FOLDER")
+    let r = rig(s)
+    let head = r.w.rect_of(ui.key("window").child("note").child("panel").child("in").child("t").child("a"))
+    assert head.is_some()
+    if head is .Some(x) { assert x.h > 30.0 }
+}
+priv fn service_at(url: str) -> agent.Service { agent.Service { url: url.clone() } }
+test "who has no program for models yet reads where there is one, and only Ollama is told what is its own" {
+    for (url, home) in [("http://localhost:11434/v1", "ollama.com"), ("http://localhost:1234/v1", "lmstudio.ai")] {
+        assert agent.Trouble.NoServer.words(service_at(url)).1.contains("get it at $home,")
+        assert verdict(.Bad(.NoServer), service_at(url)).why.ends_with("It is free at $home.")
+    }
+    assert agent.Trouble.NoServer.words(service_at("http://localhost:8171/v1")).1 == "Is the service running? Start it, or choose another one in the settings."
+    assert agent.Trouble.NoModel("").words(service_at("http://localhost:11434/v1")).1 == "Get one with: ollama pull llama3.2"
+    assert agent.Trouble.NoModel("big").words(service_at("http://localhost:11434/v1")).1.ends_with("Get it with: ollama pull big")
+    for url in ["http://localhost:1234/v1", "http://localhost:8171/v1"] { for name in ["", "big"] { assert !agent.Trouble.NoModel(name.clone()).words(service_at(url)).1.contains("ollama") } }
+}
+test "a note is over the settings, or nobody would see it" {
+    let s = pretend("settings-first")
+    s.tell("The key was refused", "Why")
+    let r = rig(s)
+    let (note, page) = (0u64, 0u64)
+    let n = 0u64
+    for x in r.w.a11y.update.nodes {
+        n += 1
+        let says = r.w.a11y.speak(x.id)
+        if says == "The key was refused, text" { note = n }
+        if says == "Settings, text" { page = n }
+    }
+    assert page > 0 && note > page
+}
+test "in the box for a key Ctrl+A chooses all of it, and the next key takes its place" {
+    let r = rig(State {})
+    r.tell(.Key(.Open))
+    r.turn(.Focus { id: key_id() })
+    for x in ["wrong", "right"] {
+        r.ctrl('a')
+        r.turn(.Commit { text: x.clone() })
+        assert r.w.a11y.speak(key_id()).contains("5 characters")
+    }
+    r.ctrl('a')
+    assert r.w.a11y.speak(key_id()).contains("all chosen")
+    r.hit(.Backspace)
+    assert r.w.a11y.speak(key_id()).contains("empty")
+}
+priv fn lists(scene: str, name: str) -> bool { commands(pretend(scene)).any({ c => c.name == name }) }
+test "what the buttons below a reply do is in the list of commands, too" {
+    assert lists("trouble", "Retry") && !lists("chat", "Retry")
+    assert lists("chat", "Copy the last reply") && !lists("bare", "Copy the last reply")
+}
+test "the models for an agent can be listed from the keyboard" {
+    let r = rig(pretend("form"))
+    r.turn(.Focus { id: model_id() })
+    r.hit(.Down)
+    assert r.s.menu.is_some()
+}
+test "words that a search begins with are all chosen: the next key takes their place" {
+    for bar in [true, false] {
+        let id = if bar { find_id() } else { pick_id() }
+        let r = rig(pretend("chat"))
+        r.s.tabs[r.s.at].doc.select(text.Sel { anchor: 0, caret: 2 })
+        let first = r.s.tabs[r.s.at].doc.buf.slice(0, 2)
+        r.show()
+        if bar { r.ctrl('f') } else { r.hit(ch('f'), ui.Mods { cmd: true, shift: true }) }
+        assert r.w.a11y.speak(id).contains(first)
+        r.turn(.Commit { text: "li" })
+        r.turn(.Commit { text: "st" })
+        let now: str = if r.s.find is .Some(f) { f.query.text.clone() } else if r.s.pick is .Some(p) { p.text.clone() } else { "nothing" }
+        assert now == "list"
+    }
+}
+test "in the narrowest panel of the agent every word stays in its button" {
+    let s = pretend("review")
+    s.w = 800.0
+    s.h = 500.0
+    s.agent.w = 280.0
+    let r = rig(s)
+    assert squeezed(r) == ""
+}
+/// A press in the panel `key` of a scene, so far from its left upper corner.
+priv fn pressed_in(scene: str, key: str, dx: f32, dy: f32) -> State {
+    let r = rig(pretend(scene))
+    if r.w.rect_of(ui.key("window").child(key).child("panel")) is .Some(x) { r.press(x.x + dx, x.y + dy) }
+    move r.s
+}
+test "a press beside the buttons of what lies over the window doesn't take it away" {
+    assert pressed_in("settings", "settings", 76.0, 620.0).settings.open
+    assert pressed_in("form", "form", 300.0, 45.0).crew.form.is_some()
+    assert pressed_in("ask", "ask", 200.0, 14.0).ask.is_some()
+    assert pressed_in("room", "room", 300.0, 20.0).room.open
+    assert !pressed_in("room", "room", 0.0 - 20.0, 20.0).room.open
+}
+test "the agent's instructions have a row to write in, however low the window is" {
+    let s = pretend("wish")
+    s.w = 562.0
+    s.h = 375.0
+    let at = s.form_at()
+    assert at.rows == 1 && at.y + at.h < 375.0
+}
+test "a press on a line of the list over the box takes it, though the press takes the keyboard from the box" {
+    let r = rig(pretend("slash"))
+    let at: Option<ui.Rect> = .None
+    for x in r.w.a11y.update.nodes { if r.w.a11y.speak(x.id).starts_with("/tidy ") { at = r.w.rect_of(x.id) } }
+    r.turn(.Focus { id: ask_id() })
+    assert at.is_some() && r.s.chat.writing && r.s.chat.hint.is_some()
+    if at is .Some(x) { r.press(x.x + 10.0, x.y + 10.0) }
+    assert r.s.chat.words.text() == "/tidy " && r.w.focused() == ask_id()
+}

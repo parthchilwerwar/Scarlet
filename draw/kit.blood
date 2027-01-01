@@ -169,6 +169,22 @@ fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what
         on_keys(mut v)
     }
 }
+/// The same, when what is chosen in it is ours: words that were put there are all chosen, so that the next key takes their place.
+fn held_field(mut v: ui.View<Msg>, look: Look, key: str, label: str, f: ui.TextField, what: Option<Sign>, on_keys: (mut ui.View<Msg>) -> (), send: (move ui.FieldChange) -> Msg) {
+    v.row(key, ui.Box { h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
+        if what is .Some(x) { sign(mut v, look, "i", x, 18.0, 14.0, FAINT) }
+        let value = f.value
+        v.text_field("f", label, f, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
+        on_keys(mut v)
+    }
+}
+/// What a field holds when it opens: these words, all of them chosen.
+fn chosen_words(words: str) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(words)
+    f.select_all()
+    f
+}
 
 /// A thin line between two parts.
 fn divider(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.1)) }) }) }
@@ -177,7 +193,8 @@ fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, px(h)) }
 /// Something that lies over the window, at a place of its own.
 fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
-        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: 12.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(0.1)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6, clip_children: true, blocks_input: true }) }) { v => body(mut v) }
+        // Only what is an overlay itself keeps a press from what lies under it.
+        v.stack("panel", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { radius: 12.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(0.1)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6, clip_children: true, overlay: true, blocks_input: true }) }) { v => body(mut v) }
     }
 }
 
@@ -268,10 +285,10 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
     }
 }
 
-/// What to show where there is nothing yet: a sign, a few words and what can be done.
-fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> ()) {
+/// What to show where there is nothing yet: a sign, a few words and what can be done. It is `bare` without the sign.
+fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> (), bare: bool = false) {
     v.col(key, ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { v =>
-        if !look.low {
+        if !look.low && !bare {
             v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
             gap(mut v, "g", 4.0)
         }

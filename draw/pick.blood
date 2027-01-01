@@ -26,7 +26,8 @@ fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
             v.row("ask", ui.Box { h: px(PICK_ASK), gap: 6.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
                 let (what, hint) = match p.kind { .Files => (Sign.File, "Go to file"), .Commands => (Sign.Command, "Run a command"), .Words => (Sign.Search, "Search in project"), .Branches => (Sign.Branch, "Find a branch, or name a new one"), _ => hint_of_names(p) }
                 sign(mut v, look, "i", what, 20.0, 17.0, BLOOD)
-                v.field("f", hint, p.text, ui.FieldSpec { h: px(40.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if p.text.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 40.0, 16.0), font: ui.Font.sized(16.0, REGULAR) }) }) { move t => .Pick(.Text(t)) }
+                let spec = ui.FieldSpec { h: px(40.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if p.text.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 40.0, 16.0), font: ui.Font.sized(16.0, REGULAR) }) }
+                if p.kind is .Words { v.text_field("f", hint, p.held, spec) { move x => .Pick(.Edit(x)) } } else { v.field("f", hint, p.text, spec) { move t => .Pick(.Text(t)) } }
                 pick_keys(mut v, p)
                 name_keys(mut v, p)
                 if p.kind is .Words {

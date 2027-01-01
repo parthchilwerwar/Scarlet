@@ -3,13 +3,20 @@ namespace scarlet
 
 /// What was put in so far. `url`: the service that the box names, when it isn't a part of a form. The key is for that one, whatever
 /// happens to the choice while the box is open.
-pub struct KeyBox { pub words: str = "", pub url: str = "" }
+pub struct KeyBox {
+    pub words: str = ""
+    pub url: str = ""
+    /// All of it is chosen: what comes next takes its place.
+    pub all: bool = false
+}
 
 pub enum KeyMsg {
     Open
     Put(str)
     Back
     Clear
+    /// Ctrl+A.
+    All
     Save
     /// Takes the key out of the system's store.
     Forget
@@ -30,6 +37,8 @@ pub fn KeyBox.lacks(k: KeyBox) -> str {
 
 /// What is written goes in.
 fn KeyBox.take(mut k: KeyBox, m: KeyMsg) {
+    if k.all && m is .Put(_) | .Back { k.words = "" }
+    k.all = m is .All && !k.words.is_empty()
     match m {
         .Put(x) => k.words.push(x.trim())
         .Back => if !k.words.is_empty() { k.words = k.words[0..k.words.floor_char_boundary(k.words.len() - 1)].clone() }
@@ -52,7 +61,7 @@ fn State.on_key(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
             s.key = .Some(KeyBox { url: s.chat.service.url.clone() })
             c.focus(key_id())
         }
-        .Put(_) | .Back | .Clear => if std.mem.take(mut s.key) is .Some(k) {
+        .Put(_) | .Back | .Clear | .All => if std.mem.take(mut s.key) is .Some(k) {
             k.take(m)
             s.key = .Some(k)
         }

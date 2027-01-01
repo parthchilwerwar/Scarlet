@@ -32,12 +32,15 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         draw_basics(mut v, look, s)
         draw_back(mut v, look, s)
         draw_room(mut v, look, s)
-        if s.note is .Some(n) { draw_note(mut v, look, s, n) }
+        // Over a page, or nobody sees it.
+        let paged = s.settings.open || s.crew.form.is_some()
+        if s.note is .Some(n) { if !paged { draw_note(mut v, look, s, n) } }
         if s.chat.hint is .Some(h) { if right > 0.0 { draw_hint(mut v, look, s, h) } }
         if s.sheet is .Some(x) { draw_sheet(mut v, look, s, x) }
         if s.crew.form is .Some(f) { draw_form(mut v, look, s, f) }
         if s.guest.typing is .Some(x) { draw_own_guest(mut v, look, s, x) }
         if s.settings.open { draw_settings(mut v, look, s) }
+        if s.note is .Some(n) { if paged { draw_note(mut v, look, s, n) } }
         if s.key is .Some(k) { draw_key(mut v, look, s, k) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
         if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, m.from, if m.of is .Server { SERVER_W } else if m.of is .Far { FAR_W } else if m.of is .Coding | .Codings(_) { CODING_W } else { MENU_W }) }
@@ -193,39 +196,112 @@ priv fn draw_nothing(mut v: ui.View<Msg>, look: Look, s: State) {
     }
 }
 
+/// What the status bar has room for.
+priv struct StatusBar {
+    /// How much of the branch's name is seen, and whether its button is there while there is nothing to pull or push.
+    name: f32 = 180.0
+    apart: bool = true
+    at: str = ""
+    cursors: str = ""
+    many: str = ""
+    indent: str = ""
+    ends: str = ""
+    coding: bool = true
+    marks: bool = true
+    /// How the language server does: 0 in a sentence, 1 in a word, 2 only its name.
+    brief: u64 = 0
+    speed: str = ""
+}
+/// How wide all of it is.
+priv fn StatusBar.takes(b: StatusBar, mut v: ui.View<Msg>, s: State, t: Tab) -> f32 {
+    let (st, strong) = (type_of(12.0, REGULAR, FAINT), type_of(12.0, MEDIUM, FAINT))
+    // With the space between what is left and what is right.
+    let all = 14.0 + branch_w(mut v, s, b.name, b.apart)
+    for x in [b.at.clone(), b.cursors.clone(), b.many.clone(), b.indent.clone(), b.ends.clone(), b.speed.clone(), if t.doc.locked { "Read-only" } else { "" }] { if !x.is_empty() { all += 14.0 + wide(mut v, x, st) } }
+    if !b.at.is_empty() { all += 12.0 }
+    let (wrong, careful) = t.count_faults()
+    if wrong + careful > 0 { all += 22.0 }
+    for n in [wrong, careful] { if n > 0 { all += 22.0 + wide(mut v, "$n", strong) } }
+    if b.marks && !t.marks.is_empty() && !t.is_proposed() {
+        let (more, less) = t.marked_lines()
+        all += 26.0
+        for n in [more, less] { if n > 0 { all += 3.0 + wide(mut v, "+$n", strong) } }
+    }
+    if b.coding && !t.path.is_empty() { all += 26.0 + wide(mut v, t.coding.name().0, st) }
+    if s.server_words(b.brief) is .Some((words, what)) { all += 26.0 + wide(mut v, words, st) + (if what.is_some() { 19.0 } else { 0.0 }) }
+    all
+}
+/// All of it while there is room. Else what is as always is left out first, then long words get shorter, and what can be asked for in another place goes last.
+priv fn fit_bar(mut v: ui.View<Msg>, s: State, t: Tab) -> StatusBar {
+    let d = t.doc
+    let line = d.buf.line_of(d.sel.caret)
+    // Of all the cursors.
+    let chosen = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
+    for x in d.others_in(0, d.buf.len()) {
+        if chosen.len() >= 100_000 { break }
+        chosen.push(d.buf.slice(x.from(), std.num.min(x.to(), x.from() + 100_000)))
+    }
+    let b = StatusBar {
+        at: "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}"
+        cursors: if d.cursors() > 1 { "${thousands(d.cursors())} cursors" } else { "" }
+        many: if chosen.is_empty() { "" } else { "${count(chosen)} chosen" }
+        indent: if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }
+        ends: if d.crlf { "CRLF" } else { "LF" }
+        speed: s.speed_words()
+    }
+    let room = s.mid_w() - 28.0
+    for step in 0u64..13 {
+        if b.takes(mut v, s, t) <= room { break }
+        match step {
+            0 => b.indent = ""
+            1 => if !d.crlf { b.ends = "" }
+            2 => b.coding = !(t.coding is .Utf8)
+            3 => b.apart = false
+            4 => b.brief = 1
+            5 => b.name = 110.0
+            6 => b.many = ""
+            7 => b.speed = ""
+            8 => b.name = 50.0
+            9 => b.ends = ""
+            10 => b.at = ""
+            11 => b.brief = 2
+            _ => b.marks = false
+        }
+    }
+    b
+}
+
 priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
     v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
         let st = type_of(12.0, REGULAR, FAINT)
-        draw_branch(mut v, look, s)
-        draw_apart(mut v, look, s)
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
-            let d = s.tabs[s.at].doc
-            let line = d.buf.line_of(d.sel.caret)
-            let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
-            // Where a branch has much to tell, or something is chosen, and there is little room, the place in the text gives way.
-            let busy = (if many.is_empty() { 0.0f32 } else { 84.0 }) + (if d.cursors() > 1 { 74.0 } else { 0.0 })
-            if s.mid_w() - busy >= 440.0 || s.mid_w() - busy - branch_w(mut v, s) > (if busy > 0.0 { 280.0 } else { 200.0 }) { draw_position(mut v, "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}") }
-            if d.cursors() > 1 { word(mut v, "cursors", "${thousands(d.cursors())} cursors", type_of(12.0, REGULAR, DIM)) }
-            // Of a long choice it says so where there is room for it, and with several cursors, too.
-            if !many.is_empty() && (many.len() < 10_000 && d.cursors() == 1 || s.mid_w() > 340.0) { word(mut v, "many", "${count(many)} chosen", st) }
-            draw_counted(mut v, look, s.tabs[s.at])
+            let t = s.tabs[s.at]
+            let b = fit_bar(mut v, s, t)
+            draw_branch(mut v, look, s, b.name)
+            draw_apart(mut v, look, s, b.apart)
+            if !b.at.is_empty() { draw_position(mut v, b.at) }
+            if !b.cursors.is_empty() { word(mut v, "cursors", b.cursors, type_of(12.0, REGULAR, DIM)) }
+            if !b.many.is_empty() { word(mut v, "many", b.many, st) }
+            draw_counted(mut v, look, t)
             v.space()
-            draw_marked(mut v, s.tabs[s.at])
-            if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            // Where there is little room, what is as always is left out first.
-            let w = s.mid_w() - (if many.is_empty() && d.cursors() == 1 { 0.0f32 } else { 120.0 }) - (if s.speed_words().is_empty() { 0.0f32 } else { 140.0 })
-            if w >= 560.0 { word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st) }
-            if w >= 440.0 || d.crlf { word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st) }
-            if w >= 440.0 || !(s.tabs[s.at].coding is .Utf8) { draw_coding(mut v, s, s.tabs[s.at]) }
-            draw_server(mut v, look, s)
-        } else { v.space() }
-        draw_speed(mut v, s)
+            if b.marks { draw_marked(mut v, t) }
+            if t.doc.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
+            if !b.indent.is_empty() { word(mut v, "indent", b.indent, st) }
+            if !b.ends.is_empty() { word(mut v, "ends", b.ends, st) }
+            if b.coding { draw_coding(mut v, s, t) }
+            draw_server(mut v, look, s, b.brief)
+            draw_speed(mut v, b.speed)
+        } else {
+            draw_branch(mut v, look, s, 180.0)
+            draw_apart(mut v, look, s, true)
+            v.space()
+            draw_speed(mut v, s.speed_words())
+        }
     }
 }
 
 /// From a key to its letter, and the memory, for who wants to see them.
-priv fn draw_speed(mut v: ui.View<Msg>, s: State) {
-    let words = s.speed_words()
+priv fn draw_speed(mut v: ui.View<Msg>, words: str) {
     if words.is_empty() { return }
     let hot = v.hover_within(v.scope_id().child("speed"))
     word(mut v, "speed", words, type_of(12.0, REGULAR, FAINT))

@@ -162,7 +162,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.naming.is_some() { s.naming = .None } else if s.line_box().is_some() {
                 s.on_basic(.Close, mut c)
                 return
-            } else if s.find.is_some() { s.find = .None } else { s.on_sweep(.Hide, mut c) }
+            } else if s.find.is_some() { s.find = .None } else if s.shows_sweep() { s.on_sweep(.Hide, mut c) } else { s.note = .None }
             s.go_home(mut c)
         }
         .Typing(on) => {
@@ -179,7 +179,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.lit = s.beats >= BEATS || !s.lit
             s.beat_due = s.clock + BEAT
         }
-        .FindOpen | .FindText(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
+        .FindOpen | .FindText(_) | .FindEdit(_) | .FindGo(_) | .FindCase | .FindWord => s.look(m, mut c)
         .Tab(i) => {
             s.menu = .None
             s.show(i, mut c)
@@ -281,15 +281,28 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
         // What is chosen, if it is a word or a few, is what is looked for.
         let chosen = s.tabs[s.at].doc.buf.slice(sel.from(), std.num.min(sel.to(), sel.from() + 200))
         if !chosen.is_empty() && !chosen.contains("\n") { q.text = chosen }
-        s.find = .Some(Find { query: q, swap })
+        let held = chosen_words(q.text)
+        s.find = .Some(Find { query: q, held, swap })
         s.search()
         c.focus(find_id())
         return
     }
     let .Some(f) = std.mem.take(mut s.find) else { return }
+    if m is .FindEdit(x) {
+        let _ = f.held.apply_change(x)
+        // Another place for the caret is nothing new to look for.
+        if f.held.value == f.query.text {
+            s.find = .Some(f)
+            return
+        }
+        f.query.text = f.held.value.clone()
+    }
     if !(m is .FindGo(_)) { f.told = .None }
     match m {
-        .FindText(t) => f.query.text = t.clone()
+        .FindText(t) => {
+            f.query.text = t.clone()
+            f.held.set(t)
+        }
         .FindCase => f.query.case = !f.query.case
         .FindWord => f.query.word = !f.query.word
         _ => {}

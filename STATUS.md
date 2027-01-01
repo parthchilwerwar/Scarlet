@@ -390,6 +390,9 @@ From 2.0:
 - `tools/drive.sh` sets only the size of the screen. For a window of 900x600: `xdotool ... windowsize` first. And `xdotool type` with a line break sends Linefeed, which Scarlet doesn't take: `key Return`.
 - A file's name in a message may hold `\`, but the disk answers with `/`: compare with `as_place`.
 - In tests `.Done { end: .Whole }` without words is "No reply came" now: `k.replies(no)`.
+- `blocks_input` only works on a box that is `overlay: true`, too. A press takes the keyboard first: what closes on Blur is gone before the click, so use `on_input` with `.Down`.
+- `View.field` can't choose its text; `View.text_field` with a `ui.TextField` of our own can (`held_field`, `chosen_words` in the kit).
+- A build or a lint beside `blood test` in the same folder makes tests "superseded before execution": run them alone.
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

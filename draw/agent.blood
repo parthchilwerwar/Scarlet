@@ -220,9 +220,9 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
                 let set_in = left + p.depth.to_f32() * 18.0
                 let wide_ = in_ - p.depth.to_f32() * 18.0
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y, w: wide_, h: tall }, fill: ink(RAISED), radius: 10.0 })
-                paint_flow(mut v, look, p.id, left, y, h)
-                // Its head stays in sight as long as the code is.
+                // Its head stays in sight as long as the code is. Words always lie over a ground, so what is under the head isn't painted.
                 let head = std.f32.min(std.f32.max(y, 0.0), y + tall - CODE_HEAD)
+                paint_flow(mut v, look, p.id, left, y, h, head + CODE_HEAD - 4.0)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y: head, w: wide_, h: CODE_HEAD }, fill: ink(RAISED), radius: 10.0 })
                 let _ = v.paint_text(if lang.is_empty() { "code" } else { lang }, ui.PaintText { at: ui.Rect { x: set_in + 12.0, y: head + 6.0, w: wide_ - 60.0, h: 18.0 }, color: ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) })
                 if head >= 0.0 && head + CODE_HEAD < h {
@@ -397,9 +397,17 @@ priv fn draw_size(mut v: ui.View<Msg>, s: State, w: f32) {
     v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
         v.on_click(.Room(.Open))
         let full = draw_fullness(mut v, s)
-        line(mut v, "t", s.sizes(), px(w - 34.0 - full), type_of(11.5, REGULAR, FAINT))
+        let st = type_of(11.5, REGULAR, FAINT)
+        line(mut v, "t", shorter_sizes(mut v, s, w - 34.0 - full, st), px(w - 34.0 - full), st)
     }
     tip(mut v, "See what fills the model's memory", v.hover_within(v.scope_id().child("size")))
+}
+/// The same line in fewer words where all of it doesn't fit, so that its last number is never the one that is missing. The files stand over the box anyway.
+priv fn shorter_sizes(mut v: ui.View<Msg>, s: State, room: f32, st: ui.Style) -> str {
+    let out = s.sizes()
+    let files = s.outgoing().0
+    for less in [" so far", " for this", if files == 1 { "1 file, " } else { "$files files, " }, " tokens"] { if wide(mut v, out, st) > room { out = out.replace(less, "") } }
+    out
 }
 /// 940, 3.2k, 120k
 fn short(n: u64) -> str { if n < 1000 { "$n" } else if n < 10_000 { "${n / 1000}.${n / 100 % 10}k" } else { "${n / 1000}k" } }
@@ -591,6 +599,8 @@ fn draw_hint(mut v: ui.View<Msg>, look: Look, s: State, h: Hint) {
                         }
                     }
                 }
+                // A press takes the keyboard from the box, and with it goes the list: waiting for the button to come up is too late.
+                v.on_input { move e => if e.kind is .Down { button: .Left, .. } { .Send(.Chat(.HintDo(i))) } else { .Pass } }
             }
             if more { v.row("more", ui.Box { h: px(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "${h.at + 1} of ${h.items.len()}", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }

@@ -104,13 +104,12 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         .New { dir, folder } => {
             s.menu = .None
             if !dir.is_empty() { if s.tree.find(dir) is .Some(i) { if !s.tree.rows[i].open && s.tree.turn(dir) { s.jobs.push(project.Job.List { no: s.no, rel: dir.clone() }) } } }
-            s.naming = .Some(Naming { dir, folder })
-            c.focus(naming_id())
+            if s.folder.is_empty() { return s.needs_folder() }
+            s.ask_name(Naming { dir, folder }, mut c)
         }
         .Rename(rel) => {
             s.menu = .None
-            s.naming = .Some(Naming { dir: project.folder_of(rel), text: project.name_of(rel), was: rel })
-            c.focus(naming_id())
+            s.ask_name(Naming { dir: project.folder_of(rel), text: project.name_of(rel), was: rel }, mut c)
         }
         .NameText(t) => if s.naming is .Some(n) { s.naming = .Some(Naming { dir: n.dir.clone(), was: n.was.clone(), folder: n.folder, text: t }) }
         .NameDone => {
@@ -173,6 +172,16 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         .Got(n) => s.heard(move n, mut c)
     }
 }
+
+/// The box for a name stands over the list of files, so that has to be seen.
+priv fn State.ask_name(mut s: State, move n: Naming, mut c: ui.Cmds<Msg>) {
+    s.files.shown = true
+    s.git.shown = false
+    s.naming = .Some(n)
+    c.focus(naming_id())
+}
+/// Files are found, searched and made in the open folder only.
+fn State.needs_folder(mut s: State) { s.tell("Open a folder first", "Files are found, searched and made in the folder that is open.") }
 
 /// Says what went wrong, until it is taken away.
 fn State.tell(mut s: State, what: str, why: str) { s.note = .Some(Note { what: what.clone(), why: why.clone() }) }

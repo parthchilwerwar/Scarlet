@@ -147,13 +147,20 @@ pub fn is_here(url: str) -> bool {
     h.starts_with("127.") && h.split(".").len() == 4
 }
 
+/// How a program on this computer comes to the model `name`, or to any with "". Ollama has a command for it; the others have a window or are started with one.
+priv fn how_to_get(to: Service, name: str) -> str {
+    let it = if name.is_empty() { "one" } else { "it" }
+    if maker_of(to.url) is .Some(m) { return if m.name == "Ollama" { "Get $it with: ollama pull ${if name.is_empty() { "llama3.2" } else { name }}" } else { "Load $it in ${m.name}." } }
+    "Start the service with $it."
+}
+
 /// What went wrong, and what can be done, in plain words.
 pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
     let where_ = host_of(to.url)
     let here = is_here(to.url)
     match t {
         .NoCurl => ("curl is missing", "Scarlet reaches the network with the system's curl. Windows 10 and 11 have it; elsewhere install it. One that lies in the open folder is never used.")
-        .NoServer => if here { ("Nothing answers on this computer", "Is ${if maker_of(to.url) is .Some(m) { m.name.clone() } else { "the service" }} running? Start it, or choose another one in the settings.") } else if is_near(to.url) { ("Nothing answers at $where_", "Is the service running there, and may other computers reach it?") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoServer => if here { ("Nothing answers on this computer", "${if maker_of(to.url) is .Some(m) { "Is ${m.name} running? Start it, get it at ${m.home}," } else { "Is the service running? Start it," }} or choose another one in the settings.") } else if is_near(to.url) { ("Nothing answers at $where_", "Is the service running there, and may other computers reach it?") } else { ("$where_ can't be reached", "Is this computer online?") }
         .NoHost => ("$where_ can't be found", "Nobody knows a computer of this name. Is the address right, and is this computer online?")
         .Mute => ("$where_ doesn't answer", "No connection in ${count_of(CONNECT_S, "second")}. Is the address right, and is the computer there switched on?")
         .Quiet(n) => ("$where_ went quiet", "Nothing came for ${count_of(n, "minute")}, so I stopped waiting. What came before is still here.")
@@ -165,8 +172,8 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
         .BadKey => ("The key can't be right", "It holds characters that no key has. Give $where_ another one with “Set the key”.")
         .BadUrl => ("The address can't be right", "Change it in the settings. It should look like $LOCAL.")
         .NotSafe => ("No safe connection to $where_", "Its certificate could not be checked, so nothing was sent.")
-        .NoModel(name) => if name.is_empty() { ("No model yet", if here { "Get one with: ollama pull llama3.2" } else { "Choose one in the settings." }) } else {
-            ("$where_ has no model called $name", if here { "Choose another one, or get it with: ollama pull $name" } else { "Choose another one." })
+        .NoModel(name) => if name.is_empty() { ("No model yet", if here { how_to_get(to, "") } else { "Choose one in the settings." }) } else {
+            ("$where_ has no model called $name", if here { "Choose another one. ${how_to_get(to, name)}" } else { "Choose another one." })
         }
         .Busy(n) => ("Too many questions for now", if n > 0 { "$where_ asks to wait $n seconds." } else { "$where_ asks to wait a little." })
         .TooLong => ("Too much at once", "This is more than the model can read. Take away a file, make the chat shorter, or start a new one.")
