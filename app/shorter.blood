@@ -126,7 +126,8 @@ priv fn State.end_shorter(mut s: State, end: agent.End) {
         let used = agent.Used { into: agent.tokens(b.parts[b.at].len() + b.so_far.len()), out: agent.tokens(b.reply.len()) }
         s.spend(used, s.in_use().price.of(used))
     }
-    let words = agent.summary_in(b.reply)
+    // A model that can't be brief gets no more than a quarter of the room: as many bytes as it has tokens.
+    let words = agent.without_middle(agent.summary_in(b.reply), std.num.max(agent.room_for(s.in_use()), 2_000))
     if end is .Whole && !words.is_empty() {
         b.so_far = words
         b.at += 1
@@ -172,7 +173,7 @@ priv fn State.shorter_there(mut s: State, move b: Shorter) {
     s.chat.talk.said[n - 2].cost += cost
     s.room.again = n - 1
     let now = s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used())))
-    s.tell("The chat was made shorter", "A summary takes the place of its beginning: ${short(was)} tokens became ${short(now)}. “See what fills the model's memory” shows it, and undoes it.")
+    s.tell_fine("The chat was made shorter", "A summary takes the place of its beginning: ${short(was)} tokens became ${short(now)}. “See what fills the model's memory” shows it, and undoes it.")
     s.question(false)
 }
 /// From now on these words go out instead of all that was said before `upto`.

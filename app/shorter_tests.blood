@@ -160,7 +160,7 @@ test "before the room is full the talk is made shorter by itself, once, and the 
         let (no, brief, t) = k.wished()
         assert !brief && no == k.r.s.wanted() && t.briefs.len() == 1 && t.said.len() == 5 && t.begins() == 4 && k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.parts.len() == 6
         let assert .Some(n) = k.r.s.note
-        assert n.what == "The chat was made shorter"
+        assert n.what == "The chat was made shorter" && n.fine
         k.hear(.Words { no, text: "Done so." })
         k.hear(.Done { no, end: .Whole })
         assert k.r.s.chat.talk.said[5].text == "Done so." && k.r.s.chat.talk.said[5].end is .Whole && !k.r.s.chat.busy
@@ -187,7 +187,7 @@ test "a service that names its room in the middle of a summary gets the record a
         k.room(.Compact("the flag"))
         let (no, _, before) = k.wished()
         let size = agent.Size { url: k.r.s.chat.service.url.clone(), model: "m", told: 2000, room: 2000 }
-        k.hear(.Sized { no, size: size.clone() })
+        k.hear(.Sized { no, size })
         k.hear(.Anew { no })
         let (again, brief, t) = k.wished()
         assert brief && again > no && k.r.s.in_use().room == 2000 && t.said[0].text.len() < before.said[0].text.len() && t.said[0].text.contains("the flag")
@@ -206,6 +206,17 @@ test "a service that names its room in the middle of a summary gets the record a
         assert brief && again > no && k.r.s.chat.busy && again == k.r.s.wanted() && k.r.s.chat.talk.said.len() == 6
         while k.r.s.room.brief.is_some() { k.writes("They want it sorted.") }
         assert !k.wished().1 && k.r.s.chat.talk.said.len() == 6
+    }
+}
+
+test "a model that can't be brief doesn't fill the room with its summary" {
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.asks("Now sort it the other way round.")
+        let _ = k.wished()
+        while k.r.s.room.brief.is_some() { k.writes("They want it sorted, and then once more. ".repeat(1500)) }
+        // The question goes out all the same.
+        assert k.r.s.chat.talk.briefs[0].words.len() < 9_000 && k.r.s.chat.busy && !k.wished().1
     }
 }
 
