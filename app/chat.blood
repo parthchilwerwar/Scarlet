@@ -104,6 +104,8 @@ pub enum ChatMsg {
     /// The same with Enter or a press: a command that needs nothing behind its name is done at once.
     HintDo(u64)
     HintOff
+    /// The box lost the keyboard a moment ago.
+    HintLeft
     /// An `@` where the caret is, or away with it.
     AddFile
     /// The talk is scrolled; `most` is as far as it goes.
@@ -262,7 +264,8 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             if !on {
                 s.composing = ""
                 s.chat.named.shut = if s.chat.hint is .Some(h) { if h.slash { 0 } else { s.now } } else { 0 }
-                s.chat.hint = .None
+                // A press on a line of the list takes the keyboard first, and is heard only then.
+                if s.chat.hint.is_some() { c.after(std.time.millis(50), .Chat(.HintLeft)) }
             }
         }
         .Put(at, keep) => {
@@ -353,6 +356,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             if does { s.send(mut c) }
         }
         .HintOff => s.chat.hint = .None
+        .HintLeft => if !s.chat.writing { s.chat.hint = .None }
         .AddFile => {
             s.press_at()
             c.focus(ask_id())

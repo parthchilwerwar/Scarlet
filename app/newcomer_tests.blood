@@ -229,3 +229,12 @@ test "the agent's instructions have a row to write in, however low the window is
     let at = s.form_at()
     assert at.rows == 1 && at.y + at.h < 375.0
 }
+test "a press on a line of the list over the box takes it, though the press takes the keyboard from the box" {
+    let r = rig(pretend("slash"))
+    let at: Option<ui.Rect> = .None
+    for x in r.w.a11y.update.nodes { if r.w.a11y.speak(x.id).starts_with("/tidy ") { at = r.w.rect_of(x.id) } }
+    r.turn(.Focus { id: ask_id() })
+    assert at.is_some() && r.s.chat.writing && r.s.chat.hint.is_some()
+    if at is .Some(x) { r.press(x.x + 10.0, x.y + 10.0) }
+    assert r.s.chat.words.text() == "/tidy " && r.w.focused() == ask_id()
+}
