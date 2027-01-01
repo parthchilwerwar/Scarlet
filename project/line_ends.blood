@@ -9,6 +9,8 @@ pub struct Turning {
     pub auto: bool = false
     /// Whether a file may be run as a program counts.
     pub modes: bool = true
+    /// What is left out is also said in a file of the person's own, for all repositories.
+    pub beyond: bool = false
 }
 /// What a file's line ends become on their way into Git.
 @derive(Copy, Eq, Show)
@@ -20,20 +22,46 @@ priv const ENDS_SIZED: u64 = 30_000
 
 /// What the installed Git says is set. Without one: what its installer sets on this system.
 fn turning_of(root: str, env: Vec<str>) -> Turning needs { std.sys.Fs, std.sys.Process } {
-    let out = Turning { auto: std.path.host_flavor() is .Windows, modes: !(std.path.host_flavor() is .Windows) }
-    let said = match look_git(root, ["config", "--get-regexp", "^core\\.(autocrlf|filemode)$"], env) {
+    let out = Turning { auto: std.path.host_flavor() is .Windows, modes: !(std.path.host_flavor() is .Windows), beyond: has_own_ignores(env) }
+    let said = match look_git(root, ["config", "--get-regexp", "^core\\.(autocrlf|filemode|excludesfile)$"], env) {
         .Ok(x) => x
         // It says nothing when nothing is set.
         .Err(why) => if why.is_empty() { "" } else { return out }
     }
     out.auto = false
     for l in said.lines() {
+        if l.starts_with("core.excludesfile") {
+            out.beyond = true
+            continue
+        }
         // A name alone means yes.
         let value = if l.contains(" ") { l[((try l.rfind(" ")).ok() ?? 0) + 1..].lower() } else { "true" }
         let yes = value == "true" || value == "yes" || value == "on" || value == "1"
         if l.starts_with("core.filemode") { out.modes = yes } else { out.auto = yes || value == "input" }
     }
     out
+}
+
+/// Whether the file is there that Git looks into when no other one is named.
+priv fn has_own_ignores(env: Vec<str>) -> bool needs { std.sys.Fs } {
+    let (own, home): (str, str) = ("", "")
+    for x in env {
+        if x.starts_with("XDG_CONFIG_HOME=") { own = x["XDG_CONFIG_HOME=".len()..].clone() }
+        if x.starts_with("HOME=") { home = x["HOME=".len()..].clone() } else if home.is_empty() && x.upper().starts_with("USERPROFILE=") { home = x["USERPROFILE=".len()..].clone() }
+    }
+    if own.is_empty() {
+        if home.is_empty() { return false }
+        own = in_dir(home, ".config")
+    }
+    std.sys.Fs.exists(in_dir(in_dir(own, "git"), "ignore")) ?? false
+}
+/// Takes those out that are left out by that file, which Blood's reader doesn't know: the installed Git says what is new.
+priv fn leave_out(r: git.Repo, mut all: Vec<git.status.Entry>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    if !all.any({ x => x.worktree is .Untracked }) { return }
+    let said = look_git(r.root, ["ls-files", "-z", "--others", "--exclude-standard"], env).ok() ?? return
+    let new: std.Set<str> = std.Set.new()
+    for x in said.split("\0") { new.insert(x.clone()) }
+    all.retain { x => !(x.worktree is .Untracked) || x.path.ends_with("/") || new.contains(x.path) }
 }
 
 /// Which of these files are turned, and how. Without an answer from Git only what is set for all counts.

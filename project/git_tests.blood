@@ -37,6 +37,30 @@ priv fn who() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
+test "what the person leaves out everywhere isn't new, as for Git" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let (p, env) = (join(d, "p"), who())
+            std.sys.Fs.make_dir_all(p)?
+            run_git(p, ["init", "-q", "-b", "main"])?
+            put(p, "a.txt", "one\n")?
+            put(p, "in/mine.own", "x\n")?
+            put(p, "नया.txt", "x\n")?
+            put(d, "conf/git/ignore", "*.own\n")?
+            env.retain { x => !x.starts_with("XDG_CONFIG_HOME=") && !x.starts_with("GIT_CONFIG_GLOBAL=") }
+            env.push("XDG_CONFIG_HOME=$d/conf")
+            env.push("GIT_CONFIG_GLOBAL=$d/set")
+            let e = Eye.new()
+            assert told(e.state(p, env)) == "main first: .N a.txt .N नया.txt"
+            // Another file can be named for it.
+            put(d, "other", "a.*\n")?
+            put(d, "set", "[core]\n\texcludesFile = $d/other\n")?
+            e = Eye.new()
+            assert told(e.state(p, env)) == "main first: .N in/mine.own .N नया.txt"
+        }?
+    }
+}
+
 test "a repository with no commits: what is new can be staged, taken back and committed" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>

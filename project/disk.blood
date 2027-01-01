@@ -111,6 +111,9 @@ pub enum News {
     Touched { no: u64, rels: Vec<str>, gone: Vec<str> = [] }
 }
 
+/// Rules in a longer file than this are not read, as in the files that `watch` reads.
+priv const IGNORES_MOST: u64 = 4_194_304
+
 /// What the worker knows about the open folder.
 pub struct Disk {
     pub root: str = ""
@@ -119,14 +122,24 @@ pub struct Disk {
 }
 
 /// What Git leaves out. The rules of a folder are read when it is listed.
-pub struct Ignores { priv core: watch.Core, priv dirs: Vec<(str, u32)> = [], priv known: std.Map<str, bool> = std.Map.new() }
+pub struct Ignores {
+    priv core: watch.Core
+    priv dirs: Vec<(str, u32)> = []
+    priv known: std.Map<str, bool> = std.Map.new()
+    /// The folder of the repository, with what is said in `.git/info/exclude`, which counts less than any `.gitignore`.
+    priv top: watch.Core
+    /// Folders around the open one, up to that of the repository: the way from each to the open one, and its rules, in `top` or in `core`.
+    priv above: Vec<(str, u32, bool)> = []
+}
 
-pub fn Ignores.new() -> Ignores { Ignores { core: watch.Core.new(watch.Config { ignore: [".git"], coalesce_ms: 50, gitignore: true }) } }
+pub fn Ignores.new() -> Ignores { Ignores { core: rules([".git"]), top: rules([".git"]) } }
+priv fn rules(move lines: Vec<str>) -> watch.Core { watch.Core.new(watch.Config { ignore: lines, coalesce_ms: 50, gitignore: true }) }
 
 /// Reads the rules in the folder `rel`, unless they are known.
 pub fn Ignores.learn(mut g: Ignores, root: str, rel: str) needs { std.sys.Fs } {
     if g.known.contains_str(rel) { return }
     g.known.insert(rel.clone(), true)
+    if rel.is_empty() { g.learn_above(root) }
     let dir = join(root, rel)
     if !rel.is_empty() && !(std.sys.Fs.exists(join(dir, ".gitignore")) ?? false) { return }
     let id = g.core.alloc_root_id()
@@ -134,7 +147,39 @@ pub fn Ignores.learn(mut g: Ignores, root: str, rel: str) needs { std.sys.Fs } {
     g.dirs.push((rel.clone(), id))
 }
 
+/// What counts for the open folder is also said further up, when only a part of a repository is open, and in Git's own folder.
+priv fn Ignores.learn_above(mut g: Ignores, root: str) needs { std.sys.Fs } {
+    let r = (try git.discover(root)).ok() ?? return
+    if r.root.is_empty() { return }
+    let lines: Vec<str> = [".git"]
+    if (try std.sys.Fs.read_regular_bounded(in_dir(in_dir(r.common_dir, "info"), "exclude"), IGNORES_MOST)).ok() is .Some(x) { for l in std.text.from_utf8_lossy(x.view_of()).split("\n") { if !l.starts_with("#") && !l.trim().is_empty() { lines.push(l.clone()) } } }
+    if r.prefix.is_empty() && lines.len() == 1 { return }
+    g.top = rules(move lines)
+    let id = g.top.alloc_root_id()
+    g.top.add_root_ignore(id, r.root)
+    g.above = [(r.prefix.clone(), id, true)]
+    let (at, left) = (r.root.clone(), r.prefix.clone())
+    for part in r.prefix.split("/") {
+        at = in_dir(at, part)
+        left = left[std.num.min(part.len() + 1, left.len())..].clone()
+        if left.is_empty() { break }
+        id = g.core.alloc_root_id()
+        g.core.add_root_ignore(id, at)
+        g.above.push((left.clone(), id, false))
+    }
+    // Who opens a folder that is left out itself wants to see what is in it.
+    if !r.prefix.is_empty() && g.hides_above("", true) { g.above = [] }
+}
+priv fn Ignores.hides_above(g: Ignores, rel: str, dir: bool) -> bool {
+    for (way, id, top) in g.above {
+        let part = if rel.is_empty() { way[0..way.len() - std.num.min(way.len(), 1)].clone() } else { "$way$rel" }
+        if if top { g.top.is_ignored_ancestors(id, part, dir) } else { g.core.is_ignored_ancestors(id, part, dir) } { return true }
+    }
+    false
+}
+
 pub fn Ignores.hides(g: Ignores, rel: str, dir: bool) -> bool {
+    if g.hides_above(rel, dir) { return true }
     for (d, id) in g.dirs {
         if d == rel || !is_within(rel, d) { continue }
         let part = if d.is_empty() { rel } else { rel[d.len() + 1..] }

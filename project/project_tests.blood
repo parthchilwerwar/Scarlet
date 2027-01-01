@@ -58,6 +58,38 @@ test "a folder shows what is in it, folders first, and what Git leaves out is ma
     }
 }
 
+test "what Git leaves out is left out, wherever that is written" {
+    provide { std.sys.MemFs } {
+        for (f, t) in [
+            ("/r/.git/HEAD", "ref: refs/heads/main\n"), ("/r/.git/objects/x", ""), ("/r/.git/refs/x", ""), ("/r/.git/info/exclude", "# mine\nkeys.txt\n/app/only.txt\n*.tmp\n")
+            ("/r/.gitignore", "secrets/\n/app/conf.json\nvendor\n!kept.tmp\n"), ("/r/app/.gitignore", "near.txt\n"), ("/r/app/src/main.rs", "fn main() {}\n"), ("/r/app/src/keys.txt", "k")
+            ("/r/app/src/only.txt", "o"), ("/r/app/only.txt", "o"), ("/r/app/conf.json", "{}"), ("/r/app/src/conf.json", "{}"), ("/r/app/src/secrets/a", "a"), ("/r/app/src/near.txt", "n"), ("/r/app/kept.tmp", "k"), ("/r/vendor/x/a.c", "a")
+        ] {
+            std.sys.Fs.make_dir_all(dir_of(f) ?? "/")?
+            std.sys.Fs.write(f, std.bytes.of_str(t))?
+        }
+        // The whole repository is open.
+        assert standing("/r", "app/src/keys.txt") is .Hidden && standing("/r", "app/only.txt") is .Hidden && standing("/r", "app/src/only.txt") is .File
+        assert standing("/r", "app/kept.tmp") is .File && standing("/r", "app/new.tmp") is .Hidden
+        // Only a folder in it is: what is said further up counts there too.
+        assert standing("/r/app/src", "keys.txt") is .Hidden && standing("/r/app/src", "secrets/a") is .Hidden && standing("/r/app/src", "near.txt") is .Hidden
+        assert standing("/r/app", "conf.json") is .Hidden && standing("/r/app", "only.txt") is .Hidden
+        assert standing("/r/app/src", "conf.json") is .File && standing("/r/app/src", "main.rs") is .File && standing("/r/app/src", "only.txt") is .File
+        let seen: Vec<str> = []
+        assert walk("/r/app", { => true }) { rel, _path =>
+            seen.push(rel.clone())
+            true
+        }
+        seen.sort()
+        assert seen == [".gitignore", "kept.tmp", "src/conf.json", "src/main.rs", "src/only.txt"]
+        let d = Disk {}
+        let _ = d.work(.Open { no: 1, path: "/r/app/src/main.rs" })
+        assert d.ignores.hides("keys.txt", false) && !d.ignores.hides("main.rs", false)
+        // Who opens a folder that is left out wants to see it.
+        assert standing("/r/vendor/x", "a.c") is .File
+    }
+}
+
 test "a file can be opened with the folder it is in, and a wrong path leaves the open folder alone" {
     provide { std.sys.MemFs } {
         a_project()?
