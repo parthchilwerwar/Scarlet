@@ -167,6 +167,20 @@ test "before the room is full the talk is made shorter by itself, once, and the 
     }
 }
 
+test "nothing on the page ends a summary that the agent waits for" {
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.asks("Now sort it the other way round.")
+        let (no, brief, _) = k.wished()
+        assert brief
+        for m in [RoomMsg.Open, .Compact("and more"), .Drop, .Take, .Edit, .Whole, .Close] { k.room(m.clone()) }
+        assert k.r.s.chat.busy && k.r.s.wanted() == no && k.r.s.room.brief.is_some() && !k.r.s.room.open
+        while k.r.s.room.brief.is_some() { k.writes("They want it sorted.") }
+        // A service that doesn't count is counted for.
+        assert !k.wished().1 && k.r.s.chat.talk.briefs.len() == 1 && k.r.s.room.budget.tokens > 500
+    }
+}
+
 test "when it is still too much after that, it says so and stops" {
     provide { std.sys.MemFs } {
         let k = full_desk()?

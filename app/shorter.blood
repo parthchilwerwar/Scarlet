@@ -21,6 +21,8 @@ pub struct Shorter {
     /// It is the one that counts already, opened again.
     pub old: bool = false
     pub trouble: Option<(str, str)> = .None
+    /// The service said what it took.
+    priv counted: bool = false
     /// The first row in sight, and whether it was turned there and doesn't follow the caret.
     pub top: u64 = 0
     pub free: bool = false
@@ -59,6 +61,7 @@ priv fn State.ask_shorter(mut s: State, move b: Shorter) {
     s.chat.no += 1
     b.no = s.chat.no
     b.reply = ""
+    b.counted = false
     b.trouble = .None
     s.chat.reads = agent.Pace {}
     s.chat.waits = 0
@@ -87,6 +90,10 @@ fn State.heard_shorter(mut s: State, n: agent.News) -> bool {
             let cost = s.in_use().price.of(used)
             s.chat.talk.said[k].cost += cost
             s.spend(used, cost)
+            if std.mem.take(mut s.room.brief) is .Some(b) {
+                b.counted = true
+                s.room.brief = .Some(b)
+            }
         } else { return false }
         .Done { no: x, end } => if x == no { s.end_shorter(end) } else { return false }
         .Steps { no: x, .. } => if x == no { s.end_shorter(.Failed(.Missed)) } else { return false }
@@ -106,6 +113,10 @@ fn State.heard_shorter(mut s: State, n: agent.News) -> bool {
 priv fn State.end_shorter(mut s: State, end: agent.End) {
     let .Some(b) = std.mem.take(mut s.room.brief) else { return }
     b.no = 0
+    if end is .Whole && !b.counted {
+        let used = agent.Used { into: agent.tokens(b.parts[b.at].len() + b.so_far.len()), out: agent.tokens(b.reply.len()) }
+        s.spend(used, s.in_use().price.of(used))
+    }
     let words = agent.summary_in(b.reply)
     if end is .Whole && !words.is_empty() {
         b.so_far = words
@@ -180,7 +191,7 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
                 return
             }
             // Once more, with other words about what has to stay.
-            if s.shorter_wants() != 0 { s.drop_shorter() }
+            if !s.chat.busy { s.drop_shorter() }
             if !s.may_say() { return }
             if !s.shorten(words) {
                 s.tell("This chat is still short", "A summary would be as long as the chat itself.")
@@ -203,6 +214,8 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
             c.focus(room_row_id(0))
         }
         .Drop => {
+            // The one that comes by itself belongs to the work that goes on.
+            if s.chat.busy { return }
             s.drop_shorter()
             c.focus(room_row_id(0))
         }
