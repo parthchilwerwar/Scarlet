@@ -41,7 +41,10 @@ fn State.tend_map(mut s: State) {
 }
 /// Whether a map goes along. Whoever wants to be asked before something is listed or read, or switched that off, gets none.
 fn State.has_map(s: State) -> bool { !s.room.map.words.is_empty() && s.way_of("list_files") is .Always && s.way_of("read_file") is .Always }
-/// These words behind the map.
-fn State.with_map(s: State, lore: str) -> str {
-    if !s.has_map() { lore.clone() } else if lore.is_empty() { s.room.map.words.clone() } else { "${s.room.map.words}\n\n$lore" }
+/// These words behind the map, for the one that answers or for a helper that runs at `to`.
+fn State.with_map(s: State, lore: str) -> str { s.with_map_for(lore, s.room.map.fits) }
+fn State.with_map_for(s: State, lore: str, room: u64) -> str {
+    if !s.has_map() { return lore.clone() }
+    let map = if room == s.room.map.fits { s.room.map.words.clone() } else { agent.map_for(s.room.map.now, room) }
+    if map.is_empty() { lore.clone() } else if lore.is_empty() { map } else { "$map\n\n$lore" }
 }

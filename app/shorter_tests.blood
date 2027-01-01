@@ -181,6 +181,34 @@ test "nothing on the page ends a summary that the agent waits for" {
     }
 }
 
+test "a service that names its room in the middle of a summary gets the record again in smaller parts" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        k.room(.Compact("the flag"))
+        let (no, _, before) = k.wished()
+        let size = agent.Size { url: k.r.s.chat.service.url.clone(), model: "m", told: 2000, room: 2000 }
+        k.hear(.Sized { no, size: size.clone() })
+        k.hear(.Anew { no })
+        let (again, brief, t) = k.wished()
+        assert brief && again > no && k.r.s.in_use().room == 2000 && t.said[0].text.len() < before.said[0].text.len() && t.said[0].text.contains("the flag")
+        while k.r.s.shorter_wants() != 0 { k.writes("Sort by size.") }
+        assert k.r.s.drafting()
+    }
+    provide { std.sys.MemFs } {
+        let k = full_desk()?
+        k.asks("Now sort it the other way round.")
+        let (no, brief, _) = k.wished()
+        assert brief
+        let size = agent.Size { url: k.r.s.chat.service.url.clone(), model: "m", told: 6000, room: 6000 }
+        k.hear(.Sized { no, size })
+        k.hear(.Anew { no })
+        let (again, brief, _) = k.wished()
+        assert brief && again > no && k.r.s.chat.busy && again == k.r.s.wanted() && k.r.s.chat.talk.said.len() == 6
+        while k.r.s.room.brief.is_some() { k.writes("They want it sorted.") }
+        assert !k.wished().1 && k.r.s.chat.talk.said.len() == 6
+    }
+}
+
 test "when it is still too much after that, it says so and stops" {
     provide { std.sys.MemFs } {
         let k = full_desk()?

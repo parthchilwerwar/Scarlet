@@ -79,6 +79,7 @@ fn State.heard_shorter(mut s: State, n: agent.News) -> bool {
     let .Some(b) = s.room.brief else { return false }
     if b.no == 0 { return false }
     let (no, alone) = (b.no, b.alone)
+    let keep = b.keep.clone()
     match n {
         .Words { no: x, text: t } => if x == no { if std.mem.take(mut s.room.brief) is .Some(b) {
             b.reply.push(t)
@@ -98,6 +99,12 @@ fn State.heard_shorter(mut s: State, n: agent.News) -> bool {
         .Done { no: x, end } => if x == no { s.end_shorter(end) } else { return false }
         .Steps { no: x, .. } => if x == no { s.end_shorter(.Failed(.Missed)) } else { return false }
         .Thinks { no: x } | .Kept { no: x, .. } | .Forget { no: x } | .Plain { no: x, .. } => return x == no
+        // The service named how much it can read, and that is less than was thought: all of it begins anew, in smaller parts.
+        .Anew { no: x } => if x == no {
+            s.drop_shorter()
+            if alone { return false }
+            let _ = s.shorten(keep)
+        } else { return false }
         .Model { no: x, name } => if x == no && !alone { s.model_heard(name) } else { return false }
         .Sized { no: x, size } => if x == no && !alone { s.heard_size(size) } else { return false }
         .Reads { no: x, how } => if x == no && !alone { s.chat.reads = how } else { return false }
