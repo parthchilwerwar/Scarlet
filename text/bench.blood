@@ -47,3 +47,35 @@ pub fn bench_text_open(mut b: std.perf.Bencher) -> u64 {
     while b.step() { n += Doc.new(s).buf.lines() }
     n
 }
+
+/// A letter at 10,000 cursors, in every tenth line.
+pub fn bench_text_many_type(mut b: std.perf.Bencher) -> u64 {
+    let d = many_cursors()
+    while b.step() { d.type_text("x") }
+    d.rev()
+}
+/// All of them one line down, and up again.
+pub fn bench_text_many_down(mut b: std.perf.Bencher) -> u64 {
+    let d = many_cursors()
+    while b.step() {
+        d.go(.Down, false)
+        d.go(.Up, false)
+    }
+    d.cursors()
+}
+/// Forty of them, as people have them.
+pub fn bench_text_some_type(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new(big_file())
+    d.place(d.buf.line_start(50_000) + 10, false)
+    for _ in 0u64..40 { d.add_line(true) }
+    while b.step() { d.type_text("x") }
+    d.rev()
+}
+priv fn many_cursors() -> Doc {
+    let d = Doc.new(big_file())
+    let hits: Vec<Hit> = []
+    for l in 0u64..10_000 { hits.push(Hit { from: d.buf.line_start(l * 10) + 8, to: d.buf.line_start(l * 10) + 13 }) }
+    d.choose_hits(hits)
+    d.go(.Right, false)
+    d
+}

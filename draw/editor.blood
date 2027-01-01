@@ -38,6 +38,8 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         if here >= first && here < end && sel.is_empty() { box(mut v, 0.0, t.y_of(here), w, CODE_ROW, white(BAND_HERE)) }
         let rows: Vec<Row> = draw_hunks(mut v, t, w, h)
         let hits: Vec<text.Hit> = if s.find is .Some(f) { seen(f.hits, b.line_start(first), b.line_end(end - 1)) } else { [] }
+        // The other cursors that can be seen.
+        let others = if t.doc.cursors() > 1 { t.doc.others_in(b.line_start(first), b.line_end(end - 1)) } else { [] }
         let lexer = t.colours.before(b, first)
         let spans: Vec<syntax.Span> = []
         for i in first..end {
@@ -46,6 +48,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
             let l = b.line(i)
             let stop = from + l.len()
             for x in hits { if x.from <= stop && x.to > from { mark(mut v, t, l, from, x.from, x.to, y, ink(AMBER, 0.2), w) } }
+            for x in others { if !x.is_empty() && x.from() <= stop && x.to() > from { mark(mut v, t, l, from, x.from(), x.to(), y, ink(BLOOD, 0.36), w) } }
             if !sel.is_empty() && sel.from() <= stop && sel.to() > from { mark(mut v, t, l, from, sel.from(), sel.to(), y, ink(BLOOD, 0.36), w) }
             lex(mut lexer, l, mut spans)
             let caret = i == here && !s.composing.is_empty()
@@ -58,6 +61,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 let (a, z) = (t.x_of(t.doc.widths.column_in(shown, at)), t.x_of(t.doc.widths.column_in(shown, ends)))
                 box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
             }
+            if !others.is_empty() && s.typing && s.lit && s.focused { draw_carets(mut v, t, others, l, from, y) }
             rows.push(Row { words: shown.clone(), spans: spans.clone(), y })
             if i == here && s.typing && s.lit && s.focused {
                 let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
@@ -94,6 +98,14 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
 }
 
 priv fn box(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill }) }
+
+/// The carets of the other cursors in line `l`, which begins at `start`.
+priv fn draw_carets(mut v: ui.View<Msg>, t: Tab, others: Vec<text.Sel>, l: str, start: u64, y: f32) {
+    for o in others { if o.caret >= start && o.caret <= start + l.len() {
+        let x = t.x_of(t.doc.widths.column_in(l, o.caret - start))
+        if x >= t.gutter() - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
+    } }
+}
 
 /// The hits between two places.
 priv fn seen(hits: Vec<text.Hit>, from: u64, to: u64) -> Vec<text.Hit> {
@@ -161,6 +173,8 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
         .Composing { text, .. } => .Send(.Composing(text.clone()))
         .Focus => .Send(.Typing(true))
         .Blur => .Send(.Typing(false))
+        // One more cursor above or below. Some desktops keep one of these two for themselves.
+        .Key { key: .Up | .Down, .. } if word && (e.mods.opt || keep) => .Send(.Basic(.LineMore(if e.kind is .Key { key: .Down, .. } { true } else { false })))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
             .Space => if word { .Send(.Serve(.Offer)) } else { .Send(.Typed(" ")) }
@@ -185,11 +199,16 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
                 121 => .Send(.Redo)
                 97 => .Send(.All)
                 47 => .Send(.Comment)
+                100 => .Send(.Basic(.NextSame))
+                // L with Shift: without it, Ctrl+L goes to the agent.
+                76 | 108 if keep => .Send(.Basic(.AllSame))
                 _ => .Pass
             }
             _ => .Pass
         }
         .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Text })
+        // Where the desktop moves windows with Alt and a press, it is Ctrl and Alt.
+        .Down { button: .Left, clicks } if e.mods.opt => .Send(.Basic(.PressMore { x: e.x, y: e.y, clicks }))
         .Down { button: .Left, .. } if word && served => .Send(.Serve(.GoAt { x: e.x, y: e.y }))
         .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, clicks, keep })
         .Move => if held { .Send(.Pull { x: e.x, y: e.y }) } else if served { .Send(.Serve(.Over { x: e.x, y: e.y })) } else { .Pass }

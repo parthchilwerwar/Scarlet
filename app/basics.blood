@@ -6,6 +6,9 @@ pub struct Basics {
     pub line: Option<LineBox> = .None
     /// What comes in the place of what is found.
     pub with: str = ""
+    /// What was copied from several cursors, and the one text that it became for others.
+    pub pieces: Vec<str> = []
+    pub copied: str = ""
     /// The last replacement in the project.
     pub sweep: Option<Sweep> = .None
 }
@@ -31,6 +34,11 @@ pub enum BasicMsg {
     SwapAll
     /// The same in the whole project.
     Sweep(SweepMsg)
+    /// One more cursor: at the next place where the same stands, at all of them, in the line above or below, where the pointer is.
+    NextSame
+    AllSame
+    LineMore(bool)
+    PressMore { x: f32, y: f32, clicks: u32 }
 }
 
 fn line_box_id() -> ui.Id { ui.key("window").child("to-line").child("panel").child("in").child("q").child("f") }
@@ -77,6 +85,33 @@ fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
         .SwapOne => s.swap_one()
         .SwapAll => s.swap_all()
         .Sweep(x) => s.on_sweep(x, mut c)
+        .NextSame => if s.has_text() {
+            // Ctrl+D goes on with what the bar found last.
+            if s.tabs[s.at].doc.add_next() {
+                s.reveal()
+                s.wake()
+            }
+            c.focus(code_id())
+        }
+        .AllSame => if s.has_text() {
+            s.take_all_same()
+            s.wake()
+            c.focus(code_id())
+        }
+        .LineMore(down) => if s.has_text() {
+            s.tabs[s.at].doc.add_line(down)
+            s.reveal()
+            s.wake()
+            c.focus(code_id())
+        }
+        .PressMore { x, y, clicks } => if s.has_text() {
+            let at = s.tabs[s.at].byte_at(x, y)
+            s.hand = Spot { x, y }
+            // The first press of a double one has put a cursor there, which takes the word now.
+            s.tabs[s.at].doc.add_cursor(if clicks == 2 { s.tabs[s.at].doc.buf.word_at(at) } else { text.Sel.at(at) })
+            s.hold = .Some(.Adding)
+            s.wake()
+        }
     }
 }
 
@@ -199,6 +234,52 @@ fn Tab.edit_in_place(mut t: Tab, edits: Vec<text.Edit>) {
     t.doc.apply(t.doc.rev(), edits, text.Sel { anchor: text.moved(sel.anchor, edits), caret: text.moved(sel.caret, edits) }, .Other) ?? {}
     t.follow()
     if t.top > 0.0 { t.top += (t.y_of(t.doc.buf.line_of(text.moved(at, edits))) - y).to_f64() }
+}
+
+// Several cursors
+
+fn State.has_text(s: State) -> bool { s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) }
+/// Whether there is more than one cursor in the open text.
+pub fn State.has_cursors(s: State) -> bool { s.has_tab() && s.tabs[s.at].doc.cursors() > 1 }
+
+/// A cursor at all places with what is chosen, or with what the bar found, as it looked for it.
+priv fn State.take_all_same(mut s: State) {
+    let i = s.at
+    let sel = s.tabs[i].doc.sel
+    let n = 0u64
+    if s.find is .Some(f) { if text.has_hit(f.hits, text.Hit { from: sel.from(), to: sel.to() }) {
+        let hits = s.tabs[i].doc.buf.find_all(f.query, std.u64.MAX)
+        s.tabs[i].doc.choose_hits(hits)
+        n = hits.len()
+    } }
+    if n == 0 { n = s.tabs[i].doc.add_all_same() }
+    if n > text.CURSORS_MOST { s.tell("Not all of them were chosen", "There are ${thousands(n)}, and there can be ${thousands(text.CURSORS_MOST)} cursors. Ctrl+H replaces any number.") }
+}
+
+/// Ctrl+C and Ctrl+X: the text for the clipboard, and its pieces for pasting here.
+fn State.copy_here(mut s: State, cut: bool) -> str {
+    let d = s.tabs[s.at].doc
+    s.basics.pieces = if d.cursors() > 1 { d.pieces() } else { [] }
+    s.basics.copied = if cut { s.tabs[s.at].doc.cut() } else { d.copied() }
+    if s.basics.pieces.is_empty() { std.mem.take(mut s.basics.copied) } else { s.basics.copied.clone() }
+}
+/// Ctrl+V: with as many pieces or lines as there are cursors each gets its own, otherwise each gets all of it.
+fn State.paste_here(mut s: State, words: str) {
+    let n = s.tabs[s.at].doc.cursors()
+    if n > 1 {
+        if s.basics.pieces.len() == n && s.basics.copied == words {
+            s.tabs[s.at].doc.paste_each(s.basics.pieces)
+            return
+        }
+        let plain = words.replace("\r\n", "\n")
+        let lines: Vec<str> = []
+        for l in (if plain.ends_with("\n") { plain[0..plain.len() - 1].clone() } else { plain }).split("\n") { lines.push(l.clone()) }
+        if lines.len() == n {
+            s.tabs[s.at].doc.paste_each(lines)
+            return
+        }
+    }
+    s.tabs[s.at].doc.paste(words)
 }
 
 /// A number that people can read: 12,345.

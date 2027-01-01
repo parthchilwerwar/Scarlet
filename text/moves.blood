@@ -8,6 +8,10 @@ pub enum Move { Left, Right, WordLeft, WordRight, Up, Down, PageUp(u64), PageDow
 /// Moves the caret; with `keep` what was chosen grows or shrinks with it.
 pub fn Doc.go(mut d: Doc, m: Move, keep: bool) {
     d.settle()
+    if !d.more.is_empty() {
+        d.steer { mut d => d.go(m, keep) }
+        return
+    }
     let s = d.sel
     // Without Shift, left and right first let go of what is chosen, at that end of it.
     if !keep && !s.is_empty() && m is .Left | .Right {
@@ -36,15 +40,22 @@ pub fn Doc.go(mut d: Doc, m: Move, keep: bool) {
     }
 }
 
-/// Puts the caret at `at`; with `keep` everything from where the choice began to there is chosen.
+/// Puts the caret at `at`; with `keep` everything from where the choice began to there is chosen. Other cursors go.
 pub fn Doc.place(mut d: Doc, at: u64, keep: bool) {
+    d.alone()
     let x = d.buf.snap(at)
     d.sel = Sel { anchor: if keep { d.sel.anchor } else { x }, caret: x }
     d.goal = .None
     d.settle()
 }
 
+priv fn Doc.alone(mut d: Doc) {
+    if !d.more.is_empty() { d.more.clear() }
+    d.whole = false
+}
+
 pub fn Doc.select(mut d: Doc, s: Sel) {
+    d.alone()
     d.sel = Sel { anchor: d.buf.snap(s.anchor), caret: d.buf.snap(s.caret) }
     d.goal = .None
     d.settle()

@@ -111,6 +111,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.serve.card = .None
                 return
             }
+            if s.typing && s.has_cursors() && s.ask.is_none() && s.menu.is_none() && s.line_box().is_none() {
+                s.tabs[s.at].doc.only_one()
+                s.wake()
+                return
+            }
             if s.ask.is_some() {
                 s.ask = .None
                 s.then = .None
@@ -330,6 +335,7 @@ priv fn State.hand_on(mut s: State, m: Msg) {
             let at = s.tabs[i].byte_at(x, std.f32.clamp(y, 0.0, h))
             match hold {
                 .Letters => s.tabs[i].doc.place(at, true)
+                .Adding => s.tabs[i].doc.stretch(at)
                 .Words(first) => s.tabs[i].doc.select(joined(first, s.tabs[i].doc.buf.word_at(at)))
                 .Lines(first) => {
                     let b = s.tabs[i].doc.buf
@@ -383,7 +389,7 @@ priv fn State.write(mut s: State, m: Msg) {
             s.tabs[i].doc.type_text(x)
             s.serve.typed = x.clone()
         }
-        .Pasted(x) => s.tabs[i].doc.paste(x)
+        .Pasted(x) => s.paste_here(x)
         .Newline => s.tabs[i].doc.newline()
         .Backspace(r) => s.tabs[i].doc.backspace(r)
         .Delete(r) => s.tabs[i].doc.delete(r)
@@ -392,9 +398,9 @@ priv fn State.write(mut s: State, m: Msg) {
         .Undo => { let _ = s.tabs[i].doc.undo_once() }
         .Redo => { let _ = s.tabs[i].doc.redo_once() }
         .Comment => s.tabs[i].doc.toggle_comment(comment_of(s.tabs[i].name))
-        .Cut => s.wishes.push(.Copy(s.tabs[i].doc.cut()))
+        .Cut => s.wishes.push(.Copy(s.copy_here(true)))
         .Copy => {
-            s.wishes.push(.Copy(s.tabs[i].doc.copied()))
+            s.wishes.push(.Copy(s.copy_here(false)))
             return
         }
         .Paste => {

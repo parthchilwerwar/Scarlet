@@ -1,0 +1,380 @@
+/// Several cursors in one text. `Doc.sel` is the one that was put last, and the one that everybody means who knows of one only;
+/// the others stand beside it. What a key does is worked out for each of them as if it were the only one, always in the text as
+/// it was before, and then made as one change. With one cursor nothing of this runs.
+namespace scarlet.text
+
+/// A cursor: what it has chosen, and the column where up and down aim.
+@derive(Copy, Eq, Show)
+struct Cursor { sel: Sel, goal: Option<f32> = .None, main: bool = false }
+
+/// What one of them would do: edits in the text as it is, and what it has chosen after them.
+struct Plan { edits: Vec<Edit>, after: Sel, why: Why }
+
+/// More are not made: nobody can look after them, and every letter is typed at all of them.
+pub const CURSORS_MOST: u64 = 10_000
+
+pub fn Doc.cursors(d: Doc) -> u64 { d.more.len() + 1 }
+/// What is chosen, in order.
+pub fn Doc.all_chosen(d: Doc) -> Vec<Sel> {
+    let out: Vec<Sel> = []
+    for c in d.with_main() { out.push(c.sel) }
+    out
+}
+/// What the others have chosen that lies between two places, or touches them.
+pub fn Doc.others_in(d: Doc, from: u64, to: u64) -> Vec<Sel> {
+    let out: Vec<Sel> = []
+    let (lo, hi) = (0u64, d.more.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if d.more[mid].sel.to() < from { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.more.len() && d.more[lo].sel.from() <= to {
+        out.push(d.more[lo].sel)
+        lo += 1
+    }
+    out
+}
+/// Only the one that was put last stays.
+pub fn Doc.only_one(mut d: Doc) {
+    d.more.clear()
+    d.whole = false
+    d.settle()
+}
+
+// All of them together
+
+/// All in order, the main one among them.
+fn Doc.with_main(d: Doc) -> Vec<Cursor> {
+    let out: Vec<Cursor> = Vec.with_capacity(d.more.len() + 1)
+    let mine = Cursor { sel: d.sel, goal: d.goal, main: true }
+    let put = false
+    for c in d.more {
+        if !put && comes_before(mine, c) {
+            out.push(mine)
+            put = true
+        }
+        out.push(c)
+    }
+    if !put { out.push(mine) }
+    out
+}
+priv fn comes_before(a: Cursor, b: Cursor) -> bool { a.sel.from() < b.sel.from() || (a.sel.from() == b.sel.from() && a.sel.to() < b.sel.to()) }
+
+/// Makes these the cursors. Those that met become one.
+fn Doc.set_cursors(mut d: Doc, move all: Vec<Cursor>) {
+    let sorted = true
+    for i in 1..all.len() { if comes_before(all[i], all[i - 1]) {
+        sorted = false
+        break
+    } }
+    if !sorted { all.sort_by { a, b => if comes_before(a, b) { .Less } else if comes_before(b, a) { .Greater } else { .Equal } } }
+    let out: Vec<Cursor> = Vec.with_capacity(all.len())
+    for c in all {
+        if out.is_empty() {
+            out.push(c)
+            continue
+        }
+        let last = out[out.len() - 1]
+        let meet = c.sel.from() < last.sel.to() || (c.sel.from() == last.sel.to() && (c.sel.is_empty() || last.sel.is_empty()))
+        if meet { out[out.len() - 1] = joined_cursor(last, c) } else { out.push(c) }
+    }
+    d.more = []
+    for c in out { if c.main {
+        d.sel = c.sel
+        d.goal = c.goal
+    } else { d.more.push(c) } }
+}
+/// Both as one, from the first start to the last end, with the caret on the side where it was.
+priv fn joined_cursor(a: Cursor, b: Cursor) -> Cursor {
+    let (from, to) = (std.num.min(a.sel.from(), b.sel.from()), std.num.max(a.sel.to(), b.sel.to()))
+    // The one that has something chosen says which side, and the main one before the other.
+    let by = if a.sel.is_empty() { b } else if b.sel.is_empty() || a.main { a } else { b }
+    let back = by.sel.caret < by.sel.anchor
+    Cursor { sel: if back { Sel { anchor: to, caret: from } } else { Sel { anchor: from, caret: to } }, goal: if b.main { b.goal } else { a.goal }, main: a.main || b.main }
+}
+
+/// Lets each of them go its way.
+fn Doc.steer(mut d: Doc, way: (mut Doc) -> ()) {
+    let all = d.with_main()
+    d.more = []
+    for i in 0..all.len() {
+        d.sel = all[i].sel
+        d.goal = all[i].goal
+        way(mut d)
+        all[i].sel = d.sel
+        all[i].goal = d.goal
+    }
+    d.set_cursors(move all)
+}
+
+/// Does for each of them what `what` does for one, as one step. It is given which one it is, counted from the first.
+fn Doc.each(mut d: Doc, what: (mut Doc, u64) -> ()) {
+    let was = d.with_main()
+    let (sel, goal, more) = (d.sel, d.goal, std.mem.take(mut d.more))
+    let all = was.clone()
+    let edits: Vec<Edit> = []
+    // Where the last edit ended, in the text as it is, and how far it moves what comes behind it.
+    let (end, longer, shorter) = (0u64, 0u64, 0u64)
+    let why: Option<Why> = .None
+    for i in 0..all.len() {
+        d.sel = was[i].sel
+        d.goal = was[i].goal
+        d.plan = .None
+        d.planning = true
+        what(mut d, i)
+        d.planning = false
+        let .Some(p) = std.mem.take(mut d.plan) else {
+            // It only went somewhere.
+            all[i].sel = Sel { anchor: std.num.max(d.sel.anchor, end) + longer - shorter, caret: std.num.max(d.sel.caret, end) + longer - shorter }
+            all[i].goal = .None
+            continue
+        }
+        why = .Some(if why is .Some(w) { if w == p.why { w } else { .Other } } else { p.why })
+        // Another one before it may have taken a part of what it takes, as when both take the same word away.
+        let first = p.edits[0].from
+        let over = std.num.max(first, end) - first
+        let (in_longer, in_shorter) = (longer, shorter)
+        for e in p.edits {
+            let from = std.num.max(e.from, end)
+            let to = std.num.max(e.to, from)
+            if from < to || !e.text.is_empty() {
+                longer += e.text.len()
+                shorter += to - from
+                edits.push(Edit { from, to, text: e.text.clone() })
+            }
+            end = to
+        }
+        all[i].sel = Sel { anchor: pushed(p.after.anchor, first, over) + in_longer - in_shorter, caret: pushed(p.after.caret, first, over) + in_longer - in_shorter }
+        all[i].goal = .None
+    }
+    d.sel = sel
+    d.goal = goal
+    d.more = more
+    if edits.is_empty() {
+        d.settle()
+        d.set_cursors(move all)
+        return
+    }
+    d.change(edits, move all, why ?? .Other) ?? {}
+}
+
+/// Where a place lies when the first edit, at `first`, could only begin `over` further on.
+priv fn pushed(x: u64, first: u64, over: u64) -> u64 { if x <= first { std.num.max(x, first + over) } else { x + over } }
+
+/// Where places lie after edits, for places that come in order. What stood at an edit's start stays before it; with `right` it
+/// goes behind what was put in just there.
+struct Mover { k: u64 = 0, longer: u64 = 0, shorter: u64 = 0 }
+fn Mover.to(mut m: Mover, at: u64, edits: Vec<Edit>, right: bool) -> u64 {
+    while m.k < edits.len() {
+        let e = edits[m.k]
+        if at <= e.from || at < e.to { break }
+        m.longer += e.text.len()
+        m.shorter += e.to - e.from
+        m.k += 1
+    }
+    if m.k < edits.len() {
+        let e = edits[m.k]
+        if at > e.from { return e.from + m.longer - m.shorter + std.num.min(at - e.from, e.text.len()) }
+        if right && at == e.from && e.to == e.from { return at + m.longer - m.shorter + e.text.len() }
+    }
+    at + m.longer - m.shorter
+}
+/// The others after a change that somebody else made, or that one of them alone made.
+fn Doc.others_moved(d: Doc, edits: Vec<Edit>) -> Vec<Cursor> {
+    let m = Mover {}
+    let out: Vec<Cursor> = Vec.with_capacity(d.more.len())
+    for c in d.more {
+        let from = m.to(c.sel.from(), edits, false)
+        let to = m.to(c.sel.to(), edits, false)
+        out.push(Cursor { sel: if c.sel.caret < c.sel.anchor { Sel { anchor: to, caret: from } } else { Sel { anchor: from, caret: to } } })
+    }
+    out
+}
+
+// Making them
+
+/// One more at `s`, which is the main one from now on. Where there is one already, that one goes instead.
+pub fn Doc.add_cursor(mut d: Doc, s: Sel) {
+    let new = Cursor { sel: Sel { anchor: d.buf.snap(s.anchor), caret: d.buf.snap(s.caret) }, main: true }
+    d.settle()
+    d.whole = false
+    let all = d.with_main()
+    if new.sel.is_empty() && all.len() > 1 {
+        let x = new.sel.caret
+        let there: Option<u64> = for i in 0..all.len() { if all[i].sel.from() <= x && x <= all[i].sel.to() { break .Some(i) } } else { .None }
+        if there is .Some(i) {
+            let main = all[i].main
+            all = without(all, i)
+            if main { all[all.len() - 1].main = true }
+            d.set_cursors(move all)
+            return
+        }
+    }
+    d.put_cursor(move all, new)
+}
+priv fn without(all: Vec<Cursor>, i: u64) -> Vec<Cursor> {
+    let out: Vec<Cursor> = []
+    for k in 0..all.len() { if k != i { out.push(all[k]) } }
+    out
+}
+priv fn Doc.put_cursor(mut d: Doc, move all: Vec<Cursor>, new: Cursor) {
+    if all.len() >= CURSORS_MOST { return }
+    for i in 0..all.len() { all[i].main = false }
+    all.push(Cursor { main: true, ..new })
+    d.set_cursors(move all)
+}
+
+/// Another one in the line over the first of them, or under the last.
+pub fn Doc.add_line(mut d: Doc, down: bool) {
+    d.settle()
+    let all = d.with_main()
+    let c = if down { all[all.len() - 1] } else { all[0] }
+    let (l, last) = (d.buf.line_of(c.sel.caret), d.buf.lines() - 1)
+    if if down { l == last } else { l == 0 } { return }
+    let to = if down { l + 1 } else { l - 1 }
+    let goal = c.goal ?? d.column_of(c.sel.caret)
+    let caret = d.at_column(to, goal)
+    // What is chosen within a line is chosen in the next one, too.
+    let anchor = if c.sel.is_empty() || d.buf.line_of(c.sel.anchor) != l { caret } else { d.at_column(to, d.column_of(c.sel.anchor)) }
+    d.put_cursor(move all, Cursor { sel: Sel { anchor, caret }, goal: .Some(goal) })
+}
+
+/// The next place where the same stands as the main one has chosen, round at the end. Where nothing is chosen, the word at
+/// each cursor is chosen first, and then only whole words count. False when there is no other place.
+pub fn Doc.add_next(mut d: Doc) -> bool {
+    d.settle()
+    if d.choose_words() { return true }
+    let q = Query { text: d.buf.slice(d.sel.from(), d.sel.to()), case: true, word: d.whole }
+    let all = d.with_main()
+    // From behind the main one round to it again, past those that are taken.
+    let from = d.sel.to()
+    for (a, z) in [(from, d.buf.len()), (0u64, d.sel.from())] {
+        let at = a
+        while at < z {
+            let hits = d.buf.find_all(q, 64, at)
+            if hits.is_empty() { break }
+            for h in hits {
+                if h.to > z { break }
+                if !is_taken(all, h) {
+                    d.put_cursor(move all, Cursor { sel: Sel { anchor: h.from, caret: h.to } })
+                    return true
+                }
+            }
+            at = hits[hits.len() - 1].to
+        }
+    }
+    false
+}
+/// Whether a cursor has something of this place.
+priv fn is_taken(all: Vec<Cursor>, h: Hit) -> bool {
+    let (lo, hi) = (0u64, all.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if all[mid].sel.to() <= h.from { lo = mid + 1 } else { hi = mid }
+    }
+    lo < all.len() && all[lo].sel.from() < h.to
+}
+/// The word at each cursor that has nothing chosen. False when all had something.
+priv fn Doc.choose_words(mut d: Doc) -> bool {
+    let all = d.with_main()
+    let some = false
+    for i in 0..all.len() { if all[i].sel.is_empty() {
+        let w = d.buf.word_at(all[i].sel.caret)
+        if !w.is_empty() {
+            all[i].sel = w
+            some = true
+        }
+    } }
+    if !some { return d.sel.is_empty() }
+    d.set_cursors(move all)
+    d.whole = true
+    true
+}
+/// Every place where that stands. How many there are in the text, also those that are too many.
+pub fn Doc.add_all_same(mut d: Doc) -> u64 {
+    d.settle()
+    if d.sel.is_empty() {
+        d.more.clear()
+        let _ = d.choose_words()
+        if d.sel.is_empty() { return 0 }
+    }
+    let hits = d.buf.find_all(Query { text: d.buf.slice(d.sel.from(), d.sel.to()), case: true, word: d.whole }, std.u64.MAX)
+    d.choose_hits(hits)
+    hits.len()
+}
+/// These places are chosen, each by a cursor; the one at the main cursor, or the next one, is the main one.
+pub fn Doc.choose_hits(mut d: Doc, hits: Vec<Hit>) {
+    if hits.is_empty() { return }
+    let first = 0u64
+    while first + 1 < hits.len() && hits[first].to < d.sel.to() { first += 1 }
+    // Where they are too many, those from here on.
+    let from = if hits.len() <= CURSORS_MOST { 0 } else { std.num.min(first, hits.len() - CURSORS_MOST) }
+    let all: Vec<Cursor> = []
+    for i in from..std.num.min(from + CURSORS_MOST, hits.len()) { all.push(Cursor { sel: Sel { anchor: hits[i].from, caret: hits[i].to }, main: i == first }) }
+    d.settle()
+    d.set_cursors(move all)
+}
+
+// What they have chosen
+
+/// The lines with something chosen or a caret in them, as pieces from one line to another, in order and apart.
+pub fn Doc.lines_chosen(d: Doc) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for c in d.with_main() {
+        let (a, b) = d.lines_of(c.sel)
+        if out.is_empty() {
+            out.push((a, b))
+            continue
+        }
+        let (x, y) = out[out.len() - 1]
+        // Lines beside each other belong together.
+        if a <= y + 1 { out[out.len() - 1] = (x, std.num.max(y, b)) } else { out.push((a, b)) }
+    }
+    out
+}
+
+/// What each of them has chosen, in order. One that has nothing takes its line, which is taken once only.
+pub fn Doc.pieces(d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    let last: Option<u64> = .None
+    for c in d.with_main() {
+        if !c.sel.is_empty() {
+            out.push(d.buf.slice(c.sel.from(), c.sel.to()))
+            continue
+        }
+        let l = d.buf.line_of(c.sel.caret)
+        if last == .Some(l) { continue }
+        last = .Some(l)
+        out.push("${d.buf.line(l)}${d.ending()}")
+    }
+    out
+}
+/// Puts one piece in the place of what each of them has chosen.
+pub fn Doc.paste_each(mut d: Doc, pieces: Vec<str>) {
+    if pieces.len() != d.cursors() { return }
+    let ours: Vec<str> = []
+    for p in pieces { ours.push(d.ends_of(p)) }
+    d.each { mut d, i => d.insert(ours[i]) }
+}
+
+/// Makes an edit around the main caret at each of the others, too, where the same stands before it: what was offered for the
+/// beginning of a word is put in wherever that beginning was typed.
+pub fn Doc.put_alike(mut d: Doc, e: Edit) {
+    let (before, behind) = (d.buf.slice(e.from, d.sel.caret), d.buf.slice(d.sel.caret, e.to))
+    d.each { mut d, _i =>
+        let at = d.sel.caret
+        if !d.sel.is_empty() || at < before.len() || d.buf.slice(at - before.len(), at) != before { return }
+        let to = std.num.min(at + behind.len(), d.buf.len())
+        if d.buf.slice(at, to) != behind { to = at }
+        let from = at - before.len()
+        d.make(from, to, e.text.clone(), Sel.at(from + e.text.len()), .Other)
+    }
+}
+
+/// The main cursor's choice goes to `at` from where it began; the others stay, but for those that it meets.
+pub fn Doc.stretch(mut d: Doc, at: u64) {
+    d.settle()
+    let all = d.with_main()
+    for i in 0..all.len() { if all[i].main { all[i] = Cursor { sel: Sel { anchor: all[i].sel.anchor, caret: d.buf.snap(at) }, main: true } } }
+    d.set_cursors(move all)
+}

@@ -1,0 +1,296 @@
+/// Several cursors: against a simple model, and against doing the same with one cursor after the other.
+namespace scarlet.text
+
+/// A text that is a plain string, and cursors that are pairs of places in it. Everything in it is as simple as it can be.
+struct Plain { words: str, sels: Vec<Sel> }
+
+/// Puts `new` in for what cursor `i` has chosen, and moves every place behind it.
+priv fn Plain.put(mut p: Plain, i: u64, from: u64, to: u64, new: str) {
+    p.words = "${p.words[0..from]}$new${p.words[to..]}"
+    for k in 0..p.sels.len() { p.sels[k] = Sel { anchor: pushed_by(p.sels[k].anchor, from, to, new.len()), caret: pushed_by(p.sels[k].caret, from, to, new.len()) } }
+    p.sels[i] = Sel.at(from + new.len())
+}
+priv fn pushed_by(x: u64, from: u64, to: u64, n: u64) -> u64 { if x <= from { x } else if x >= to { x - (to - from) + n } else { from } }
+/// Those that meet become one, until none do.
+priv fn Plain.meet(mut p: Plain) {
+    loop {
+        let pair: Option<(u64, u64)> = .None
+        for i in 0..p.sels.len() { for k in 0..p.sels.len() { if i != k && pair.is_none() {
+            let (a, b) = (p.sels[i], p.sels[k])
+            let over = a.from() < b.to() && b.from() < a.to()
+            let touch = (a.is_empty() || b.is_empty()) && a.from() <= b.to() && b.from() <= a.to()
+            if over || touch { pair = .Some((i, k)) }
+        } } }
+        let .Some((i, k)) = pair else { return }
+        let (a, b) = (p.sels[i], p.sels[k])
+        p.sels[i] = Sel { anchor: std.num.min(a.from(), b.from()), caret: std.num.max(a.to(), b.to()) }
+        let rest: Vec<Sel> = []
+        for n in 0..p.sels.len() { if n != k { rest.push(p.sels[n]) } }
+        p.sels = rest
+    }
+}
+/// Where they begin and end, in order, whichever side the caret is on.
+priv fn ends(all: Vec<Sel>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for s in all { out.push((s.from(), s.to())) }
+    out.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    out
+}
+priv fn letters_of(mut t: std.Tape, n: u64) -> str {
+    let out: str = ""
+    for _ in 0..n {
+        let k = t.pick(8)
+        out.push(["a", "b", "word", " ", "é", "न", "\n", "x"][k])
+    }
+    out
+}
+
+test "typing, erasing and going with many cursors does what it does in a simple model" (seed: u64, mut t: std.Tape) {
+    let first = letters_of(mut t, 4 + t.pick(60))
+    let d = Doc.new(first)
+    d.crlf = false
+    d.indent = Indent { tabs: true }
+    let p = Plain { words: first.clone(), sels: [Sel {}] }
+    for _ in 0u64..30 {
+        let n = p.words.len()
+        match t.pick(9) {
+            0 | 1 | 2 => {
+                // One more, with something chosen or not.
+                let s = Sel { anchor: d.buf.snap(t.pick(n + 1)), caret: d.buf.snap(t.pick(n + 1)) }
+                // A press on one that is there takes it away: that has a test of its own.
+                let there = false
+                for x in p.sels { if s.is_empty() && x.from() <= s.caret && s.caret <= x.to() { there = true } }
+                if !there {
+                    d.add_cursor(s)
+                    p.sels.push(s)
+                }
+            }
+            3 | 4 | 5 => {
+                let k = t.pick(4)
+                let x = ["a", "é", "", "two\n"][k].clone()
+                d.insert(x, .Typing)
+                for i in 0..p.sels.len() { p.put(i, p.sels[i].from(), p.sels[i].to(), x) }
+            }
+            6 => {
+                d.backspace()
+                for i in 0..p.sels.len() {
+                    let s = p.sels[i]
+                    let b = Buffer.new(p.words)
+                    p.put(i, if s.is_empty() { b.left_of(s.caret) } else { s.from() }, s.to(), "")
+                }
+            }
+            7 => {
+                d.delete()
+                // From the last to the first: one erases what another one stands before.
+                for i in 0..p.sels.len() {
+                    let s = p.sels[i]
+                    let b = Buffer.new(p.words)
+                    p.put(i, s.from(), if s.is_empty() { b.right_of(s.caret) } else { s.to() }, "")
+                }
+            }
+            _ => {
+                let keep = t.pick(2) == 0
+                d.go(.Right, keep)
+                let b = Buffer.new(p.words)
+                for i in 0..p.sels.len() {
+                    let s = p.sels[i]
+                    let to = if keep || s.is_empty() { b.right_of(s.caret) } else { s.to() }
+                    p.sels[i] = Sel { anchor: if keep { s.anchor } else { to }, caret: to }
+                }
+            }
+        }
+        p.meet()
+        p.sels.sort_by { a, b => if a.from() < b.from() { .Less } else if a.from() > b.from() { .Greater } else { .Equal } }
+        assert d.text() == p.words
+        assert ends(d.all_chosen()) == ends(p.sels)
+        // The side of the caret is ours to say, and the model takes it over.
+        p.sels = d.all_chosen()
+    }
+}
+
+test "what each of many cursors does is what one alone does there" (seed: u64, mut t: std.Tape) {
+    // Pieces far enough apart that none reaches into another.
+    let words: str = ""
+    let sels: Vec<Sel> = []
+    for _ in 0..2 + t.pick(40) {
+        let (i, k) = (t.pick(8), t.pick(3))
+        let part = ["    if x {", "f(\"a\")", "one two", "\tdeep {}", "  'é' न", "x[1]", "a  ", "(b)"][i].clone()
+        let at = words.len() + part.floor_char_boundary(t.pick(part.len() + 1))
+        let other = if t.pick(3) == 0 { words.len() + part.floor_char_boundary(t.pick(part.len() + 1)) } else { at }
+        sels.push(Sel { anchor: other, caret: at })
+        words.push(part)
+        words.push(["\n--\n", "\n.\n.\n", "\n\n-\n"][k])
+    }
+    let all = Doc.new(words)
+    let one = Doc.new(words)
+    for i in 0..sels.len() { if i == 0 { all.select(sels[0]) } else { all.add_cursor(sels[i]) } }
+    assert all.cursors() == sels.len()
+    let (what, k) = (t.pick(9), t.pick(9))
+    let typed = ["(", ")", "\"", "a", "}", "'", "{", " ", "नमस्ते"][k].clone()
+    for i in 0..sels.len() + 1 {
+        // First all of them at once, then one after the other, the last one first.
+        if i > 0 { one.select(sels[sels.len() - i]) }
+        if i == 0 { one_key(mut all, what, typed) } else { one_key(mut one, what, typed) }
+    }
+    assert all.text() == one.text()
+    let _ = all.undo_once()
+    assert all.text() == words
+}
+priv fn one_key(mut d: Doc, what: u64, typed: str) {
+    match what {
+        0 | 1 | 2 => d.type_text(typed)
+        3 => d.newline()
+        4 => d.backspace()
+        5 => d.backspace(.Word)
+        6 => d.delete()
+        7 => d.indent_out()
+        _ => { let _ = d.cut() }
+    }
+}
+
+/// In order, apart, on characters, and the main one among them once.
+priv fn stands_right(d: Doc) -> bool {
+    let all = d.all_chosen()
+    if all.len() != d.cursors() || !all.contains(d.sel) { return false }
+    for i in 0..all.len() {
+        if !d.buf.is_boundary(all[i].from()) || !d.buf.is_boundary(all[i].to()) || all[i].to() > d.buf.len() { return false }
+        if i > 0 { if all[i].from() < all[i - 1].to() || (all[i].from() == all[i - 1].to() && (all[i].is_empty() || all[i - 1].is_empty())) { return false } }
+    }
+    true
+}
+
+test "any keys with any cursors leave them in order, and undoing everything brings back the text, doing it again the end" (seed: u64, mut t: std.Tape) {
+    let first = "fn a(x) {\n    let word = \"word\";\n\tword(a, [b]);\r\n\n}\nनमस्ते word é\n".repeat(1 + t.pick(3))
+    let d = Doc.new(first)
+    for _ in 0u64..60 {
+        let (k, a, b, keep) = (t.pick(26), t.pick(d.buf.len() + 1), t.pick(d.buf.len() + 1), t.pick(2) == 0)
+        let n = t.pick(6)
+        match k {
+            0 | 1 | 2 => d.add_cursor(Sel.at(d.buf.whole(a)))
+            3 => d.add_cursor(Sel { anchor: a, caret: b })
+            4 | 5 => d.add_line(keep)
+            6 | 7 => { let _ = d.add_next() }
+            8 => { let _ = d.add_all_same() }
+            9 | 10 | 11 => d.type_text(["a", "(", "\"", "}", " ", "é"][n].clone())
+            12 => d.newline()
+            13 => d.backspace(if keep { .Word } else { .Char })
+            14 => d.delete(if keep { .Word } else { .Char })
+            15 => d.indent_in()
+            16 => d.indent_out()
+            17 => d.toggle_comment("//")
+            18 => d.go([Move.Left, .Right, .WordLeft, .WordRight, .Up, .Down][n], keep)
+            19 => d.go([Move.Home, .End, .PageUp(3), .PageDown(3), .Home, .End][n], keep)
+            20 => {
+                let all = d.pieces()
+                d.paste_each(all)
+            }
+            21 => d.paste(d.cut())
+            22 => d.become("${d.text()}x")
+            23 => {
+                let (at, sel) = (d.buf.whole(a), d.sel)
+                d.apply(d.rev(), [Edit { from: at, to: at, text: "new\n" }], sel, .Other) ?? {}
+            }
+            24 => { let _ = d.undo_once() }
+            _ => d.settle()
+        }
+        assert stands_right(d)
+    }
+    let (end, sels) = (d.text(), d.all_chosen())
+    let n = 0u64
+    while d.undo_once() {
+        assert stands_right(d)
+        n += 1
+    }
+    assert d.text() == first
+    for _ in 0..n {
+        assert d.redo_once()
+        assert stands_right(d)
+    }
+    assert d.text() == end || n == 0
+    let _ = sels
+}
+
+test "Ctrl+D takes the word, then the next place with the same whole word, round at the end, and no more than there are" {
+    let d = Doc.new("cat concat cat\nCat cat.")
+    d.place(12, false)
+    assert d.add_next() && d.sel == Sel { anchor: 11, caret: 14 } && d.cursors() == 1
+    assert d.add_next() && d.sel == Sel { anchor: 19, caret: 22 }
+    assert d.add_next() && d.sel == Sel { anchor: 0, caret: 3 }
+    assert !d.add_next() && d.cursors() == 3
+    d.type_text("d")
+    d.type_text("o")
+    d.type_text("g")
+    assert d.text() == "dog concat dog\nCat dog."
+    // What was typed at all of them goes in one step, and what it replaced comes back with all that was chosen.
+    assert d.undo_once() && d.text() == "d concat d\nCat d."
+    assert d.undo_once() && d.text() == "cat concat cat\nCat cat." && d.cursors() == 3 && d.sel == Sel { anchor: 0, caret: 3 }
+    assert d.redo_once() && d.redo_once() && d.text() == "dog concat dog\nCat dog." && d.all_chosen() == [Sel.at(3), Sel.at(14), Sel.at(22)]
+    // What was chosen by hand is looked for inside of words, too.
+    let d = Doc.new("cat concat cat")
+    d.select(Sel { anchor: 0, caret: 3 })
+    assert d.add_next() && d.sel == Sel { anchor: 7, caret: 10 }
+    assert d.add_all_same() == 3 && d.cursors() == 3
+}
+
+test "one more above or below keeps the column over short lines, and a press on one takes it away" {
+    let d = Doc.new("long line\nab\nlong line\n\nlast")
+    d.place(6, false)
+    d.add_line(true)
+    d.add_line(true)
+    d.add_line(true)
+    assert d.all_chosen() == [Sel.at(6), Sel.at(12), Sel.at(19), Sel.at(23)]
+    d.add_line(false)
+    assert d.cursors() == 4
+    d.add_cursor(Sel.at(12))
+    assert d.all_chosen() == [Sel.at(6), Sel.at(19), Sel.at(23)]
+    // The main one went: another one is it now.
+    d.add_cursor(Sel.at(23))
+    assert d.cursors() == 2 && d.sel == Sel.at(19)
+    d.only_one()
+    assert d.cursors() == 1 && d.sel == Sel.at(19)
+    // The last one stays, whatever is pressed.
+    d.add_cursor(Sel.at(19))
+    assert d.cursors() == 1
+}
+
+test "copying takes a piece from each, and pasting gives each its own" {
+    let d = Doc.new("one two\nthree four\n")
+    d.select(Sel { anchor: 0, caret: 3 })
+    d.add_cursor(Sel { anchor: 8, caret: 13 })
+    assert d.copied() == "one\nthree" && d.pieces() == ["one", "three"]
+    d.go(.End, false)
+    d.paste_each(["1", "3"])
+    assert d.text() == "one two1\nthree four3\n"
+    // Two in one line and nothing chosen: the line comes once, and goes once.
+    d.place(0, false)
+    d.add_cursor(Sel.at(3))
+    assert d.cut() == "one two1\n" && d.text() == "three four3\n" && d.cursors() == 1
+}
+
+test "lines that several cursors share are changed once" {
+    let d = Doc.new("a b\n    c\nd\n\ne")
+    d.place(0, false)
+    d.add_cursor(Sel.at(2))
+    d.add_cursor(Sel.at(8))
+    d.add_cursor(Sel.at(14))
+    d.toggle_comment("//")
+    assert d.text() == "// a b\n//     c\nd\n\n// e" && d.cursors() == 4
+    d.toggle_comment("//")
+    assert d.text() == "a b\n    c\nd\n\ne"
+    d.indent_out()
+    assert d.text() == "a b\nc\nd\n\ne" && d.cursors() == 4
+    d.select(Sel { anchor: 0, caret: 5 })
+    d.add_cursor(Sel.at(d.buf.len()))
+    d.indent_in()
+    assert d.text() == "    a b\n    c\nd\n\n    e"
+}
+
+test "too many places: as many as there may be, from here on" {
+    let d = Doc.new("ab ".repeat(CURSORS_MOST + 50))
+    d.select(Sel { anchor: 30, caret: 32 })
+    assert d.add_all_same() == CURSORS_MOST + 50 && d.cursors() == CURSORS_MOST && d.sel.from() == 30
+    assert d.all_chosen()[0].from() == 30
+    d.type_text("c")
+    d.add_cursor(Sel.at(0))
+    assert d.cursors() == CURSORS_MOST && d.text().starts_with("ab ab ab ab ab ab ab ab ab ab c c c")
+}

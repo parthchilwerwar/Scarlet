@@ -9,8 +9,8 @@ pub struct Query { pub text: str, pub case: bool = false, pub word: bool = false
 @derive(Copy, Eq, Show)
 pub struct Hit { pub from: u64, pub to: u64 }
 
-/// Every place, in order and apart, but at most `most`.
-pub fn Buffer.find_all(b: Buffer, q: Query, most: u64) -> Vec<Hit> {
+/// Every place at or after `from`, in order and apart, but at most `most`.
+pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0) -> Vec<Hit> {
     let out: Vec<Hit> = []
     if q.text.is_empty() || most == 0 { return out }
     // Letters like É have a small and a large form too, but only the plain ones have a fast search.
@@ -19,8 +19,8 @@ pub fn Buffer.find_all(b: Buffer, q: Query, most: u64) -> Vec<Hit> {
     if slow { for c in q.text.chars() { want.push(std.text.fold_char(c)) } }
     // A match may reach into the next blocks.
     let more = if slow { want.len() * 4 } else { q.text.len() }
-    let free: u64 = 0
-    for i in 0..b.blocks.len() {
+    let free: u64 = from
+    for i in last_at_most(b.starts, std.num.min(from, b.len()))..b.blocks.len() {
         let start = b.starts[i]
         let end = b.starts[i + 1]
         let far = b.snap(std.num.min(end + more, b.len()))

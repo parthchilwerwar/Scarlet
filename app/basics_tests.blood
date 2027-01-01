@@ -262,3 +262,111 @@ test "what is found doesn't hide behind the bar that finds" {
         assert y >= r.s.find_h() && y + CODE_ROW <= r.s.code_h()
     }
 }
+
+// Several cursors
+
+priv const ALT: ui.Mods = ui.Mods { opt: true }
+/// Presses where line `line` and column `col` are.
+priv fn Rig.press_at(mut r: Rig, line: u64, col: u64, mods: ui.Mods = ui.Mods {}) {
+    let t = r.s.tabs[r.s.at]
+    let (x, y) = (t.gutter() + col.to_f32() * CELL + 1.0, t.y_of(line) + 6.0)
+    if mods == (ui.Mods {}) {
+        r.press(r.s.width_of(.Files) + x, TABS_H + y)
+        return
+    }
+    // The toolkit's made-up pointer has no keys held, so what the text makes of such a press is asked directly.
+    for kind in [ui.InputKind.Down { button: .Left, clicks: 1 }, .Up { button: .Left }] {
+        let e = ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods, time_ns: 0 }
+        if code_input(e, r.s.hold.is_some(), false) is .Send(m) {
+            let c = ui.Cmds.new<Msg>()
+            on(mut r.s, m.clone(), mut c)
+        }
+    }
+    r.show()
+}
+
+test "Ctrl+D, Ctrl+Shift+L and Alt with a press make cursors, all of them write, and Escape leaves one" {
+    let r = rig_of("cat = 1\nwrite(cat)\nconcat\ncat")
+    r.ctrl('d')
+    r.ctrl('d')
+    assert r.s.tabs[0].doc.cursors() == 2 && r.sel() == text.Sel { anchor: 14, caret: 17 }
+    r.types("dog")
+    assert r.words() == "dog = 1\nwrite(dog)\nconcat\ncat"
+    r.hit(.Left, ui.Mods { cmd: true, shift: true })
+    r.hit(.Backspace)
+    assert r.words() == " = 1\nwrite()\nconcat\ncat"
+    r.ctrl('z')
+    r.ctrl('z')
+    r.ctrl('z')
+    assert r.words() == "cat = 1\nwrite(cat)\nconcat\ncat" && r.s.tabs[0].doc.cursors() == 2
+    r.hit(.Escape)
+    assert r.s.tabs[0].doc.cursors() == 1 && r.sel() == text.Sel { anchor: 14, caret: 17 } && r.s.typing
+    r.ctrl_shift('l')
+    assert r.s.tabs[0].doc.cursors() == 4
+    r.press_at(3, 0)
+    assert r.s.tabs[0].doc.cursors() == 1 && r.sel() == text.Sel.at(26)
+    r.press_at(1, 3, ALT)
+    r.press_at(0, 2, ui.Mods { opt: true, cmd: true })
+    r.types("-")
+    assert r.words() == "ca-t = 1\nwri-te(cat)\nconcat\n-cat"
+    // A press on one takes it away again.
+    r.press_at(0, 3, ALT)
+    r.types("+")
+    assert r.words() == "ca-t = 1\nwri-+te(cat)\nconcat\n-+cat"
+}
+
+test "Ctrl+Alt+Down and Up add a line each, and what is copied from several goes back to several" {
+    let r = rig_of("one\ntwo\nthree\n")
+    r.hit(.Down, ui.Mods { cmd: true, opt: true })
+    r.hit(.Down, ui.Mods { cmd: true, shift: true })
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel.at(4), text.Sel.at(8)]
+    r.hit(.End, SHIFT)
+    r.ctrl('c')
+    assert r.clip == "one\ntwo\nthree"
+    r.hit(.End)
+    r.types("=")
+    r.ctrl('v')
+    assert r.words() == "one=one\ntwo=two\nthree=three\n"
+    // As many lines as cursors from another program: one each. Otherwise everybody gets everything.
+    r.clip = "1\r\n2\r\n3\r\n"
+    r.ctrl('v')
+    assert r.words() == "one=one1\ntwo=two2\nthree=three3\n"
+    r.clip = "x\ny"
+    r.ctrl('v')
+    assert r.words() == "one=one1x\ny\ntwo=two2x\ny\nthree=three3x\ny\n"
+}
+
+test "all that the bar found can be chosen, as it looked for it" {
+    let r = rig_of("Cat cat\nconcat")
+    r.ctrl('f')
+    r.types("cat")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.AllSame), mut c)
+    assert r.s.tabs[0].doc.cursors() == 3
+    on(mut r.s, .Backspace(.Char), mut c)
+    assert r.words() == " \ncon"
+}
+
+test "going to a line, finding and a press each leave one cursor" {
+    let r = rig_of("a\na\na\n")
+    r.ctrl('d')
+    r.ctrl_shift('l')
+    assert r.s.tabs[0].doc.cursors() == 3
+    r.ctrl('g')
+    r.types("2")
+    assert r.s.tabs[0].doc.cursors() == 1
+    r.hit(.Enter)
+    r.ctrl_shift('l')
+    r.ctrl('f')
+    r.hit(.Enter)
+    assert r.s.tabs[0].doc.cursors() == 1
+}
+
+test "what is offered is written at every cursor where its beginning stands" {
+    let d = text.Doc.new("pri\n  pri\nx\n")
+    d.place(3, false)
+    d.add_cursor(text.Sel.at(11))
+    d.add_cursor(text.Sel.at(9))
+    d.put_alike(text.Edit { from: 6, to: 9, text: "println" })
+    assert d.text() == "println\n  println\nx\n" && d.cursors() == 3
+}

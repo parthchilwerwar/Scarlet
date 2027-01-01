@@ -35,7 +35,8 @@ pub enum Refused {
 pub struct Indent { pub tabs: bool = false, pub width: u64 = 4 }
 
 /// One thing to undo: the edits that made it, those that take it back, and what was chosen before and after.
-struct Step { there: Vec<Edit>, back: Vec<Edit>, before: Sel, after: Sel, why: Why, id: u64 }
+/// With several cursors the others are in `more`, as they stood before, and in `still`, as they stood after.
+struct Step { there: Vec<Edit>, back: Vec<Edit>, before: Sel, after: Sel, why: Why, id: u64, more: Vec<Cursor> = [], still: Vec<Cursor> = [] }
 
 /// What changed since somebody last asked: nothing in the first `head` lines, and nothing in the last `tail`.
 @derive(Copy, Eq, Show)
@@ -46,6 +47,13 @@ pub struct Doc {
     pub sel: Sel
     /// Where up and down aim: a column. None while the caret moves sideways.
     pub goal: Option<f32> = .None
+    /// The other cursors, in order and apart from each other and from `sel`. See `many.blood`.
+    priv more: Vec<Cursor> = []
+    /// Ctrl+D began with a word, and goes on with whole words only.
+    priv whole: bool = false
+    /// While it is worked out what each cursor does, a change is not made but put here.
+    priv planning: bool = false
+    priv plan: Option<Plan> = .None
     pub widths: Widths = Widths {}
     pub indent: Indent
     /// What Enter puts in: as most lines of the file end.
@@ -124,15 +132,28 @@ pub fn Doc.apply(mut d: Doc, rev: u64, edits: Vec<Edit>, after: Sel, why: Why) f
     if d.locked { fail .Locked }
     if rev != d.rev { fail .Stale }
     if edits.is_empty() { return }
+    if d.planning {
+        d.plan = .Some(Plan { edits: edits.clone(), after, why })
+        return
+    }
+    let all: Vec<Cursor> = if d.more.is_empty() { [] } else { d.others_moved(edits) }
+    all.push(Cursor { sel: after, main: true })
+    d.change(edits, move all, why)?
+}
+
+/// Makes the change. `all` are the cursors after it, in the new text.
+fn Doc.change(mut d: Doc, edits: Vec<Edit>, move all: Vec<Cursor>, why: Why) fails { Refused } {
     let before = d.sel
     let back = d.put(edits)?
-    d.sel = Sel { anchor: d.buf.snap(after.anchor), caret: d.buf.snap(after.caret) }
+    let more = std.mem.take(mut d.more)
+    for i in 0..all.len() { all[i].sel = Sel { anchor: d.buf.snap(all[i].sel.anchor), caret: d.buf.snap(all[i].sel.caret) } }
+    if all.len() == 1 { d.sel = all[0].sel } else { d.set_cursors(move all) }
     d.goal = .None
     for s in d.redo { d.held -= s.weight() }
     d.redo.clear()
     d.ids += 1
     if d.open && !(why is .Other) && d.join(edits, back, why) { return }
-    let step = Step { there: edits.clone(), back, before, after: d.sel, why, id: d.ids }
+    let step = Step { there: edits.clone(), back, before, after: d.sel, why, id: d.ids, more, still: d.more.clone() }
     d.held += step.weight()
     d.undo.push(step)
     d.open = !(why is .Other)
@@ -146,7 +167,7 @@ pub fn Doc.apply(mut d: Doc, rev: u64, edits: Vec<Edit>, after: Sel, why: Why) f
 }
 
 priv fn Step.weight(s: Step) -> u64 {
-    let n: u64 = 64
+    let n: u64 = 64 + (s.there.len() - 1) * 80 + (s.more.len() + s.still.len()) * 32
     for e in s.there { n += e.text.len() }
     for e in s.back { n += e.text.len() }
     n
@@ -176,7 +197,8 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
         for e in edits { all.push(Shift { from: e.from, to: e.to, len: e.text.len() }) }
         d.changes.push(all)
     }
-    if edits.len() <= 32 {
+    // Many edits are quicker made by writing the whole text anew; how many depends on how much that is.
+    if edits.len() <= 32 + d.buf.len() / 10_000 {
         // From the last to the first, so that the places of the others stay right.
         for k in 0..edits.len() {
             let e = edits[edits.len() - 1 - k]
@@ -197,41 +219,59 @@ priv fn Doc.put(mut d: Doc, edits: Vec<Edit>) -> Vec<Edit> fails { Refused } {
     back
 }
 
-/// Adds a letter, or the loss of one, to the last step where it goes on with the same word.
+/// Adds a letter, or the loss of one, to the last step where it goes on with the same word; with several cursors at all of them
+/// or at none.
 priv fn Doc.join(mut d: Doc, edits: Vec<Edit>, back: Vec<Edit>, why: Why) -> bool {
     let n = d.undo.len()
-    if n == 0 || edits.len() != 1 || d.undo[n - 1].there.len() != 1 || d.undo[n - 1].why != why { return false }
+    if n == 0 || edits.len() != d.undo[n - 1].there.len() || d.undo[n - 1].why != why { return false }
     if d.undo[n - 1].id == d.saved { return false }
-    let e = edits[0]
-    let gone = back[0].text.clone()
-    let there = d.undo[n - 1].there[0].clone()
-    let taken = d.undo[n - 1].back[0].clone()
-    if why is .Typing {
-        // The last step put its text at `taken.from`; this one goes on inside or behind it, where the caret was left.
-        if e.from != e.to || e.from != d.undo[n - 1].after.caret || e.from < taken.from || e.from > taken.to { return false }
-        let so_far = there.text
-        let k = e.from - taken.from
-        if k > 0 && is_space(so_far.byte(k - 1)) && !e.text.is_empty() && !is_space(e.text.byte(0)) { return false }
-        d.undo[n - 1].there[0] = Edit { from: there.from, to: there.to, text: "${so_far[0..k]}${e.text}${so_far[k..]}" }
-        d.undo[n - 1].back[0] = Edit { from: taken.from, to: taken.to + e.text.len(), text: taken.text }
-        d.held += e.text.len()
-    } else {
-        if !e.text.is_empty() || !there.text.is_empty() || e.from == e.to { return false }
-        let edge = if gone.is_empty() { false } else { is_space(gone.byte(0)) }
-        let was = if taken.text.is_empty() { false } else { is_space(taken.text.byte(if e.to == taken.from { 0 } else { taken.text.len() - 1 })) }
-        if was && !edge { return false }
-        if e.to == taken.from {
-            d.undo[n - 1].there[0] = Edit { from: e.from, to: there.to, text: "" }
-            d.undo[n - 1].back[0] = Edit { from: e.from, to: e.from, text: "$gone${taken.text}" }
-        } else if e.from == taken.from {
-            d.undo[n - 1].there[0] = Edit { from: there.from, to: there.to + (e.to - e.from), text: "" }
-            d.undo[n - 1].back[0] = Edit { from: taken.from, to: taken.from, text: "${taken.text}$gone" }
-        } else { return false }
-        d.held += gone.len()
+    if edits.len() == 1 && why is .Typing && edits[0].from != d.undo[n - 1].after.caret { return false }
+    for i in 0..edits.len() { if !goes_on(edits[i], back[i].text, d.undo[n - 1].there[i].text, d.undo[n - 1].back[i], why) { return false } }
+    // How far what comes behind the edits so far has moved.
+    let (more, less) = (0u64, 0u64)
+    for i in 0..edits.len() {
+        let (from, to) = (edits[i].from, edits[i].to)
+        let there = d.undo[n - 1].there[i].clone()
+        let taken = d.undo[n - 1].back[i].clone()
+        let at = taken.from + more - less
+        if why is .Typing {
+            let t = edits[i].text.clone()
+            let k = from - taken.from
+            d.undo[n - 1].there[i] = Edit { from: there.from, to: there.to, text: "${there.text[0..k]}$t${there.text[k..]}" }
+            d.undo[n - 1].back[i] = Edit { from: at, to: taken.to + more - less + t.len(), text: taken.text }
+            more += t.len()
+            d.held += t.len()
+        } else {
+            let gone = back[i].text.clone()
+            if to == taken.from {
+                d.undo[n - 1].there[i] = Edit { from: there.from - gone.len(), to: there.to, text: "" }
+                d.undo[n - 1].back[i] = Edit { from: at - gone.len(), to: at - gone.len(), text: "$gone${taken.text}" }
+            } else {
+                d.undo[n - 1].there[i] = Edit { from: there.from, to: there.to + gone.len(), text: "" }
+                d.undo[n - 1].back[i] = Edit { from: at, to: at, text: "${taken.text}$gone" }
+            }
+            less += gone.len()
+            d.held += gone.len()
+        }
     }
     d.undo[n - 1].after = d.sel
+    d.undo[n - 1].still = d.more.clone()
     d.undo[n - 1].id = d.ids
     true
+}
+/// Whether the edit `e`, which took `gone` away, goes on where the last one at this cursor ended: that put `so_far` into the text
+/// at `taken`, in the place of its text.
+priv fn goes_on(e: Edit, gone: str, so_far: str, taken: Edit, why: Why) -> bool {
+    if why is .Typing {
+        // Inside or behind what was typed.
+        if e.from != e.to || e.from < taken.from || e.from > taken.to { return false }
+        let k = e.from - taken.from
+        return !(k > 0 && is_space(so_far.byte(k - 1)) && !e.text.is_empty() && !is_space(e.text.byte(0)))
+    }
+    if !e.text.is_empty() || !so_far.is_empty() || e.from == e.to || !(e.to == taken.from || e.from == taken.from) { return false }
+    let edge = if gone.is_empty() { false } else { is_space(gone.byte(0)) }
+    let was = if taken.text.is_empty() { false } else { is_space(taken.text.byte(if e.to == taken.from { 0 } else { taken.text.len() - 1 })) }
+    !was || edge
 }
 priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
@@ -242,6 +282,7 @@ pub fn Doc.undo_once(mut d: Doc) -> bool {
     let s = d.undo.pop() ?? return false
     let _ = d.put(s.back) ?? return false
     d.sel = s.before
+    d.more = s.more.clone()
     d.goal = .None
     d.open = false
     d.redo.push(s)
@@ -252,6 +293,7 @@ pub fn Doc.redo_once(mut d: Doc) -> bool {
     let s = d.redo.pop() ?? return false
     let _ = d.put(s.there) ?? return false
     d.sel = s.after
+    d.more = s.still.clone()
     d.goal = .None
     d.open = false
     d.undo.push(s)

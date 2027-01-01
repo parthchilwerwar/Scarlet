@@ -95,6 +95,11 @@ priv fn State.swap_in_pick(mut s: State, yes: bool) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
     let more = p.swap != yes
     p.swap = yes
+    if more {
+        p.ticks = []
+        p.ticked = 0
+        for f in p.found { p.tick_new(f) }
+    }
     // To replace, more places are looked for than anybody reads.
     let again = more && (p.full || p.busy)
     s.pick = .Some(p)
@@ -102,6 +107,7 @@ priv fn State.swap_in_pick(mut s: State, yes: bool) {
 }
 /// Ticks for the places of one more file. What may hold a secret is changed only when somebody says so.
 fn Picker.tick_new(mut p: Picker, f: project.Found) {
+    if !p.swap { return }
     let yes = !agent.is_secret(f.rel)
     let row: Vec<bool> = []
     for _ in f.places { row.push(yes) }
