@@ -102,6 +102,36 @@ test "another branch is chosen from the list, and what is open changes with it" 
     }
 }
 
+test "what is saved while Git changes files waits for that, and is never written over" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.git(["switch", "-q", "-c", "other"])
+            g.puts("a.rs", "other\n")?
+            g.git(["commit", "-q", "-a", "-m", "other words"])
+            g.git(["switch", "-q", "main"])
+            g.looks()
+            g.tells(.Files(.Row("a.rs")))
+            g.tells(.Files(.Row("in")))
+            g.tells(.Files(.Row("in/b.rs")))
+            g.k.r.ctrl_shift('b')
+            g.settle()
+            g.k.r.hit(.Enter)
+            assert g.k.r.s.git.busy == "Switching"
+            // Git has looked at both already, and writes over the one without looking again.
+            g.k.type_in("mine ")
+            g.k.tells(.Files(.Save))
+            g.k.tells(.Files(.Row("a.rs")))
+            g.k.type_in("mine ")
+            g.k.tells(.Files(.Save))
+            assert g.k.r.s.jobs.is_empty() && g.k.tab().saving && g.note() == "It is written in a moment. Git is changing files right now. That comes first."
+            g.settle()
+            assert g.branch() == "other" && g.note() == "" && std.sys.Fs.read_text("$d/in/b.rs")? == "mine b\n" && std.sys.Fs.read_text("$d/a.rs")? == "other\n"
+            assert g.k.text() == "mine one\ntwo\nthree\nfour\n" && g.k.tab().clash.is_some() && !g.k.tab().saving
+        }?
+    }
+}
+
 test "of branches that fit, the newest comes first" {
     let g = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: "", env: [] }
     for (name, far) in [("main", false), ("origin/release-0.25", true), ("fix-release", false), ("origin/release-0.9", true), ("release", false), ("origin/rest-of-lease", true)] { g.k.r.s.git.branches.push(project.Branch { name: name.clone(), far }) }
@@ -187,6 +217,14 @@ test "while something is half done no branch is changed, and it is said what end
             assert g.k.r.s.git.now.map({ move r => r.halfway.is_none() }) == .Some(true)
         }?
     }
+}
+
+test "no branch is changed in the middle of a replacement" {
+    let g = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: "", env: [] }
+    g.k.r.s.git.now = .Some(project.RepoState { branch: "main", first: false, changes: [], more: 0, words: "" })
+    g.k.r.s.basics.sweep = .Some(Sweep { no: 0, out: 3 })
+    g.k.tells(.Git(.Far(.Pull)))
+    assert g.k.r.s.git.busy.is_empty() && g.note().starts_with("! The replacement isn't done yet.")
 }
 
 test "without a repository it is said how to make one" {

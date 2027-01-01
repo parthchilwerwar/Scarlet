@@ -16,6 +16,10 @@ pub struct Git {
     pub busy: str = ""
     /// It can be stopped.
     pub stops: bool = false
+    /// It changes files that may be open.
+    pub turns: bool = false
+    /// What is to be written meanwhile: Git looks at all files first and then writes over them without looking again.
+    pub held: Vec<project.Job> = []
     pub title: Title = Title {}
     /// For the picker.
     pub branches: Vec<project.Branch> = []
@@ -95,7 +99,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
 fn State.look_git(mut s: State) { if !s.root.is_empty() { s.git.asks.push(.Look { no: s.no, root: s.root.clone(), sure: true }) } }
 /// Another folder is open.
 fn State.git_for(mut s: State) {
-    s.git = Git { title: Title { no: s.git.title.no + 1 } }
+    s.git = Git { title: Title { no: s.git.title.no + 1 }, held: std.mem.replace(mut s.git.held, []) }
     for i in 0..s.tabs.len() {
         s.tabs[i].marks = []
         s.tabs[i].asked = Asked {}
