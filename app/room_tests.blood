@@ -201,3 +201,55 @@ test "the page says what is not known" {
         assert k.r.w.a11y.speak(k.r.w.focused()).starts_with("Read b.rs, button, Results of tools, about ")
     }
 }
+
+test "a change of some lines for a model with little room is asked once more with less around them, and then ends with a word" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        put("/p/b.rs", "let some = name_of(a_thing)\n".repeat(4000))?
+        k.does(.Row("b.rs"))
+        k.keys('k')
+        k.r.show()
+        k.type_in("make them loud")
+        k.r.hit(.Enter)
+        let assert .Some((no, before, _)) = k.next_say()
+        k.hear(.Sized { no, size: sized(k, 8000) })
+        k.hear(.Anew { no })
+        let assert .Some((again, t, _)) = k.next_say()
+        assert again > no && k.r.s.wanted() == again && t.said[0].text == before.said[0].text && t.said[0].extras[0].text.len() < 9000 && before.said[0].extras[0].text.len() > 15_000
+        // And no more than once.
+        k.hear(.Sized { no: again, size: sized(k, 4000) })
+        k.hear(.Anew { no: again })
+        assert k.next_say().is_none() && k.r.s.wanted() == 0
+        let assert .Some(q) = k.tab().quick.clone()
+        let assert .Some(why) = q.trouble
+        assert q.no == 0 && why.0 == "Too much at once"
+        // The next one begins with what is known.
+        k.r.hit(.Enter)
+        let assert .Some((_, t, _)) = k.next_say()
+        assert t.said[0].extras[0].text.len() < 5000
+    }
+}
+
+test "the agent can't open a form over the page, where the keys go to the page" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Make me an agent that reviews SQL")
+        k.room(.Open)
+        let done = k.takes([("propose_agent", "{\"name\":\"SQL\",\"instructions\":\"Read SQL.\"}")])
+        assert done[0].refused && k.r.s.crew.form.is_none() && k.r.s.room.open
+    }
+}
+
+test "a card that came while the page lay over it can't be answered before it was in sight" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Test it")
+        k.room(.Open)
+        let _ = k.takes([("run_command", "{\"command\":\"cargo test\"}")])
+        let assert .Some(under) = k.r.s.card.clone()
+        assert !under.open
+        k.room(.Close)
+        let assert .Some(seen) = k.r.s.card
+        assert seen.open && seen.n > under.n && seen.due >= k.r.s.clock
+    }
+}

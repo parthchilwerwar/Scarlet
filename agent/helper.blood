@@ -136,13 +136,16 @@ pub fn help(t: Task, to: Service, key: Key, on: () -> bool, tell: (move Beat) ->
             out.model = t.other.clone()
             continue
         }
+        // Not every service counts.
+        if spent.into == 0 && end is .Whole {
+            spent = Used { into: talk.tokens(rest), out: tokens(text.len()) }
+            tell(.Used { used: spent, model: out.model.clone() })
+        }
         if steps.is_empty() || last {
             out.text = text.trim().clone()
             if end is .Failed(x) { out.trouble = .Some(x) } else if !steps.is_empty() { out.trouble = .Some(.Enough) } else if out.text.is_empty() { out.trouble = .Some(.Missed) }
             return .Some(out)
         }
-        // Not every service counts.
-        if spent.into == 0 { spent = Used { into: talk.tokens(rest), out: tokens(text.len()) } }
         cost += t.to.price.of(spent)
         taken += spent.into + spent.out
         let dear = (t.cost_most > 0 && cost >= t.cost_most) || (t.tokens_most > 0 && taken >= t.tokens_most)

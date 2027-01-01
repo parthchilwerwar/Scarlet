@@ -21,6 +21,8 @@ pub struct Shorter {
     /// It is the one that counts already, opened again.
     pub old: bool = false
     pub trouble: Option<(str, str)> = .None
+    /// It was said that it waits while the chat got too long.
+    priv told: bool = false
     /// The service said what it took.
     priv counted: bool = false
     /// The first row in sight, and whether it was turned there and doesn't follow the caret.
@@ -184,10 +186,20 @@ fn State.shortens(mut s: State, rest: u64) -> bool {
     let room = s.in_use().room
     if !s.settings.prefs.compact || room == 0 || s.has_guest() || s.chat.talk.tokens(rest) <= room / 5 * 4 { return false }
     if s.room.again > 0 && s.chat.talk.said.len() < s.room.again + SHORTER_AGAIN { return false }
+    // One that the person hasn't taken yet may have their words in it: it isn't thrown away for another one.
+    if std.mem.take(mut s.room.brief) is .Some(b) {
+        let told = b.told
+        b.told = true
+        s.room.brief = .Some(b)
+        if !told { s.tell("A summary waits for you", "The chat fills the model's memory. Use the summary or not, on the page about the memory: until then none is written by itself.") }
+        return false
+    }
     s.shorten("", true)
 }
 /// Nothing of it is wanted any more.
 fn State.drop_shorter(mut s: State) { s.room.brief = .None }
+/// The one that the agent waits for ends with its reply. One that the person reads or has changed stays.
+fn State.stop_shorter(mut s: State) { if s.room.brief is .Some(b) { if b.alone { s.drop_shorter() } } }
 
 /// What the person does with it.
 fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {

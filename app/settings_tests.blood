@@ -496,6 +496,22 @@ test "what a service says about its models fills in what nobody knew, and nothin
     }
 }
 
+test "of a service at home the price is kept, and never its room, which is another one after each start" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.recall(std.json.encode(Saved { at: 1, services: [Owned { id: 1, to: agent.Service { url: "http://localhost:4000/v1", model: "big" } }] }), FromEnv {})
+        let known: Vec<agent.Known> = [agent.Known { name: "big", room: 8192, most: 9_000, price: agent.Price { into: 1, out: 2 } }, agent.Known { name: "small", room: 4096 }]
+        k.hear(.Models { names: ["big", "small"], trouble: .None, known })
+        let x = understood(k.kept()).services[0].to
+        assert x.price.out == 2 && x.most == 9_000 && x.room == 0 && k.r.s.in_use().price.into == 1
+        // Also when it is chosen from the list.
+        for m in ["small", "big"] {
+            k.r.s.model_taken(m)
+            assert k.r.s.chat.service.model == m && k.r.s.chat.service.room == 0
+        }
+    }
+}
+
 test "the panels of the start are as they were chosen" {
     provide { std.sys.MemFs } {
         let k = set_desk()?

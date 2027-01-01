@@ -264,3 +264,37 @@ test "what goes wrong while it is made shorter by itself loses nothing, and the 
         }
     }
 }
+
+test "a summary that the person has changed is thrown away neither by Stop nor by one that comes by itself" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        k.room(.Compact(""))
+        while k.r.s.shorter_wants() != 0 {
+            let no = k.r.s.wanted()
+            k.hear(.Words { no, text: "Sort by size." })
+            k.tells(.Chat(.Heard(.Done { no, end: .Whole })))
+        }
+        assert k.r.s.drafting()
+        k.type_in("MY WORDS ")
+        k.room(.Close)
+        k.asks("And one thing more.")
+        assert k.r.s.chat.busy
+        k.tells(.Chat(.Stop))
+        assert !k.r.s.chat.busy && k.r.s.room.brief.is_some()
+        // Now the chat gets too long for the model.
+        let _ = k.wished()
+        k.r.s.chat.service.room = 4000
+        k.r.s.note = .None
+        k.asks("Go on.")
+        assert !k.wished().1
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "A summary waits for you"
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.done && b.draft.text().starts_with("MY WORDS Sort by size.")
+        // That is said once.
+        k.r.s.note = .None
+        k.tells(.Chat(.Stop))
+        k.asks("Go on.")
+        assert k.r.s.note.is_none()
+    }
+}

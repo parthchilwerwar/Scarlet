@@ -129,8 +129,8 @@ pub enum Ask {
     /// The next part of the talk `no`. Without a model the first one that the service has is taken.
     /// `by` is the agent of the person's own that answers, if it is one.
     /// `lore` is what the project says about itself.
-    /// With `size`, which is what is known by now, a service at home is asked first how much it can read.
-    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "", size: Option<Size> = .None, bounds: Bounds = Bounds {} }
+    /// With `size` a service at home is asked first how much it can read; `seen` is what is known of that by now.
+    Say { no: u64, talk: Talk, model: str, hands: Hands, by: Option<Persona> = .None, lore: str = "", size: Option<Size> = .None, bounds: Bounds = Bounds {}, seen: Size = Size {} }
     /// Looks into the project for a step.
     See { look: Look, step: Step }
     /// The text of a file that isn't open, for a change to it.
@@ -200,7 +200,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
             .Ok(known) => tell(.Models { names: names_of(known), trouble: .None, known, url: to.url.clone() })
             .Err(t) => tell(.Models { names: [], trouble: .Some(t), url: to.url.clone() })
         }
-        .Say { no, talk, model, hands, by, lore, size, bounds } => {
+        .Say { no, talk, model, hands, by, lore, size, bounds, seen } => {
             if model.is_empty() {
                 match look_for_models(to, key, on) {
                     .Ok(known) => {
@@ -222,7 +222,7 @@ fn answer_with(move a: Ask, to: Service, key: Key, second: u64, on: () -> bool, 
                 return
             }
             let way = to.clone()
-            let (at, was) = (Size {}, size.clone())
+            let (at, was) = (if seen.is_of(to.url, model) { seen.clone() } else { Size {} }, size.clone())
             if was is .Some(was) { if is_near(to.url) {
                 at = size_now(to, model, was, key, on)
                 if on() {

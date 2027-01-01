@@ -353,7 +353,11 @@ fn State.model_taken(mut s: State, name: str) {
     s.model_heard(name)
 }
 /// The service named the one it has.
-fn State.model_heard(mut s: State, name: str) { s.amend(agent.Service { model: name.clone(), ..s.base() }.with_model(s.facts(name))) }
+fn State.model_heard(mut s: State, name: str) {
+    let k = s.facts(name)
+    if agent.is_near(s.base().url) { k.room = 0 }
+    s.amend(agent.Service { model: name.clone(), ..s.base() }.with_model(k))
+}
 /// Puts it into the list, or in the place of the one with this number.
 priv fn State.put_service(mut s: State, id: u64, to: agent.Service) -> u64 {
     for i in 0..s.settings.mine.len() { if s.settings.mine[i].id == id {
@@ -372,9 +376,11 @@ fn State.heard_models(mut s: State, known: Vec<agent.Known>) {
     if !known.is_empty() { s.settings.lost = false }
     let to = s.base()
     let k = s.facts(to.model)
-    // At home that changes with every start of the service: it is asked anew each time, and nothing of it is kept.
-    if to.model.is_empty() || to.room != 0 || k.room == 0 || agent.is_near(to.url) { return }
-    s.amend(agent.Service { room: k.room, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to })
+    // At home the room changes with every start of the service: it is asked anew each time, and never kept.
+    let near = agent.is_near(to.url)
+    if to.model.is_empty() || (!near && (to.room != 0 || k.room == 0)) { return }
+    let new = agent.Service { room: if near { to.room } else { k.room }, most: if to.most == 0 { k.most } else { to.most }, price: if to.price.into == 0 && to.price.out == 0 { k.price } else { to.price }, ..to.clone() }
+    if new != to { s.amend(new) }
 }
 /// Something was learned about the service that answers: `to` is `s.base()` with that in it.
 fn State.amend(mut s: State, to: agent.Service) {

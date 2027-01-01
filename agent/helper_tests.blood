@@ -82,7 +82,7 @@ priv fn helped(t: Task, most: u64 = 100) -> (Option<Report>, Vec<str>) needs { s
     defer { let _ = std.sync.Mutex.into_inner(move left) }
     let r = provide { Played } {
         help(t, Service { url: "http://localhost:1/v1" }, Key.new(""), { => left.with { mut n => n } > 0 }) { move b =>
-            left.with { mut n => n -= 1 }
+            left.with { mut n => if n > 0 { n -= 1 } }
             match b {
                 .Looks { looks, now } => told.push("$looks $now")
                 .Model(m) => told.push("model $m")
@@ -252,5 +252,17 @@ test "a helper that has used up what it may cost writes its report at once" {
             let assert .Some(x) = helped(Task { tokens_most: most, ..t.clone() }).0
             assert x.text == "That is all." && x.trouble.is_none() && std.text.join(x.looked, "") == looked
         }
+    }
+}
+
+test "what a helper reads is told also when its service doesn't count, its report too" {
+    provide { std.sys.MemFs } {
+        small_project()?
+        let told: Vec<u64> = []
+        provide { Played } {
+            let r = help(small_task("do [[\"list_files\",{}]]\n---\nsay That is all."), Service { url: "http://localhost:1/v1" }, Key.new(""), { => true }) { move b => if b is .Used { used, .. } { told.push(used.into) } }
+            assert r.is_some()
+        }
+        assert told.len() == 2 && told[0] > 100 && told[1] > told[0]
     }
 }

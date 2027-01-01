@@ -41,11 +41,22 @@ priv fn rows_of(text: str) -> Vec<Line> {
 }
 priv fn Line.line(r: Line, text: str) -> str { text[r.from..r.to].trim_end().clone() }
 
+/// The window waits for this search. So it looks only into a text of this many bytes, and compares this many letters and lines; beyond
+/// that nothing is changed, and the model has to copy the lines better.
+const NEAR_MOST: u64 = 1_000_000
+priv const WORK_MOST: u64 = 20_000_000
+
 /// How many letters have to change to make `b` of `a`; `most` + 1 when it is more than `most`.
 fn apart(a: str, b: str, most: u64) -> u64 {
+    let left = WORK_MOST
+    apart_within(a, b, most, mut left)
+}
+/// The same, with what it takes going off `left`. When that is used up it is 0, and the answer means nothing.
+priv fn apart_within(a: str, b: str, most: u64, mut left: u64) -> u64 {
     let x: [u8] = a
     let y: [u8] = b
-    if std.num.max(x.len, y.len) - std.num.min(x.len, y.len) > most { return most + 1 }
+    let far = most + 1
+    if std.num.max(x.len, y.len) - std.num.min(x.len, y.len) > most { return far }
     let same: u64 = 0
     while same < x.len && same < y.len && x[same] == y[same] { same += 1 }
     let (n, m) = (x.len, y.len)
@@ -53,24 +64,39 @@ fn apart(a: str, b: str, most: u64) -> u64 {
         n -= 1
         m -= 1
     }
+    left -= std.num.min(left, (x.len - n + same + m) / 8)
     n -= same
     m -= same
     if n == 0 || m == 0 { return std.num.max(n, m) }
+    // Only what lies within `most` of the diagonal can be that near.
     let row: Vec<u64> = []
-    for j in 0..m + 1 { row.push(j) }
+    for j in 0..m + 1 { row.push(std.num.min(j, far)) }
     for i in 1..n + 1 {
-        let (corner, least) = (row[0], i)
-        row[0] = i
-        for j in 1..m + 1 {
+        let (from, to) = (if i > most { i - most } else { 1 }, std.num.min(m, i + most))
+        let corner = row[from - 1]
+        row[from - 1] = if from == 1 { std.num.min(i, far) } else { far }
+        let least = row[from - 1]
+        for j in from..to + 1 {
             let up = row[j]
             let here = if x[same + i - 1] == y[same + j - 1] { corner } else { 1 + std.num.min(corner, std.num.min(up, row[j - 1])) }
             corner = up
-            row[j] = here
-            least = std.num.min(least, here)
+            row[j] = std.num.min(here, far)
+            least = std.num.min(least, row[j])
         }
-        if least > most { return most + 1 }
+        left -= std.num.min(left, to + 1 - from)
+        if least > most || left == 0 { return far }
     }
-    std.num.min(row[m], most + 1)
+    row[m]
+}
+/// The same for all rows of `o` and those of `l` from `at` on.
+priv fn rows_apart(o: Vec<Line>, l: Vec<Line>, at: u64, most: u64, mut left: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..o.len() {
+        left -= std.num.min(left, 1)
+        n += apart_within(o[k].key, l[at + k].key, most - n, mut left)
+        if n > most || left == 0 { return most + 1 }
+    }
+    n
 }
 
 /// The words and signs of a line.
@@ -176,6 +202,7 @@ priv fn slips_in(o: Vec<Line>, l: Vec<Line>, at: u64, text: str) -> Option<Slips
 /// The place in `text` that `old` means, and what comes there when `new` was meant to stand for it. Both have "\n" only, and `old` is
 /// not in the text letter for letter.
 fn near_place(text: str, old: str, new: str) -> std.Result<Place, Refusal> {
+    if text.len() > NEAR_MOST || old.len() > NEAR_MOST { return .Err(.Missing) }
     let (o, l) = (rows_of(old), rows_of(text))
     let m = o.len()
     if m == 0 || l.is_empty() { return .Err(.Missing) }
@@ -195,23 +222,34 @@ fn near_place(text: str, old: str, new: str) -> std.Result<Place, Refusal> {
     if exact.0 == 1 && (m > 1 || alike.0 == 1) { return carried(text, old, new, l, o, exact.1, Slips {}) }
     if alike.0 == 1 { return carried(text, old, new, l, o, alike.1, Slips {}) }
     if alike.0 > 1 { return .Err(.Many(if exact.0 > 1 { exact.0 } else { alike.0 })) }
-    // No other place may be even roughly like it.
-    let most = (1 + m / 8) * 6
-    let (best, at, others) = (most + 1, 0u64, most + 1)
+    // Most lines have to be there just as they are.
+    let wrong = 1 + m / 8
+    let (most, left) = (wrong * 6, WORK_MOST)
+    let (best, at) = (most + 1, 0u64)
     for s in 0..l.len() - m + 1 {
-        let n: u64 = 0
-        for k in 0..m {
-            n += apart(o[k].key, l[s + k].key, most - n)
-            if n > most { break }
+        let (odd, k) = (0u64, 0u64)
+        while k < m && odd <= wrong {
+            if l[s + k].key != o[k].key { odd += 1 }
+            k += 1
         }
+        left -= std.num.min(left, k)
+        if left == 0 { break }
+        if odd > wrong { continue }
+        let n = rows_apart(o, l, s, most, mut left)
         if n < best {
-            others = best
             best = n
             at = s
-        } else if n < others { others = n }
+        }
     }
-    if best * 3 <= most && others > std.num.max(best * 3, 5) { if slips_in(o, l, at, text) is .Some(x) { return carried(text, old, new, l, o, at, x) } }
-    shown(text, l, o)
+    if best * 3 > most { return shown(text, l, o) }
+    // No other place may be even roughly like it.
+    let clear = std.num.max(best * 3, 5)
+    for s in 0..l.len() - m + 1 { if s != at && (left == 0 || rows_apart(o, l, s, clear, mut left) <= clear) { return shown(text, l, o) } }
+    if left == 0 { return shown(text, l, o) }
+    match slips_in(o, l, at, text) {
+        .Some(x) => carried(text, old, new, l, o, at, x)
+        .None => shown(text, l, o)
+    }
 }
 
 /// Which lines of `old` are in `new` unchanged: for each row of `new` the row of `old`, or its number of rows.

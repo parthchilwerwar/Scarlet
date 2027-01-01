@@ -113,3 +113,21 @@ test "what a service at home answers is read whatever it looks like" {
     assert k[1].room == 4096 && k[2].room == 0
     assert in_url("a/b c?ü") == "a%2Fb%20c%3F%C3%BC" && api_root("http://localhost:1234/v1/") == "http://localhost:1234" && api_root("http://box/x") == "http://box/x"
 }
+
+test "what is known of a model goes along with every question, also when it isn't asked again" {
+    let long: str = ""
+    for i in 0u64..3000 { long.push("word $i, ") }
+    provide { std.sys.Host } { serving_as(["ollama", "4000"]) { url =>
+        let to = Service { url: url.clone() }
+        let known = Size { url: url.clone(), model: "good", by: .Ollama, told: 4000, able: 131_072, room: 4000 }
+        // It cuts off the beginning without a word: what is learned from that keeps who said what.
+        let x = told_by(.Say { no: 1, talk: talk_of(long), model: "good", hands: .None, seen: known.clone() }, to, "")
+        assert !x.anew && x.sizes.len() == 1 && x.sizes[0].by is .Ollama && x.sizes[0].told == 4000 && x.sizes[0].able == 131_072 && x.sizes[0].read > 0
+        // So it still holds at the next question.
+        let y = told_by(ask_sized("hello", "good", x.sizes[0]), to, "")
+        assert !y.anew && y.sizes[0].room == x.sizes[0].room
+        // What is known of another model says nothing about this one.
+        let z = told_by(.Say { no: 1, talk: talk_of(long), model: "good", hands: .None, seen: Size { model: "other", ..known.clone() } }, to, "")
+        assert z.sizes[0].by is .Unknown
+    }? }
+}

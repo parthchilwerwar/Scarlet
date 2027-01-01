@@ -91,8 +91,26 @@ test "letters between two words" (seed: u64, mut t: std.Tape) {
         for _ in 0..t.pick(7) { a.push(["a", "b", "c"][t.pick(3)]) }
         for _ in 0..t.pick(7) { b.push(["a", "b", "c"][t.pick(3)]) }
         let want = slow(a, b)
-        assert apart(a, b, 20) == want && apart(b, a, 20) == want && apart(a, b, 2) == std.num.min(want, 3)
+        assert apart(a, b, 20) == want && apart(b, a, 20) == want
+        for most in 0u64..7 { assert apart(a, b, most) == std.num.min(want, most + 1) }
     }
+}
+
+test "the search doesn't take long, whatever it is given" {
+    // Two slips far from each other in a line of a file that was made small.
+    let long = "first_counter=make_message(a);${"k(a,b);".repeat(30_000)}last_window=open_parent(b);"
+    let file = "$long\nend()\n"
+    let wrong = long.replace("make_message", "make_mesage").replace("last_window", "last_windov")
+    assert replaced(file, "$wrong\nend()", "x") is .Err(_)
+    assert replaced(file, "${long.replace("make_message", "make_mesage")}\nend()", "$long\nlast()") == .Ok("$long\nlast()\n")
+    // Ten thousand lines, each almost like the others: nothing is certain there.
+    let rows: str = ""
+    for i in 0u64..10_000 { rows.push("    case ${i * 7919 % 10_007}: return first_value_of(table, ${i * 31 % 97});\n") }
+    let odd = rows[0..2000].clone().replace("first_value_of", "first_valeu_of")
+    assert replaced(rows, odd, "x") is .Err(_)
+    // A file that is larger still: only what is there letter for letter.
+    let huge = "let a = 1\n".repeat(120_000)
+    assert replaced("${huge}let counter = 2\n", "let  counter = 2", "let counter = 3") == .Err(.Missing) && replaced("${huge}let counter = 2\n", "let counter = 2", "let counter = 3") is .Ok(_)
 }
 priv fn slow(a: str, b: str) -> u64 {
     if a.is_empty() || b.is_empty() { return a.len() + b.len() }
