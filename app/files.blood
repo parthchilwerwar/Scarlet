@@ -100,7 +100,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             s.row = rel.clone()
             if s.tree.rows[i].dir { if s.tree.turn(rel) { s.jobs.push(project.Job.List { no: s.no, rel }) } } else { s.open_file(project.join(s.root, rel), mut c) }
         }
-        .Roll(dy) => s.tree_top = std.f32.clamp(s.tree_top + dy, 0.0, std.f32.max((s.tree.rows.len() + 3).to_f32() * TREE_ROW + TABS_H - s.h, 0.0))
+        .Roll(dy) => s.tree_top = std.f32.clamp(std.f32.min(s.tree_top, s.tree_most()) + dy, 0.0, s.tree_most())
         .New { dir, folder } => {
             s.menu = .None
             if !dir.is_empty() { if s.tree.find(dir) is .Some(i) { if !s.tree.rows[i].open && s.tree.turn(dir) { s.jobs.push(project.Job.List { no: s.no, rel: dir.clone() }) } } }
@@ -221,7 +221,7 @@ priv fn State.unfold(mut s: State) {
     if s.seek.is_empty() { return }
     if s.tree.find(s.seek) is .Some(i) {
         let y = i.to_f32() * TREE_ROW
-        let room = std.f32.max(s.h - TABS_H - 60.0, TREE_ROW)
+        let room = s.tree_room()
         if y < s.tree_top || y + TREE_ROW > s.tree_top + room { s.tree_top = std.f32.max(y - room * 0.5, 0.0) }
         s.seek = ""
         return
