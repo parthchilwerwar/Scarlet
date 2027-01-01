@@ -40,6 +40,8 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             Choice { label: "Clear", msg: .Shell(.Clear), line: true }, Choice { label: "End this terminal", msg: .Shell(.EndHere), sign: .Some(.Close), grave: true }
         ]
         .Server => server_choices(s)
+        .Coding => coding_choices(s)
+        .Codings(save) => codings_choices(s, save)
         .Text => {
             let out: Vec<Choice> = [
                 Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
@@ -78,6 +80,7 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
             ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
         }
         .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
+        .Unfit { tab, at, .. } => unfit_words(s, tab, at)
         .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
         .Form => ("Save this agent?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
         .Service(id) => ("Remove ${if s.owned(id) is .Some(x) { called(x) } else { "it" }}?", if s.owned(id) is .Some(x) { if s.shares_door(x.url, id) is .Some(y) { "Its key stays, because ${called(y)} at the same address needs it." } else { "Its key is forgotten too. Your chats and agents stay." } } else { "" }, "Remove", "")

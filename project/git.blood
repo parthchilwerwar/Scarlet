@@ -33,7 +33,7 @@ pub enum GitAsk {
     /// Git's own folder isn't among the watched ones. From now on this one gets a cheap look every two seconds; none with `no` 0.
     Watch { no: u64, root: str }
     /// What changed in this text of the file `rel`?
-    Marks { no: u64, root: str, tab: u64, rev: u64, rel: str, text: str }
+    Marks { no: u64, root: str, tab: u64, rev: u64, rel: str, text: str, coding: Coding = .Utf8 }
     Do { no: u64, root: str, deed: Deed }
 }
 @derive(Eq, Show)
@@ -71,8 +71,8 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
             [GitNews.Stands { no, now: state_of(root) }]
         }
         .Watch { .. } => []
-        .Marks { no, root, tab, rev, rel, text } => {
-            let old = e.at_commit(root, rel)
+        .Marks { no, root, tab, rev, rel, text, coding } => {
+            let old = e.at_commit(root, rel, coding)
             [GitNews.Marks { no, tab, rev, known: old.is_some(), marks: marks_between(old ?? "", text) }]
         }
         .Do { no, root, deed } => {
@@ -177,24 +177,27 @@ fn seen_from(prefix: str, rel: str) -> str {
     "$up${rel[at.len()..]}"
 }
 
-/// What the file `rel` held at the last commit. None when it wasn't in it, or isn't a text.
-fn Eye.at_commit(mut e: Eye, root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+/// What the file `rel` held at the last commit. None when it wasn't in it, or isn't a text. `coding` is how the file writes its letters now.
+fn Eye.at_commit(mut e: Eye, root: str, rel: str, coding: Coding = .Utf8) -> Option<str> needs { std.sys.Fs } {
     let .Some(r) = (try git.discover(root)).ok() else { return .None }
     let head = head_of(r)
     if head.is_empty() { return .None }
-    let key = "$head ${r.root} ${r.prefix}$rel"
+    let key = "$head ${coding.name().0} ${r.root} ${r.prefix}$rel"
     for (k, x) in e.past { if k == key { return x.clone() } }
-    let found = (try held(r, rel)).ok()
+    let found = (try held(r, rel, coding)).ok()
     if e.past.len() >= 16 { e.past.clear() }
     e.past.push((key, found.clone()))
     found
 }
-priv fn held(r: git.Repo, rel: str) -> str needs { std.sys.Fs } fails { git.Error, std.sys.IoError, std.Malformed } {
+priv fn held(r: git.Repo, rel: str, coding: Coding) -> str needs { std.sys.Fs } fails { git.Error, std.sys.IoError, std.Malformed } {
     let store = git.object.Store.open(r)?
     let tree = store.peel_to_tree(git.refs.resolve_head(r)? ?? fail git.Error.RefNotFound)?
     let x = store.read_tree_path(tree, "${r.prefix}$rel")?
     if store.read_header(x.oid)?.size > COMPARED_MOST { fail git.Error.ObjectTooLarge { size: 0 } }
-    std.text.from_utf8(store.read_blob(x.oid)?)?
+    let was = store.read_blob(x.oid)?
+    let .Some((t, how)) = text_in(was) else { fail std.Malformed { at: 0 } }
+    // What doesn't say how it is written was written as the file is now.
+    if how.takes_all() || coding.takes_all() { t } else { coding.read(was) ?? t }
 }
 
 /// What has to be marked in `new`. Git often keeps lines that end with LF for files that end theirs with CRLF: that alone is no change.
@@ -248,7 +251,8 @@ priv fn unsettled(root: str, rel: str) -> bool needs { std.sys.Fs } {
     let file = in_dir(root, rel)
     let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? return false
     if size > COMPARED_MOST { return false }
-    let words = "\n${std.sys.Fs.read_text(file) ?? ""}"
+    let .Some((t, _)) = text_in(std.sys.Fs.read(file) ?? []) else { return false }
+    let words = "\n$t"
     words.contains("\n<<<<<<< ") && words.contains("\n>>>>>>> ")
 }
 

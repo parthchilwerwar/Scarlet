@@ -123,6 +123,10 @@ pub fn commands(s: State) -> Vec<Command> {
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
             ("Find in file", Msg.FindOpen), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
         ] { out.push(Command { name: name.clone(), msg: msg.clone() }) }
+        if !s.tabs[s.at].path.is_empty() {
+            out.push(Command { name: "Read this file in another encoding", msg: .MenuOpen { x: s.width_of(.Files) + 60.0, y: 60.0, of: .Codings(false) } })
+            out.push(Command { name: "Save this file in another encoding", msg: .MenuOpen { x: s.width_of(.Files) + 60.0, y: 60.0, of: .Codings(true) } })
+        }
         if project.rel_of(s.root, s.tabs[s.at].path) is .Some(rel) {
             out.push(Command { name: "Rename this file", msg: .Files(.Rename(rel.clone())) })
             out.push(Command { name: "Delete this file", msg: .Files(.Delete(rel)) })
@@ -289,7 +293,7 @@ priv fn State.ranked(mut s: State) {
                 p.busy = true
                 p.old = true
                 let open: Vec<(str, str)> = []
-                for t in s.tabs { if t.is_unsaved() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
+                for t in s.tabs { if t.differs() { if project.rel_of(s.root, t.path) is .Some(rel) { open.push((rel, t.doc.text())) } } }
                 s.ask_for(.Words { no: p.no, root: s.root.clone(), query: s.sought.clone(), open })
             }
         }

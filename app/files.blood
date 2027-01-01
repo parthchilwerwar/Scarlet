@@ -14,6 +14,8 @@ pub enum Ask {
     /// Several have, and the window or the folder is to be left.
     All
     Delete { rel: str, dir: bool }
+    /// A letter of this tab, at byte `at`, can't be saved the way its file is written. `closing`: it was to be closed then.
+    Unfit { tab: u64, at: u64, closing: bool }
     /// An agent of the person's own is deleted, or its form left with something new in it.
     Persona(u64)
     Form
@@ -31,7 +33,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None, pub wish: Option<project.Coding> = .None }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -59,6 +61,9 @@ pub enum FilesMsg {
     /// The file of the open tab changed on the disk: take what is there, or keep what is here.
     Reload
     Mine
+    /// The letters of the open file are read, or written from now on, in another way.
+    ReadAs(project.Coding)
+    SaveAs(project.Coding)
     NoteAway
     /// This system has no window for choosing a folder.
     NoDialog(str)
@@ -155,6 +160,8 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             // From now on the next save may write over what is there, because it was seen.
             if std.mem.take(mut s.tabs[i].clash) is .Some(x) { s.tabs[i].known = stamp_in(x) }
         }
+        .ReadAs(x) => s.read_as(x, mut c)
+        .SaveAs(x) => s.save_as(x, mut c)
         .NoteAway => {
             s.note = .None
             c.focus(code_id())
@@ -241,9 +248,10 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
     t.path = path.clone()
     t.page = .Waiting
     t.place = place
+    t.wish = place.wish
     let to = if s.has_tab() { s.at + 1 } else { 0 }
     s.tabs.insert(to, move t) ?? {}
-    s.jobs.push(project.Job.Read { tab: s.next_id, path: path.clone() })
+    s.jobs.push(project.Job.Read { tab: s.next_id, path: path.clone(), wish: place.wish })
     s.show(to, mut c)
 }
 
@@ -263,7 +271,7 @@ fn State.save(mut s: State, i: u64, anyway: bool) {
     }
     let point = s.tabs[i].doc.point()
     s.tabs[i].saving = true
-    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point, led: if s.tabs[i].lent { .Some(s.tabs[i].at.led.clone()) } else { .None } })
+    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point, led: if s.tabs[i].lent { .Some(s.tabs[i].at.led.clone()) } else { .None }, coding: s.tabs[i].coding })
 }
 
 /// The file is where it shall be. A saving that waited for that goes on.
@@ -355,6 +363,7 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
             if yes { s.jobs.push(project.Job.Remove { no: s.no, rel }) }
             c.focus(code_id())
         }
+        .Some(.Unfit { tab, at, closing }) => s.fit(tab, at, closing, yes, mut c)
         .Some(.Persona(id)) => if yes { s.delete_persona(id, mut c) }
         .Some(.Form) => if yes { s.save_form(mut c) } else { s.shut_form(mut c) }
         .Some(.Service(id)) => if yes { s.remove_service(id, mut c) }
@@ -366,8 +375,9 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
 /// Takes what is on the disk. It is an edit, so that Ctrl+Z brings back what was here.
 priv fn State.reload(mut s: State, i: u64) {
     let .Some(x) = std.mem.take(mut s.tabs[i].clash) else { return }
-    if x is .Text { text, stamp } {
+    if x is .Text { text, stamp, coding } {
         s.tabs[i].doc.become(text)
+        s.tabs[i].coding = coding
         s.tabs[i].doc.mark_saved()
         s.tabs[i].lent = false
         s.tabs[i].known = .Some(stamp)
@@ -456,6 +466,14 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.changed(i, move content)
             s.run_waits("${s.tabs[i].name} changed on the disk, too. Choose first which one counts.")
         }
+        .Unfit { tab, at } => {
+            let .Some(i) = s.tab_of(tab) else { return }
+            let closing = s.tabs[i].closing
+            s.stay(i)
+            s.show(i, mut c)
+            s.ask(.Unfit { tab, at, closing }, mut c)
+            s.run_waits("${s.tabs[i].name} was not saved: not every letter in it can be written in ${s.tabs[i].coding.name().0}.")
+        }
         .NotSaved { tab, why } => {
             let .Some(i) = s.tab_of(tab) else { return }
             s.stay(i)
@@ -519,22 +537,25 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
 /// What was read for the tab in place `i`.
 fn State.fill(mut s: State, i: u64, move content: project.Content) {
     match move content {
-        .Text { text, stamp } => {
+        .Text { text, stamp, coding } => {
             s.tabs[i].take(text)
             s.tabs[i].page = .Text
+            s.read_so(i, coding)
             if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
             if s.tabs[i].place.point is .Some(p) { s.to_point(i, p) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
-        .Large { text, len, stamp } => {
+        .Large { text, len, stamp, coding } => {
             s.tabs[i].take(text)
+            s.read_so(i, coding)
             s.tabs[i].doc.locked = true
             s.tabs[i].page = .Large(len)
             s.tabs[i].known = .Some(stamp)
         }
         .Binary { len, stamp } => {
             s.tabs[i].page = .Binary(len)
+            s.read_so(i, .Utf8)
             s.tabs[i].known = .Some(stamp)
         }
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
@@ -567,13 +588,14 @@ priv fn State.changed(mut s: State, i: u64, move content: project.Content) {
         return
     }
     match content {
-        .Text { text, stamp } => {
+        .Text { text, stamp, coding } => {
             // Seen before it was saved here, and told after.
             if s.tabs[i].known == .Some(stamp) { return }
             let mine = s.tabs[i].doc.text()
             // Untouched here: as it was read, also when the file was away for a moment.
-            let same = s.tabs[i].base == .Some(project.stamp_of(mine))
+            let same = s.tabs[i].base.is_some() && s.tabs[i].base == s.tabs[i].coding.stamp(mine)
             if mine == text || same {
+                s.tabs[i].coding = coding
                 if mine != text { s.tabs[i].doc.become(text) }
                 s.tabs[i].doc.mark_saved()
                 s.tabs[i].known = .Some(stamp)
@@ -621,7 +643,7 @@ fn State.look_at(mut s: State, rel: str) {
     for t in s.tabs {
         if t.path.is_empty() || t.page is .Waiting { continue }
         if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
-            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known })
+            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.wish })
         }
     }
 }
@@ -636,6 +658,8 @@ pub fn State.kept(s: State, places: bool) -> str {
         if t.path.is_empty() || t.path.contains("\n") || t.fate is .New { continue }
         let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
         out.push("tab\t$caret\t$top\t${t.path}\n")
+        let wish = if t.page is .Waiting { t.place.wish } else { t.wish }
+        if wish is .Some(x) { out.push("as\t${x.name().0}\n") }
     }
     out
 }
@@ -651,6 +675,8 @@ pub fn State.bring_back(mut s: State, kept: str, mut c: ui.Cmds<Msg>) -> bool {
             "folder" => if parts.len() == 2 { root = parts[1].clone() }
             "at" => if parts.len() == 2 { s.back_at = std.num.parse_u64(parts[1]) ?? 0 }
             "tab" => if parts.len() == 4 { s.back.push((parts[3].clone(), Place { caret: std.num.parse_u64(parts[1]) ?? 0, top: (std.num.parse_u64(parts[2]) ?? 0).to_f64() })) }
+            // About the tab before it.
+            "as" => if parts.len() == 2 && !s.back.is_empty() { s.back[s.back.len() - 1].1.wish = project.coding_called(parts[1]) }
             _ => {}
         }
     }

@@ -13,10 +13,11 @@ pub const LARGE_SHOWN: u64 = 1_000_000
 
 @derive(Eq, Show)
 pub enum Content {
-    Text { text: str, stamp: Stamp }
+    /// `coding`: how the file writes its letters.
+    Text { text: str, stamp: Stamp, coding: Coding = .Utf8 }
     /// So large that only its beginning is here, and the stamp tells the length of all and what the beginning is.
-    Large { text: str, len: u64, stamp: Stamp }
-    /// Not text in UTF-8.
+    Large { text: str, len: u64, stamp: Stamp, coding: Coding = .Utf8 }
+    /// Not text.
     Binary { len: u64, stamp: Stamp }
     Gone
     Failed(str)
@@ -36,12 +37,13 @@ pub enum Job {
     Open { no: u64, path: str }
     /// What a folder of the open one holds.
     List { no: u64, rel: str }
-    Read { tab: u64, path: str }
+    /// `wish`: how the person wants its letters to be read. What can't be read so is read as it looks.
+    Read { tab: u64, path: str, wish: Option<Coding> = .None }
     /// Writes `text`, if the file still is what it was: `known`. None: there was none. `anyway` writes over whatever there is.
     /// `led`: a part of the text was proposed for the file there, and goes to no other place.
-    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None }
+    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8 }
     /// What an open file is now, after something happened to it from outside.
-    Look { tab: u64, path: str, known: Option<Stamp> }
+    Look { tab: u64, path: str, known: Option<Stamp>, wish: Option<Coding> = .None }
     Make { no: u64, rel: str, dir: bool }
     /// With `shown` it was proposed, and is about a file only. Without, the person does it by themselves in the tree.
     Rename { no: u64, from: str, to: str, shown: Option<Shown> = .None }
@@ -68,6 +70,8 @@ pub enum News {
     Listed { no: u64, rel: str, entries: Vec<Entry> }
     Read { tab: u64, content: Content, at: Whereabouts }
     Saved { tab: u64, point: u64, stamp: Stamp }
+    /// The letter at byte `at` can't be written the way the file is: nothing was written.
+    Unfit { tab: u64, at: u64 }
     /// The file is no longer what it was: nothing was written.
     Clash { tab: u64, content: Content }
     NotSaved { tab: u64, why: str }
@@ -140,10 +144,10 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 std.sys.IoError { .. } => [News.Listed { no, rel, entries: [] }]
             }
         }
-        .Read { tab, path } => [News.Read { tab, at: Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }, content: content_of(path) }]
-        .Save { tab, path, text, known, anyway, point, led } => [save(tab, path, text, known, anyway, point, led)]
-        .Look { tab, path, known } => {
-            let c = content_of(path)
+        .Read { tab, path, wish } => [News.Read { tab, at: Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }, content: content_of(path, wish) }]
+        .Save { tab, path, text, known, anyway, point, led, coding } => [save(tab, path, text, known, anyway, point, led, coding)]
+        .Look { tab, path, known, wish } => {
+            let c = content_of(path, wish)
             let same = match c {
                 .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp)
                 .Gone => known.is_none()
@@ -337,22 +341,26 @@ fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { s
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)).ok() is .Some(s) { s.kind is .Dir } else { false } }
 
 /// Reads a file. Never fails: what went wrong is an answer too.
-pub fn content_of(path: str) -> Content needs { std.sys.Fs } {
+pub fn content_of(path: str, wish: Option<Coding> = .None) -> Content needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     if st.kind is .Dir { return .Failed("It is a folder.") }
     if st.len > LARGE {
         let head = try { first_of(path, LARGE_SHOWN)? } catch { std.sys.IoError { kind, .. } => return .Failed(why(kind)) }
-        // The cut may go through a character.
-        let n = head.len()
-        while n > 0 && n + 4 > head.len() && (try std.bytes.validate_utf8(head[0..n])).err().is_some() { n -= 1 }
         let stamp = Stamp { len: st.len, hash: stamp_of(head).hash }
-        let text = std.Result.ok(try std.bytes.to_str(head[0..n])) ?? return .Binary { len: st.len, stamp }
-        return if text.contains("\0") { .Binary { len: st.len, stamp } } else { .Large { text, len: st.len, stamp } }
+        // The cut may go through a character. One that only looks as if each byte were a letter doesn't count as long as there is a better cut.
+        let best: Option<(str, Coding)> = .None
+        for less in 0u64..4 {
+            let got = text_in(head[0..head.len() - std.num.min(less, head.len())], wish)
+            if best.is_none() || got is .Some((_, c)) && c.takes_all() { best = got }
+            if best is .Some((_, c)) { if c.takes_all() { break } }
+        }
+        let .Some((text, coding)) = best else { return .Binary { len: st.len, stamp } }
+        return .Large { text, len: st.len, stamp, coding }
     }
     let all = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     let stamp = stamp_of(all)
-    let text = std.Result.ok(try std.bytes.to_str(all)) ?? return .Binary { len: all.len(), stamp }
-    if text.contains("\0") { .Binary { len: all.len(), stamp } } else { .Text { stamp, text } }
+    let .Some((text, coding)) = text_in(all, wish) else { return .Binary { len: all.len(), stamp } }
+    .Text { stamp, text, coding }
 }
 priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
@@ -362,7 +370,11 @@ priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.
 }
 
 /// Saves by writing a new file beside the old one and swapping it in. When the file is not what it was, nothing is written.
-priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>) -> News needs { std.sys.Fs } {
+priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>, coding: Coding) -> News needs { std.sys.Fs } {
+    let bytes = match coding.write(text) {
+        .Ok(b) => b
+        .Err(at) => return .Unfit { tab, at }
+    }
     let now = led_to(path)
     if led is .Some(x) { if now.is_empty() || now != x { return .NotSaved { tab, why: "$ELSEWHERE${if now.is_empty() { "" } else { ": $now" }}. Nothing was written there." } } }
     // The swap would put a file in the place of a link, so it goes to where the link points.
@@ -379,8 +391,8 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     }
     try {
         if dir_of(to) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
-        std.sys.Fs.write_atomic(to, text)?
-        .Saved { tab, point, stamp: stamp_of(text) }
+        std.sys.Fs.write_atomic(to, bytes)?
+        .Saved { tab, point, stamp: stamp_of(bytes) }
     } catch { std.sys.IoError { kind, .. } => .NotSaved { tab, why: why(kind) } }
 }
 

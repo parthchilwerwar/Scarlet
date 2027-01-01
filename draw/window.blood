@@ -39,7 +39,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.settings.open { draw_settings(mut v, look, s) }
         if s.key is .Some(k) { draw_key(mut v, look, s, k) }
         if s.pick is .Some(p) { draw_pick(mut v, look, s, p) }
-        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, if m.of is .Server { SERVER_W } else { MENU_W }) }
+        if s.menu is .Some(m) { menu(mut v, look, s, m.x, m.y, choices(s, m.of), m.at, if m.of is .Server { SERVER_W } else if m.of is .Coding | .Codings(_) { CODING_W } else { MENU_W }) }
         if s.ask is .Some(a) { draw_ask(mut v, look, s, a) }
         draw_tip(mut v, look, s)
         keys(mut v, s)
@@ -198,8 +198,11 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
-            word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            // Where there is little room, what is as always is left out first.
+            let w = s.mid_w()
+            if w >= 560.0 { word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st) }
+            if w >= 440.0 || d.crlf { word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st) }
+            if w >= 440.0 || !(s.tabs[s.at].coding is .Utf8) { draw_coding(mut v, s, s.tabs[s.at]) }
             draw_server(mut v, look, s)
         }
     }

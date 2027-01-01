@@ -160,6 +160,24 @@ test "line ends alone are no change where Git writes others, and a file only tak
     }
 }
 
+test "a file that isn't UTF-8 is compared letter by letter with what was committed" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            run_git(d, ["init", "-q", "-b", "main"])?
+            std.sys.Fs.write(join(d, "a.txt"), ['a', '\n', 'f', 0xfc, 'r', '\n'])?
+            std.sys.Fs.write(join(d, "b.txt"), [0xcf, 0xf0, '\n'])?
+            run_git(d, ["add", "."])?
+            run_git(d, ["commit", "-q", "-m", "start"])?
+            let e = Eye {}
+            assert e.at_commit(d, "a.txt", .Western) == .Some("a\nfür\n") && e.at_commit(d, "a.txt") == .Some("a\nfür\n")
+            assert e.at_commit(d, "b.txt", .Cyrillic) == .Some("Пр\n") && e.at_commit(d, "b.txt", .Western) == .Some("Ïð\n")
+            let news = e.answer(.Marks { no: 1, root: d.clone(), tab: 1, rev: 1, rel: "b.txt", text: "Пр\nx\n", coding: .Cyrillic }, who())
+            let assert .Marks { known: true, marks, .. } = news[0]
+            assert marks == [Mark { from: 1, to: 2, gone: "" }]
+        }?
+    }
+}
+
 test "what isn't a repository, or a broken one, is no reason to stop" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
