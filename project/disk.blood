@@ -390,8 +390,10 @@ fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { s
         if e.name == ".git" || e.name == "." || e.name == ".." { continue }
         let at = under(rel, e.name)
         // A link is shown as what it points to.
-        let dir = e.kind is .Dir || (e.kind is .Symlink && is_folder(join(d.root, at)))
-        out.push(Entry { name: e.name.clone(), dir, ignored: d.ignores.hides(at, dir) })
+        let link = e.kind is .Symlink
+        let dir = e.kind is .Dir || (link && is_folder(led_to(join(d.root, at))))
+        // To Git a link is no folder.
+        out.push(Entry { name: e.name.clone(), dir, ignored: d.ignores.hides(at, dir && !link), link })
     }
     out
 }
@@ -401,8 +403,13 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.s
 pub fn content_of(path: str, wish: Option<Coding> = .None) -> Content needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     if st.kind is .Dir { return .Failed("It is a folder.") }
+    if st.kind is .Symlink {
+        // What it leads to counts: how large that is, and what. One that leads nowhere says so when it is read.
+        let to = led_to(path)
+        if !to.is_empty() && to != path { return content_of(to, wish) }
+    }
     // Reading a pipe waits until somebody writes into it, and nothing else would be read or saved meanwhile.
-    if !(st.kind is .File) { return .Failed("It is a pipe or a device, which has no text to show.") }
+    if st.kind is .Other { return .Failed("It is a pipe or a device, which has no text to show.") }
     if st.len > LARGE {
         let head = try { first_of(path, LARGE_SHOWN)? } catch { std.sys.IoError { kind, .. } => return .Failed(why(kind)) }
         let stamp = Stamp { len: st.len, hash: stamp_of(head).hash }

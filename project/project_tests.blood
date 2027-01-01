@@ -188,11 +188,18 @@ test "a pipe is not waited for, and a file that can only be read is not written 
         std.r#test.with_temp_dir("odd") { tmp =>
             let dir = std.sys.Fs.resolve(tmp) ?? tmp.clone()
             std.sys.Fs.write("$dir/a.txt", std.bytes.of_str("cat\n")) ?? {}
-            shell_does("mkfifo '$dir/pipe'; chmod 444 '$dir/a.txt'; ln -s /dev/zero '$dir/zero'")
+            shell_does("mkfifo '$dir/pipe'; chmod 444 '$dir/a.txt'; ln -s /dev/zero '$dir/zero'; ln -s a.txt '$dir/link'; ln -s .. '$dir/up'; ln -s nowhere '$dir/broken'")
             for n in ["pipe", "zero"] {
                 let assert .Failed(why) = content_of("$dir/$n")
                 assert why.contains("pipe")
             }
+            assert content_of("$dir/link") is .Text { .. } && content_of("$dir/broken") is .Gone
+            assert content_of("$dir/up") == .Failed("It is a folder.")
+            let there = Disk {}
+            let assert .Opened { entries, .. } = there.work(.Open { no: 1, path: dir.clone() })[0]
+            let links: str = ""
+            for e in entries { if e.link { links.push("${e.name}${if e.dir { "/" } else { "" }} ") } }
+            assert links == "broken link up/ zero "
             let d = Disk {}
             let known: Option<Stamp> = .Some(stamp_of("cat\n"))
             for anyway in [false, true] {

@@ -13,7 +13,7 @@ pub enum Ask {
     Tab(u64)
     /// Several have, and the window or the folder is to be left.
     All
-    Delete { rel: str, dir: bool }
+    Delete { rel: str, dir: bool, link: bool = false }
     /// A letter of this tab, at byte `at`, can't be saved the way its file is written. `closing`: it was to be closed then.
     Unfit { tab: u64, at: u64, closing: bool }
     /// An agent of the person's own is deleted, or its form left with something new in it.
@@ -118,7 +118,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
             let name = n.text.trim()
             let to = project.under(n.dir, name)
-            if name.is_empty() || to == n.was { return }
+            if name.is_empty() || to == n.was || !n.was.is_empty() && n.text == project.name_of(n.was) { return }
             if bad_name(name) is .Some(r) {
                 s.tell("$name can't be a name", if r is .Device { r.words("").1 } else { "It has a character that some systems don't allow." })
                 return
@@ -128,7 +128,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         .Delete(rel) => {
             s.menu = .None
             let .Some(i) = s.tree.find(rel) else { return }
-            s.ask(.Delete { dir: s.tree.rows[i].dir, rel }, mut c)
+            s.ask(.Delete { dir: s.tree.rows[i].dir, link: s.tree.rows[i].link, rel }, mut c)
         }
         .Yes => s.answer(true, mut c)
         .No => s.answer(false, mut c)

@@ -322,6 +322,14 @@ test "new, renamed and deleted from the tree" {
         k.does(.Delete("a.rs"))
         k.does(.Yes)
         assert k.names() == "d.rs* " && k.text() == "mine!"
+        // A name that isn't changed stays, whatever blanks are in it.
+        put("/p/ a ", "")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: [" a "] }))
+        k.does(.Rename(" a "))
+        k.does(.NameDone)
+        assert std.sys.Fs.exists("/p/ a ")?
+        k.does(.Delete(" a "))
+        k.does(.Yes)
         for bad in ["../x", "a:b", "/x", ".", "a/../b", "x."] {
             k.does(.New { dir: "", folder: false })
             k.does(.NameText(bad.clone()))
