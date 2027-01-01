@@ -49,7 +49,7 @@ fn State.looks_of(s: State, i: u64) -> Option<(str, bool)> {
             match t.name { "read_file" | "guest:read" => read += 1, "list_files" => listed += 1, "search" | "guest:search" => searched += 1, "guest:think" | "guest:thought" => thought += 1, _ => other += 1 }
         } }
         k += 1
-        if k >= s.chat.talk.said.len() || s.begins_steps(k) || s.chat.talk.said[k].mine { break }
+        if k >= s.chat.talk.said.len() || s.begins_steps(k) { break }
     }
     if n < 2 { return .None }
     let all: Vec<str> = []
@@ -68,5 +68,15 @@ fn State.hides_looks(s: State, i: u64) -> bool {
     if !s.conceals() { return false }
     let k = i
     while !s.begins_steps(k) { k -= 1 }
-    if s.looks_of(k) is .Some((_, open)) { !open } else { false }
+    if s.chat.opened.steps.contains(k) { return false }
+    // Asked for every message in every frame, so it counts no further than it has to.
+    let n: u64 = 0
+    loop {
+        for t in s.chat.talk.said[k].steps { if is_look(t) {
+            n += 1
+            if n == 2 { return true }
+        } }
+        k += 1
+        if k >= s.chat.talk.said.len() || s.begins_steps(k) { return false }
+    }
 }

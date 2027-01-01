@@ -301,3 +301,24 @@ test "the form for a command: what is missing is said, another name takes the ol
         assert commands(k.r.s).any({ x => x.name == "Edit /neat" })
     }
 }
+
+test "a word with an @ that is no file stays a word in a command of the person's own, and a file that is missing is told" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        put("/home/app/slash/tidy.md", "Use @dataclass and @types/node in @a.rs")?
+        put("/home/app/slash/gone.md", "Look at @nowhere.py")?
+        k.r.s.look_for_deeds()
+        k.settle()
+        k.type_in("/tidy")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.note.is_none()
+        let (no, t) = k.question()
+        assert no != 0 && t.said[0].text == "Use @dataclass and @types/node in @a.rs" && sent_names(t).contains("a.rs")
+        k.hear(.Done { no, end: .Whole })
+        k.type_in("/gone")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.question().0 == 0 && if k.r.s.note is .Some(n) { n.why.contains("nowhere.py") } else { false }
+    }
+}

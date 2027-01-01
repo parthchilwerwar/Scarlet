@@ -33,6 +33,7 @@ pub struct Queue {
 /// What stood in the box before.
 priv struct Draft { words: text.Doc, chips: Vec<Chip>, named: Names }
 
+@derive(Copy)
 pub enum QueueMsg {
     /// Back into the box, to be changed there. `EditLast` is the one that was written last.
     Edit(u64)
@@ -172,8 +173,8 @@ fn State.tend_queue(mut s: State, mut c: ui.Cmds<Msg>) {
         let after: Vec<u64> = []
         for x in s.queue.all { if !x.rests { after.push(x.id) } }
         let _ = s.run_slash(l.does, l.args, mut c)
-        // What was written after it is meant to follow it, also into a new chat.
-        if l.does == "new" { for i in 0..s.queue.all.len() { if after.contains(s.queue.all[i].id) { s.queue.all[i].rests = false } } }
+        // What was written after it is meant to follow it, also into a new chat or to another agent.
+        if l.does == "new" || l.does == "agent" { for i in 0..s.queue.all.len() { if after.contains(s.queue.all[i].id) { s.queue.all[i].rests = false } } }
     }
     if s.queue.all.is_empty() { return }
     if s.queue.all[0].rests || !s.is_free() || s.queue.all[0].id == s.queue.editing {

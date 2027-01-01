@@ -189,3 +189,22 @@ test "a guest gets what waited in line as well, when it is done" {
         assert k.line() == "" && k.r.s.chat.no == no + 1 && k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 2].text == "Two"
     }
 }
+
+test "a message that waits for the yes to a change doesn't go to another agent that is chosen meanwhile" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Change it")
+        let _ = k.takes([edit("a.rs", "two", "TWO")])
+        k.sends("And then this")
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.r.s.changes().0 == 1 && k.line() == "And then this" && !k.r.s.queue_rests()
+        k.r.s.guest.own = "helper"
+        k.r.s.guest.trusted = [("own helper", "/p")]
+        k.r.s.guest.programs = [("own helper", "/bin/helper")]
+        k.tells(.Guest(.Take("own")))
+        assert k.r.s.has_guest()
+        k.review(.All(true))
+        k.settle()
+        assert k.r.s.changes().0 == 0 && k.line() == "And then this" && !k.r.s.chat.busy
+    }
+}

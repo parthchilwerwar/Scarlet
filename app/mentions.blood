@@ -173,7 +173,7 @@ fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: p
     }
     if s.chat.named.looking.contains(rel) {
         s.chat.named.looking.retain { x => x != rel }
-        if bar is .Some(b) { s.bar(rel, b.clone()) } else if !s.names.contains(rel) {
+        if bar is .Some(b) { s.bar(rel, b) } else if !s.names.contains(rel) {
             // It came after the list.
             s.names.push(rel.clone())
             s.names_changed()
@@ -181,7 +181,7 @@ fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: p
     }
     for i in 0..s.chat.chips.len() { if s.chat.chips[i].waiting && s.chat.chips[i].named && s.chat.chips[i].extra.name == rel {
         if bar is .Some(b) {
-            s.bar(rel, b.clone())
+            s.bar(rel, b)
             if hand { s.tell("$rel was not added", b.words(rel)) }
         } else {
             s.chat.chips[i].extra.text = words.clone()
@@ -400,7 +400,8 @@ fn State.files_named_in(mut s: State, words: str) -> std.Result<Vec<str>, str> {
                 if !out.contains(rel) { out.push(rel) }
             }
             .Several(all) => return .Err(Bar.Several(all).words(m.name))
-            .Nobody => {
+            // `@dataclass` is a word, here as in the box.
+            .Nobody => if agent.looks_like_file(m.name) {
                 if !s.names.is_empty() { return .Err(Bar.Gone.words(m.name)) }
                 s.look_for_names()
                 return .Err("The files of this folder are still being read. Try again in a moment.")
