@@ -89,7 +89,7 @@ fn draw_listed(mut v: ui.View<Msg>, look: Look, s: State) {
         empty(mut v, look, "none", s.width_of(.Files), .Check, "Nothing changed", "All files are as they were at the last commit.") { _v => }
         return
     }
-    let room = std.f32.max(s.h - TABS_H - commit_h(r) - 8.0, TREE_ROW)
+    let room = std.f32.max(s.h - TABS_H - commit_h(s, r) - 8.0, TREE_ROW)
     let count = rows.len()
     let top = std.f32.clamp(s.git.top, 0.0, std.f32.max(count.to_f32() * TREE_ROW - room, 0.0))
     let first = std.num.min((top / TREE_ROW).to_u64(), count)
@@ -108,8 +108,11 @@ fn draw_listed(mut v: ui.View<Msg>, look: Look, s: State) {
 priv fn draw_commit(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoState) {
     let n: u64 = 0
     for x in r.changes { if x.staged.is_some() { n += 1 } }
-    v.col("commit", ui.Box { h: px(COMMIT_H), gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 10.0 } }) { v =>
-        field(mut v, look, "q", "What is this change?", s.git.message, .None, { mut v => v.on_key(.Enter, ui.Mods {}, .Git(.Commit)) }) { move t => .Git(.Message(t)) }
+    v.col("commit", ui.Box { h: px(COMMIT_H + told_h(s)), gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 10.0 } }) { v =>
+        field(mut v, look, "q", "What is this change?", s.git.message, .None, { mut v =>
+            v.on_key(.Enter, ui.Mods {}, .Git(.Commit))
+            draw_writer(mut v, look, s)
+        }) { move t => .Git(.Message(t)) }
         v.row("b", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
             let label = if !s.git.busy.is_empty() { s.git.busy.clone() } else if n == 0 { "Commit" } else if n == 1 { "Commit 1 file" } else { "Commit $n files" }
             pill(mut v, look, "go", label, .Git(.Commit), .Some(.Check), if s.can_commit() { .Main } else { .Resting })
@@ -117,6 +120,7 @@ priv fn draw_commit(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoSt
             let why = if !s.git.busy.is_empty() { "" } else if r.changes.any({ x => x.open == .Some(.Clash) }) { "Conflicts first" } else if n == 0 && r.words.is_empty() { "Nothing staged" } else { "" }
             line(mut v, "why", why, .Fill, type_of(12.0, REGULAR, FAINT))
         }
+        draw_title_told(mut v, s)
     }
 }
 

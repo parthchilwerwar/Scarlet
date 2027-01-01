@@ -38,16 +38,21 @@ priv fn scene_of(name: str) -> State {
             on(mut s, .Typed("x"), mut c)
             s.tabs[0].clash = .Some(project.Content.Text { text: "", stamp: project.stamp_of("") })
         }
-        "branches" | "begun" | "apart" => {
+        "branches" | "begun" | "apart" | "titled" => {
             s.root = "/made-up"
             s.tabs[0].path = "/made-up/src/main.rs"
             let now = project.RepoState { branch: "sizes", first: false, changes: [project.Change { rel: "src/main.rs", staged: .None, open: .Some(.Clash) }, project.Change { rel: "src/scan.rs", staged: .Some(.Changed), open: .None }], more: 0, words: "", away: .Some(project.Away { name: "origin/sizes", remote: "origin", ahead: 2, behind: 1 }), target: .Some(project.Target { remote: "origin", new: false }) }
+            if name == "titled" { now.changes = [now.changes[1].clone()] }
             if name == "begun" {
                 now.halfway = .Some(.Rebase { at: 3, of: 7 })
                 now.alone = true
             }
             on(mut s, .Git(.Heard(.Stands { no: s.no, now: .Some(now) })), mut c)
-            if name == "begun" { on(mut s, .Git(.Show), mut c) } else if name == "apart" { on(mut s, .MenuOpen { x: s.width_of(.Files) + 8.0, y: s.h, of: .Far }, mut c) } else {
+            if name == "titled" {
+                on(mut s, .Git(.Show), mut c)
+                s.git.message = "Sort files by size"
+                s.git.title = Title { mine: "Sort files by size", told: "From 12 files, 3 only in part, 1 left out\n11k tokens, $$0.04" }
+            } else if name == "begun" { on(mut s, .Git(.Show), mut c) } else if name == "apart" { on(mut s, .MenuOpen { x: s.width_of(.Files) + 8.0, y: s.h, of: .Far }, mut c) } else {
                 on(mut s, .Git(.Far(.Open)), mut c)
                 let all: Vec<project.Branch> = []
                 for (name, here, far, when, last) in [("sizes", true, false, "2 hours ago", "Sort by size"), ("main", false, false, "yesterday", "Read all drives, also those that are only there sometimes"), ("origin/links", false, true, "3 days ago", "Follow links, but only once"), ("old/the-long-name-of-something-that-nobody-wants-to-throw-away-yet", false, false, "2 years ago", "First try")] { all.push(project.Branch { name: name.clone(), here, far, when: when.clone(), last: last.clone() }) }

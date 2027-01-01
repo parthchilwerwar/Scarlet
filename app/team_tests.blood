@@ -19,8 +19,8 @@ fn helper(name: str, play: str) -> (str, str) {
 fn Desk.team_works(mut k: Desk) -> Vec<Vec<HelpNews>> needs { std.sys.Fs } {
     let out: Vec<Vec<HelpNews>> = []
     for a in std.mem.replace(mut k.r.s.team.asks, []) {
-        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n }
-        let on_ = k.r.s.wanted() == no
+        let no = match a { .Help { no: n, .. } | .Check { no: n, .. } | .Write { no: n, .. } => n, .Title(t) => t.no }
+        let on_ = (if a is .Title(_) { k.r.s.title_wanted() } else { k.r.s.wanted() }) == no
         let news = std.sync.Mutex.new(Vec<HelpNews>.new())
         provide { agent.Played } { help_out(a.clone(), agent.Service { url: "http://localhost:1" }, agent.Key.new(""), { => on_ }) { move n => news.with { mut all => all.push(n.clone()) } } }
         out.push(std.sync.Mutex.into_inner(move news))
@@ -473,6 +473,8 @@ test "four work at once and the others wait in line, all of them until the windo
         defer std.sync.Channel.release(move news)
         let (wanted, window) = (std.sync.Mutex.new(1u64), std.sync.Mutex.new(0u64))
         defer { let _ = std.sync.Mutex.into_inner(move wanted) }
+        let titled = std.sync.Mutex.new(0u64)
+        defer { let _ = std.sync.Mutex.into_inner(move titled) }
         defer { let _ = std.sync.Mutex.into_inner(move window) }
         let door = std.sync.Mutex.new(agent.Door { to: agent.Service { url: "http://localhost:1" }, key: agent.Key.new("") })
         defer { let _ = std.sync.Mutex.into_inner(move door) }
@@ -483,10 +485,10 @@ test "four work at once and the others wait in line, all of them until the windo
         let _ = asks.try_send(.Help { no: 7, nth: 0, task: agent.Task { task: "PLAY:say Late", model: "m" } })
         let done: Vec<str> = []
         scope {
-            let a = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
-            let b = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
-            let c = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
-            let d = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, window) } }
+            let a = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, titled, window) } }
+            let b = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, titled, window) } }
+            let c = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, titled, window) } }
+            let d = fork { provide { agent.Played, Slowly(busy), Drawer } { help_on(asks, news, door, wanted, titled, window) } }
             while done.len() < 6 {
                 let .Some(n) = (try news.recv()).ok() else { break }
                 if n is .Helped { report, .. } { done.push(report.text.clone()) }

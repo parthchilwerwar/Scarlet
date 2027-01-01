@@ -16,6 +16,7 @@ pub struct Git {
     pub busy: str = ""
     /// It can be stopped.
     pub stops: bool = false
+    pub title: Title = Title {}
     /// For the picker.
     pub branches: Vec<project.Branch> = []
     pub asks: Vec<project.GitAsk> = []
@@ -42,6 +43,7 @@ pub enum GitMsg {
     Compare
     Roll(f32)
     Far(FarMsg)
+    Title(TitleMsg)
 }
 /// Other branches, and servers: `app/branches.blood`. `Open`: the list of all branches.
 @derive(Copy, Eq, Show)
@@ -63,7 +65,10 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
             if s.git.shown { c.focus(commit_id()) } else { s.go_home(mut c) }
         }
         .Message(x) => s.git.message = x
-        .Commit => if s.can_commit() { s.does_git("Committing", .Commit(std.text.trim(s.git.message))) }
+        .Commit => if s.can_commit() {
+            s.git.title = Title { no: s.git.title.no + 1, mine: s.git.title.mine.clone() }
+            s.does_git("Committing", .Commit(std.text.trim(s.git.message)))
+        }
         .Put { rel, take } => s.does_git(if take { "Staging" } else { "Unstaging" }, if take { .Stage([rel]) } else { .Unstage([rel]) })
         .PutAll(take) => {
             let rels: Vec<str> = []
@@ -73,6 +78,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
         }
         .Open(rel) => s.open_change(rel, mut c)
         .Far(x) => s.on_far(x, mut c)
+        .Title(x) => s.on_title(x, mut c)
         .Compare => {
             s.menu = .None
             if s.has_tab() {
@@ -81,7 +87,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
                 s.tabs[i].stay { mut t => t.compared = on }
             }
         }
-        .Roll(dy) => s.git.top = std.f32.clamp(s.git.top + dy, 0.0, std.f32.max((s.git_rows().len() + 2).to_f32() * TREE_ROW + TABS_H + (if s.git.now is .Some(r) { commit_h(r) } else { COMMIT_H }) - s.h, 0.0))
+        .Roll(dy) => s.git.top = std.f32.clamp(s.git.top + dy, 0.0, std.f32.max((s.git_rows().len() + 2).to_f32() * TREE_ROW + TABS_H + (if s.git.now is .Some(r) { commit_h(s, r) } else { COMMIT_H }) - s.h, 0.0))
     }
 }
 
@@ -89,7 +95,7 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
 fn State.look_git(mut s: State) { if !s.root.is_empty() { s.git.asks.push(.Look { no: s.no, root: s.root.clone(), sure: true }) } }
 /// Another folder is open.
 fn State.git_for(mut s: State) {
-    s.git = Git {}
+    s.git = Git { title: Title { no: s.git.title.no + 1 } }
     for i in 0..s.tabs.len() {
         s.tabs[i].marks = []
         s.tabs[i].asked = Asked {}

@@ -1,0 +1,114 @@
+/// The title of a commit, written by the model when the person asks for it. It goes into the box, where the person goes on writing, and nothing is ever committed
+/// by itself.
+namespace scarlet
+
+pub struct Title {
+    /// Counts up. What was asked under another number isn't wanted any more.
+    pub no: u64 = 0
+    /// It is being written.
+    pub on: bool = false
+    /// What stood in the box when it was asked for, and what the model wrote the last time.
+    pub had: str = ""
+    pub mine: str = ""
+    pub now: str = ""
+    /// What the last one was made from, and what it took.
+    pub told: str = ""
+    pub used: agent.Used = agent.Used {}
+    pub cost: u64 = 0
+}
+@derive(Copy, Eq, Show)
+pub enum TitleMsg { Write, Stop }
+
+/// What its thread is asked, and what comes back.
+pub struct TitleAsk { pub no: u64, pub rels: Vec<str>, pub task: agent.Task }
+pub enum TitleNews {
+    Beat(agent.Beat)
+    /// What went out: of so many files, of so many of them only a part, and so many were left out.
+    Done { report: agent.Report, files: u64, part: u64, left: u64 }
+    /// Everything that is staged has to stay here.
+    Nothing(u64)
+}
+
+/// The number of the title that is waited for; 0 for none.
+pub fn State.title_wanted(s: State) -> u64 { if s.git.title.on { s.git.title.no } else { 0 } }
+
+priv fn staged_rels(r: project.RepoState) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in r.changes { if x.staged.is_some() { out.push(x.rel.clone()) } }
+    out
+}
+/// Why the model can't write it now, as a title and a reason. None when it can.
+pub fn State.no_title(s: State) -> Option<(str, str)> {
+    let .Some(r) = s.git.now else { return .Some(("No repository is open", "This folder isn't in one.")) }
+    if s.has_guest() { return .Some(("${s.guest_called()} can't write this", "Only Scarlet's own agent writes commit messages. Choose it in the panel, in a new chat.")) }
+    if s.settings.lost && s.chat.models.is_empty() { return .Some(("No model is chosen", "Choose one in the settings first.")) }
+    if staged_rels(r).is_empty() { return .Some(("Nothing is staged", "The message is written from what is staged. Stage something first.")) }
+    let m = s.git.message.trim()
+    if !m.is_empty() && m != s.git.title.mine { return .Some(("Your own words are there", "Empty the box first, so that nothing of yours is lost.")) }
+    .None
+}
+fn State.on_title(mut s: State, m: TitleMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Stop => {
+            s.leave_title()
+            c.focus(commit_id())
+        }
+        .Write => {
+            s.hush()
+            s.menu = .None
+            if s.git.title.on { return }
+            if s.no_title() is .Some((what, why)) {
+                s.tell(what, why)
+                return
+            }
+            let .Some(r) = s.git.now else { return }
+            let rels = staged_rels(r)
+            s.note = .None
+            s.git.title = Title { no: s.git.title.no + 1, on: true, had: s.git.message.clone(), mine: s.git.title.mine.clone(), now: "Writing" }
+            let to = s.chat.service.clone()
+            s.team.asks.push(.Title(TitleAsk { no: s.git.title.no, rels, task: agent.Task { task: "", root: s.root.clone(), room: to.room, model: to.model.clone(), to } }))
+            s.git.shown = true
+            s.files.shown = true
+            c.focus(commit_id())
+        }
+    }
+}
+/// It isn't wanted any more: stopped, committed, or another folder is open.
+fn State.leave_title(mut s: State) { s.git.title.on = false }
+
+fn State.heard_title(mut s: State, no: u64, move n: TitleNews) {
+    if !s.git.title.on || no != s.git.title.no { return }
+    match move n {
+        .Beat(b) => match move b {
+            .Model(name) => if s.chat.service.model.is_empty() { s.model_heard(name) }
+            .Looks { now, .. } => s.git.title.now = now
+            .Used { used, model } => {
+                s.git.title.used.add(used)
+                s.git.title.cost += s.price_at(s.chat.service, model).of(used)
+            }
+        }
+        .Nothing(left) => {
+            s.git.title.on = false
+            s.tell("Nothing was sent", "${if left == 1 { "The staged file" } else { "All $left staged files" }} may hold a secret, or ${if left == 1 { "is" } else { "are" }} ignored by Git. Such files stay here.")
+        }
+        .Done { report, files, part, left } => {
+            s.git.title.on = false
+            let t = s.git.title
+            let took = t.used.into + t.used.out
+            s.git.title.told = "${made_from(files, part, left)}${if took > 0 { "\n${short(took)} tokens" } else { "" }}${if t.cost > 0 { ", ${money(t.cost)}" } else { "" }}"
+            let words = agent.title_from(report.text)
+            if report.trouble.is_some() || words.is_empty() {
+                s.tell("No message was written", if report.trouble.is_some() { trouble_words(report.trouble, s.chat.service) } else { "There is none in what came back. Try it again, or another model." })
+                return
+            }
+            // What was typed meanwhile counts more.
+            if s.git.message != s.git.title.had {
+                s.git.title.told = "Your own words stay\nThe model had: $words"
+                return
+            }
+            s.git.message = words.clone()
+            s.git.title.mine = words
+        }
+    }
+}
+pub fn made_from(files: u64, part: u64, left: u64) -> str { "From ${agent.count_of(files, "file")}${if part > 0 { ", $part only in part" } else { "" }}${if left > 0 { ", $left left out" } else { "" }}" }

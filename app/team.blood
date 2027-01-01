@@ -77,6 +77,8 @@ pub enum HelpAsk {
     /// `pairs` are the files before and after; without them it is what changed since the last commit, or the file that `task` names.
     Check { no: u64, of: CheckOf, task: agent.Task, pairs: Vec<agent.Pair> = [], asked: str = "" }
     Write { no: u64, task: agent.Task }
+    /// The title of a commit. Its numbers are its own.
+    Title(TitleAsk)
 }
 pub enum HelpNews {
     /// It isn't waiting any more.
@@ -87,6 +89,7 @@ pub enum HelpNews {
     /// There is nothing to check, for this reason.
     NoCheck { no: u64, why: str }
     Written { no: u64, report: agent.Report }
+    Title { no: u64, news: TitleNews }
 }
 
 fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
@@ -237,6 +240,7 @@ priv fn State.heard_team(mut s: State, move n: HelpNews) {
             s.team.no = 0
             s.agent_written(report)
         }
+        .Title { no, news } => s.heard_title(no, news)
     }
 }
 /// Whether that step of that reply still waits for its helper.
@@ -398,7 +402,7 @@ fn State.bring_checker(mut s: State, text: str) {
     s.team.checker_at = if rows.len() > 1 { rows[1].trim().clone() } else { "" }
 }
 /// What this model of the service costs.
-priv fn State.price_at(s: State, to: agent.Service, model: str) -> agent.Price {
+fn State.price_at(s: State, to: agent.Service, model: str) -> agent.Price {
     if to.url == s.chat.service.url { return s.served(model).price }
     if agent.same_model(to.model, model) { return to.price }
     if agent.known_model(to.url, model) is .Some(k) { k.price } else { agent.Price {} }
