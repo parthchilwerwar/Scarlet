@@ -265,13 +265,13 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
         if k == "look":
             f = os.path.basename(self.some_file())
             if f.isascii() and d.random() < 0.5: s.type("@" + f[:12]); time.sleep(0.1); s.key("Return")
-            s.type(" see " + json.dumps(look()), 2); s.key("Return")
+            s.type(" see " + json.dumps(look()), 6); s.key("Return")
         elif k == "wait":
-            for _ in range(d.randint(2, 4)): s.type(json.dumps(look()), 2); s.key("Return")
+            for _ in range(d.randint(2, 4)): s.type(json.dumps(look()), 6); s.key("Return")
             if d.random() < 0.3: s.key("Escape")
         elif k == "change" and self.layer.there:
             i = self.said
-            s.type(json.dumps({"steps": [[["read_file", {"path": f"{OURS}/part.c"}]], [["propose_edit", {"path": f"{OURS}/part.c", "old_text": f"part_{i}(void) {{ return {i}; }}", "new_text": f"part_{i}(void) {{\n    return {i} + 1;\n}}"}], ["propose_file", {"path": f"{OURS}/new{i}.txt", "text": "one\ntwo\n" * d.randint(1, 20)}]]]}), 2)
+            s.type(json.dumps({"steps": [[["read_file", {"path": f"{OURS}/part.c"}]], [["propose_edit", {"path": f"{OURS}/part.c", "old_text": f"part_{i}(void) {{ return {i}; }}", "new_text": f"part_{i}(void) {{\n    return {i} + 1;\n}}"}], ["propose_file", {"path": f"{OURS}/new{i}.txt", "text": "one\ntwo\n" * d.randint(1, 20)}]]]}), 6)
             s.key("Return"); time.sleep(d.choice([0.3, 1, 1.5]))
             self.pick(d.choice(["Accept all changes", "Reject all changes", "Next change"])); return f"chat {k}"
         elif k == "conceal": s.key("ctrl+shift+e")
@@ -356,8 +356,12 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
             # What comes late, from a worker, may be what takes long: so it is asked more than once.
             for i in range(self.dice.choice([1, 1, 2, 4])):
                 if i: time.sleep(self.dice.choice([0.05, 0.2, 0.5]))
+                was = thread(self.p.pid)
                 w = self.answers(4)
                 if w is None and self.p.poll() is None:
+                    now = thread(self.p.pid)
+                    out.setdefault("silent", []).append([deeds[-1], f"its thread worked {now[0] - was[0]:.0f} ms and waited {now[1] - was[1]:.0f} ms for the processor"])
+                    if a.shots: self.screen.picture(f"{a.out}/{self.name}-{self.seed}-silent{len(helped)}.png")
                     # A question stands there, or a page or a terminal that has the keyboard: as anybody would, it is left with Escape and a press in the text.
                     helped.append(deeds[-1])
                     self.screen.key("Escape", "Escape"); self.to_code(); self.screen.key("Escape")
