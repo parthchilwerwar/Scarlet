@@ -102,9 +102,10 @@ priv fn last_at_most(counts: Vec<u64>, x: u64) -> u64 {
 
 /// What stands from `from` to `to`. A character that one of them lies in is there as a whole: who only wants about so many bytes needn't count.
 pub fn Buffer.slice(b: Buffer, from: u64, to: u64) -> str {
-    let out: str = ""
-    if from >= to { return out }
+    if from >= to { return "" }
     let i = last_at_most(b.starts, from)
+    // Room for all of it at once: one line can be megabytes long, and growing step by step copies it again and again.
+    let out = std.text.with_capacity(std.num.min(to, b.len()) - std.num.min(from, b.len()))
     while i < b.blocks.len() && b.starts[i] < to {
         let s = b.starts[i]
         let x = std.num.max(from, s) - s

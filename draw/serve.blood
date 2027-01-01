@@ -19,21 +19,29 @@ fn draw_faults(mut v: ui.View<Msg>, t: Tab, first: u64, end: u64, w: f32) -> Vec
     if t.faults.is_empty() || first >= end { return out }
     let (from, to) = (b.line_start(first), b.line_end(end - 1))
     let told: Vec<(u64, u64)> = []
+    // Many may lie in one line: what is in sight of it is looked up once.
+    let (of, sight) = (std.u64.MAX, (0u64, "", 0.0f32))
     for i in 0..t.faults.len() {
         let x = t.faults[i].1
         if x.from > to || x.to < from { continue }
         let (a, z) = (std.num.max(b.line_of(x.from), first), std.num.min(b.line_of(x.to), end - 1))
         for n in a..z + 1 {
             let (start, stop) = (b.line_start(n), b.line_end(n))
-            let l = b.line(n)
-            let (p, q) = (std.num.max(x.from, start) - start, std.num.min(std.num.min(x.to, stop) - std.num.min(start, stop), l.len()))
+            let (p, q) = (std.num.min(std.num.max(x.from, start), stop) - start, std.num.min(x.to, stop) - std.num.min(start, stop))
             if t.doc.wraps() {
-                if q > p || n == b.line_of(x.from) { underline(mut v, t, n, std.num.min(p, l.len()), q, ink(tint(x.grave)), t.y_of(end)) }
+                if q > p || n == b.line_of(x.from) { underline(mut v, t, n, p, q, ink(tint(x.grave)), t.y_of(end)) }
                 continue
             }
-            let left = std.f32.max(t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))), t.gutter() - 4.0)
+            if of != n {
+                of = n
+                sight = t.in_sight(b.line(n), w)
+            }
+            let (near, l, col) = sight
+            if q < near || p > near + l.len() { continue }
+            let from_x = t.x_of(t.doc.widths.column_in(l, std.num.max(p, near) - near, col))
+            let left = std.f32.max(from_x, t.gutter() - 4.0)
             // One about nothing, as a missing sign at the end of a line, gets the width of a letter.
-            let right = std.f32.min(std.f32.max(t.x_of(t.doc.widths.column_in(l, q)), t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))) + CELL * 0.8), w)
+            let right = std.f32.min(std.f32.max(t.x_of(t.doc.widths.column_in(l, std.num.min(q - near, l.len()), col)), from_x + CELL * 0.8), w)
             if right > left && (q > p || n == b.line_of(x.from)) { box(mut v, left, t.y_of(n) + CODE_ROW - 3.0, right - left, 1.5, ink(tint(x.grave))) }
         }
         // The gravest one of a line speaks for it.

@@ -46,10 +46,12 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
             let y = t.y_of(i)
             let from = b.line_start(i)
             let l = b.line(i)
-            let stop = from + l.len()
-            for x in hits { if x.from <= stop && x.to > from { mark(mut v, t, l, from, x.from, x.to, y, ink(AMBER, 0.2), w) } }
-            for x in others { if !x.is_empty() && x.from() <= stop && x.to() > from { mark(mut v, t, l, from, x.from(), x.to(), y, ink(BLOOD, 0.36), w) } }
-            if !sel.is_empty() && sel.from() <= stop && sel.to() > from { mark(mut v, t, l, from, sel.from(), sel.to(), y, ink(BLOOD, 0.36), w) }
+            let (near, part, col) = if hits.is_empty() && others.is_empty() { (0u64, l.clone(), 0.0f32) } else { t.in_sight(l, w) }
+            near += from
+            let far = near + part.len()
+            for x in hits { if x.from <= far && x.to > near { mark(mut v, t, part, near, x.from, x.to, y, ink(AMBER, 0.2), w, col) } }
+            for x in others { if !x.is_empty() && x.from() <= far && x.to() > near { mark(mut v, t, part, near, x.from(), x.to(), y, ink(BLOOD, 0.36), w, col) } }
+            if !sel.is_empty() && sel.from() <= far && sel.to() > near { mark(mut v, t, part, near, sel.from(), sel.to(), y, ink(BLOOD, 0.36), w, col) }
             lex(mut lexer, l, mut spans)
             let caret = i == here && !s.composing.is_empty()
             // What is being put together stands in the line as if it was typed.
@@ -61,7 +63,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 let (a, z) = (t.x_of(t.doc.widths.column_in(shown, at)), t.x_of(t.doc.widths.column_in(shown, ends)))
                 box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
             }
-            if !others.is_empty() && s.typing && s.lit && s.focused { draw_carets(mut v, t, others, l, from, y) }
+            if !others.is_empty() && s.typing && s.lit && s.focused { draw_carets(mut v, t, others, part, near, y, col) }
             rows.push(Row { words: shown.clone(), spans: spans.clone(), y })
             if i == here && s.typing && s.lit && s.focused {
                 let x = t.x_of(t.doc.widths.column_in(shown, at + s.composing.len()))
@@ -103,10 +105,21 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
 
 priv fn box(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill }) }
 
-/// The carets of the other cursors in line `l`, which begins at `start`.
-priv fn draw_carets(mut v: ui.View<Msg>, t: Tab, others: Vec<text.Sel>, l: str, start: u64, y: f32) {
+/// The part of the line `l` that counts for a picture `w` wide: where it begins, what it is, and in which column. Of a line that fits that is all.
+/// A wide table or a file in one line has thousands of hits in a line, and each would be measured from the line's beginning.
+fn Tab.in_sight(t: Tab, l: str, w: f32) -> (u64, str, f32) {
+    if l.len() <= FITS { return (0, l.clone(), 0.0) }
+    let first = t.left / CELL
+    let near = t.doc.widths.byte_at(l, first)
+    let col = t.doc.widths.column_in(l, near)
+    let far = near + t.doc.widths.byte_at(l[near..], first + w / CELL + 2.0, col)
+    (near, l[near..far].clone(), col)
+}
+
+/// The carets of the other cursors in line `l`, which begins at `start` and in column `col`.
+priv fn draw_carets(mut v: ui.View<Msg>, t: Tab, others: Vec<text.Sel>, l: str, start: u64, y: f32, col: f32) {
     for o in others { if o.caret >= start && o.caret <= start + l.len() {
-        let x = t.x_of(t.doc.widths.column_in(l, o.caret - start))
+        let x = t.x_of(t.doc.widths.column_in(l, o.caret - start, col))
         if x >= t.gutter() - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
     } }
 }
@@ -229,6 +242,8 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
 }
 
 const FIND_W: f32 = 420.0
+/// So many bytes of a line need no search for what is in sight of it.
+const FITS: u64 = 400
 
 /// The bar that finds, over the top right corner of the code, and under it the row that replaces.
 fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
