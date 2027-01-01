@@ -3,9 +3,10 @@
 namespace scarlet.project
 
 /// What changes in one file: the text in these places, which are in order and don't overlap. It is about what the file held
-/// when somebody looked through it, `stamp`, and only that is changed.
+/// when somebody looked through it, `stamp` of the letters, however the file writes them, and only that is changed. `coding` is known
+/// when something is taken back: without the letters that are missing now it can't be seen.
 @derive(Eq, Show)
-pub struct Rewrite { pub rel: str, pub stamp: Stamp, pub edits: Vec<scarlet.text.Edit> }
+pub struct Rewrite { pub rel: str, pub stamp: Stamp, pub edits: Vec<scarlet.text.Edit>, pub coding: Option<Coding> = .None }
 
 /// What became of it.
 @derive(Eq, Show)
@@ -42,12 +43,22 @@ pub fn rewrite(root: str, r: Rewrite) -> Rewritten needs { std.sys.Fs } {
     // A link that was put there since may lead anywhere.
     let real = std.Result.ok(try std.sys.Fs.resolve(path)) ?? return left(r, "It is not there any more.")
     if rel_of(root, real) != .Some(r.rel.clone()) { return left(r, "The way to it leads to another place now.") }
+    if is_locked(path) { return left(r, "It can only be read.") }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) }
-    if stamp_of(bytes) != r.stamp { return left(r, CHANGED_SINCE) }
-    let words = std.Result.ok(try std.bytes.to_str(bytes)) ?? return left(r, "It is not text in UTF-8.")
+    let (words, coding) = text_in(bytes, r.coding) ?? return left(r, CHANGED_SINCE)
+    if text_stamp(words) != r.stamp || coding != (r.coding ?? coding) { return left(r, CHANGED_SINCE) }
     let .Some((text, edits)) = rewritten(words, r.edits) else { return left(r, CHANGED_SINCE) }
-    if !edits.is_empty() { try { write_over(path, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) } }
-    .Done { back: Rewrite { rel: r.rel.clone(), stamp: stamp_of(std.bytes.of_str(text)), edits } }
+    if !edits.is_empty() {
+        let .Ok(out) = coding.write(text) else { return left(r, "It is written in ${coding.name().0}, which doesn't have every letter of it.") }
+        try { write_over(path, out)? } catch { std.sys.IoError { kind, .. } => return left(r, why(kind)) }
+    }
+    .Done { back: Rewrite { rel: r.rel.clone(), stamp: text_stamp(text), edits, coding: .Some(coding) } }
+}
+
+/// Whether nobody may write into the file. Swapping a new one in would work, and is not what whoever locked it wants.
+fn is_locked(path: str) -> bool needs { std.sys.Fs } {
+    let mode = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }
+    mode != 0 && mode & 0o222 == 0
 }
 
 /// Writes a file anew beside the old one and swaps it in, as `std.sys.Fs.write_atomic` does, but who may read, write and run it

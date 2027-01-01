@@ -27,3 +27,38 @@ test "Down and Enter take a line of a menu, Escape none" {
     q.hit(.Escape)
     assert q.s.menu.is_none() && q.s.naming.is_none()
 }
+
+test "a list that is longer than the window is high shows all of it, with the wheel and with the keys" {
+    for h in [800.0f32, 420.0] {
+        let s = pretend_state()
+        s.h = h
+        for i in 0u64..40 {
+            let t = Tab.new("f$i.txt", "")
+            t.id = 100 + i
+            s.tabs.push(move t)
+        }
+        s.at = 30
+        let r = rig(move s)
+        let n = r.s.tabs.len()
+        let c = ui.Cmds.new<Msg>()
+        on(mut r.s, .MenuOpen { x: 500.0, y: 40.0, of: .Tabs }, mut c)
+        r.show()
+        let list = ui.key("window").child("menu").child("panel").child("in")
+        // The open one is in sight, and both ends can be reached.
+        assert line_y(r, list, 30) >= 8.0 && line_y(r, list, 30) + 30.0 <= h
+        for (dy, i) in [(9000.0f32, n - 1), (-9000.0, 0u64)] {
+            r.turn(.Wheel { x: 560.0, y: 200.0, dy })
+            assert line_y(r, list, i) >= 8.0 && line_y(r, list, i) + 30.0 <= h
+        }
+        for k in 0..n {
+            r.hit(.Down)
+            let assert .Some(m) = r.s.menu
+            assert m.at == .Some(k) && line_y(r, list, k) >= 8.0 && line_y(r, list, k) + 30.0 <= h
+        }
+        r.hit(.Up)
+        let y = line_y(r, list, n - 2)
+        assert y >= 8.0
+        r.press(560.0, y + 15.0)
+        assert r.s.at == n - 2 && r.s.menu.is_none()
+    }
+}

@@ -118,7 +118,8 @@ fn icon(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, label: str, move 
 
 /// Has the node just closed say its name when the pointer rests on it. `hot` spares the messages once that is known.
 fn tip(mut v: ui.View<Msg>, label: str, hot: bool) {
-    v.on_input { move e => match e.kind {
+    // The wheel over a button turns the list around it.
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move e => match e.kind {
         .Move => if hot { .Pass } else { .Send(.TipOver { label: label.clone(), x: e.rect.x + e.rect.w * 0.5, top: e.rect.y, bottom: e.rect.y + e.rect.h }) }
         .Leave => .Send(.TipOut { label: label.clone(), x: e.rect.x + e.rect.w * 0.5, top: e.rect.y })
         _ => .Pass
@@ -206,19 +207,45 @@ fn next_choice(items: Vec<Choice>, at: Option<u64>, down: bool) -> Option<u64> {
     .None
 }
 
-/// `at`: the line that the arrow keys went to. Enter takes it.
-fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>, at: Option<u64>, w: f32 = MENU_W) {
+priv fn Choice.h(c: Choice) -> f32 { if c.line { 39.0 } else { 30.0 } }
+/// The lines of a menu that are seen when there is `room` for some of them only: from `from` on, and `at` is among them.
+priv fn seen_lines(items: Vec<Choice>, from: u64, at: Option<u64>, room: f32) -> (u64, u64, f32) {
+    if items.is_empty() { return (0, 0, 0.0) }
+    let first = std.num.min(std.num.min(from, at ?? from), items.len() - 1)
+    let (end, h) = (first, 0.0f32)
+    while end < items.len() && (end == first || h + items[end].h() <= room) {
+        h += items[end].h()
+        end += 1
+    }
+    if at is .Some(i) { while end <= i && end < items.len() {
+        h += items[end].h()
+        end += 1
+        while h > room && first + 1 < end {
+            h -= items[first].h()
+            first += 1
+        }
+    } }
+    while first > 0 && h + items[first - 1].h() <= room {
+        first -= 1
+        h += items[first].h()
+    }
+    (first, end, h)
+}
+
+/// `at`: the line that the arrow keys went to. Enter takes it. `from`: the first one that is seen when not all of them fit.
+fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>, at: Option<u64>, from: u64, w: f32 = MENU_W) {
     behind(mut v, 0.0)
-    let h: f32 = 12.0
-    for c in items { h += if c.line { 39.0 } else { 30.0 } }
+    // What hangs from the bar at the top stays under it, for a second press on the same button takes no line then.
+    let (first, end, high) = seen_lines(items, from, at, s.h - 28.0 - if y0 <= TABS_H { y0 - 8.0 } else { 0.0 })
+    let h = high + 12.0
     // When one has a sign, the words of all begin after it.
     let signed = items.any { c => c.sign.is_some() }
     float(mut v, "menu", std.f32.clamp(x0, 8.0, s.w - w - 8.0), std.f32.clamp(y0, 8.0, std.f32.max(s.h - h - 8.0, 8.0)), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
-            if next_choice(items, at, true) is .Some(i) { v.key(.Down, ui.Mods {}, .MenuAt(i)) }
-            if next_choice(items, at, false) is .Some(i) { v.key(.Up, ui.Mods {}, .MenuAt(i)) }
+            if next_choice(items, at, true) is .Some(i) { v.key(.Down, ui.Mods {}, .MenuAt { i: .Some(i), from: first }) }
+            if next_choice(items, at, false) is .Some(i) { v.key(.Up, ui.Mods {}, .MenuAt { i: .Some(i), from: first }) }
             if at is .Some(i) { if i < items.len() { v.key(.Enter, ui.Mods {}, items[i].msg.clone()) } }
-            for i in 0..items.len() {
+            for i in first..end {
                 let c = items[i]
                 let here = at == .Some(i)
                 if c.line { v.col_at("l", i, ui.Box { h: px(9.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => divider(mut v, "r") } }
@@ -231,6 +258,12 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
                 }
                 if here { v.describe(ui.SELECTED, "") }
             }
+        }
+        if first > 0 || end < items.len() {
+            v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } {
+                let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
+                .Send(.MenuAt { i: .None, from: if dy > 0.0 { first + by } else { first - std.num.min(first, by) } })
+            } else { .Pass } }
         }
     }
 }

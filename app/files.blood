@@ -13,7 +13,7 @@ pub enum Ask {
     Tab(u64)
     /// Several have, and the window or the folder is to be left.
     All
-    Delete { rel: str, dir: bool }
+    Delete { rel: str, dir: bool, link: bool = false }
     /// A letter of this tab, at byte `at`, can't be saved the way its file is written. `closing`: it was to be closed then.
     Unfit { tab: u64, at: u64, closing: bool }
     /// An agent of the person's own is deleted, or its form left with something new in it.
@@ -100,7 +100,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             s.row = rel.clone()
             if s.tree.rows[i].dir { if s.tree.turn(rel) { s.jobs.push(project.Job.List { no: s.no, rel }) } } else { s.open_file(project.join(s.root, rel), mut c) }
         }
-        .Roll(dy) => s.tree_top = std.f32.clamp(s.tree_top + dy, 0.0, std.f32.max((s.tree.rows.len() + 3).to_f32() * TREE_ROW + TABS_H - s.h, 0.0))
+        .Roll(dy) => s.tree_top = std.f32.clamp(std.f32.min(s.tree_top, s.tree_most()) + dy, 0.0, s.tree_most())
         .New { dir, folder } => {
             s.menu = .None
             if !dir.is_empty() { if s.tree.find(dir) is .Some(i) { if !s.tree.rows[i].open && s.tree.turn(dir) { s.jobs.push(project.Job.List { no: s.no, rel: dir.clone() }) } } }
@@ -118,7 +118,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
             let name = n.text.trim()
             let to = project.under(n.dir, name)
-            if name.is_empty() || to == n.was { return }
+            if name.is_empty() || to == n.was || !n.was.is_empty() && n.text == project.name_of(n.was) { return }
             if bad_name(name) is .Some(r) {
                 s.tell("$name can't be a name", if r is .Device { r.words("").1 } else { "It has a character that some systems don't allow." })
                 return
@@ -128,7 +128,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         .Delete(rel) => {
             s.menu = .None
             let .Some(i) = s.tree.find(rel) else { return }
-            s.ask(.Delete { dir: s.tree.rows[i].dir, rel }, mut c)
+            s.ask(.Delete { dir: s.tree.rows[i].dir, link: s.tree.rows[i].link, rel }, mut c)
         }
         .Yes => s.answer(true, mut c)
         .No => s.answer(false, mut c)
@@ -146,7 +146,8 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         }
         .PullTab(x) => if s.held_tab is .Some(id) {
             let .Some(i) = s.tab_of(id) else { return }
-            let to = s.strip().at(x, s.tabs.len())
+            let p = s.strip()
+            let to = if x < 0.0 { p.first - std.num.min(p.first, 1) } else { p.at(x, s.tabs.len()) }
             if to == i { return }
             let t = s.tabs.remove(i) ?? return
             s.tabs.insert(to, move t) ?? {}
@@ -179,10 +180,13 @@ fn State.tell(mut s: State, what: str, why: str) { s.note = .Some(Note { what: w
 fn State.tell_fine(mut s: State, what: str, why: str) { s.note = .Some(Note { what: what.clone(), why: why.clone(), fine: true }) }
 
 fn State.ask(mut s: State, move a: Ask, mut c: ui.Cmds<Msg>) {
+    // Enter takes the main answer: behind a question only its own buttons have keys. Not where something is deleted for good, and not
+    // where the question comes by itself while somebody types.
+    let quick = a is .Tab(_) | .All | .Form | .Setup
     s.ask = .Some(a)
     s.menu = .None
     s.hush()
-    c.focus(ui.Id.none())
+    c.focus(if quick { yes_id() } else { ui.Id.none() })
 }
 
 priv fn stamp_in(x: project.Content) -> Option<project.Stamp> { if x is .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } { .Some(stamp) } else { .None } }
@@ -221,7 +225,7 @@ priv fn State.unfold(mut s: State) {
     if s.seek.is_empty() { return }
     if s.tree.find(s.seek) is .Some(i) {
         let y = i.to_f32() * TREE_ROW
-        let room = std.f32.max(s.h - TABS_H - 60.0, TREE_ROW)
+        let room = s.tree_room()
         if y < s.tree_top || y + TREE_ROW > s.tree_top + room { s.tree_top = std.f32.max(y - room * 0.5, 0.0) }
         s.seek = ""
         return
@@ -316,6 +320,7 @@ priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
 /// Goes to another folder or ends the program, once nothing is left to lose.
 priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
     s.then = .Some(then)
+    s.last = ""
     for t in s.tabs {
         if t.is_unsaved() && !t.saving {
             s.ask(.All, mut c)
@@ -368,6 +373,7 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
                     }
                 }
             } else {
+                if s.then is .Some(.Quit) { s.last = s.kept(true) }
                 s.tabs.retain { t => !t.is_unsaved() || t.saving }
                 s.at = std.num.min(s.at, std.num.max(s.tabs.len(), 1) - 1)
             }
@@ -635,8 +641,11 @@ priv fn State.changed(mut s: State, i: u64, move content: project.Content) {
     }
     match content {
         .Text { text, stamp, coding } => {
-            // Seen before it was saved here, and told after.
-            if s.tabs[i].known == .Some(stamp) { return }
+            // Seen before it was saved here, and told after. Or changed back: what was asked is settled.
+            if s.tabs[i].known == .Some(stamp) {
+                s.tabs[i].clash = .None
+                return
+            }
             let mine = s.tabs[i].doc.text()
             // Untouched here: as it was read, also when the file was away for a moment.
             let same = s.tabs[i].base.is_some() && s.tabs[i].base == s.tabs[i].coding.stamp(mine)
@@ -692,7 +701,12 @@ fn State.look_at(mut s: State, rel: str) {
     for t in s.tabs {
         if t.path.is_empty() || t.page is .Waiting { continue }
         if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
-            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.reads() })
+            // Of a file that changed already, whether it is still what was seen then.
+            let seen: Option<project.Stamp> = match t.clash {
+                .Some(.Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. }) => .Some(stamp)
+                _ => t.known
+            }
+            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: seen, wish: t.reads() })
         }
     }
 }
@@ -752,13 +766,14 @@ const TAB_LEAST: f32 = 128.0
 pub fn State.strip(s: State) -> Strip {
     let n = s.tabs.len()
     // Beside the two buttons, and a third one when not all of them fit.
-    let whole = std.f32.max(s.mid_w() - 80.0, TAB_LEAST)
+    let whole = std.f32.max(s.mid_w() - 88.0, TAB_LEAST)
     let room = if ((whole + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64() < n { std.f32.max(whole - 36.0, TAB_LEAST) } else { whole }
     let fit = std.num.max(((room + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64(), 1)
     let shown = std.num.min(n, fit)
     let w = std.f32.min((room + TAB_GAP) / std.num.max(shown, 1).to_f32() - TAB_GAP, TAB_MOST)
-    // The open one is always among them.
-    let first = if s.at < shown { 0 } else { s.at + 1 - shown }
+    // The open one is always among them, and otherwise they stay where they are: what was pressed is still under the pointer then.
+    let least = if s.at < shown { 0u64 } else { std.num.min(s.at + 1 - shown, n - shown) }
+    let first = std.num.clamp(s.strip_from, least, std.num.max(std.num.min(s.at, n - shown), least))
     Strip { first, shown, w: std.f32.floor(w) }
 }
 /// The place of the tab under `x` in the strip.

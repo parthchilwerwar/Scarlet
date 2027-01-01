@@ -5,16 +5,20 @@ const PICK_W: f32 = 660.0
 const PICK_ASK: f32 = 54.0
 const PICK_FOOT: f32 = 30.0
 
+priv fn pick_y(s: State) -> f32 { std.f32.max(std.f32.round(s.h * 0.1), 24.0) }
+priv fn pick_foot(p: Picker) -> f32 { if p.swap { SWAP_FOOT } else if p.kind is .Rename { RENAME_FOOT } else if foot_of(p).is_empty() { 0.0 } else { PICK_FOOT } }
+priv fn pick_ask(p: Picker) -> f32 { PICK_ASK + if p.swap { SWAP_ROW } else { 0.0 } }
+/// How many lines are seen at once. A low window shows fewer, and a large size makes it low.
+fn State.pick_rows(s: State, p: Picker) -> u64 {
+    let fit = std.num.max(((s.h - pick_y(s) - pick_ask(p) - std.f32.max(pick_foot(p), PICK_FOOT) - 24.0) / PICK_ROW).to_u64(), 2)
+    std.num.min(std.num.min(p.items.len(), PICK_ROWS), fit)
+}
+
 fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
     behind(mut v, 0.5)
     let w = std.f32.min(PICK_W, s.w - 24.0)
-    let y0 = std.f32.max(std.f32.round(s.h * 0.1), 24.0)
     let told = foot_of(p)
-    let foot = if p.swap { SWAP_FOOT } else if p.kind is .Rename { RENAME_FOOT } else if told.is_empty() { 0.0 } else { PICK_FOOT }
-    let ask = PICK_ASK + if p.swap { SWAP_ROW } else { 0.0 }
-    // A low window shows fewer lines.
-    let fit = std.num.max(((s.h - y0 - ask - std.f32.max(foot, PICK_FOOT) - 24.0) / PICK_ROW).to_u64(), 2)
-    let rows = std.num.min(std.num.min(p.items.len(), PICK_ROWS), fit)
+    let (y0, foot, ask, rows) = (pick_y(s), pick_foot(p), pick_ask(p), s.pick_rows(p))
     let room = rows.to_f32() * PICK_ROW
     let h = ask + (if rows > 0 { room + 13.0 } else { 0.0 }) + foot
     float(mut v, "pick", std.f32.round((s.w - w) * 0.5), y0, w, h) { v =>
@@ -34,11 +38,10 @@ fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
             if p.swap { draw_swap_row(mut v, look, s, p) }
             if rows > 0 {
                 divider(mut v, "l")
-                // A field gives its list more lines than fit when the window is low: the chosen one stays in sight.
                 let top = seen_from(p, rows)
                 let first = std.num.min((top / PICK_ROW).to_u64(), p.items.len())
                 let end = std.num.min(first + rows + 1, p.items.len())
-                v.list("list", ui.Box { h: px(room + 12.0), pad: ui.Insets.all(6.0) }, ui.ListAt { first, end, anchor: first, top: top - first.to_f32() * PICK_ROW, sticky: .None, count: p.items.len() }) { v =>
+                v.list("list", ui.Box { h: px(room + 12.0), pad: ui.Insets.all(6.0) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * PICK_ROW - top, sticky: .None, count: p.items.len() }) { v =>
                     for i in first..end { draw_item(mut v, look, s, p, i, w - 12.0) }
                 }
                 v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Pick(.Roll(dy))) } else { .Pass } }
@@ -68,10 +71,7 @@ priv fn pick_keys(mut v: ui.View<Msg>, p: Picker) {
 }
 
 priv fn seen_from(p: Picker, rows: u64) -> f32 {
-    let room = rows.to_f32() * PICK_ROW
-    let y = p.at.to_f32() * PICK_ROW
-    let most = std.f32.max(p.items.len().to_f32() * PICK_ROW - room, 0.0)
-    if rows < PICK_ROWS && y + PICK_ROW > p.top + room { std.f32.min(y + PICK_ROW - room, most) } else { std.f32.min(p.top, most) }
+    std.f32.min(p.top, std.f32.max((p.items.len() - rows).to_f32() * PICK_ROW, 0.0))
 }
 
 /// What the list doesn't say itself.

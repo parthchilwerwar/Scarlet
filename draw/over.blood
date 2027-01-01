@@ -6,10 +6,7 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
     match of {
         .Tabs => {
             let out: Vec<Choice> = []
-            // As many as there is room for, with the open one among them.
-            let most = std.num.max(((s.h - 60.0) / 30.0).to_u64(), 1)
-            let first = if s.at < most { 0 } else { s.at + 1 - most }
-            for i in first..std.num.min(first + most, s.tabs.len()) {
+            for i in 0..s.tabs.len() {
                 let t = s.tabs[i]
                 out.push(Choice { label: t.name.clone(), msg: .Tab(i), sign: .Some(if t.is_unsaved() { .Pencil } else { .File }) })
             }
@@ -81,7 +78,7 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
         .All => if unsaved.len() == 1 { ("Save ${unsaved[0]}?", "What you changed is lost if you don't save it.", "Save", "Don't save") } else {
             ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
         }
-        .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
+        .Delete { rel, dir, link } => ("Delete ${project.name_of(rel)}?", if link { "Only the link is deleted, not what it leads to." } else if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
         .Unfit { tab, at, .. } => unfit_words(s, tab, at)
         .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
         .Deed(x) => ("Delete /$x?", "What you wrote for it is deleted for good.", "Delete", "")

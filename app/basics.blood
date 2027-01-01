@@ -220,10 +220,8 @@ priv fn State.can_swap(mut s: State) -> bool {
 /// What is chosen is replaced, if it is one of the places that were found, and the next one is chosen. Otherwise only that.
 priv fn State.swap_one(mut s: State) {
     if !s.can_swap() { return }
-    let .Some(f) = s.find else { return }
     let sel = s.tabs[s.at].doc.sel
-    let hit = text.Hit { from: sel.from(), to: sel.to() }
-    if !text.has_hit(f.hits, hit) {
+    if !s.is_hit(text.Hit { from: sel.from(), to: sel.to() }) {
         s.find_next(false, false)
         return
     }
@@ -277,7 +275,7 @@ priv fn State.take_all_same(mut s: State) {
     let i = s.at
     let sel = s.tabs[i].doc.sel
     let n = 0u64
-    if s.find is .Some(f) { if text.has_hit(f.hits, text.Hit { from: sel.from(), to: sel.to() }) {
+    if s.find is .Some(f) { if s.is_hit(text.Hit { from: sel.from(), to: sel.to() }) {
         let hits = s.tabs[i].doc.buf.find_all(f.query, std.u64.MAX)
         s.tabs[i].doc.choose_hits(hits)
         n = hits.len()
