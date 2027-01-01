@@ -167,7 +167,7 @@ class Try:
         for f in self.files: self.folders.setdefault(f.split("/")[0] if "/" in f else "", []).append(f)
         self.names = sorted(self.folders)
         self.screen, self.layer = Screen(n), Layer(self.root)
-        self.win, self.turn, self.said, self.shell, self.branch = "", 0, 0, False, ""
+        self.win, self.turn, self.said, self.opened, self.shell, self.branch = "", 0, 0, 0, False, ""
         self.weights = {k: v for k, v in DEEDS.items() if (not a.only or k in a.only) and k not in a.without and (self.layer.there or k not in WRITES) and (ai or k != "chat")}
         self.out = {"project": self.name, "files": len(self.files), "seconds": a.seconds, "seed": seed, "layer": self.layer.there, "deeds": 0, "late": [], "end": "well", "memory": {}}
         self.prepare()
@@ -247,6 +247,7 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
     def pick(self, words, wait=0.15): self.screen.key("ctrl+shift+p"); self.screen.type(words); time.sleep(wait); self.screen.key("Return")
 
     def open_(self, f):
+        self.opened += 1
         s = self.screen
         short = "".join(c for c in os.path.basename(f) if 32 < ord(c) < 127)[:24] or "a"
         s.key("ctrl+p"); s.type(short); time.sleep(0.15); s.key("Return")
@@ -307,7 +308,7 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
         elif k == "wrap": s.key("ctrl+alt+z")
         elif k == "zoom": s.key(*d.choice([["ctrl+plus"], ["ctrl+minus"], ["ctrl+0"], ["ctrl+plus", "ctrl+plus", "ctrl+minus"]])); time.sleep(0.05); s.key("ctrl+0") if d.random() < 0.7 else None
         elif k == "names": s.key(d.choice(["ctrl+shift+o"])); s.type(d.choice(["", "st", "a", "_i"])); time.sleep(d.choice([0, 0.3])); s.key(d.choice(["Return", "Escape"])); s.key("Escape")
-        elif k == "uses": self.to_code(); s.key("shift+F12"); time.sleep(d.choice([0, 0.4])); s.type(d.choice(["", "e"])); s.key("Escape")
+        elif k == "uses": self.to_code(); s.key("shift+F12"); time.sleep(d.choice([0, 0.4])); s.key("Down", "Escape")
         elif k == "find": s.key("ctrl+f"); s.type(d.choice(WORDS)); s.key("F3", "F3", "F3", "Escape")
         elif k == "search": s.key("ctrl+shift+f"); s.type(d.choice(WORDS)); time.sleep(d.choice([0, 0.05, 0.5, 2])); s.key("Escape")
         elif k == "sweep":
@@ -383,8 +384,10 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
             # What was replaced in the project is taken back, and everything is saved, so that what is on the disk can be compared.
             if getattr(self, "swept", False): self.pick("Take back the replacement", 0.5); time.sleep(4)
             self.to_code(); s.key("ctrl+shift+s"); time.sleep(1)
-            for _ in range(60): s.key("ctrl+w", "Escape", delay=10)
-            time.sleep(2)
+            # As many tabs may be open as files were opened, and the talk holds what was read.
+            for _ in range(self.opened + 40): s.key("ctrl+w", "Escape", delay=10)
+            if self.ai: s.key("ctrl+l", "ctrl+a", "BackSpace"); s.type("/new"); s.key("Return", "Escape")
+            time.sleep(6)
             out["memory"]["all closed"], u = memory(p.pid), used(p.pid)
             time.sleep(5)
             out["work at rest"] = f"{(used(p.pid) - u) / 5 * 100:.1f} % of a core"
