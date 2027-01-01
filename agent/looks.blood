@@ -33,9 +33,14 @@ pub fn mark_of(text: str) -> u64 { std.hash.wyhash(std.bytes.of_str(text), 0) }
 
 /// Why the file may not be seen or changed, if so.
 pub fn barred(root: str, rel: str, given: Vec<str>) -> Option<Refusal> needs { std.sys.Fs } {
+    let v = scarlet.project.Survey.new(root)
+    barred_of(mut v, rel, given)
+}
+/// The same for one question about many files.
+fn barred_of(mut v: scarlet.project.Survey, rel: str, given: Vec<str>) -> Option<Refusal> needs { std.sys.Fs } {
     let ours = given.contains(rel)
     if is_secret(rel) && !ours { return .Some(.Secret) }
-    match scarlet.project.standing(root, rel) {
+    match v.standing(rel) {
         .File => .None
         .Folder => .Some(.Folder)
         .Missing => .Some(.NotThere)
@@ -135,7 +140,8 @@ pub fn look(l: Look, move step: Step, on: () -> bool) -> Option<Seen> needs { st
 /// The open texts of files that aren't on the disk, new ones that are only proposed among them: each with its whole path.
 priv fn only_here(l: Look, folder: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
-    for (rel, _) in l.open { if inside(rel, folder) && barred(l.root, rel, []) is .Some(.NotThere) { out.push((rel.clone(), scarlet.project.join(l.root, rel))) } }
+    let v = scarlet.project.Survey.new(l.root)
+    for (rel, _) in l.open { if inside(rel, folder) && barred_of(mut v, rel, []) is .Some(.NotThere) { out.push((rel.clone(), scarlet.project.join(l.root, rel))) } }
     out
 }
 priv fn put_places(found: scarlet.project.Found, rel: str, most: u64, mut out: str, mut n: u64, mut files: u64) {

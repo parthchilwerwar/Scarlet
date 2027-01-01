@@ -22,7 +22,9 @@ priv fn kept_at(dir: str, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
 /// What files of the folder hold now, and the texts kept in `dir` under these names. One that isn't text is only known to be there.
 fn Disk.peek(d: Disk, no: u64, rels: Vec<str>, dir: str, keys: Vec<str>) -> News needs { std.sys.Fs } {
     let files: Vec<(str, Content, Whereabouts)> = []
-    for rel in rels { files.push((rel.clone(), content_of(join(d.root, rel)), whereabouts(d.root, rel))) }
+    // With rules that are read now, and not when the folder was listed.
+    let now = Disk { root: d.root.clone() }
+    for rel in rels { files.push((rel.clone(), content_of(join(d.root, rel)), now.place_of(rel))) }
     let texts: Vec<(str, Option<str>)> = []
     for k in keys { if kept_at(dir, k) is .Some(all) { texts.push((k.clone(), std.Result.ok(try std.bytes.to_str(all)))) } }
     .Peeked { no, files, texts }
