@@ -1,0 +1,48 @@
+/// Who can answer, side by side on the panel of an empty talk: Scarlet's own agent and those of others, in the order of the alphabet.
+namespace scarlet
+
+pub struct Answerer {
+    pub name: str
+    /// Its model, or what is missing and how to get it, in few words.
+    pub stand: str
+    pub on: bool = false
+    pub msg: Msg
+}
+
+pub fn State.answerers(s: State) -> Vec<Answerer> {
+    let now = s.chat.talk.guest
+    let model = s.model()
+    let out: Vec<Answerer> = [Answerer { name: "Scarlet", stand: if s.settings.lost { "Needs a model" } else if model.is_empty() { "Reads and proposes" } else { model }, on: now.is_empty(), msg: .Crew(.Take(0)) }]
+    for (id, name) in project.all_guests() { out.push(Answerer { name: name.clone(), stand: s.guest_stand(id), on: now == id, msg: .Guest(.Take(id.clone())) }) }
+    if !s.guest.own.is_empty() { out.push(Answerer { name: project.command_name(s.guest.own), stand: if now == "own" && !s.guest_model().is_empty() { s.guest_model() } else { "Your own command" }, on: now == "own", msg: .Guest(.Take("own")) }) }
+    out.sort_by { a, b => a.name.lower().cmp(b.name.lower()) }
+    out
+}
+priv fn State.guest_stand(s: State, id: str) -> str {
+    if s.chat.talk.guest == id && !s.guest_model().is_empty() { return s.guest_model() }
+    let .Some(all) = s.guest.here else { return "Looking for it" }
+    for g in all { if g.id == id { return if g.ready { "Ready" } else { "Needs one more part" } } }
+    let site = project.site_of_guest(id)
+    if project.how_to_install_guest(id).is_empty() { "Get it at ${site[0..(try site.find("/")).ok() ?? site.len()]}" } else { "Get it with npm" }
+}
+/// The model that the guest of this talk answers with, as far as its program tells; "" when it doesn't.
+pub fn State.guest_model(s: State) -> str {
+    if s.chat.talk.guest == "claude" && !s.guest.through.is_empty() {
+        for x in s.guest_ways() { if x.url == s.guest.through { return x.model.clone() } }
+        return ""
+    }
+    for k in s.guest.knobs { if k.id == "model" {
+        for (id, name) in k.all { if id == k.now { return name.clone() } }
+        return k.now.clone()
+    } }
+    ""
+}
+/// Whether we looked and it isn't on this computer.
+fn State.is_missing(s: State, id: str) -> bool { if s.guest.here is .Some(all) { !all.any({ g => g.id == id }) } else { false } }
+
+/// Each time that an empty talk comes up, and when the person was elsewhere, somebody looks which ones are there.
+fn State.tend_agents(mut s: State) {
+    if !s.agent.shown || !s.chat.talk.said.is_empty() || s.guest.looked == .Some(s.root.clone()) { return }
+    s.guest.looked = .Some(s.root.clone())
+    s.guest.asks.push(.Look(s.root.clone()))
+}

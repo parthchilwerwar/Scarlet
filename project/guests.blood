@@ -13,16 +13,19 @@ priv struct GuestKind {
     get: str = ""
     /// Tells the second where the first is.
     tells: str = ""
+    /// Its maker's own command that installs it, where that is a plain one, and the place where its maker says how.
+    install: str = ""
+    site: str
 }
 priv fn guest_kinds() -> Vec<GuestKind> {
     [
-        GuestKind { id: "claude", name: "Claude Code", program: "claude", speaks: "claude-agent-acp", get: "npm install -g @agentclientprotocol/claude-agent-acp", tells: "CLAUDE_CODE_EXECUTABLE" }
-        GuestKind { id: "codex", name: "Codex", program: "codex", speaks: "codex-acp", get: "npm install -g @agentclientprotocol/codex-acp", tells: "CODEX_PATH" }
-        GuestKind { id: "gemini", name: "Gemini CLI", program: "gemini", args: ["--acp"] }
-        GuestKind { id: "copilot", name: "GitHub Copilot", program: "copilot", args: ["--acp"] }
-        GuestKind { id: "opencode", name: "OpenCode", program: "opencode", args: ["acp"] }
-        GuestKind { id: "cursor", name: "Cursor CLI", program: "cursor-agent", args: ["acp"] }
-        GuestKind { id: "goose", name: "goose", program: "goose", args: ["acp"] }
+        GuestKind { id: "claude", name: "Claude Code", program: "claude", speaks: "claude-agent-acp", get: "npm install -g @agentclientprotocol/claude-agent-acp", tells: "CLAUDE_CODE_EXECUTABLE", install: "npm install -g @anthropic-ai/claude-code", site: "github.com/anthropics/claude-code" }
+        GuestKind { id: "codex", name: "Codex", program: "codex", speaks: "codex-acp", get: "npm install -g @agentclientprotocol/codex-acp", tells: "CODEX_PATH", install: "npm install -g @openai/codex", site: "github.com/openai/codex" }
+        GuestKind { id: "gemini", name: "Gemini CLI", program: "gemini", args: ["--acp"], install: "npm install -g @google/gemini-cli", site: "github.com/google-gemini/gemini-cli" }
+        GuestKind { id: "copilot", name: "GitHub Copilot", program: "copilot", args: ["--acp"], install: "npm install -g @github/copilot", site: "github.com/github/copilot-cli" }
+        GuestKind { id: "opencode", name: "OpenCode", program: "opencode", args: ["acp"], install: "npm install -g opencode-ai", site: "opencode.ai" }
+        GuestKind { id: "cursor", name: "Cursor CLI", program: "cursor-agent", args: ["acp"], site: "cursor.com/docs/cli" }
+        GuestKind { id: "goose", name: "goose", program: "goose", args: ["acp"], site: "goose-docs.ai" }
     ]
 }
 priv fn kind_of_guest(id: str) -> Option<GuestKind> {
@@ -40,6 +43,9 @@ pub fn all_guests() -> Vec<(str, str)> {
 }
 /// The command that fetches what is missing; "" when nothing can be.
 pub fn how_to_get_guest(id: str) -> str { if kind_of_guest(id) is .Some(k) { k.get } else { "" } }
+/// The command that installs a guest that isn't there; "" when its maker has no plain one. Then the place says more.
+pub fn how_to_install_guest(id: str) -> str { if kind_of_guest(id) is .Some(k) { k.install } else { "" } }
+pub fn site_of_guest(id: str) -> str { if kind_of_guest(id) is .Some(k) { k.site } else { "" } }
 
 /// What its login is typed to in a terminal.
 pub fn guest_speaks(id: str) -> str { if kind_of_guest(id) is .Some(k) { if k.speaks.is_empty() { k.program } else { k.speaks } } else { "" } }

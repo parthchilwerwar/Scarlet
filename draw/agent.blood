@@ -15,12 +15,20 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             icon(mut v, look, "talks", .History, "Earlier chats", .MenuOpen { x: s.w - MENU_W - 8.0, y: 40.0, of: .Talks })
             icon(mut v, look, "new", .Plus, "New chat", .Chat(.New))
         }
-        if s.chat.talk.said.is_empty() && s.has_guest() { draw_no_guest(mut v, look, s, w) } else if s.chat.talk.said.is_empty() && s.settings.lost {
-            empty(mut v, look, "lost", w, .Spark, "Which model shall answer?", "None runs on this computer yet. Take one from Claude, OpenAI, Gemini or another service, or a free one for this computer.") { v => pill(mut v, look, "choose", "Choose a model", .Settings(.Open), .None, .Main) }
+        if s.chat.talk.said.is_empty() && s.has_guest() { draw_no_guest(mut v, look, s, w, s.h - 42.0 - low) } else if s.chat.talk.said.is_empty() && s.settings.lost {
+            let words = "None runs on this computer yet. Take one from Claude, OpenAI, Gemini or another service, or a free one for this computer."
+            let theirs = agents_take(mut v, s, words, w, s.h - 42.0 - low, 38.0)
+            empty(mut v, look, "lost", w, .Spark, "Which model shall answer?", words) { v =>
+                pill(mut v, look, "choose", "Choose a model", .Settings(.Open), .None, .Main)
+                if theirs > 0.0 { draw_agents(mut v, look, s, w - SIDE_PAD * 2.0) }
+            }
         } else if s.chat.talk.said.is_empty() && s.h - 42.0 - low < IDEAS_FROM { v.space() } else if s.chat.talk.said.is_empty() {
             let who = s.who()
-            empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, "${if who is .Some(p) { if p.project { "It follows this project's instructions. " } else { "It follows your instructions. " } } else { "" }}It reads this project only, and changes nothing without your Accept.") { v =>
-                if who is .Some(p) { if !p.project { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } } else { draw_ideas(mut v, look, s, s.h - 42.0 - low) }
+            let words = "${if who is .Some(p) { if p.project { "It follows this project's instructions. " } else { "It follows your instructions. " } } else { "" }}It reads this project only, and changes nothing without your Accept."
+            let theirs = agents_take(mut v, s, words, w, s.h - 42.0 - low, if who is .Some(p) { if p.project { 0.0 } else { 38.0 } } else { 0.0 })
+            empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, words) { v =>
+                if who is .Some(p) { if !p.project { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } } else { draw_ideas(mut v, look, s, std.f32.max(s.h - 42.0 - low - theirs, IDEAS_FROM)) }
+                if theirs > 0.0 { draw_agents(mut v, look, s, w - SIDE_PAD * 2.0) }
             }
         } else { draw_talk(mut v, look, s, w, s.h - 42.0 - low) }
         draw_guest_plan(mut v, look, s, w)
