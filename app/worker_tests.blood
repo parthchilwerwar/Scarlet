@@ -295,7 +295,9 @@ test "a program that went away from its command and starts others all the time e
     provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
         let all = ran([("setsid sh -c 'while :; do sleep 29.974 & sleep 0.005; done' >/dev/null 2>&1 & sleep 0.5; echo done", 20)])
         assert all[0].end == .Code(0) && all[0].text == "done\n"
-        std.sys.Clock.sleep(std.time.millis(50))
+        // One that was ended just now may still be seen for a moment.
+        let since = std.time.Timer.start()
+        while sleepers("29.974") > 0 && since.elapsed_ms() < 5_000 {}
         assert sleepers("29.974") == 0
     }
 }
