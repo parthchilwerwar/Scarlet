@@ -7,6 +7,8 @@ const RUN_TELL_NS: u64 = 100_000_000
 /// When the shell has ended, what it left behind may go on printing for so long: with a pause, and without one.
 const LEFT_QUIET_NS: u64 = 150_000_000
 const LEFT_LOUD_NS: u64 = 2_000_000_000
+/// So often it looks for what a command left behind.
+const SWEEPS_MOST: u64 = 40
 
 /// `env` is what a command gets to see: everything but the key.
 fn run_on(asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
@@ -143,19 +145,31 @@ priv fn ended(x: std.sys.Exit) -> RunEnd {
     }
 }
 
-/// On Linux a program can leave the group it was started in. The mark in its environment stays. False if one was found and couldn't be ended.
-priv fn sweep(mark: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+/// On Linux a program can leave the group it was started in. The mark in its environment stays. What starts others while it is looked for is found on
+/// the next round. One that is just becoming another program shows no environment for a moment, so nothing has to be there twice. False if something
+/// still is after the last round.
+priv fn sweep(mark: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if !(std.os.target() is .Linux) { return true }
-    let ids: Vec<str> = []
-    for e in std.sys.Fs.list("/proc") ?? [] {
-        if (std.num.parse_u64(e.name) ?? 0) == 0 { continue }
-        let env = std.Result.ok(try std.sys.Fs.read("/proc/${e.name}/environ")) ?? continue
-        if std.bytes.rfind(env, std.bytes.of_str("SCARLET_RUN=$mark")).is_some() { ids.push(e.name.clone()) }
+    let clean = false
+    for _ in 0..SWEEPS_MOST {
+        let ids: Vec<str> = []
+        for e in std.sys.Fs.list("/proc") ?? [] {
+            if (std.num.parse_u64(e.name) ?? 0) == 0 { continue }
+            let env = std.Result.ok(try std.sys.Fs.read("/proc/${e.name}/environ")) ?? continue
+            if std.bytes.rfind(env, std.bytes.of_str("SCARLET_RUN=$mark")).is_some() { ids.push(e.name.clone()) }
+        }
+        if ids.is_empty() {
+            if clean { return true }
+            clean = true
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        clean = false
+        let c = std.sys.command("/bin/sh")
+        c.args = ["-c", "kill -9 \"$$@\"", "kill"]
+        for x in ids { c.args.push(x.clone()) }
+        // It also complains when one of them has ended by itself. What counts is who is still there.
+        let _: Option<std.sys.Output> = try std.sys.Process.run(c)
     }
-    if ids.is_empty() { return true }
-    let c = std.sys.command("/bin/sh")
-    c.args = ["-c", "kill -9 \"$$@\"", "kill"]
-    for x in ids { c.args.push(x.clone()) }
-    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
-    done.is_some()
+    false
 }

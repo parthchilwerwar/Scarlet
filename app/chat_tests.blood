@@ -130,6 +130,50 @@ test "files that may hold secrets or that Git leaves out go only when they are a
     }
 }
 
+test "an open file doesn't go by itself when a link leads to something that wouldn't go" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        put("/home/me/key", "hunter3\n")?
+        for (to, name) in [("/home/me/key", "notes.md"), ("/p/.env", "config.txt"), ("/p/private.txt", "open.txt"), ("/p/b.rs", "bee.rs")] { std.sys.Fs.symlink(to, "/p/$name")? }
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["notes.md"] }))
+        for name in ["notes.md", "config.txt", "open.txt"] {
+            k.does(.Row(name.clone()))
+            assert k.tab().page is .Text && k.r.s.here_file() == .Kept(name.clone())
+            // Not named in the box either, nor for a change to its lines, and not when it is checked.
+            k.asks("What is @$name ?")
+            let (no, t) = k.question()
+            assert !agent.sent_words(t, .Open).contains("hunter") && !agent.sent_words(t, .Open).contains("nobody's")
+            k.hear(.Done { no, end: .Whole })
+            k.tells(.Quick(.Open))
+            assert k.tab().quick.is_none() && k.r.s.note.is_some()
+            k.r.s.team.asks = []
+            k.tells(.Team(.Check(.File)))
+            assert k.r.s.team.asks.is_empty()
+        }
+        // This one is a file of the project under a second name.
+        k.does(.Row("bee.rs"))
+        assert k.r.s.here_file() == .Whole("bee.rs")
+    }
+}
+
+test "an open file stays here as soon as Git leaves it out, or its new name is one that Git leaves out" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        assert k.r.s.here_file() == .Whole("a.rs")
+        put("/p/.gitignore", "private.txt\na.rs\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: [".gitignore"] }))
+        assert k.r.s.here_file() == .Kept("a.rs")
+        put("/p/.gitignore", "private.txt\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: [".gitignore"] }))
+        assert k.r.s.here_file() == .Whole("a.rs")
+        std.sys.Fs.remove("/p/private.txt")?
+        k.r.s.jobs.push(.Rename { no: k.r.s.no, from: "a.rs", to: "private.txt" })
+        k.settle()
+        assert k.r.s.here_file() == .Kept("private.txt")
+    }
+}
+
 test "@ finds files, and a message waits for what it takes along" {
     provide { std.sys.MemFs } {
         let k = talk_desk()?

@@ -144,6 +144,15 @@ pub enum Here {
     Kept(str)
 }
 
+/// Whether the text of the tab in place `i`, the file `rel`, goes to a model only when the person adds it. A link doesn't make a harmless
+/// name for what may not go, and what it leads to outside of the folder isn't the project's.
+fn State.is_kept_back(s: State, i: u64, rel: str) -> bool {
+    let at = s.tabs[i].at
+    if at.hidden || agent.is_secret(rel) { return true }
+    if at.led.is_empty() { return false }
+    if project.rel_of(s.root, at.led) is .Some(real) { agent.is_secret(real) } else { true }
+}
+
 pub fn State.here_file(s: State) -> Here {
     if !s.has_tab() { return .Nothing }
     let t = s.tabs[s.at]
@@ -151,7 +160,7 @@ pub fn State.here_file(s: State) -> Here {
     // A message from the line has with it what was open when it was written.
     if !(t.page is .Text) || rel == s.chat.without || s.queue.editing != 0 { return .Nothing }
     if t.doc.sel.is_empty() { for x in s.chat.chips { if x.extra.name == rel && x.extra.from == 0 { return .Nothing } } }
-    if t.at.hidden || agent.is_secret(rel) { return .Kept(rel) }
+    if s.is_kept_back(s.at, rel) { return .Kept(rel) }
     let sel = t.doc.sel
     if sel.to() - sel.from() > EXTRA_MOST || (sel.is_empty() && t.doc.buf.len() > EXTRA_MOST) { return .TooLarge(rel) }
     if sel.is_empty() { return .Whole(rel) }

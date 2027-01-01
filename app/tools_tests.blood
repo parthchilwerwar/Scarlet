@@ -52,6 +52,33 @@ test "what is switched off isn't offered, and is refused when the agent tries it
     }
 }
 
+test "a card writes out what couldn't be seen in the names and words of others" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        for name in ["read_file", "search", "start_helper"] { k.tool(.Set(name.clone(), .Ask)) }
+        for (name, args) in [("read_file", "{\"path\":\"notes\u{202e}sj.b\"}"), ("search", "{\"words\":\"a\u{200b}\u{202e}b\"}"), ("start_helper", "{\"name\":\"Finder\",\"instructions\":\"Look\",\"task\":\"Find\u{2066} it\"}")] {
+            k.asks("Look")
+            let _ = k.question()
+            k.does_steps([(name.clone(), args.clone())])
+            let assert .Some(p) = k.r.s.plea()
+            assert p.code == agent.seen(p.code) && p.code.contains("\\u{2")
+            k.r.s.stop()
+        }
+        // Neither names of files that are told beside a command.
+        k.asks("Run")
+        let _ = k.question()
+        let n = k.r.s.tabs.len()
+        put("/p/x\u{202e}y.rs", "x\n")?
+        k.r.s.open_file("/p/x\u{202e}y.rs", mut ui.Cmds.new<Msg>())
+        k.settle()
+        assert k.r.s.tabs.len() == n + 1
+        k.r.s.tabs[n].doc.insert("z")
+        k.does_steps([("run_command", "{\"command\":\"ls\"}")])
+        let assert .Some(p) = k.r.s.plea()
+        assert p.code == "ls" && p.words.contains("x\\u{202e}y.rs") && !p.words.contains("\u{202e}")
+    }
+}
+
 test "always is only for what looks, whoever asks for it" {
     provide { std.sys.MemFs } {
         let k = talk_desk()?

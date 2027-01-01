@@ -376,7 +376,12 @@ From 2.0:
 - OpenCode sends `{filepath, diff}` besides the change, asks to write the same file after a yes, and then writes it itself as well.
 - A size that the program gives its window isn't reported back: post `EV_RESIZE`. `fit_sides()` comes before `settle` in `on.blood`.
 - `.blood` files anywhere in the folder are built, in `out/` too.
-- **Git that only looks goes through `look_git`**: no protocol, nothing fetched later. Otherwise a foreign repository can name a program that runs as soon as its folder is opened.
+- **Git that only looks goes through `look_git`**: no protocol, nothing fetched later, no `core.fsmonitor`. Otherwise a foreign repository can name a program that runs as soon as its
+  folder is opened. `ask_git` lets a repository's own programs run: it is for what the person asked for.
+- What goes to the model by itself asks `Disk.hides` first, also for the place that a link leads to, and again after a change of the rules (`.Judge`).
+- A process that is just becoming another program shows an empty `/proc/PID/environ`, so one look for what a command started isn't enough.
+- `write_atomic` makes files that everybody on the computer can read. Only the app's folder (700) protects chats and unsaved texts.
+- A project with a link in it under `out/` makes `blood test` refuse to load: keep such folders elsewhere.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.
 - While `serve.mending` is set (a new name is being written), leaving the folder or the program waits.

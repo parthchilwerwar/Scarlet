@@ -47,10 +47,13 @@ priv fn rebased_branch(r: git.Repo) -> str needs { std.sys.Fs } {
 
 /// Git that only looks. It fetches nothing by itself, and its words are English. A folder may come from anywhere, and a repository that says that it holds
 /// only a part of itself can name a program that fetches the rest: no way to a server is open here, so that looking at a folder never runs anything of it.
+/// It can also name one that tells Git which files changed: that is put out of use.
 fn look_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process } {
     let own = without(env, ["LANGUAGE", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_ALLOW_PROTOCOL"])
     for x in ["LANGUAGE=en", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none"] { own.push(x.clone()) }
-    ask_git(root, args, own)
+    let words: Vec<str> = ["-c", "core.fsmonitor="]
+    for x in args { words.push(x.clone()) }
+    ask_git(root, words, own)
 }
 priv fn without(env: Vec<str>, names: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []

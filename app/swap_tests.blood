@@ -229,3 +229,20 @@ test "leaving waits until it is done, and then asks about what was written since
         }
     }
 }
+
+test "nobody else may look into the folder where Scarlet keeps its things, also when it was there before" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("private") { dir =>
+            let new = project.in_dir(dir, "state/scarlet")
+            project.keep_private(new)
+            assert std.sys.Fs.stat(new)?.mode.to_u32() & 0o777 == 0o700
+            let old = project.in_dir(dir, "old")
+            std.sys.Fs.create_dir_mode(old, 0o755)?
+            std.sys.Fs.write(project.in_dir(old, "last"), std.bytes.of_str("x"))?
+            project.keep_private(old)
+            assert std.sys.Fs.stat(old)?.mode.to_u32() & 0o777 == 0o700 && std.sys.Fs.read_text(project.in_dir(old, "last"))? == "x"
+            project.keep_private("")
+        }?
+    }
+}

@@ -105,6 +105,23 @@ test "lists and searches leave out what may not be seen" {
     }
 }
 
+test "what Git leaves out by a rule from outside the open folder isn't seen either" {
+    provide { std.sys.MemFs } {
+        for dir in ["/r/.git/info", "/r/.git/objects", "/r/.git/refs", "/r/p/in"] { std.sys.Fs.make_dir_all(dir)? }
+        for (path, words) in [("/r/.git/HEAD", "ref: refs/heads/main\n"), ("/r/.git/info/exclude", "# mine\n*.mine\n/p/only\n"), ("/r/.gitignore", "notes\n/p/in/deep.txt\n"), ("/r/p/a.rs", "two\n"), ("/r/p/x.mine", "two\n"), ("/r/p/only", "two\n"), ("/r/p/in/notes", "two\n"), ("/r/p/in/deep.txt", "two\n"), ("/r/p/in/b.rs", "two\n")] { std.sys.Fs.write(path, std.bytes.of_str(words))? }
+        // The repository itself is open, and then a folder of it.
+        for (root, way) in [("/r", "p/"), ("/r/p", "")] {
+            for (rel, seen) in [("a.rs", true), ("in/b.rs", true), ("x.mine", false), ("only", false), ("in/notes", false), ("in/deep.txt", false)] {
+                let at = "$way$rel"
+                assert barred(root, at, []).is_none() == seen
+                let step = Step { id: "1", name: "search", args: "{\"words\":\"two\"}" }
+                let out = look(Look { no: 1, nth: 0, root: root.clone(), want: step.want() }, step, { => true }) ?? Seen { step: Step { id: "", name: "", args: "" } }
+                assert out.step.result.contains(at) == seen
+            }
+        }
+    }
+}
+
 test "a long file is read in parts" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/p")?

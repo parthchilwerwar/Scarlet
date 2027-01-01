@@ -283,6 +283,25 @@ test "at the end of its time a command is stopped, and what it started goes with
     }
 }
 
+/// So many processes run that were started as `sleep $n`.
+priv fn sleepers(n: str) -> u64 needs { std.sys.Fs } {
+    let out: u64 = 0
+    for e in std.sys.Fs.list("/proc") ?? [] { if (std.sys.Fs.read_text("/proc/${e.name}/cmdline") ?? "") == "sleep\0$n\0" { out += 1 } }
+    out
+}
+
+test "a program that went away from its command and starts others all the time ends with every one of them" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("setsid sh -c 'while :; do sleep 29.974 & sleep 0.005; done' >/dev/null 2>&1 & sleep 0.5; echo done", 20)])
+        assert all[0].end == .Code(0) && all[0].text == "done\n"
+        // One that was ended just now may still be seen for a moment.
+        let since = std.time.Timer.start()
+        while sleepers("29.974") > 0 && since.elapsed_ms() < 5_000 {}
+        assert sleepers("29.974") == 0
+    }
+}
+
 test "Stop ends it at once and the next one runs; with the window everything ends" {
     if std.os.windows() { return }
     provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
