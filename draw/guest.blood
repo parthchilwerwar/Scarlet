@@ -42,12 +42,17 @@ fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     let name = if whole == "Claude Code" { "Claude" } else { whole.clone() }
     let mode = for m in s.guest.modes { if m.id == s.guest.mode { break m.name.clone() } } else { "Mode" }
     let (a, b) = (wide(mut v, name, st) + 35.0, wide(mut v, mode, st) + 35.0)
+    let bare = lacks_arrows(a + b, room)
+    if bare {
+        a -= 20.0
+        b -= 20.0
+    }
     if a + b > room {
         a = std.f32.min(a, std.f32.max(room * 0.5, room - b))
         b = room - a
     }
-    chooser(mut v, look, "who", name, if s.guest_model().is_empty() { "Who answers: $whole" } else { "Who answers: $whole, with ${s.guest_model()}" }, a, s.chat.busy, .Crew(.Menu))
-    chooser(mut v, look, "model", mode, if mode == "Mode" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu))
+    chooser(mut v, look, "who", name, if s.guest_model().is_empty() { "Who answers: $whole" } else { "Who answers: $whole, with ${s.guest_model()}" }, a, s.chat.busy, .Crew(.Menu), bare)
+    chooser(mut v, look, "model", mode, if mode == "Mode" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu), bare)
 }
 
 /// Before the first message.
