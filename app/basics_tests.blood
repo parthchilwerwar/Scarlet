@@ -370,3 +370,37 @@ test "what is offered is written at every cursor where its beginning stands" {
     d.put_alike(text.Edit { from: 6, to: 9, text: "println" })
     assert d.text() == "println\n  println\nx\n" && d.cursors() == 3
 }
+
+priv fn Rig.pulls(mut r: Rig, line: u64, col: u64, clicks: u32) {
+    let t = r.s.tabs[r.s.at]
+    let (x, y) = (t.gutter() + col.to_f32() * CELL + 1.0, t.y_of(line) + 6.0)
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.PressMore { x, y, clicks }), mut c)
+    // As long as the button is down the clock asks where the pointer is.
+    on(mut r.s, .PullOn, mut c)
+    on(mut r.s, .Release, mut c)
+}
+test "a cursor that is pressed away leaves the others alone, and a word that is added stays whole" {
+    let r = rig_of("one\ntwo\nthree counters\n")
+    r.pulls(2, 1, 1)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel.at(9)]
+    r.pulls(2, 1, 1)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0)]
+    r.pulls(2, 9, 1)
+    r.pulls(2, 9, 2)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel { anchor: 14, caret: 22 }]
+}
+
+test "replacing one place leaves what other cursors have alone" {
+    let r = rig_of("cat and dog\ncat")
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.types("cow")
+    assert r.sel() == text.Sel { anchor: 0, caret: 3 }
+    r.s.tabs[0].doc.add_cursor(text.Sel { anchor: 8, caret: 11 })
+    r.s.tabs[0].doc.add_cursor(text.Sel { anchor: 0, caret: 3 })
+    assert r.s.tabs[0].doc.cursors() == 2
+    r.hit(.Enter)
+    assert r.words() == "cow and dog\ncat"
+}

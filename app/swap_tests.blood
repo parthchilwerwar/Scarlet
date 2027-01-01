@@ -155,13 +155,13 @@ test "another folder ends it, and it is said" {
         let k = Desk { r: rig(State {}), d: project.Disk {} }
         k.does(.Open("/p"))
         k.looks_for("cat", "dog")
+        // Both at nearly the same time: the folder was asked for first.
+        k.say(.Open("/q"))
         k.tells(.Basic(.Sweep(.Go)))
-        k.does(.Open("/q"))
         k.both()
-        assert k.r.s.basics.sweep.is_none() && k.r.s.note.is_some()
-        let n = 0u64
-        for i in 0u64..1000 { if file_at("/p/f$i.txt") == "dog\n" { n += 1 } }
-        assert n == 200
+        assert k.r.s.root == "/q" && k.r.s.basics.sweep.is_none() && k.r.s.note.is_some()
+        // Nothing is written in a folder that was left.
+        for i in 0u64..1000 { assert file_at("/p/f$i.txt") == "cat\n" }
     }
 }
 
@@ -204,4 +204,28 @@ test "random texts and places: there and back again" (seed: u64, mut t: std.Tape
     assert got == want
     let assert .Some((first, _)) = project.rewritten(got, back)
     assert first == words
+}
+
+test "leaving waits until it is done, and then asks about what was written since" {
+    for late in [false, true] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/p")?
+            for i in 0u64..300 { put_file("/p/f$i.txt", "cat $i\n")? }
+            let k = Desk { r: rig(State {}), d: project.Disk {} }
+            k.does(.Open("/p"))
+            k.looks_for("cat", "dog")
+            k.tells(.Basic(.Sweep(.Go)))
+            k.say(.Leave)
+            assert !k.r.s.ending && k.r.s.is_sweeping() && k.r.s.note.is_some()
+            if late {
+                k.r.s.tabs.push(Tab.new("new.txt", ""))
+                k.r.s.at = k.r.s.tabs.len() - 1
+                k.r.s.tabs[k.r.s.at].path = "/p/new.txt"
+                k.r.s.tabs[k.r.s.at].doc.insert("mine")
+            }
+            k.both()
+            assert file_at("/p/f0.txt") == "dog 0\n" && file_at("/p/f299.txt") == "dog 299\n"
+            assert k.r.s.ending == !late && k.r.s.ask == (if late { .Some(Ask.All) } else { .None })
+        }
+    }
 }

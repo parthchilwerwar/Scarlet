@@ -51,12 +51,13 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
     }
     s.tend_guest()
+    // First how much room there is, then how the text fits into it.
+    s.fit_sides()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
     s.tend_offers()
     s.tend_runs(mut c)
     s.tend_servers()
-    s.fit_sides()
     s.fit_shell()
     s.tend_card()
 }
@@ -341,7 +342,8 @@ priv fn State.hand_on(mut s: State, m: Msg) {
             let at = s.tabs[i].byte_at(x, std.f32.clamp(y, 0.0, h))
             match hold {
                 .Letters => s.tabs[i].doc.place(at, true)
-                .Adding => s.tabs[i].doc.stretch(at)
+                .Adding(.None) => s.tabs[i].doc.stretch(text.Sel { anchor: s.tabs[i].doc.sel.anchor, caret: at })
+                .Adding(.Some(first)) => s.tabs[i].doc.stretch(joined(first, s.tabs[i].doc.buf.word_at(at)))
                 .Words(first) => s.tabs[i].doc.select(joined(first, s.tabs[i].doc.buf.word_at(at)))
                 .Lines(first) => {
                     let b = s.tabs[i].doc.buf

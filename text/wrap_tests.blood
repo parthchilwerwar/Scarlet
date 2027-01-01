@@ -168,3 +168,17 @@ test "up and down go from row to row, and back to the column they began in" (see
         assert d.sel.caret == d.buf.len() || d.rows_to(d.buf.line_of(d.sel.caret)) + d.row_at(d.sel.caret).0 == std.num.min(row + by, d.rows_all() - 1)
     }
 }
+
+test "a long text that becomes a shorter one is counted on from its start" {
+    let long: str = ""
+    for i in 0u64..3000 { long.push("line $i\n") }
+    let d = Doc.new(long)
+    d.wrap_at(20)
+    assert d.count_on(std.u64.MAX)
+    d.select_all()
+    let short: str = ""
+    for i in 0u64..900 { short.push("the line $i is longer than twenty letters\n") }
+    d.paste(short)
+    // Not all of the new ones are counted at once. Of the first ten the row ends right behind "longer".
+    assert d.wrap.guessed > 0 && d.count_on(std.u64.MAX) && d.rows_all() == 901 + 900 * 2 - 10
+}

@@ -128,8 +128,16 @@ fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
             let at = s.tabs[s.at].byte_at(x, y)
             s.hand = Spot { x, y }
             // The first press of a double one has put a cursor there, which takes the word now.
-            s.tabs[s.at].doc.add_cursor(if clicks == 2 { s.tabs[s.at].doc.buf.word_at(at) } else { text.Sel.at(at) })
-            s.hold = .Some(.Adding)
+            let was = s.tabs[s.at].doc.cursors()
+            if clicks >= 2 {
+                let word = s.tabs[s.at].doc.buf.word_at(at)
+                s.tabs[s.at].doc.add_cursor(word)
+                s.hold = .Some(.Adding(.Some(word)))
+            } else {
+                s.tabs[s.at].doc.add_cursor(text.Sel.at(at))
+                // Where it took one away there is nothing to pull.
+                s.hold = if was == 1 || s.tabs[s.at].doc.cursors() > was { .Some(.Adding(.None)) } else { .None }
+            }
             s.wake()
         }
     }
@@ -220,6 +228,8 @@ priv fn State.swap_one(mut s: State) {
         return
     }
     let with = s.basics.with.clone()
+    // Other cursors have nothing to do with it.
+    s.tabs[s.at].doc.only_one()
     s.tabs[s.at].doc.insert(with)
     // On from behind the new words: they aren't looked through again.
     s.tabs[s.at].follow()

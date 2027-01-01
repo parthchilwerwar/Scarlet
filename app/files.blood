@@ -312,6 +312,10 @@ priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
 priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
     if s.then.is_none() { return }
     for t in s.tabs { if t.saving || t.is_unsaved() { return } }
+    if s.is_sweeping() {
+        s.tell(if s.then is .Some(.Quit) { "Scarlet closes when the replacement is done" } else { "The folder opens when the replacement is done" }, "Otherwise some files would be changed and others not. You can stop it.")
+        return
+    }
     match std.mem.take(mut s.then) {
         .Some(.Quit) => s.ending = true
         .Some(.Open(path)) => {
@@ -515,7 +519,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
         .Fetched { path, text: x } => s.heard_talk(path, x)
-        .Rewritten { no, all } => s.heard_sweep(no, all)
+        .Rewritten { no, all } => {
+            s.heard_sweep(no, all)
+            // Somebody wanted to leave while it went on. What was written since is asked about.
+            if !s.is_sweeping() && s.ask.is_none() { if std.mem.take(mut s.then) is .Some(x) { s.leave(x, mut c) } }
+        }
     }
 }
 
@@ -639,7 +647,7 @@ pub fn State.kept(s: State, places: bool) -> str {
     for t in s.tabs {
         // A name with a line break in it would make two lines.
         if t.path.is_empty() || t.path.contains("\n") || t.fate is .New { continue }
-        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
+        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top_in_lines().to_u64()) }
         out.push("tab\t$caret\t$top\t${t.path}\n")
     }
     out
