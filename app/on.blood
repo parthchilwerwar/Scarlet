@@ -122,9 +122,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
         // What it says may have changed under the pointer, so its place counts too.
         .TipOut { label, x, top } => if s.tip.label == label || (s.tip.x == x && s.tip.top == top) { s.hush() }
         .TipNow(n) => if s.tip.n == n && !s.tip.label.is_empty() { s.tip.shown = true }
-        .MenuAt(i) => if s.menu is .Some(m) { s.menu = .Some(Menu { x: m.x, y: m.y, of: m.of.clone(), at: .Some(i) }) }
+        .MenuAt { i, from } => if s.menu is .Some(m) { s.menu = .Some(Menu { x: m.x, y: m.y, of: m.of.clone(), at: i, from }) }
         .MenuOpen { x, y, of } => {
-            s.menu = .Some(Menu { x, y, of: of.clone() })
+            // The open file is among those of a long list that are seen first.
+            s.menu = .Some(Menu { x, y, of: of.clone(), from: if of is .Tabs { s.at } else { 0 } })
             s.hush()
         }
         .Close => {
