@@ -159,7 +159,7 @@ test "pulling only goes forward, and pushing never overwrites" {
             assert std.sys.Fs.read_text("$dir/a/one.txt")? == "mine" && p.git("a", ["stash", "list"]) == ""
             p.git("a", ["checkout", "--", "one.txt"])
             p.puts("a/new.txt", "mine")?
-            assert p.does(.Pull) == "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: new.txt. Move them away, or commit them."
+            assert p.does(.Pull) == "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: new.txt. Move them away first."
             std.sys.Fs.remove("$dir/a/new.txt")?
             // A change that is in nobody's way stays, too.
             p.puts("a/own.txt", "mine")?
@@ -222,6 +222,45 @@ test "another branch is opened when nothing is lost by it" {
             p.commits("a", "lost.txt", "lost")?
             assert p.does(.Switch { name: "old", far: false }) == "no: A commit here would be on no branch. Make a branch first, then switch."
             assert p.does(.Make("found")) == "ok: " && p.does(.Switch { name: "old", far: false }) == "ok: "
+        }?
+    }
+}
+
+test "a file that Git leaves out is not written over by the one that another branch has" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.puts("b/.env", "KEY=theirs")?
+            p.git("b", ["switch", "-q", "-c", "theirs"])
+            p.git("b", ["add", "-f", ".env"])
+            p.git("b", ["commit", "-q", "-m", "keys"])
+            p.git("b", ["push", "-q", "-u", "origin", "theirs"])
+            p.git("a", ["fetch", "-q"])
+            p.puts("a/.git/info/exclude", ".env\n")?
+            p.puts("a/.env", "KEY=mine")?
+            let held = "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: .env. Move them away first."
+            assert p.does(.Switch { name: "origin/theirs", far: true }) == held
+            p.git("a", ["branch", "-q", "theirs", "origin/theirs"])
+            assert p.does(.Switch { name: "theirs", far: false }) == held
+            // The same when it comes from the server.
+            p.git("b", ["push", "-q", "origin", "theirs:main"])
+            assert p.does(.Pull) == held && std.sys.Fs.read_text("$dir/a/.env")? == "KEY=mine"
+            std.sys.Fs.remove("$dir/a/.env")?
+            assert p.does(.Pull) == "ok: 1 commit came from origin/main." && std.sys.Fs.read_text("$dir/a/.env")? == "KEY=theirs"
+        }?
+    }
+}
+
+test "of some thousand branches none is missing" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let at = std.text.trim(p.git("a", ["rev-parse", "HEAD"])).clone()
+            let all = "# pack-refs with: peeled fully-peeled sorted \n"
+            for i in 1000..6001 { all.push("$at refs/heads/topic/n$i\n") }
+            p.puts("a/.git/packed-refs", all)?
+            let names = (branches_of(p.a(), p.env).ok() ?? []).map({ b => b.name.clone() })
+            assert names.len() >= 5002 && names.contains("topic/n1000") && names.contains("topic/n6000") && names.contains("main")
         }?
     }
 }
@@ -300,6 +339,40 @@ test "a repository that is only looked at runs nothing of its own" {
             assert p.stands(mut e).starts_with("main origin/main")
             let _ = branches_of(p.a(), p.env)
             assert !std.sys.Fs.exists("$dir/ran")?
+            // The index asks the program that knows which files changed, as soon as it was there once. And an older Git goes to a server before it looks whether it may.
+            p.git("a", ["config", "attr.tree", ""])
+            p.commits("a", "ends.txt", "one\r\ntwo\r\n")?
+            p.git("a", ["update-index", "--fsmonitor"])
+            p.git("a", ["status"])
+            std.sys.Fs.remove("$dir/ran")?
+            for (k, v) in [("fetch.bundleURI", "https://127.0.0.1:1/x"), ("http.sslCert", "none"), ("http.sslCertPasswordProtected", "true"), ("credential.helper", "!touch $dir/ran; false"), ("core.askPass", "touch $dir/ran")] { p.git("a", ["config", k.clone(), v.clone()]) }
+            p.puts("a/.gitattributes", "* text=auto\n")?
+            e = Eye.new()
+            let _ = p.stands(mut e)
+            assert !std.sys.Fs.exists("$dir/ran")?
+            let (old, args) = (p.env.clone(), ONLY_LOOKS.to_vec())
+            old.push("GIT_ALLOW_PROTOCOL=none")
+            for x in ["rev-list", "--count", "main...origin/main", "--"] { args.push(x.clone()) }
+            assert ask_git(p.a(), args, old).is_err() && !std.sys.Fs.exists("$dir/ran")?
+        }?
+    }
+}
+
+test "a folder that is a repository without a .git is left alone: it can lie in any other one" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.git("a", ["init", "-q", "--bare", "sub"])
+            p.git("a/sub", ["config", "core.bare", "false"])
+            p.git("a/sub", ["config", "core.worktree", "."])
+            p.git("a/sub", ["config", "filter.x.clean", "touch $dir/ran; cat"])
+            p.puts("a/sub/.gitattributes", "*.txt filter=x\n")?
+            p.puts("a/sub/new.txt", "new\n")?
+            for d in [Deed.Stage(["new.txt"]), Deed.Unstage(["new.txt"]), Deed.Commit("x")] { assert act("$dir/a/sub", d, p.env) == BARE }
+            assert p.does_in("a/sub", .Make("x")) == "no: $BARE"
+            assert !std.sys.Fs.exists("$dir/ran")?
+            // The one around it goes on as always.
+            assert act(p.a(), .Stage(["one.txt"]), p.env) == ""
         }?
     }
 }

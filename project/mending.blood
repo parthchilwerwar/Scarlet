@@ -96,10 +96,11 @@ pub fn plan(root: str, old: str, all: Vec<Mends>, open: Vec<Opened>) -> std.Resu
     let (out, found): (Vec<Mending>, Vec<Found>) = ([], [])
     let sorted = all.clone()
     sorted.sort_by_key { x => x.path.clone() }
+    let v = Survey.new(root)
     for x in sorted {
         if x.mends.is_empty() { continue }
         let .Some(rel) = rel_of(root, x.path) else { return .Err("It is used in ${x.path}, too, which is outside of this folder.") }
-        match stands_at(root, rel, false) {
+        match v.stands_at(rel, false) {
             .File => {}
             .Link => return .Err("The way to $rel leads through a link to another place.")
             _ => return .Err("$rel is not there as the server knows it.")
@@ -113,7 +114,10 @@ pub fn plan(root: str, old: str, all: Vec<Mends>, open: Vec<Opened>) -> std.Resu
         }
         let b = scarlet.text.Buffer.new(scarlet.text.for_servers(words))
         let edits: Vec<scarlet.text.Edit> = []
-        for m in x.mends {
+        // Who reads a file by itself may count the mark at its beginning as a letter, as Pyright does. Of an open one it got the text without it.
+        let counted = coding is .Utf8Mark && opened(open, rel).is_none() && x.mends.any({ m => m.from.line == 0 && m.to.line == 0 && !says(b, words, m, old) && says(b, words, one_less(m), old) })
+        for told in x.mends {
+            let m = if counted { one_less(told) } else { told.clone() }
             let (from, to) = (b.byte_of(m.from), b.byte_of(m.to))
             // It may know an older text, or read its letters in another way. Then these are other places than it means.
             if b.point_of(from) != m.from || b.point_of(to) != m.to || from > to { return .Err(older(rel)) }
@@ -134,15 +138,24 @@ pub fn plan(root: str, old: str, all: Vec<Mends>, open: Vec<Opened>) -> std.Resu
     }
     .Ok((out, found))
 }
+/// Exactly the old name stands there.
+priv fn says(b: scarlet.text.Buffer, words: str, m: Mend, old: str) -> bool {
+    let (from, to) = (b.byte_of(m.from), b.byte_of(m.to))
+    from < to && words[from..to] == old
+}
+/// On the first line one letter before.
+priv fn before(p: scarlet.text.Point) -> scarlet.text.Point { if p.line == 0 && p.unit > 0 { scarlet.text.Point { line: 0, unit: p.unit - 1 } } else { p } }
+priv fn one_less(m: Mend) -> Mend { Mend { from: before(m.from), to: before(m.to), text: m.text.clone() } }
 priv fn older(rel: str) -> str { "The server knows another text of $rel than the one that is there. Save it, or wait a moment." }
 
 /// Writes all of it, or nothing. Gives back what takes it back.
 pub fn mend(root: str, all: Vec<Mending>) -> std.Result<Vec<Mending>, str> needs { std.sys.Fs } {
     // First only what would be written, so that most of what can go wrong goes wrong now.
     let (ready, back): (Vec<(str, Vec<u8>, Vec<u8>)>, Vec<Mending>) = ([], [])
+    let v = Survey.new(root)
     for m in all {
         let path = join(root, m.rel)
-        if !(stands_at(root, m.rel, false) is .File) { return .Err("${m.rel} is not where it was.") }
+        if !(v.stands_at(m.rel, false) is .File) { return .Err("${m.rel} is not where it was.") }
         if is_locked(path) { return .Err("${m.rel} can only be read.") }
         let was = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return .Err("${m.rel}: ${why(kind)}") }
         let now = text_in(was, .Some(m.coding))

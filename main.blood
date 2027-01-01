@@ -578,5 +578,10 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
+        // Who reads files of a project has to know, too, what the person leaves out of all of them.
+        let ignores = std.sync.Shared.new_mutex(("", ""))
+        defer std.sync.Shared.release_mutex(move ignores)
+        provide { project.OwnIgnores(agent.env_without_key(), ignores.share()) } { run(start_of(std.os.args())) }
+    }
 }

@@ -96,6 +96,28 @@ test "a new name is refused where the server doesn't mean what is here" {
     }
 }
 
+test "a server may count the mark at the beginning of a closed file as a letter" {
+    provide { std.sys.MemFs } {
+        let marked = "\u{feff}from a import one; one()\none()\n"
+        lay("/p/a.py", std.bytes.of_str(marked))?
+        // One that does and one that doesn't come to the same.
+        for more in [1u64, 0] {
+            let all: Vec<Mends> = [Mends { path: "/p/a.py", mends: [swap(0, 14 + more, 17 + more, "two"), swap(0, 19 + more, 22 + more, "two"), swap(1, 0, 3, "two")] }]
+            let assert .Ok((ready, found)) = plan("/p", "one", all, [])
+            assert found[0].places.len() == 3
+            let assert .Ok(back) = mend("/p", ready)
+            assert bytes_at("/p/a.py") == std.bytes.of_str("\u{feff}from a import two; two()\ntwo()\n")
+            let assert .Ok(_) = mend("/p", back)
+            assert bytes_at("/p/a.py") == std.bytes.of_str(marked)
+        }
+        // An open one it got without the mark, and a file without one has no letter too many.
+        let wrong: Vec<Mends> = [Mends { path: "/p/a.py", mends: [swap(0, 15, 18, "two")] }]
+        assert bar(plan("/p", "one", wrong, [Opened { rel: "a.py", text: "from a import one; one()\none()\n", coding: .Utf8Mark }])) != ""
+        lay("/p/a.py", std.bytes.of_str("from a import one; one()\none()\n"))?
+        assert bar(plan("/p", "one", wrong, [])) != ""
+    }
+}
+
 test "on a real disk a link isn't followed, a locked file stays, and a script can still be run" {
     if std.os.windows() { return }
     provide { std.sys.Host } {

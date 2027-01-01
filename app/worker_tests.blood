@@ -314,3 +314,42 @@ test "Stop ends it at once and the next one runs; with the window everything end
         assert is_dead(ws[1]) && is_dead(ws[2])
     }
 }
+
+test "what others change in the folder is told, with the files as the window has them" {
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let root = std.sys.Fs.resolve(d)?
+            let inbox: std.sync.Channel<(u64, str)> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move inbox)
+            let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move news)
+            let window = std.sync.Mutex.new(0u64)
+            defer { let _ = std.sync.Mutex.into_inner(move window) }
+            let known = std.sync.Shared.new_mutex(("", ""))
+            defer std.sync.Shared.release_mutex(move known)
+            let heard = ""
+            provide { project.OwnIgnores(agent.env_without_key(), known.share()) } { scope {
+                let eyes = fork { watch_on(inbox, news, window) }
+                let _ = inbox.try_send((4, root.clone()))
+                // It may not be watching yet when the first one is written.
+                for i in 0..40 {
+                    std.sys.Fs.write("$root/new$i.txt", std.bytes.of_str("x")) ?? {}
+                    match news.recv_timeout(500_000_000) {
+                        .Ok(.Touched { no, rels, .. }) => if rels.any({ x => x.starts_with("new") }) {
+                            heard = "touched $no"
+                            break
+                        }
+                        .Ok(.NotDone { why, .. }) => {
+                            heard = why.clone()
+                            break
+                        }
+                        _ => {}
+                    }
+                }
+                std.sync.Channel.close(inbox)
+                let _ = eyes.join()
+            } }
+            assert heard == "touched 4"
+        }?
+    }
+}

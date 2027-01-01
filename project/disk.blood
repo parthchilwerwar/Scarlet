@@ -131,7 +131,8 @@ pub struct Ignores {
     priv outer: Vec<(str, watch.Core)> = []
 }
 
-pub fn Ignores.new() -> Ignores { Ignores { core: watch.Core.new(watch.Config { ignore: [".git"], coalesce_ms: 50, gitignore: true }) } }
+pub fn Ignores.new() -> Ignores { Ignores { core: rules([".git"]) } }
+priv fn rules(move lines: Vec<str>) -> watch.Core { watch.Core.new(watch.Config { ignore: lines, coalesce_ms: 50, gitignore: true }) }
 
 /// Reads the rules in the folder `rel`, unless they are known.
 pub fn Ignores.learn(mut g: Ignores, root: str, rel: str) needs { std.sys.Fs } {
@@ -160,31 +161,29 @@ pub fn Ignores.hides(g: Ignores, rel: str, dir: bool) -> bool {
 }
 
 /// The rules of the repository that don't lie in the folder `root`: those of the folders around it, when it is only a part of the
-/// repository, and those in `info/exclude`, which are for this copy alone.
+/// repository, those in `info/exclude`, which are for this copy alone, and those that the person has for all repositories.
 priv fn outer_rules(root: str) -> Vec<(str, watch.Core)> needs { std.sys.Fs } {
     let out: Vec<(str, watch.Core)> = []
     let .Some(r) = (try git.discover(root)).ok() else { return out }
+    // What is said later counts more: first the one for all, and at last the `.gitignore` of the repository.
     let lines: Vec<str> = []
-    let own = std.Result.ok(try std.sys.Fs.read_regular_bounded(in_dir(in_dir(r.common_dir, "info"), "exclude"), RULES_MOST))
-    if own is .Some(b) { for l in std.text.from_utf8_lossy(b.view_of()).split("\n") { if !l.trim().is_empty() && !l.starts_with("#") { lines.push(l.clone()) } } }
-    if !lines.is_empty() {
-        let c = watch.Core.new(watch.Config { ignore: lines, coalesce_ms: 50, gitignore: false })
-        let id = c.alloc_root_id()
-        c.add_root_ignore(id, r.root)
-        out.push((r.prefix.clone(), c))
-    }
+    for file in [std.Result.ok(try std.sys.Fs.read_link("$EVERYWHERE${r.root}")) ?? "", in_dir(in_dir(r.common_dir, "info"), "exclude")] { if !file.is_empty() {
+        let own = std.Result.ok(try std.sys.Fs.read_regular_bounded(file, RULES_MOST))
+        if own is .Some(b) { for l in std.text.from_utf8_lossy(b.view_of()).split("\n") { if !l.trim().is_empty() && !l.starts_with("#") { lines.push(l.clone()) } } }
+    } }
     let (at, way) = (r.root.clone(), r.prefix.clone())
-    while (try way.find("/")).ok() is .Some(i) {
-        if std.sys.Fs.exists(in_dir(at, ".gitignore")) ?? false {
-            let c = watch.Core.new(watch.Config { ignore: [], coalesce_ms: 50, gitignore: true })
+    loop {
+        let next = (try way.find("/")).ok()
+        if !lines.is_empty() || (next.is_some() && (std.sys.Fs.exists(in_dir(at, ".gitignore")) ?? false)) {
+            let c = rules(std.mem.replace(mut lines, []))
             let id = c.alloc_root_id()
             c.add_root_ignore(id, at)
             out.push((way.clone(), c))
         }
+        let .Some(i) = next else { return out }
         at = in_dir(at, way[0..i].clone())
         way = way[i + 1..].clone()
     }
-    out
 }
 priv const RULES_MOST: u64 = 1_000_000
 
@@ -298,7 +297,11 @@ priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
 /// Where a file of the folder `root` is, for somebody who doesn't know the folder.
 pub fn whereabouts(root: str, rel: str) -> Whereabouts needs { std.sys.Fs } {
     let d = Disk { root: root.clone() }
-    let path = join(root, rel)
+    d.place_of(rel)
+}
+/// The same for somebody who asks about many, and has the rules from the one before.
+fn Disk.place_of(mut d: Disk, rel: str) -> Whereabouts needs { std.sys.Fs } {
+    let path = join(d.root, rel)
     let led = led_to(path)
     Whereabouts { hidden: d.hides(path, led), led }
 }
@@ -334,7 +337,37 @@ pub enum Standing {
 pub fn standing(root: str, rel: str) -> Standing needs { std.sys.Fs } { stands_at(root, rel, true) }
 /// `strict`: what Git leaves out is `Hidden`. Without, only its own folder is.
 fn stands_at(root: str, rel: str, strict: bool) -> Standing needs { std.sys.Fs } {
-    let g = Ignores.new()
+    let v = Survey.new(root)
+    v.stands_at(rel, strict)
+}
+
+/// For one question about many files of the folder `root`: each folder is listed once, and its rules are read once. Nobody may keep it for the next
+/// question, for what may be seen has to be true at that moment.
+pub struct Survey {
+    priv root: str
+    priv rules: Ignores
+    /// What the folders hold, sorted by name. None: it can't be read.
+    priv lists: Vec<Option<Vec<std.sys.DirEntry>>> = []
+    priv places: std.Map<str, u64> = std.Map.new()
+}
+pub fn Survey.new(root: str) -> Survey { Survey { root: root.clone(), rules: Ignores.new() } }
+/// The system's own list is sorted already, and looking whether it is costs less than sorting it again.
+priv fn by_name(move all: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> {
+    for i in 1..std.num.max(all.len(), 1) { if all[i].name < all[i - 1].name {
+        all.sort_by_key { e => e.name.clone() }
+        break
+    } }
+    all
+}
+/// The place of a folder in `lists`.
+priv fn Survey.listed(mut v: Survey, at: str) -> u64 needs { std.sys.Fs } {
+    if (try v.places.get(at)).ok() is .Some(i) { return i }
+    v.lists.push((try std.sys.Fs.list(join(v.root, at))).ok().map({ move all => by_name(move all) }))
+    v.places.insert(at.clone(), v.lists.len() - 1)
+    v.lists.len() - 1
+}
+pub fn Survey.standing(mut v: Survey, rel: str) -> Standing needs { std.sys.Fs } { v.stands_at(rel, true) }
+fn Survey.stands_at(mut v: Survey, rel: str, strict: bool) -> Standing needs { std.sys.Fs } {
     let at: str = ""
     let kind: std.sys.FileKind = .Dir
     let gone = false
@@ -343,26 +376,26 @@ fn stands_at(root: str, rel: str, strict: bool) -> Standing needs { std.sys.Fs }
         let part = parts[i]
         if !(kind is .Dir) { return .Shut }
         if !gone {
-            let all = std.Result.ok(try std.sys.Fs.list(join(root, at))) ?? return .Shut
-            g.learn(root, at)
-            let found: Option<std.sys.FileKind> = for e in all { if e.name == part { break .Some(e.kind) } } else { .None }
+            let n = v.listed(at)
+            let found: Option<std.sys.FileKind> = if v.lists[n] is .Some(all) { (try std.slice.binary_search_by(all.view_of(), { e => e.name.cmp(part) })).ok().map({ move k => all[k].kind }) } else { return .Shut }
+            v.rules.learn(v.root, at)
             if found is .Some(k) { kind = k } else {
                 gone = true
-                if (try std.sys.Fs.lstat(join(root, under(at, part)))).ok().is_some() { return .Shut }
+                if (try std.sys.Fs.lstat(join(v.root, under(at, part)))).ok().is_some() { return .Shut }
             }
         }
         at = under(at, part)
         if gone {
-            if part.lower() == ".git" || (strict && g.hides(at, i + 1 < parts.len())) { return .Hidden }
+            if part.lower() == ".git" || (strict && v.rules.hides(at, i + 1 < parts.len())) { return .Hidden }
             continue
         }
         if kind is .Symlink { return .Link }
-        if part.lower() == ".git" || (strict && g.hides(at, kind is .Dir)) { return .Hidden }
+        if part.lower() == ".git" || (strict && v.rules.hides(at, kind is .Dir)) { return .Hidden }
     }
     if gone { return .Missing }
     // Windows has other kinds of links than the one the list tells about.
-    let real = std.Result.ok(try std.sys.Fs.resolve(join(root, rel))) ?? return .Missing
-    if rel_of(root, real) != .Some(rel.clone()) { return .Link }
+    let real = std.Result.ok(try std.sys.Fs.resolve(join(v.root, rel))) ?? return .Missing
+    if rel_of(v.root, real) != .Some(rel.clone()) { return .Link }
     match kind { .File => .File, .Dir => .Folder, _ => .Shut }
 }
 

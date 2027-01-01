@@ -393,6 +393,9 @@ From 2.0:
 - `blocks_input` only works on a box that is `overlay: true`, too. A press takes the keyboard first: what closes on Blur is gone before the click, so use `on_input` with `.Down`.
 - `View.field` can't choose its text; `View.text_field` with a `ui.TextField` of our own can (`held_field`, `chosen_words` in the kit).
 - A build or a lint beside `blood test` in the same folder makes tests "superseded before execution": run them alone.
+- Any layer over `std.sys.Fs` turns off `watch`: give it `SystemFs` around it. The person's own ignore file is reached through such a layer (`project/everywhere.blood`).
+- Git overwrites ignored files unless told `--no-overwrite-ignore`. A `Survey` (many files asked about at once) is for one question only and never kept.
+- A repository is found with `repository(root)`, never with `git.discover`: on Windows one that leads to another computer would tell that one who is logged in.
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

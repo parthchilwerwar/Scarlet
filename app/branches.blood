@@ -19,6 +19,7 @@ priv fn State.git_bars(s: State, deed: project.Deed) -> Option<(str, str)> {
     if moves { if r.halfway is .Some(h) { return .Some((begun(h).1, "That comes first. ${begun(h).2}")) } }
     if !deed.turns_files() { return .None }
     if s.serve.mending.is_some() { return .Some(("A new name is being written", "Try it again in a moment.")) }
+    if s.is_sweeping() { return .Some(("The replacement isn't done yet", "Try it again when it is, or stop it.")) }
     let open: Vec<str> = []
     for t in s.tabs {
         if !t.is_unsaved() || t.path.is_empty() || project.rel_of(s.root, t.path).is_none() { continue }
@@ -46,6 +47,7 @@ fn State.does_far(mut s: State, move deed: project.Deed) {
         _ => "Pushing"
     }
     s.git.stops = deed.can_stop()
+    s.git.turns = deed.turns_files()
     s.git.asks.push(.Do { no: s.no, root: s.root.clone(), deed })
 }
 
@@ -114,9 +116,28 @@ pub fn pull_words(r: project.RepoState) -> str {
     if a.behind == 0 { "Pull from ${a.name}" } else { "Pull ${project.commits(a.behind)} from ${a.name}" }
 }
 
+/// While Git changes files, nothing else writes any: what is to be written waits, and comes after that in the order in which it was asked for.
+fn State.tend_turning(mut s: State) {
+    if !s.git.turns {
+        if s.git.held.is_empty() { return }
+        let all = std.mem.replace(mut s.git.held, [])
+        for j in std.mem.replace(mut s.jobs, []) { all.push(j.clone()) }
+        s.jobs = all
+        return
+    }
+    let now: Vec<project.Job> = []
+    for j in std.mem.replace(mut s.jobs, []) { if j is .Save { .. } | .Make { .. } | .Rename { .. } | .Remove { .. } | .Bring { .. } | .Rewrite { .. } | .Mend { .. } {
+        if s.git.held.is_empty() { s.tell_fine("It is written in a moment", "Git is changing files right now. That comes first.") }
+        s.git.held.push(j.clone())
+    } else { now.push(j.clone()) } }
+    s.jobs = now
+}
+
 /// Something like that is done, or not.
 fn State.far_done(mut s: State, deed: project.Deed, why: str, said: str) {
     s.git.stops = false
+    s.git.turns = false
+    if !s.git.held.is_empty() && (s.note is .Some(n) && n.fine) { s.note = .None }
     // The button that stops it goes, and its name with it.
     s.hush()
     // What is open is read again at once. The folder's watcher may take a moment, or not see everything.

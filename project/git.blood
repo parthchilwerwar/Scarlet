@@ -25,6 +25,9 @@ pub struct RepoState {
     pub changes: Vec<Change>
     /// There are so many more.
     pub more: u64
+    /// Of those, so many are staged, and so many have changes that are not.
+    pub more_staged: u64 = 0
+    pub more_open: u64 = 0
     /// Git's own words for the commit that ends a merge; "" when there is none on its way.
     pub words: str
     /// No branch is open: a single commit is, or one is being rebased.
@@ -187,6 +190,7 @@ fn state_of(root: str) -> Option<RepoState> needs { std.sys.Fs } {
 fn state_for_git(root: str, turning: Turning, env: Vec<str>) -> Option<RepoState> needs { std.sys.Fs, std.sys.Process } {
     let .Some(r) = (try git.discover(root)).ok() else { return .None }
     let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
+    if turning.beyond { leave_out(r, mut all, env) }
     .Some(state_in(r, all, endings_in(r, all, turning, env)))
 }
 priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> RepoState needs { std.sys.Fs } {
@@ -228,6 +232,12 @@ priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> Repo
     } } }
     if out.changes.len() > CHANGES_MOST {
         out.more = out.changes.len() - CHANGES_MOST
+        // No conflict may be missing.
+        out.changes.sort_by_key { x => (x.open != .Some(.Clash), x.rel.clone()) }
+        for x in out.changes[CHANGES_MOST..] {
+            if x.staged.is_some() { out.more_staged += 1 }
+            if x.open.is_some() { out.more_open += 1 }
+        }
         out.changes.truncate(CHANGES_MOST)
     }
     if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false {
@@ -292,7 +302,11 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 /// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
 fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
-    let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
+    let first = false
+    if (try git.discover(root)).ok() is .Some(r) {
+        if in_a_bare_one(root, r) { return BARE }
+        first = head_of(r).is_empty()
+    }
     for args in words_for(deed, first) { if ask_git(root, args, env) is .Err(why) { return if why.is_empty() { "It ended without a word." } else { why.clone() } } }
     ""
 }
@@ -322,8 +336,8 @@ fn ask_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> nee
 /// Git calls a conflict settled when the file is staged, whatever is in it.
 priv fn unsettled(root: str, rel: str) -> bool needs { std.sys.Fs } {
     let file = in_dir(root, rel)
-    let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? return false
-    if size > COMPARED_MOST { return false }
+    let st = (try std.sys.Fs.lstat(file)).ok() ?? return false
+    if !(st.kind is .File) || st.len > COMPARED_MOST { return false }
     let .Some((t, _)) = text_in(std.sys.Fs.read(file) ?? []) else { return false }
     let words = "\n$t"
     words.contains("\n<<<<<<< ") && words.contains("\n>>>>>>> ")
