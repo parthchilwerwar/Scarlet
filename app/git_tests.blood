@@ -148,6 +148,27 @@ test "files are staged and committed from the list, and only as they are on the 
     }
 }
 
+test "a message that was written while Git commits stays for the next one" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            g.puts("a.rs", "other\n")?
+            g.touched(["a.rs"])
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            g.tells(.Git(.Message("the first ")))
+            g.k.tells(.Git(.Commit))
+            g.k.tells(.Git(.Message("the second")))
+            g.settle()
+            assert g.k.r.s.git.busy.is_empty() && g.k.r.s.git.message == "the second"
+            g.puts("a.rs", "more\n")?
+            g.touched(["a.rs"])
+            g.tells(.Git(.Put { rel: "a.rs", take: true }))
+            g.tells(.Git(.Commit))
+            assert g.k.r.s.git.message.is_empty()
+        }?
+    }
+}
+
 test "a merge with a conflict is ended here" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
