@@ -1,35 +1,41 @@
 namespace scarlet
 
 /// What the lexer knows before each line, read from the top.
-priv fn slow(name: str, b: text.Buffer, line: u64) -> syntax.Lexer {
-    let x = syntax.start(language_of(name))
+priv fn slow(name: str, b: text.Buffer, line: u64) -> tint.Scribe {
+    let x = tint.Scribe.new(name)
     let spans: Vec<syntax.Span> = []
     for l in 0..line { lex(mut x, b.line(l), mut spans) }
     x
 }
 
 test "colours after random edits are those of the text read from the top" (seed: u64, mut t: std.Tape) {
+    // Every kind of file that leaves something open at the end of a line.
+    let name = ["a.rs", "a.html", "a.md", "a.css", "a.yml", "a.toml", "Makefile", "Dockerfile"][t.pick(8)]
+    let odd = ["<script>\n", "</script>\n", "<!-- a\n", "-->\n", "<a b=\"\n", "\">\n", "```js\n", "```\n", "a: |\n", "  b\n", "x = \"\"\"\n", "a {\n", "c: d,\n", "}\n", "\tcc \\\n", "RUN a \\\n", "---\n"]
     let bits = ["let x = 1;\n", "/* a\n", "b */ c\n", "\n", "\"open\n", "r#\"raw\n", "\"#\n", "fn f() {}\n", "// note\n"]
+    let pieces: Vec<str> = []
+    for x in bits { pieces.push(x.clone()) }
+    for x in odd { pieces.push(x.clone()) }
     let all: str = ""
-    for _ in 0u64..90 { all.push(bits[t.pick(9)]) }
+    for _ in 0u64..90 { all.push(pieces[t.pick(pieces.len())]) }
     let d = text.Doc.new(all)
-    let c = Colours.new("a.rs", d.buf.lines())
+    let c = Colours.new(name, d.buf.lines())
     for _ in 0u64..12 {
         for _ in 0..1 + t.pick(3) {
             let a = d.buf.line_start(t.pick(d.buf.lines()))
             let b = d.buf.line_start(std.num.min(d.buf.line_of(a) + t.pick(6), d.buf.lines() - 1))
             let new: str = ""
-            for _ in 0..t.pick(5) { new.push(bits[t.pick(9)]) }
+            for _ in 0..t.pick(5) { new.push(pieces[t.pick(pieces.len())]) }
             d.apply(d.rev(), [text.Edit { from: a, to: b, text: new }], text.Sel.at(a), .Other)?
             if t.pick(2) == 0 { if d.take_touched() is .Some(x) { c.edited(x, d.buf.lines()) } }
         }
         if d.take_touched() is .Some(x) { c.edited(x, d.buf.lines()) }
         let at = t.pick(d.buf.lines())
         while !c.reach(d.buf, at, 1 + t.pick(40)) {}
-        assert c.before(d.buf, at) == slow("a.rs", d.buf, at)
+        assert c.before(d.buf, at) == slow(name, d.buf, at)
     }
     while !c.reach(d.buf, d.buf.lines(), 500) {}
-    for i in 0..c.sure { assert c.marks[i].lexer == slow("a.rs", d.buf, c.marks[i].line) }
+    for i in 0..c.sure { assert c.marks[i].lexer == slow(name, d.buf, c.marks[i].line) }
 }
 
 test "an edit at the top of a long text reads only a few lines again" {
@@ -82,5 +88,11 @@ test "the code font joins no signs, so that a command stands there letter for le
         let there = false
         for i in 1..font.len() - 3 { if font[i - 1] != 46 && font[i] == want[0] && font[i + 1] == want[1] && font[i + 2] == want[2] && font[i + 3] == want[3] { there = true } }
         assert !there
+    }
+}
+
+test "the key for comments knows the sign of each kind of file, and leaves those without one alone" {
+    for (name, sign) in [("a.rs", "//"), ("a.py", "#"), ("Makefile", "#"), ("Dockerfile", "#"), ("CMakeLists.txt", "#"), ("a.tf", "#"), ("a.scss", "//"), ("a.css", ""), ("a.html", ""), ("a.vue", ""), ("a.lua", "--")] {
+        assert comment_of(name) == sign
     }
 }

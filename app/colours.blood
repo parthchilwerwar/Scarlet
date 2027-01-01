@@ -3,11 +3,9 @@
 namespace scarlet
 
 const MARK_EVERY: u64 = 16
-/// A longer line is not coloured: nobody wrote it by hand.
-const PLAIN_FROM: u64 = 5000
 
 /// What the lexer knew before line `line`.
-struct Mark { line: u64, lexer: syntax.Lexer }
+struct Mark { line: u64, lexer: tint.Scribe }
 
 pub struct Colours {
     priv marks: Vec<Mark>
@@ -18,20 +16,12 @@ pub struct Colours {
 }
 
 /// For a file called `name`.
-pub fn Colours.new(name: str, lines: u64) -> Colours { Colours { marks: [Mark { line: 0, lexer: syntax.start(language_of(name)) }], lines } }
+pub fn Colours.new(name: str, lines: u64) -> Colours { Colours { marks: [Mark { line: 0, lexer: tint.Scribe.new(name) }], lines } }
 
 /// The name of the language the lexer knows best for it.
-pub fn language_of(name: str) -> str {
-    let parts = name.split(".")
-    let end = parts[parts.len() - 1].clone()
-    match end {
-        "h" | "hh" | "ino" | "java" | "cs" | "go" | "zig" | "dart" | "php" | "css" | "scss" | "less" | "lua" | "rb" | "ex" | "scala" => "generic"
-        "ini" | "conf" | "cfg" | "properties" | "env" | "lock" => "toml"
-        "ps1" | "bat" | "cmd" => "shell"
-        "Dockerfile" | "Makefile" | "bashrc" | "zshrc" | "gitignore" => "shell"
-        _ => end
-    }
-}
+pub fn language_of(name: str) -> str { tint.language_of(name) }
+/// Colours one line, without its end.
+pub fn lex(mut lexer: tint.Scribe, line: str, mut spans: Vec<syntax.Span>) { tint.lex(mut lexer, line, mut spans) }
 
 /// The text of `b` changed in `t`.
 pub fn Colours.edited(mut c: Colours, t: text.Touched, lines: u64) {
@@ -88,18 +78,8 @@ pub fn Colours.reach(mut c: Colours, b: text.Buffer, to: u64, most: u64) -> bool
     end == goal
 }
 
-/// Colours one line, without its end.
-pub fn lex(mut lexer: syntax.Lexer, line: str, mut spans: Vec<syntax.Span>) {
-    spans.clear()
-    if line.len() > PLAIN_FROM {
-        spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain })
-        return
-    }
-    syntax.lex_line(mut lexer, if line.ends_with("\r") { line[0..line.len() - 1] } else { line }, mut spans)
-}
-
 /// The lexer as it stands before `line`. One that wasn't reached yet begins as if the text did.
-pub fn Colours.before(c: Colours, b: text.Buffer, line: u64) -> syntax.Lexer {
+pub fn Colours.before(c: Colours, b: text.Buffer, line: u64) -> tint.Scribe {
     let (lo, hi) = (0u64, c.sure)
     while hi - lo > 1 {
         let mid = (lo + hi) / 2

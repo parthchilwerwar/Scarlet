@@ -1,0 +1,557 @@
+/// The colours of Markdown, and of files that say how something is set or made. See `tongues.blood`.
+namespace scarlet.tint
+
+/// How far a line of Markdown may be searched for the other end of something, so that a line full of brackets isn't read again for each of them.
+priv const SEARCH_MOST: u64 = 40_000
+
+fn Scribe.markdown(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let at = blank_end(b, 0, n)
+    if r.fence != 0 {
+        let k = at
+        while k < n && b[k] == r.fence { k += 1 }
+        if k - at >= r.signs.to_u64() && blank_end(b, k, n) == n {
+            put(mut out, n, .Comment)
+            let fresh = Scribe.new("x.md")
+            fresh.first = false
+            r = fresh
+        } else { r.part(r.inner, l, mut out) }
+        return
+    }
+    if r.within is .Note {
+        let end = find_in(b, 0, n, "-->")
+        put(mut out, if end is .Some(x) { x + 3 } else { n }, .Comment)
+        if end is .Some(x) {
+            r.within = .Text
+            r.inline(l, x + 3, .Plain, mut out)
+        }
+        return
+    }
+    if at >= n {
+        put(mut out, n, .Plain)
+        return
+    }
+    let c = b[at]
+    // A head of settings, as many tools have it.
+    if r.first && at == 0 && (l.trim_end() == "---" || l.trim_end() == "+++") {
+        r.fence = c
+        r.signs = 3
+        r.inner = if c == '-' { .Yaml } else { .Toml }
+        put(mut out, n, .Comment)
+        return
+    }
+    if c == '`' || c == '~' {
+        let k = at
+        while k < n && b[k] == c { k += 1 }
+        if k - at >= 3 && (c == '~' || std.bytes.find_byte(b, k, n, '`') == n) {
+            put(mut out, k, .Comment)
+            put(mut out, n, .Type)
+            let from = blank_end(b, k, n)
+            let to = from
+            while to < n && !is_blank(b[to]) && b[to] != '{' && b[to] != ',' && b[to] != ':' { to += 1 }
+            let name = l[from..to]
+            r.fence = c
+            r.signs = std.num.min(k - at, 60_000).to_u16()
+            r.inner = tongue_of(name)
+            // Blocks of Markdown in Markdown stay as they are.
+            r.code = syntax.start(if r.inner is .Code { language_of(name.lower()) } else { "" })
+            return
+        }
+    }
+    if c == '#' {
+        let k = at
+        while k < n && b[k] == '#' { k += 1 }
+        if k - at <= 6 && (k == n || is_blank(b[k])) {
+            put(mut out, n, .Keyword)
+            return
+        }
+    }
+    if c == '-' || c == '*' || c == '_' || c == '=' {
+        let (k, signs) = (at, 0u64)
+        while k < n && (b[k] == c || is_blank(b[k]) && c != '=') {
+            if b[k] == c { signs += 1 }
+            k += 1
+        }
+        if k == n && signs >= (if c == '=' { 2 } else { 3 }) {
+            put(mut out, n, if c == '=' { .Keyword } else { .Comment })
+            return
+        }
+    }
+    let (i, tone) = (at, syntax.Tone.Plain)
+    while i < n && b[i] == '>' {
+        i = blank_end(b, i + 1, n)
+        tone = .Comment
+        put(mut out, i, tone)
+    }
+    if i < n {
+        let k = i
+        if b[k] == '-' || b[k] == '*' || b[k] == '+' { k += 1 } else {
+            while k < n && is_digit(b[k]) && k < i + 9 { k += 1 }
+            k = if k > i && k < n && (b[k] == '.' || b[k] == ')') { k + 1 } else { i }
+        }
+        if k > i && (k == n || is_blank(b[k])) {
+            put(mut out, i, .Plain)
+            i = blank_end(b, k, n)
+            if i + 3 <= n && b[i] == '[' && b[i + 2] == ']' && (b[i + 1] == ' ' || b[i + 1] == 'x' || b[i + 1] == 'X') { i += 3 }
+            put(mut out, i, .Constant)
+        }
+    }
+    r.inline(l, i, tone, mut out)
+}
+/// What stands in a line of Markdown from `i` on. `tone` is what the rest of it has.
+priv fn Scribe.inline(mut r: Scribe, l: str, i: u64, tone: syntax.Tone, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let fuel = SEARCH_MOST
+    let i = i
+    while i < n {
+        let c = b[i]
+        if c == '\\' && i + 1 < n && b[i + 1] < 128 {
+            i += 2
+            put(mut out, i, tone)
+            continue
+        }
+        if c == '`' || c == '*' || c == '_' || c == '~' {
+            let k = i
+            while k < n && b[k] == c { k += 1 }
+            let long = k - i
+            // `_` inside a word is a part of it. What begins with a space after it marks nothing.
+            let opens = c == '`' || k < n && !is_blank(b[k]) && (c != '_' || i == 0 || !is_letter(b[i - 1]) && !is_digit(b[i - 1])) && (c != '~' || long == 2) && long <= 3
+            let end: Option<u64> = if opens { same_run(b, k, c, long, mut fuel) } else { .None }
+            if end is .Some(x) {
+                put(mut out, i, tone)
+                i = x
+                put(mut out, i, if c == '`' { .StringLit } else if c == '~' { .Comment } else { .Type })
+            } else {
+                i = k
+                put(mut out, i, tone)
+            }
+            continue
+        }
+        if c == '[' {
+            let end = pair_end(b, i, '[', ']', mut fuel)
+            if end is .Some(x) {
+                if x < n && (b[x] == '(' || b[x] == '[' || b[x] == ':' && i == blank_end(b, 0, n)) {
+                    let to: Option<u64> = if b[x] == ':' { .Some(n) } else { pair_end(b, x, b[x], if b[x] == '(' { ')' } else { ']' }, mut fuel) }
+                    if to is .Some(z) {
+                        put(mut out, x, .Function)
+                        put(mut out, z, .StringLit)
+                        i = z
+                        continue
+                    }
+                }
+            }
+        }
+        if c == '<' && i + 1 < n {
+            if has_at(b, i, "<!--") {
+                let end = find_in(b, i + 4, n, "-->")
+                i = if end is .Some(x) { x + 3 } else { n }
+                if end.is_none() { r.within = .Note }
+                put(mut out, i, .Comment)
+                continue
+            }
+            if is_letter(b[i + 1]) && b[i + 1] < 128 || b[i + 1] == '/' {
+                let end = pair_end(b, i, '<', '>', mut fuel)
+                if end is .Some(x) {
+                    let address = find_in(b, i, x, "://").is_some() || std.bytes.find_byte(b, i, x, '@') < x
+                    i = x
+                    put(mut out, i, if address { .StringLit } else { .Property })
+                    continue
+                }
+            }
+        }
+        if c == 'h' && (has_at(b, i, "http://") || has_at(b, i, "https://")) && (i == 0 || !is_letter(b[i - 1]) && !is_digit(b[i - 1])) {
+            while i < n && !is_blank(b[i]) && b[i] != '<' && b[i] != '>' && b[i] != ')' && b[i] != '|' && b[i] != '"' { i += 1 }
+            put(mut out, i, .StringLit)
+            continue
+        }
+        i += 1
+        // On to the next sign that may mean something.
+        while i < n && (is_letter(b[i]) && b[i] != '_' && b[i] != 'h' || b[i] == ' ') { i += 1 }
+        put(mut out, i, tone)
+    }
+}
+/// Where as many of these signs stand again, and no more; the place after them.
+priv fn same_run(b: [u8], from: u64, c: u8, long: u64, mut fuel: u64) -> Option<u64> {
+    let i = from
+    while i < b.len() && fuel > 0 {
+        fuel -= 1
+        if b[i] != c {
+            i += 1
+            continue
+        }
+        let k = i
+        while k < b.len() && b[k] == c { k += 1 }
+        if k - i == long && (c == '`' || !is_blank(b[i - 1]) && (c != '_' || k == b.len() || !is_letter(b[k]) && !is_digit(b[k]))) { return .Some(k) }
+        i = k
+    }
+    .None
+}
+/// Where the bracket ends that begins at `i`, with its end.
+priv fn pair_end(b: [u8], i: u64, open: u8, shut: u8, mut fuel: u64) -> Option<u64> {
+    let (k, deep) = (i, 0u64)
+    while k < b.len() && fuel > 0 {
+        fuel -= 1
+        if b[k] == '\\' { k += 1 } else if b[k] == open { deep += 1 } else if b[k] == shut {
+            deep -= 1
+            if deep == 0 { return .Some(k + 1) }
+        }
+        k += 1
+    }
+    .None
+}
+
+fn Scribe.yaml(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let i = blank_end(b, 0, n)
+    if r.hold > 0 {
+        if i >= n || i >= r.hold.to_u64() {
+            put(mut out, i, .Plain)
+            put(mut out, n, .StringLit)
+            return
+        }
+        r.hold = 0
+    }
+    if r.quote != 0 {
+        i = rest_quoted(b, 0, r.quote)
+        put(mut out, i, .StringLit)
+        if i == n && (n == 0 || b[n - 1] != r.quote) { return }
+        r.quote = 0
+    } else {
+        put(mut out, i, .Plain)
+        if i == 0 && (has_at(b, 0, "---") || has_at(b, 0, "...")) && (n == 3 || is_blank(b[3])) {
+            i = 3
+            put(mut out, i, .Comment)
+        } else if i == 0 && n > 0 && b[0] == '%' {
+            put(mut out, n, .Comment)
+            return
+        }
+    }
+    // Where the thing begins that a text belongs to, and how many brackets are open in this line.
+    let (column, flow) = (i, 0u64)
+    let fresh = true
+    while i < n {
+        let c = b[i]
+        if is_blank(c) {
+            i = blank_end(b, i, n)
+            put(mut out, i, .Plain)
+            continue
+        }
+        if c == '#' && (i == 0 || is_blank(b[i - 1])) {
+            put(mut out, n, .Comment)
+            return
+        }
+        if fresh && flow == 0 && (c == '-' || c == '?') && (i + 1 == n || is_blank(b[i + 1])) {
+            column = i
+            i += 1
+            put(mut out, i, .Constant)
+            continue
+        }
+        if c == '{' || c == '[' || (c == '}' || c == ']' || c == ',') && flow > 0 {
+            if c == '{' || c == '[' { flow += 1 } else if c != ',' { flow -= 1 }
+            i += 1
+            put(mut out, i, .Plain)
+            fresh = c == '{' || c == ','
+            continue
+        }
+        if c == '"' || c == '\'' {
+            let end = quoted_end(b, i, n, c == '"')
+            i = std.num.min(end ?? n, n)
+            let named = end.is_some() && i < n && b[i] == ':'
+            if named && flow == 0 { column = first_at(out, column) }
+            put(mut out, i, if named { .Property } else { .StringLit })
+            if end.is_none() { r.quote = c }
+            fresh = false
+            continue
+        }
+        if c == '&' || c == '*' || c == '!' {
+            while i < n && !is_blank(b[i]) && b[i] != ',' && b[i] != ']' && b[i] != '}' { i += 1 }
+            put(mut out, i, if c == '!' { .Type } else { .Function })
+            continue
+        }
+        if flow == 0 && (c == '|' || c == '>') {
+            let k = i + 1
+            while k < n && (b[k] == '+' || b[k] == '-' || is_digit(b[k])) { k += 1 }
+            let z = blank_end(b, k, n)
+            if z == n || b[z] == '#' {
+                put(mut out, k, .Keyword)
+                r.hold = std.num.min(column + 1, 60_000).to_u16()
+                i = k
+                continue
+            }
+        }
+        if c == ':' {
+            i += 1
+            put(mut out, i, .Plain)
+            fresh = false
+            continue
+        }
+        // A word or more: to where a name ends, or the value.
+        let k = i
+        let named = false
+        while k < n {
+            if b[k] == ':' && (k + 1 == n || is_blank(b[k + 1]) || flow > 0 && (b[k + 1] == ',' || b[k + 1] == '[' || b[k + 1] == '{')) {
+                named = true
+                break
+            }
+            if flow > 0 && (b[k] == ',' || b[k] == ']' || b[k] == '}' || b[k] == '{' || b[k] == '[') || b[k] == '#' && is_blank(b[k - 1]) { break }
+            k += 1
+        }
+        let to = k
+        while to > i + 1 && is_blank(b[to - 1]) { to -= 1 }
+        if k == i { to = i + 1 }
+        if named && (fresh || flow > 0) {
+            if flow == 0 { column = i }
+            put(mut out, to, .Property)
+        } else { put(mut out, to, plain_value(l[i..to])) }
+        fresh = false
+        i = to
+    }
+}
+/// A name in quotes begins where the last piece ended.
+priv fn first_at(out: Vec<syntax.Span>, or: u64) -> u64 { if out.is_empty() { or } else { out[out.len() - 1].end } }
+/// Where a text ends that was begun in a line before, with its quote.
+priv fn rest_quoted(b: [u8], i: u64, quote: u8) -> u64 {
+    let k = i
+    while k < b.len() {
+        if b[k] == quote { return k + 1 }
+        k += if quote == '"' && b[k] == '\\' { 2 } else { 1 }
+    }
+    b.len()
+}
+/// What a value without quotes is.
+priv fn plain_value(x: str) -> syntax.Tone {
+    match x.lower() {
+        "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off" | "nan" | "inf" | ".inf" | "-.inf" | ".nan" => return .Constant
+        _ => {}
+    }
+    let b: [u8] = x
+    let i: u64 = if b.len() > 1 && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
+    if b.is_empty() || !(is_digit(b[i]) || b[i] == '.' && i + 1 < b.len() && is_digit(b[i + 1])) { return .Plain }
+    // Numbers of all kinds, versions, dates and times.
+    for c in b { if !(is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '.' || c == '_' || c == ':' || c == '-' || c == '+' || c == 'x' || c == 'o' || c == 'T' || c == 'Z') { return .Plain } }
+    .Number
+}
+
+/// Names with values: TOML, and with `strict` off all the files that are written like `.ini`.
+fn Scribe.keyed(mut r: Scribe, l: str, strict: bool, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let i: u64 = 0
+    if r.quote != 0 {
+        let sign: [u8] = if r.quote == '"' { "\"\"\"" } else { "'''" }
+        let Some(x) = find_in(b, 0, n, sign) else {
+            put(mut out, n, .StringLit)
+            return
+        }
+        i = x + 3
+        put(mut out, i, .StringLit)
+        r.quote = 0
+    } else {
+        i = blank_end(b, 0, n)
+        put(mut out, i, .Plain)
+        if i >= n { return }
+        let c = b[i]
+        if c == '#' || !strict && (c == ';' || c == '!' || has_at(b, i, "//")) {
+            put(mut out, n, .Comment)
+            return
+        }
+        if c == '[' {
+            let k = n
+            // The bracket that ends it stands last, but for a comment.
+            let end = std.bytes.find_byte(b, i, n, ']')
+            if end < n {
+                while end + 1 < n && b[end + 1] == ']' { end += 1 }
+                k = blank_end(b, end + 1, n)
+            }
+            if end < n && (k == n || b[k] == '#' || b[k] == ';') {
+                put(mut out, end + 1, .Keyword)
+                put(mut out, k, .Plain)
+                put(mut out, n, .Comment)
+                return
+            }
+        }
+        // The name, to its sign.
+        let k = i
+        while k < n && b[k] != '=' && (strict || b[k] != ':') && b[k] != '#' && b[k] != '[' && b[k] != '{' && b[k] != ',' {
+            if b[k] == '"' || b[k] == '\'' { k = quoted_end(b, k, n, strict) ?? n } else { k += 1 }
+        }
+        k = std.num.min(k, n)
+        if k < n && k > i && (b[k] == '=' || b[k] == ':') {
+            if has_at(b, i, "export ") {
+                i += 6
+                put(mut out, i, .Keyword)
+            }
+            put(mut out, k, .Property)
+            i = k + 1
+            put(mut out, i, .Plain)
+        }
+    }
+    while i < n {
+        let c = b[i]
+        if is_blank(c) {
+            i = blank_end(b, i, n)
+            put(mut out, i, .Plain)
+        } else if c == '#' && (strict || is_blank(b[i - 1])) || c == ';' && !strict && is_blank(b[i - 1]) {
+            put(mut out, n, .Comment)
+            return
+        } else if c == '"' || c == '\'' {
+            if strict && i + 3 <= n && b[i + 1] == c && b[i + 2] == c {
+                let end: Option<u64> = if i + 3 < n { find_in(b, i + 3, n, if c == '"' { "\"\"\"" } else { "'''" }) } else { .None }
+                if end.is_none() { r.quote = c }
+                i = if end is .Some(x) { x + 3 } else { n }
+                put(mut out, i, .StringLit)
+            } else {
+                let end = quoted_end(b, i, n, c == '"')
+                // Elsewhere an apostrophe is only a sign.
+                i = if end is .Some(x) { std.num.min(x, n) } else if strict { n } else { i + 1 }
+                put(mut out, i, if end.is_some() || strict { .StringLit } else { .Plain })
+            }
+        } else if is_letter(c) || is_digit(c) || (c == '-' || c == '+' || c == '.') {
+            let k = i + 1
+            while k < n && (is_letter(b[k]) || is_digit(b[k]) || b[k] == '-' || b[k] == '+' || b[k] == '.' || b[k] == ':' || b[k] == '/' || b[k] == '\\' || b[k] == '%') { k += 1 }
+            let named = strict && blank_end(b, k, n) < n && b[blank_end(b, k, n)] == '='
+            put(mut out, k, if named { .Property } else { plain_value(l[i..k]) })
+            i = k
+        } else {
+            i += 1
+            put(mut out, i, .Plain)
+        }
+    }
+}
+
+fn Scribe.make(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let goes_on = n > 0 && b[n - 1] == '\\'
+    let was = r.hold
+    // 1: a value goes on in the next line, 2: a command does.
+    let command = n > 0 && b[0] == '\t' && was != 1 || was == 2
+    r.hold = if !goes_on { 0 } else if command { 2 } else { 1 }
+    if command {
+        if was != 2 { r.code = syntax.start("sh") }
+        let i = blank_end(b, 0, n)
+        put(mut out, i, .Plain)
+        if was != 2 {
+            while i < n && (b[i] == '@' || b[i] == '-' || b[i] == '+') { i += 1 }
+            put(mut out, i, .Keyword)
+        }
+        r.code_in(l, i, n, mut out)
+        if !goes_on { r.code = syntax.start("") }
+        filled_in(b, mut out)
+        return
+    }
+    let i = blank_end(b, 0, n)
+    put(mut out, i, .Plain)
+    if i >= n { return }
+    if b[i] == '#' {
+        put(mut out, n, .Comment)
+        return
+    }
+    if was == 0 {
+        let k = word_end(b, i, n)
+        if k < n && (b[i] == '-') { k = word_end(b, i + 1, n) }
+        let word = l[i..k]
+        let said = match word {
+            "ifeq" | "ifneq" | "ifdef" | "ifndef" | "else" | "endif" | "include" | "-include" | "sinclude" | "define" | "endef" | "export" | "unexport" | "override" | "undefine" | "vpath" | "private" => k == n || is_blank(b[k]) || b[k] == '('
+            _ => false
+        }
+        if said {
+            i = k
+            put(mut out, i, .Keyword)
+        }
+        // A name with a value, or what is made from what.
+        let (z, deep) = (i, 0u64)
+        while z < n && (deep > 0 || b[z] != '=' && b[z] != ':' && b[z] != '#') {
+            if b[z] == '(' || b[z] == '{' { deep += 1 } else if (b[z] == ')' || b[z] == '}') && deep > 0 { deep -= 1 }
+            z += 1
+        }
+        if z < n && b[z] != '#' {
+            let sign = z
+            while z < n && b[z] == ':' { z += 1 }
+            let value = z < n && b[z] == '='
+            while sign > i && (b[sign - 1] == '?' || b[sign - 1] == '+' || b[sign - 1] == '!') && value { sign -= 1 }
+            if value { z += 1 }
+            put(mut out, sign, if value { .Property } else if b[i] == '.' { .Keyword } else { .Function })
+            put(mut out, z, .Plain)
+            i = z
+        }
+    }
+    while i < n {
+        if b[i] == '#' && (i == 0 || b[i - 1] != '\\') {
+            put(mut out, i, .Plain)
+            put(mut out, n, .Comment)
+            break
+        }
+        i += 1
+    }
+    put(mut out, n, .Plain)
+    filled_in(b, mut out)
+}
+/// What is put in where it stands: `$(NAME)`, `${NAME}`, `$@` and its like. Not in comments.
+priv fn filled_in(b: [u8], mut out: Vec<syntax.Span>) {
+    let i: u64 = 0
+    while i < b.len() {
+        i = std.bytes.find_byte(b, i, b.len(), '$')
+        if i + 1 >= b.len() { return }
+        let c = b[i + 1]
+        let end = i + 2
+        if c == '(' || c == '{' {
+            let deep: u64 = 0
+            end = i + 1
+            while end < b.len() {
+                if b[end] == c { deep += 1 } else if b[end] == (if c == '(' { ')' } else { '}' }) { deep -= 1 }
+                end += 1
+                if deep == 0 { break }
+            }
+        } else if c >= 128 || c == '$' {
+            // `$$` is a dollar for the command.
+            i = if c == '$' { i + 2 } else { i + 1 }
+            continue
+        }
+        let last = out[out.len() - 1]
+        if last.tone is .Comment && last.start <= i { return }
+        over(mut out, i, end, .Type)
+        i = end
+    }
+}
+
+fn Scribe.docker(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = l
+    let n = b.len()
+    let i = blank_end(b, 0, n)
+    let inside = r.code.state() is .Normal
+    if i < n && b[i] == '#' && inside {
+        put(mut out, n, .Comment)
+        return
+    }
+    if r.hold == 0 && inside {
+        put(mut out, i, .Plain)
+        if i >= n { return }
+        r.code = syntax.start("sh")
+        i = word_end(b, i, n)
+        put(mut out, i, .Keyword)
+        loop {
+            let k = blank_end(b, i, n)
+            // `--from=build` and the like.
+            if k + 2 < n && b[k] == '-' && b[k + 1] == '-' {
+                put(mut out, k, .Plain)
+                i = word_end(b, k, n)
+                put(mut out, i, .Property)
+                while i < n && !is_blank(b[i]) { i += 1 }
+                put(mut out, i, .Plain)
+                continue
+            }
+            break
+        }
+    } else { i = 0 }
+    r.code_in(l, i, n, mut out)
+    let end = n
+    while end > 0 && is_blank(b[end - 1]) { end -= 1 }
+    r.hold = if end > 0 && b[end - 1] == '\\' { 1 } else { 0 }
+    if r.hold == 0 && r.code.state() is .Normal { r.code = syntax.start("") }
+    // `FROM image AS name`
+    if has_at(b, 0, "FROM ") { if (try l.lower().rfind(" as ")).ok() is .Some(x) { over(mut out, x + 1, x + 3, .Keyword) } }
+}
