@@ -23,6 +23,8 @@ pub enum Item {
 pub struct Picker {
     pub kind: Pick
     pub text: str = ""
+    /// The same words in the field of `.Words`, and what of them is chosen.
+    pub held: ui.TextField = ui.TextField {}
     pub case: bool = false
     pub word: bool = false
     pub items: Vec<Item> = []
@@ -54,6 +56,7 @@ pub struct Picker {
 pub enum PickMsg {
     Open(Pick)
     Text(str)
+    Edit(ui.FieldChange)
     Case
     Word
     /// So many lines down, or up.
@@ -265,6 +268,7 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
                     let chosen = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 200))
                     if !chosen.is_empty() && !chosen.contains("\n") { p.text = chosen }
                 }
+                p.held = chosen_words(p.text)
             }
             s.pick = .Some(p)
             // Files may have come and gone. Until the new list is here the last one does.
@@ -287,8 +291,19 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
                 if step is .Doing { return }
                 s.rename_anew()
             }
-            s.change_pick { mut p => p.text = t.clone() }
+            s.change_pick { mut p =>
+                p.text = t.clone()
+                if kind is .Words { p.held.set(t) }
+            }
             if kind is .All { s.ask_names() }
+        }
+        .Edit(x) => {
+            let .Some(p) = std.mem.take(mut s.pick) else { return }
+            let _ = p.held.apply_change(x)
+            let now: Option<str> = if p.held.value == p.text { .None } else { .Some(p.held.value.clone()) }
+            s.pick = .Some(p)
+            // Another place for the caret is nothing new to look for.
+            if now is .Some(t) { s.change_pick { mut p => p.text = t.clone() } }
         }
         .Case => {
             s.change_pick { mut p => p.case = !p.case }
