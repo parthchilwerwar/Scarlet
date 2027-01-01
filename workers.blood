@@ -55,7 +55,8 @@ fn watch_on(inbox: std.sync.Channel<(u64, str)>, news: std.sync.Channel<project.
         let .Some((no, root)) = (try inbox.recv()).ok() else { return }
         if inbox.is_closed() { return }
         // A folder that can't be watched is still looked at when the window gets the keyboard back.
-        try { watch_folder(no, root, inbox, news, window)? } catch {
+        // The system tells it only to who asks it directly, and not through a layer as `project.OwnIgnores`.
+        try { provide { std.sys.SystemFs } { watch_folder(no, root, inbox, news, window)? } } catch {
             std.sys.IoError { kind, .. } => {
                 let _ = news.try_send(.NotDone { what: "Changes from outside are not watched", why: "${project.why(kind)} Files are still looked at when you come back to this window." })
                 wake(window)
