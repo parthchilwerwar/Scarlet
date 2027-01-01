@@ -108,6 +108,7 @@ pub fn commands(s: State) -> Vec<Command> {
     if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
     if changed > 0 { out.push(Command { name: "Check the changes", msg: .Team(.Check(.Changes)) }) }
     for x in s.team_commands() { out.push(x.clone()) }
+    for x in s.decision_commands() { out.push(x.clone()) }
     if changed > 0 {
         for (name, msg) in [("Next change", ReviewMsg.Go(.Ahead)), ("Previous change", ReviewMsg.Go(.Back)), (if s.to_go().is_empty() { "Accept all changes" } else { "Accept all changes and delete ${agent.count_of(s.to_go().len(), "file")}" }, ReviewMsg.All(true)), ("Reject all changes", ReviewMsg.All(false))] { out.push(Command { name: name.clone(), msg: .Review(msg) }) }
         if s.has_tab() { if !s.tabs[s.at].blocks.is_empty() {
@@ -128,6 +129,7 @@ pub fn commands(s: State) -> Vec<Command> {
     }
     if s.has_tab() {
         out.push(Command { name: "Change these lines", msg: .Quick(.Open) })
+        out.push(Command { name: "Write a remark on this line", msg: .Remark(.Here) })
         for (name, msg) in [
             ("Save", Msg.Files(.Save)), ("Save all", Msg.Files(.SaveAll)), ("Close tab", Msg.Files(.CloseHere)), ("Next tab", Msg.Files(.Turn(.Ahead))), ("Previous tab", Msg.Files(.Turn(.Back)))
             ("Find in file", Msg.FindOpen), ("Undo", Msg.Undo), ("Redo", Msg.Redo), ("Cut", Msg.Cut), ("Copy", Msg.Copy), ("Paste", Msg.Paste), ("Choose all", Msg.All), ("Comment lines", Msg.Comment)
@@ -154,6 +156,7 @@ pub fn key_of(name: str) -> str {
         "List the changes" | "Back to the files" => "Ctrl+Shift+G"
         "Show what changed" | "Hide what changed" => "Ctrl+Alt+G"
         "Change these lines" => "Ctrl+K"
+        "Write a remark on this line" => "Ctrl+Alt+M"
         "Next change" => "F7"
         "Previous change" => "Shift+F7"
         "Accept this change" => "Ctrl+Alt+Y"

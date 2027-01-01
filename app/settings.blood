@@ -7,9 +7,9 @@ const HOME_PAGE: str = "https://github.com/parthchilwerwar/Scarlet"
 
 /// The parts of the page.
 @derive(Copy, Eq, Show)
-pub enum Topic { Models, Agent, Editor, About }
-const TOPICS: [Topic; 4] = [.Models, .Agent, .Editor, .About]
-fn Topic.name(t: Topic) -> str { match t { .Models => "Models", .Agent => "Agent", .Editor => "Editor", .About => "About" } }
+pub enum Topic { Models, Agent, Allowed, Editor, About }
+const TOPICS: [Topic; 5] = [.Models, .Agent, .Allowed, .Editor, .About]
+fn Topic.name(t: Topic) -> str { match t { .Models => "Models", .Agent => "Agent", .Allowed => "Allowed", .Editor => "Editor", .About => "About" } }
 
 /// A service that the person set up. Its number stays the same when others go.
 @derive(Eq, Show, std.Json)
@@ -45,6 +45,8 @@ pub struct Settings {
     pub form: Option<Setup> = .None
     /// The first line of a list that is too long for the page.
     pub first: u64 = 0
+    /// The same for the lists of what is allowed.
+    pub along: [u64; 3] = [0, 0, 0]
     /// What the thread that asks knows as the service.
     pub told: Option<agent.Service> = .None
     /// What the service that answers says about its models.
@@ -140,6 +142,8 @@ pub enum SettingsMsg {
     Dismiss { who: str, root: str }
     /// Further down or up in a long list.
     Further(i64)
+    /// The same for one of the lists of what is allowed.
+    Along(u64, i64)
     Copy(str)
 }
 
@@ -560,6 +564,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
             }
             s.settings.topic = t
             s.settings.first = 0
+            s.settings.along = [0, 0, 0]
             c.focus(topic_id(t))
         }
         .To(id) => c.focus(id)
@@ -615,6 +620,7 @@ fn State.on_settings(mut s: State, move m: SettingsMsg, mut c: ui.Cmds<Msg>) {
         .Lore(yes) => s.let_lore(yes)
         .Distrust(root) => s.distrust(root)
         .Dismiss { who, root } => s.dismiss_guest(who, root)
+        .Along(list, by) => if list < s.settings.along.len() { s.settings.along[list] = std.num.max(s.settings.along[list].to_i64() + by, 0).to_u64() }
         .Further(by) => s.settings.first = std.num.max(s.settings.first.to_i64() + by, 0).to_u64()
         .Copy(x) => {
             s.wishes.push(.Copy(x.clone()))

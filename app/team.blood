@@ -103,7 +103,7 @@ fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
         }
         .DoIt => if s.has_plan() && !s.is_too_early(PLAN_CARD) {
             s.team.plan = false
-            s.say_this("Do it: carry out the plan.", mut c)
+            s.say_this(DO_THE_PLAN, mut c)
         }
         .Say(words) => s.say_this(words, mut c)
         .Read { i, nth } => {
@@ -322,6 +322,7 @@ pub fn State.has_plan(s: State) -> bool {
     !x.mine && x.end is .Whole && x.steps.is_empty() && !x.text.trim().is_empty()
 }
 const PLAN_CARD: str = "plan"
+const DO_THE_PLAN: str = "Do it: carry out the plan."
 fn State.team_plea(s: State) -> Option<Plea> {
     if !s.has_plan() { return .None }
     .Some(Plea { of: PLAN_CARD, sign: .Check, title: "Is this the plan?", words: "Nothing was changed yet, and every change will still wait for your Accept.", choices: [
@@ -384,7 +385,7 @@ fn State.say_this(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
     s.agent.shown = true
     let mine = std.mem.replace(mut s.chat.words, text.Doc.new(words))
     let chips = std.mem.replace(mut s.chat.chips, [])
-    let named = std.mem.replace(mut s.chat.named, Names {})
+    let named = std.mem.replace(mut s.chat.named, Names { plain: true })
     let editing = std.mem.replace(mut s.queue.editing, 0)
     s.send(mut c)
     s.chat.words = mine

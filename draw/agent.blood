@@ -7,7 +7,7 @@ const BOX_ROWS: u64 = 9
 
 fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     look.flows.check(mut v)
-    let low = ask_h(mut v, s, w) + queue_h(s) + changed_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
+    let low = ask_h(mut v, s, w) + queue_h(s) + changed_h(s) + remarks_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
             title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.has_guest() { s.guest_called() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
@@ -36,6 +36,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         draw_check(mut v, look, s, w)
         draw_changed(mut v, look, s, w)
         draw_queue(mut v, look, s)
+        draw_remarks(mut v, look, s, w)
         draw_box(mut v, look, s, w)
     }
 }
@@ -57,6 +58,8 @@ enum Deed {
     Folded(u64, u64, f32)
     Fold(u64, u64)
     Looks(u64, f32)
+    /// What really happened: pressed, it shows more of it.
+    Proof { w: f32, h: f32, cut: f32 }
 }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
@@ -65,6 +68,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
     // How high everything is comes first, for the talk stands at its end.
     let all: f32 = 6.0
     for i in 0..ch.talk.said.len() { all += said_h(mut v, look, s, i, room) }
+    all += proof_h(mut v, s, room)
     let most = std.f32.max(all - h, 0.0)
     let top = look.snap(std.f32.min(ch.top ?? most, most))
     v.stack("talk", ui.Box { h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
@@ -74,6 +78,12 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
             let tall = said_h(mut v, look, s, i, room)
             if y < h && y + tall > 0.0 { paint_said(mut v, look, s, i, y, h, room, mut deeds) }
             y += tall
+        }
+        if s.proof.now.is_some() {
+            let tall = proof_h(mut v, s, room) - PROOF_GAP
+            paint_proof(mut v, s, y, h, room)
+            let cut = std.f32.max(0.0 - y, 0.0)
+            if y < h && tall - cut > 8.0 { deeds.push((.Proof { w: room, h: tall, cut }, SIDE_PAD, y + cut)) }
         }
         if most > 0.0 {
             let long = std.f32.max(h * h / all, 28.0)
@@ -86,6 +96,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Code(id) => icon(mut v, look, "copy", if ch.copied == id { .Check } else { .Copy }, if ch.copied == id { "Copied" } else { "Copy code" }, .Chat(.CopyCode(id)), 26.0, 14.0)
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
+                    .Proof { w: long, h: tall, cut } => draw_proof(mut v, look, s, long, tall, cut)
                     .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
                     .Folded(i, k, long) => pressed_row(mut v, "Show this code: ${folded_name(s, i, k)}", .Chat(.TurnCode(i, k)), long, FOLD_H)
                     .Fold(i, k) => icon(mut v, look, "fold", .ChevronUp, "Make it one line", .Chat(.TurnCode(i, k)), 26.0, 14.0)
@@ -134,7 +145,7 @@ priv fn said_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, room: f32) -> 
     // More follows right after the steps. Steps that follow steps read as one list.
     if !x.steps.is_empty() { return h + checked + (if i + 1 < s.chat.talk.said.len() && s.chat.talk.said[i + 1].text.is_empty() { 0.0 } else { 8.0 }) }
     // What is said by itself goes on right under it.
-    if i + 1 < s.chat.talk.said.len() { if by_itself(s.chat.talk.said[i + 1]).is_some() { return h + 8.0 } }
+    if i + 1 < s.chat.talk.said.len() { if by_itself(s.chat.talk.said[i + 1]).is_some() && onward_row(s.chat.talk.said[i + 1]).is_none() { return h + 8.0 } }
     h + checked + 30.0 + 12.0
 }
 /// What went with a message. The text of a command isn't named again: the message begins with its name.
@@ -185,7 +196,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     let ps = s.chat.parts[i]
     let (left, in_, y) = (SIDE_PAD, room, y0)
     if by_itself(x) is .Some(words) {
-        paint_check(mut v, words, false, y, h, room, mut deeds)
+        paint_check(mut v, words, onward_row(x).is_some(), y, h, room, mut deeds)
         return
     }
     if x.mine {
@@ -288,7 +299,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
         return
     }
     // What is said by itself stands there instead.
-    if i + 1 < s.chat.talk.said.len() { if by_itself(s.chat.talk.said[i + 1]).is_some() { return } }
+    if i + 1 < s.chat.talk.said.len() { if by_itself(s.chat.talk.said[i + 1]).is_some() && onward_row(s.chat.talk.said[i + 1]).is_none() { return } }
     if y >= 0.0 && y < h && !x.text.is_empty() && x.steps.is_empty() { deeds.push((.Reply(i), left - 6.0, y + 4.0)) }
 }
 

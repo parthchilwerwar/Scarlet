@@ -1,0 +1,104 @@
+/// When the agent goes on by itself: once the person has decided about all that it proposed, and it said that something is left that
+/// had to wait for that. Nobody is asked about this; a handful of plain rules reads the last words of its reply.
+namespace scarlet.agent
+
+/// The extra of a message that Scarlet wrote because the person has decided, and the same news when it goes with the person's own
+/// message. No file in the project can have these names.
+pub const GOES_ON: str = "/go on"
+pub const DECIDED: str = "/what was decided"
+/// What the agent is told besides.
+pub const GO_ON_WORDS: str = "Go on with what is left of the task, and with nothing else. If nothing is left, say so in one line."
+
+/// Whether an extra stands for news from Scarlet, and for no file and no command.
+pub fn is_news(name: str) -> bool { name == BY_ITSELF || name == GOES_ON || name == DECIDED }
+/// Whether Scarlet wrote this message, and not the person.
+pub fn Said.is_scarlets(x: Said) -> bool { x.mine && x.extras.any({ e => e.name == BY_ITSELF || e.name == GOES_ON }) }
+
+/// The sentence in which a reply says that the agent has something left to do itself. None when there is nothing, or when it leaves
+/// that to the person. `planned`: it carries out a plan, and may name what is left of it in other words.
+pub fn left_in(reply: str, planned: bool = false) -> Option<str> {
+    let code = false
+    let out: Option<str> = .None
+    for row in reply.replace("’", "'").split("\n") {
+        let l = bare_line(row)
+        if l.starts_with("```") || l.starts_with("~~~") {
+            code = !code
+            continue
+        }
+        if code || l.is_empty() { continue }
+        let low = l.lower()
+        // What our rules ask for.
+        if low.starts_with("next:") {
+            let rest = low[5..].trim()
+            // That is its last word on it, whatever it said before.
+            if !rest.is_empty() { out = if starts_any(rest, ["nothing", "none", "no ", "you ", "your ", "-", "n/a"]) { .None } else { .Some(l.clone()) } }
+            continue
+        }
+        for x in sentences(l) { if promises(x.lower(), planned) { out = .Some(x.clone()) } }
+    }
+    out
+}
+
+/// Without the signs of a list, a heading or strong words at its beginning.
+priv fn bare_line(row: str) -> str {
+    let l = row.trim().replace("**", "").replace("__", "")
+    let at: u64 = 0
+    while at < l.len() && (l.byte(at) == '#' || l.byte(at) == '>' || l.byte(at) == '-' || l.byte(at) == '*' || l.byte(at) == ' ') { at += 1 }
+    l[at..].trim().clone()
+}
+priv fn sentences(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..l.len() {
+        let c = l.byte(i)
+        if (c == '.' || c == '!' || c == '?') && (i + 1 == l.len() || l.byte(i + 1) == ' ') {
+            out.push(l[from..i + 1].trim().clone())
+            from = i + 1
+        }
+    }
+    if from < l.len() { out.push(l[from..].trim().clone()) }
+    out
+}
+priv fn has_any(x: str, all: [str]) -> bool {
+    for a in all { if x.contains(a) { return true } }
+    false
+}
+priv fn starts_any(x: str, all: [str]) -> bool {
+    for a in all { if x.starts_with(a) { return true } }
+    false
+}
+/// One of these words, as a word of its own or the beginning of one: "run" in "I'll run", not in "truncate".
+priv fn has_word(x: str, all: [str]) -> bool {
+    for a in all {
+        let from: u64 = 0
+        while from + a.len() <= x.len() {
+            let at = (try x[from..].find(a)).ok() ?? break
+            let i = from + at
+            if i == 0 { return true }
+            let c = x.byte(i - 1)
+            if !(c >= 'a' && c <= 'z') { return true }
+            from = i + 1
+            while from < x.len() && !x.is_char_boundary(from) { from += 1 }
+        }
+    }
+    false
+}
+/// The sentence, in small letters, says that the agent itself will do something, now that the person has answered.
+priv fn promises(x: str, planned: bool) -> bool {
+    // A question, an offer, or something that it won't do.
+    if x.ends_with("?") || has_any(x, ["if you want", "if you'd like", "if you like", "if you wish", "if you prefer", "if you need", "if needed", "if necessary", "let me know", "would you like", "feel free", "you can ", "you may ", "you could ", "you should ", "i won't", "i will not", "i'll not", "i'll leave", "i will leave", "i'll wait", "i will wait", "nothing is left", "nothing left", "nothing else"]) {
+        // "Let me know when you accepted it and I'll run the tests" is a promise all the same.
+        if x.ends_with("?") || !(has_any(x, ["let me know when", "let me know once", "let me know after"]) && has_any(x, ["i'll ", "i will ", "i can "])) { return false }
+    }
+    let work = has_word(x, ["run", "re-run", "rerun", "test", "check", "verify", "validat", "build", "compil", "lint", "continu", "proceed", "go on", "move on", "finish", "complet", "carry on", "start", "do the rest", "fix", "updat", "add", "chang", "creat", "writ", "implement", "remov", "renam", "replac", "adjust", "apply", "make", "mov", "look", "confirm"])
+    let decided = has_any(x, ["accept", "approv", "appl", "confirm", "permission", "your yes", "your ok", "go-ahead"])
+    let will = has_any(x, ["i'll ", "i will ", "i'm going to ", "i am going to ", "i shall ", "let me "])
+    let can = has_any(x, ["i can ", "so that i ", "so i ", "allow me to ", "lets me ", "we'll ", "we will ", "we can "])
+    if will && work { return true }
+    if can && work && decided { return true }
+    // "I couldn't run the tests before the change is accepted"
+    if work && decided && has_any(x, ["can't", "cannot", "couldn't", "could not", "haven't", "have not", "not yet", "until ", "pending"]) && has_word(x, ["i", "tests", "the test", "the build", "the check"]) { return true }
+    // "Once accepted, the next step is to run the tests"
+    if work && decided && has_any(x, ["next step", "the next ", "then the "]) { return true }
+    planned && has_any(x, ["still to do", "left to do", "still left", "remaining", "not done yet", "rest of the plan", "next step", "up next", "is next"]) && !has_any(x, ["nothing", "none ", "no remaining", "no step"])
+}

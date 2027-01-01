@@ -1,0 +1,77 @@
+/// Which changes are worth a look first, by plain rules: what the file is for, and how much changes in it. No model is asked.
+namespace scarlet.agent
+
+/// What is known about the change of one file.
+@derive(Eq, Show)
+pub struct Touch { pub rel: str, pub gone: bool = false, pub moved: bool = false, pub more: u64 = 0, pub less: u64 = 0 }
+
+/// So many lines are a large edit, and so few a small one.
+priv const LARGE: u64 = 150
+priv const SMALL: u64 = 10
+
+/// The words of a name, small: "src/HttpAuthCheck_2.rs" is src, http, auth, check, 2, rs.
+priv fn name_words(name: str) -> Vec<str> {
+    let b: [u8] = name
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..b.len() + 1 {
+        let (c, was): (u8, u8) = (if i < b.len() { b[i] } else { '/' }, if i > 0 { b[i - 1] } else { '/' })
+        let goes_on = c >= 128 || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')
+        let hump = c >= 'A' && c <= 'Z' && was >= 'a' && was <= 'z'
+        if goes_on && !hump { continue }
+        if i > from { out.push(name[from..i].lower()) }
+        from = if hump { i } else { i + 1 }
+    }
+    out
+}
+priv fn ends_in(low: str, ends: str) -> bool { ends.split(" ").any({ e => low.ends_with(e) }) }
+
+/// A file that holds tests, by its place and name.
+pub fn is_test_file(rel: str) -> bool {
+    let w = name_words(rel)
+    if w.any({ x => any_of(x, "test tests spec specs testing") }) { return true }
+    let parts = rel.lower().split("/")
+    let name = parts[parts.len() - 1]
+    name.starts_with("test_") || name == "conftest.py"
+}
+/// Words, tables and pictures, which no test is about.
+pub fn is_plain(rel: str) -> bool { !is_build(rel) && ends_in(rel.lower(), ".md .mdx .txt .rst .adoc .png .jpg .jpeg .gif .svg .ico .webp .pdf .csv .tsv .log license licence changelog authors .gitignore .ttf .otf .woff .woff2") }
+
+priv fn last_name(rel: str) -> str {
+    let low = rel.replace("\\", "/").lower()
+    let parts = low.split("/")
+    parts[parts.len() - 1].clone()
+}
+priv fn is_lock(rel: str) -> bool { any_of(last_name(rel), "cargo.lock package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb poetry.lock uv.lock pipfile.lock gemfile.lock composer.lock go.sum flake.lock packages.lock.json mix.lock blood.lock pubspec.lock deno.lock") }
+priv fn is_build(rel: str) -> bool {
+    let n = last_name(rel)
+    any_of(n, "makefile gnumakefile justfile rakefile gemfile build.rs cargo.toml package.json go.mod go.work pyproject.toml setup.py setup.cfg requirements.txt pipfile cmakelists.txt meson.build build.gradle build.gradle.kts settings.gradle settings.gradle.kts gradle.properties pom.xml build workspace module.bazel build.zig build.zig.zon build.sbt mix.exs composer.json pubspec.yaml package.swift flake.nix blood.toml taskfile.yml deno.json configure.ac") || ends_in(n, ".csproj .fsproj .vcxproj .sln .gemspec .cabal .cmake .mk .bazel .podspec") || (n.starts_with("requirements") && n.ends_with(".txt")) || any_of(n, "webpack.config.js vite.config.js vite.config.ts rollup.config.js next.config.js babel.config.js tsconfig.json")
+}
+priv fn is_ci(rel: str) -> bool {
+    let low = rel.replace("\\", "/").lower()
+    for x in [".github/workflows/", ".github/actions/", ".circleci/", ".buildkite/", ".gitea/workflows/", ".forgejo/workflows/"] { if low.starts_with(x) || low.contains("/$x") { return true } }
+    any_of(last_name(rel), ".gitlab-ci.yml jenkinsfile azure-pipelines.yml .travis.yml bitbucket-pipelines.yml .drone.yml appveyor.yml .appveyor.yml .cirrus.yml cloudbuild.yaml")
+}
+priv fn is_deploy(rel: str) -> bool {
+    let n = last_name(rel)
+    n.starts_with("dockerfile") || n.starts_with("docker-compose") || any_of(n, "compose.yml compose.yaml procfile vercel.json netlify.toml fly.toml app.yaml serverless.yml nginx.conf") || ends_in(n, ".dockerfile .tf .tfvars .service") || name_words(rel).any({ x => any_of(x, "deploy deployment deployments k8s kubernetes helm terraform ansible") })
+}
+priv fn is_hook(rel: str) -> bool {
+    let low = rel.replace("\\", "/").lower()
+    low.starts_with(".husky/") || low.starts_with(".githooks/") || any_of(last_name(rel), ".pre-commit-config.yaml lefthook.yml .envrc")
+}
+priv fn is_settings(rel: str) -> bool {
+    let low = rel.replace("\\", "/").lower()
+    let n = last_name(rel)
+    low.starts_with(".vscode/") || low.starts_with(".idea/") || low.starts_with(".scarlet/") || low.starts_with(".claude/") || ends_in(n, ".toml .yaml .yml .ini .conf .cfg .properties .plist .reg .editorconfig .gitattributes rc .config") || any_of(n, "settings.py config.py settings.json config.json .env.example") || (n.ends_with(".json") && name_words(rel).any({ x => any_of(x, "config configs settings") }))
+}
+priv fn is_secure(rel: str) -> bool { name_words(rel).any({ x => any_of(x, "auth authn authz authentication authorization authorize login logout signin signup password passwords passwd credential credentials crypto cryptography cipher encrypt encryption decrypt jwt oauth oauth2 sso saml totp mfa 2fa permission permissions acl rbac security secret secrets csrf cors sanitize sanitizer sandbox certificate certificates") }) }
+priv fn is_database(rel: str) -> bool { rel.lower().ends_with(".sql") || name_words(rel).any({ x => any_of(x, "migration migrations migrate schema") }) }
+
+/// How much this change is worth a look before the others, and why in two or three words; "" for no special reason. `tested`: a test
+/// changes with it.
+pub fn weigh(t: Touch, tested: bool) -> (u64, str) {
+    let all = t.more + t.less
+    let (rank, why): (u64, str) = if t.gone { (100, "deleted file") } else if is_secret(t.rel) { (95, "keys or secrets") } else if is_test_file(t.rel) { if t.less > t.more + 3 { (58, "fewer test lines") } else if all >= LARGE { (20, "large edit") } else { (5, "") } } else if is_plain(t.rel) { if all >= LARGE { (20, "large edit") } else { (2, "") } } else if is_secure(t.rel) { (90, "about security") } else if is_ci(t.rel) { (80, "runs in CI") } else if is_hook(t.rel) { (78, "runs by itself") } else if is_deploy(t.rel) { (75, "for deployment") } else if is_database(t.rel) { (70, "database change") } else if is_lock(t.rel) { (45, "lock file") } else if is_build(t.rel) { (65, "build file") } else if is_settings(t.rel) { (60, "settings file") } else if all >= LARGE { (55, "large edit") } else if t.moved { (40, "other name") } else if t.more > 0 && !tested { (if all > SMALL { 30 } else { 12 }, "no test") } else { (if all > SMALL { 25 } else { 10 }, "") }
+    (rank * 1_000_000 + std.num.min(all, 999_999), why)
+}

@@ -1,0 +1,62 @@
+/// Risky changes come first, and the order stands still while somebody reads.
+namespace scarlet
+
+priv fn Desk.line(k: Desk) -> str {
+    let out: Vec<str> = []
+    for i in k.r.s.lined_up() { out.push("${k.r.s.tabs[i].name}${if k.r.s.risk(i).1.is_empty() { "" } else { " (${k.r.s.risk(i).1})" }}") }
+    std.text.join(out, ", ")
+}
+priv fn lineup_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    put("/p/old.rs", "old\n")?
+    put("/p/app.toml", "a = 1\n")?
+    put("/p/readme.md", "Read me\n")?
+    k.does(.Got(.Touched { no: k.r.s.no, rels: ["old.rs"] }))
+    k.r.s.chat.without = "a.rs"
+    k.asks("Change it all")
+    let _ = k.question()
+    k
+}
+priv fn Desk.here(k: Desk) -> str { k.r.s.tabs[k.r.s.at].name.clone() }
+
+test "risky changes come first with their reason, and next and previous go the same way" {
+    provide { std.sys.MemFs } {
+        let k = lineup_desk()?
+        let _ = k.takes([read("b.rs"), read("app.toml"), read("readme.md"), read("a.rs"), edit("readme.md", "Read me", "Read this"), edit("b.rs", "bee", "cow"), edit("app.toml", "a = 1", "a = 2"), del_file("old.rs")])
+        assert k.line() == "old.rs (deleted file), app.toml (settings file), b.rs (no test), readme.md"
+        k.looks()
+        k.says("Done.")
+        k.does(.Row("a.rs"))
+        let way: str = ""
+        for _ in 0u64..5 {
+            k.review(.Go(.Ahead))
+            way.push("${k.here()} ")
+        }
+        assert way == "old.rs app.toml b.rs readme.md old.rs "
+        k.review(.Go(.Back))
+        assert k.here() == "readme.md"
+        // What was decided leaves no hole: on from where it was.
+        k.does(.Row("app.toml"))
+        k.review(.File { id: k.r.s.tabs[k.r.s.at].id, yes: true })
+        k.review(.Go(.Ahead))
+        assert k.here() == "b.rs" && k.line() == "old.rs (deleted file), b.rs (no test), readme.md"
+    }
+}
+test "the order doesn't jump once somebody reads, and a new one comes behind" {
+    provide { std.sys.MemFs } {
+        let k = lineup_desk()?
+        let _ = k.takes([read("b.rs"), read("app.toml"), edit("b.rs", "bee", "cow")])
+        let _ = k.takes([edit("app.toml", "a = 1", "a = 2")])
+        assert k.line() == "app.toml (settings file), b.rs (no test)"
+        k.review(.Go(.Ahead))
+        let _ = k.takes([del_file("old.rs"), ("propose_file", "{\"path\":\"tests/b.rs\",\"text\":\"fine\\n\"}")])
+        // The reason goes with the test that came, the place stays.
+        assert k.line() == "app.toml (settings file), b.rs, old.rs (deleted file), b.rs"
+        // All decided: the next ones are in order again.
+        k.review(.All(true))
+        k.does(.SaveAll)
+        k.says(LATER)
+        let _ = k.takes([read("readme.md"), edit("readme.md", "Read me", "Read this"), edit("app.toml", "a = 2", "a = 3")])
+        assert k.line().starts_with("app.toml (settings file), readme.md")
+    }
+}

@@ -87,9 +87,13 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         let held = s.hold.is_some()
         // Only while somebody can say what is under the pointer.
         let served = !t.faults.is_empty() || (if s.server_here() is .Some(k) { able(s.serve.all[k].stand).is_some() } else { false })
-        v.on_input { move e => code_input(e, held, served) }
+        // Beside a changed line a remark can be written.
+        let rim = if t.blocks.is_empty() { 0.0 } else { left - 18.0 }
+        let over = s.remarks.over.is_some()
+        v.on_input { move e => if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else { code_input(e, held, served) } }
         draw_spotted(mut v, look, signs)
-        draw_hunk_deeds(mut v, t, w, h)
+        draw_hunk_deeds(mut v, look, t, w, h)
+        draw_remarks_in(mut v, look, s, t, w, h)
     }
 }
 

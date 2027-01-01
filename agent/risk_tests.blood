@@ -1,0 +1,24 @@
+/// Which changes come first, and why.
+namespace scarlet.agent
+
+priv fn why(rel: str, more: u64 = 3, less: u64 = 1, tested: bool = false) -> str { weigh(Touch { rel: rel.clone(), more, less }, tested).1 }
+
+test "every risky place has its reason in a few words, and plain ones have none" {
+    for (rel, x) in [(".github/workflows/ci.yml", "runs in CI"), (".gitlab-ci.yml", "runs in CI"), ("Jenkinsfile", "runs in CI"), ("Dockerfile", "for deployment"), ("infra/main.tf", "for deployment"), ("k8s/web.yaml", "for deployment"), (".husky/pre-commit", "runs by itself"), ("Makefile", "build file"), ("crates/a/Cargo.toml", "build file"), ("package.json", "build file"), ("package-lock.json", "lock file"), ("requirements-dev.txt", "build file"), ("App.csproj", "build file"), (".vscode/settings.json", "settings file"), ("config/app.json", "settings file"), ("app.toml", "settings file"), (".eslintrc", "settings file"), ("src/auth/login.rs", "about security"), ("UserPasswordForm.tsx", "about security"), ("certs/site.pem", "keys or secrets"), (".env", "keys or secrets"), ("db/migrations/004_users.py", "database change"), ("a.sql", "database change"), ("src/list.rs", "no test"), ("README.md", ""), ("logo.svg", "")] { assert "$rel: ${why(rel)}" == "$rel: $x" }
+    // Names that only look like it.
+    for rel in ["src/author.rs", "src/tokens.rs", "src/testament.rs", "src/latest.rs", "src/keyboard.rs", "src/aclass.rs", "building.py"] { assert "$rel: ${why(rel)}" == "$rel: no test" }
+}
+test "tests are known by their place and name, and taking lines out of them is told" {
+    for x in ["tests/a.rs", "src/list_test.go", "src/list.test.ts", "spec/list_spec.rb", "src/ListTest.java", "test_list.py", "app/a_tests.blood", "src/__tests__/a.js"] { assert is_test_file(x) && why(x) == "" }
+    for x in ["src/latest.rs", "src/contest.py", "src/attestation.go"] { assert !is_test_file(x) }
+    assert why("tests/a.rs", 1, 9) == "fewer test lines" && why("src/auth/login.rs", 1, 1, true) == "about security" && why("src/list.rs", 3, 1, true) == ""
+}
+test "deleted files come first, small ones last" {
+    let all: Vec<Touch> = []
+    for (rel, n) in [("README.md", 2u64), ("src/a.rs", 3), ("src/b.rs", 60), ("src/c.rs", 400), ("app.toml", 1), ("package.json", 1), (".github/workflows/x.yml", 1), ("src/auth.rs", 1), ("tests/a.rs", 9)] { all.push(Touch { rel: rel.clone(), more: n }) }
+    all.push(Touch { rel: "old.txt", gone: true, less: 1 })
+    all.sort_by { x, y => weigh(y, false).0.cmp(weigh(x, false).0) }
+    let out: str = ""
+    for x in all { out.push("${x.rel} ") }
+    assert out == "old.txt src/auth.rs .github/workflows/x.yml package.json app.toml src/c.rs src/b.rs src/a.rs tests/a.rs README.md "
+}

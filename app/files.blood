@@ -294,6 +294,8 @@ fn State.close_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
 }
 
 priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
+    s.note_closed(i)
+    s.keep_remarks(i)
     let _ = s.tabs.remove(i) ?? return
     if s.at > i || s.at >= s.tabs.len() { s.at = if s.at > 0 { s.at - 1 } else { 0 } }
     if s.tabs.is_empty() { s.find = .None } else { s.show(s.at, mut c) }
@@ -385,6 +387,7 @@ priv fn State.reload(mut s: State, i: u64) {
 // News
 
 priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
+    s.back_hears(n)
     match move n {
         .Opened { no, root, file, entries } => {
             if no != s.asked_no { return }
@@ -410,6 +413,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 s.tabs[i].fate = .Stays
                 s.tabs[i].guest = 0
                 s.tabs[i].moving = false
+                s.tabs[i].remarks = []
+                s.tabs[i].saying = .None
                 s.tabs[i].put_blocks([])
             }
             s.at = 0
@@ -523,6 +528,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
         .Fetched { path, text: x } => if !s.heard_queue(path, x) { s.heard_talk(path, x) }
+        .Peeked { .. } | .Brought { .. } => {}
     }
 }
 

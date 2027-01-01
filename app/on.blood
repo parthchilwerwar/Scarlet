@@ -28,6 +28,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Key(x) => s.on_key(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
+        .Remark(x) => s.on_remark(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
         .Git(x) => s.on_git(move x, mut c)
         .Serve(x) => s.on_serve(move x, mut c)
@@ -47,6 +48,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         if s.tabs[i].guest != 0 { s.tabs[i].dropped = 0 }
         if s.tabs[i].dropped > 0 {
             s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.")
+            s.note_dropped(i, s.tabs[i].dropped)
             s.tabs[i].dropped = 0
             // What the person wrote in a new file is theirs.
             if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
@@ -54,12 +56,17 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     }
     s.tend_guest()
     s.tend_agents()
+    s.tend_back()
+    s.tend_remarks(mut c)
+    s.tend_decisions()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
     s.tend_offers()
     s.tend_runs(mut c)
     s.tend_servers()
     s.fit_shell()
+    s.tend_proof()
+    s.tend_lineup()
     s.tend_card()
     s.tend_queue(mut c)
     s.tend_notices()
@@ -114,6 +121,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.hush()
         }
         .Close => {
+            if s.back_to.open && s.ask.is_none() && s.sheet.is_none() && s.menu.is_none() && s.pick.is_none() {
+                s.on_back(.Close, mut c)
+                return
+            }
             if s.ask.is_none() && s.menu.is_none() && s.pick.is_none() && s.sheet.is_none() && (s.serve.list.is_some() || s.serve.card.is_some()) {
                 s.serve.list = .None
                 s.serve.card = .None
@@ -153,6 +164,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.wake()
         }
         .Quit => c.quit()
+        .Press { x, y, .. } if s.is_beside(x, y) => s.press_beside(y, mut c)
         .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
         _ => if s.chat.writing { s.write_ask(m) } else if s.has_tab() {
             if s.list_takes(m) { return }
