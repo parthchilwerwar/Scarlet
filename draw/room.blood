@@ -37,12 +37,20 @@ priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     gap(mut v, "g", 10.0)
     draw_room_bar(mut v, s, room)
     gap(mut v, "g2", 8.0)
-    v.row("key", ui.Box { h: px(20.0), gap: 14.0, align: .Center }) { v =>
+    // All of it in one row: with long numbers under shorter names.
+    let st = type_of(12.0, REGULAR, DIM)
+    let names: Vec<str> = []
+    let all: f32 = 0.0
+    for (k, n) in r.sums {
+        names.push("${k.name()} ${short(n)}")
+        all += wide(mut v, names[names.len() - 1], st) + 28.0
+    }
+    if all - 14.0 > room { for i in 0..names.len() { names[i] = "${match r.sums[i].0 { .Project => "Project", .Results => "Results", .Talk => "Chat", _ => r.sums[i].0.name() }} ${short(r.sums[i].1)}" } }
+    v.row("key", ui.Box { h: px(20.0), gap: if all - 14.0 > room { 8.0 } else { 14.0 }, align: .Center }) { v =>
         for i in 0..r.sums.len() {
-            let (k, n) = r.sums[i]
             v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
-                dot(mut v, sort_ink(k))
-                word(mut v, "t", "${k.name()} ${short(n)}", type_of(12.0, REGULAR, DIM))
+                dot(mut v, sort_ink(r.sums[i].0))
+                word(mut v, "t", names[i], st)
             }
         }
     }

@@ -54,15 +54,14 @@ priv fn counted(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, n: u64, l
 }
 priv fn few(n: u64) -> str { if n > 999 { "999+" } else { "$n" } }
 
-/// In the status bar: how far the branch is from the one on the server. Behind it is everything that can be done about it.
-fn draw_apart(mut v: ui.View<Msg>, look: Look, s: State) {
+/// In the status bar: how far the branch is from the one on the server. Behind it is everything that can be done about it. While
+/// there is nothing to do it is there only when `still`.
+fn draw_apart(mut v: ui.View<Msg>, look: Look, s: State, still: bool) {
     let .Some(r) = s.git.now else { return }
-    if !has_far(r) || r.halfway.is_some() { return }
+    if !s.shows_apart(r, still) { return }
     let (ahead, behind) = (ahead_of(r), if r.away is .Some(a) { a.behind } else { 0 })
     let hot = v.hover_within(v.scope_id().child("apart"))
     let fg = if hot { TEXT } else { DIM }
-    // Where there is little room, only what there is to do.
-    if s.git.busy.is_empty() && ahead + behind == 0 && s.mid_w() < 440.0 { return }
     v.row("apart", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(.MenuOpen { x: s.width_of(.Files) + 8.0, y: s.h, of: .Far })
         let st = type_of(12.0, MEDIUM, fg)
@@ -83,14 +82,22 @@ fn draw_apart(mut v: ui.View<Msg>, look: Look, s: State) {
     tip(mut v, apart_words(r), hot)
 }
 
-/// About how wide the branch and its numbers are in the status bar.
-fn branch_w(mut v: ui.View<Msg>, s: State) -> f32 {
+priv fn State.shows_apart(s: State, r: project.RepoState, still: bool) -> bool {
+    has_far(r) && r.halfway.is_none() && (still || !s.git.busy.is_empty() || ahead_of(r) > 0 || (if r.away is .Some(a) { a.behind > 0 } else { false }))
+}
+
+/// How wide the branch and its numbers are in the status bar, with its name at most `most` wide.
+fn branch_w(mut v: ui.View<Msg>, s: State, most: f32, still: bool) -> f32 {
     let .Some(r) = s.git.now else { return 0.0 }
     let st = type_of(12.0, MEDIUM, DIM)
+    let out = 31.0 + std.f32.min(wide(mut v, r.branch, st), most)
+    if r.changes.len() + r.more > 0 { out += 5.0 + wide(mut v, "${r.changes.len() + r.more}", st) }
+    if r.halfway is .Some(h) { out += 5.0 + wide(mut v, begun(h).0, st) }
+    if !s.shows_apart(r, still) { return out }
+    out += 26.0
+    if s.git.stops && !s.git.busy.is_empty() { return out + wide(mut v, s.git.busy, st) }
     let (ahead, behind) = (ahead_of(r), if r.away is .Some(a) { a.behind } else { 0 })
-    let out = 50.0 + std.f32.min(wide(mut v, r.branch, st), 110.0)
-    if r.changes.len() > 0 { out += 5.0 + wide(mut v, "${r.changes.len() + r.more}", st) }
-    if r.halfway is .Some(h) { return out + 5.0 + wide(mut v, begun(h).0, st) }
+    if ahead + behind == 0 { return out + 13.0 }
     for n in [ahead, behind] { if n > 0 { out += 18.0 + wide(mut v, few(n), st) } }
     out
 }

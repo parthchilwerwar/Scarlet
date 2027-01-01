@@ -77,20 +77,24 @@ fn draw_counted(mut v: ui.View<Msg>, look: Look, t: Tab) {
     tip(mut v, "Next problem", hot)
 }
 
-/// How the server for the open file does. It opens a menu with what can be done about it.
-fn draw_server(mut v: ui.View<Msg>, look: Look, s: State) {
-    let .Some(k) = s.server_here() else { return }
-    let x = s.serve.all[k]
+/// How the server for the open file does: in a sentence, in a word, or only its name.
+fn State.server_words(s: State, brief: u64) -> Option<(str, Option<Sign>)> {
+    let .Some(k) = s.server_here() else { return .None }
     let name = project.lang_name(LANGS[k])
-    let (words, what): (str, Option<Sign>) = match x.stand {
+    let (words, what): (str, Option<Sign>) = match s.serve.all[k].stand {
         .Off | .There => ("$name: off", .None)
         .Missing => ("$name: no server", .None)
-        .Starting => ("$name is starting", .None)
-        .Reading(_) => ("$name is reading the project", .None)
-        .Ready(_) => (name, .Some(.Check))
-        .Again(n) => ("$name starts again, $n of 3", .Some(.Warning))
-        .Broken(_) => ("$name has ended", .Some(.Warning))
+        .Starting => (if brief > 0 { "$name: starting" } else { "$name is starting" }, .None)
+        .Reading(_) => (if brief > 0 { "$name: reading" } else { "$name is reading the project" }, .None)
+        .Ready(_) => (name.clone(), .Some(.Check))
+        .Again(n) => (if brief > 0 { "$name: again" } else { "$name starts again, $n of 3" }, .Some(.Warning))
+        .Broken(_) => (if brief > 0 { "$name: ended" } else { "$name has ended" }, .Some(.Warning))
     }
+    .Some((if brief > 1 { name } else { words }, what))
+}
+/// It opens a menu with what can be done about it.
+fn draw_server(mut v: ui.View<Msg>, look: Look, s: State, brief: u64) {
+    let .Some((words, what)) = s.server_words(brief) else { return }
     let hot = v.hover_within(v.scope_id().child("server"))
     v.row("server", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(.MenuOpen { x: s.width_of(.Files) + s.mid_w() - SERVER_W - 8.0, y: s.h, of: .Server })

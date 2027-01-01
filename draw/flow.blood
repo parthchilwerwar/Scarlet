@@ -79,13 +79,13 @@ fn height_of(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 {
         h
     }
 }
-/// Paints a part with its corner at `x`, `y`, as far as it is between 0 and `h`.
-fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32) {
+/// Paints a part with its corner at `x`, `y`, as far as it is between 0 and `h`, and no row that begins above `least`.
+fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32, least: f32 = -1000.0) {
     look.flows.all.with { mut all => if all.at.get_cloned(id) is .Some(i) {
         for (r, light) in all.list[i].grounds { if y + r.y < h && y + r.y + r.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + r.x, y: y + r.y, w: r.w, h: r.h }, fill: white(light), radius: 4.0 }) } }
         for b in all.list[i].bits {
             let at = y + b.y
-            if at > h || at + b.h < 0.0 { continue }
+            if at > h || at + b.h < 0.0 || at < least { continue }
             let _ = v.paint_text(b.text, ui.PaintText { at: ui.Rect { x: x + b.x, y: at, w: b.w + 40.0, h: b.h }, color: ink(b.rgb), font: b.font })
             if b.under { box(mut v, x + b.x, at + b.h - 4.0, b.w, 1.0, ink(b.rgb, 0.6)) }
             if b.gone { box(mut v, x + b.x, at + b.h * 0.5, b.w, 1.0, ink(b.rgb)) }
