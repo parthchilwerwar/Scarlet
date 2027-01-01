@@ -256,3 +256,23 @@ test "only so much is kept: the oldest steps go first, and too large a file is n
         assert n == 9
     }
 }
+
+test "a file that couldn't be deleted or renamed is no step of the way" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Tidy up")
+        let _ = k.question()
+        let _ = k.takes([del_file("old.rs"), ren_file("name.rs", "src/named.rs")])
+        k.says("Done.")
+        // Somebody else was faster.
+        put("/p/old.rs", "other\n")?
+        k.review(.All(true))
+        assert on_disk("/p/old.rs") == "other\n" && k.places() == "You accepted changes: name.rs\nTidy up: 1 file changed since\n"
+        // What the person fails to do by themselves has nothing to do with it.
+        put("/p/x.rs", "")?
+        k.r.s.jobs.push(.Rename { no: k.r.s.no, from: "name.rs", to: "x.rs" })
+        k.settle()
+        assert k.places() == "You accepted changes: name.rs\nTidy up: 1 file changed since\n"
+    }
+}

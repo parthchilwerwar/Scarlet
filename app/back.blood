@@ -70,6 +70,8 @@ pub struct Back {
     priv changed: bool = false
     /// The tabs in which something is accepted by this message: number, place, text before, and whether the file is a new one.
     priv noted: Vec<(u64, str, str, bool)> = []
+    /// Files that are being deleted, renamed or brought back. Only then a failure is about us.
+    priv going: Vec<str> = []
     /// The chosen place, counted from the newest one.
     pub at: u64 = 0
     /// The disk was looked at since the page was opened.
@@ -216,6 +218,7 @@ fn State.fate_yes(mut s: State, i: u64) {
     if s.tabs[i].guest != 0 || s.chat.talk.id.is_empty() { return }
     let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
     s.back_for()
+    if s.tabs[i].fate is .Goes | .Moves(_) { s.back_to.going.push(rel.clone()) }
     let mute = s.is_mute(rel)
     match s.tabs[i].fate {
         .Goes => {
@@ -421,10 +424,22 @@ fn State.back_hears(mut s: State, n: project.News) {
             s.plan_back()
         }
         .Touched { no, .. } => if no == s.no && s.back_to.open { s.peek_back() }
-        .NotDone { rel, .. } => if !rel.is_empty() { s.not_turned(rel) }
-        .Brought { no, rel } => if no == s.no { s.look_at(rel) }
+        .NotDone { rel, .. } => if s.landed_back(rel) { s.not_turned(rel) }
+        .Brought { no, rel } => if no == s.no {
+            let _ = s.landed_back(rel)
+            s.look_at(rel)
+        }
+        .Removed { rel, .. } => { let _ = s.landed_back(rel) }
+        .Renamed { from, .. } => { let _ = s.landed_back(from) }
         _ => {}
     }
+}
+
+/// What was to happen to this file did, or didn't. False when it wasn't ours.
+priv fn State.landed_back(mut s: State, rel: str) -> bool {
+    let n = s.back_to.going.len()
+    s.back_to.going.retain { x => x != rel }
+    s.back_to.going.len() != n
 }
 
 /// A file on the way back: where it is by now, and what it holds.
@@ -644,7 +659,7 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
     let what: Vec<str> = []
     if !done.is_empty() { what.push(agent.count_of(done.len(), "file")) }
     if talk { what.push(if what.is_empty() { "The chat" } else { "the chat" }) }
-    s.note = .Some(Note { what: "You went back", why: "${std.text.join(what, " and ")} as before. To undo it, go back once more, to before “You went back”.", fine: true })
+    s.note = .Some(Note { what: "You went back", why: "${std.text.join(what, " and ")} as before. This can be undone in the same list.", fine: true })
     if talk && s.agent.shown { c.focus(ask_id()) } else { s.go_home(mut c) }
 }
 /// The talk with these messages. What the agent still proposes goes, for it belongs to what was said.
@@ -679,6 +694,7 @@ priv fn State.take_back(mut s: State, t: Taking, mut leg: Leg) {
         leg.files.push(Turned { rel: t.to.clone(), act: "came", now: if whole { t.raw.clone() } else { s.hold_text(t.then ?? "", mute) }, mute })
         // A text that something older was taken out of isn't the one that is kept.
         if whole && (t.then.is_none() || project.key_of(t.then ?? "") == t.raw) {
+            s.back_to.going.push(t.to.clone())
             s.jobs.push(.Bring { no: s.no, rel: t.to.clone(), dir: s.back_dir(), key: t.raw.clone() })
             return
         }
@@ -695,6 +711,7 @@ priv fn State.take_back(mut s: State, t: Taking, mut leg: Leg) {
         let loose = if open is .Some(i) { s.tabs[i].is_unsaved() } else { false }
         leg.files.push(Turned { rel: t.rel.clone(), act: "went", was: s.hold_text(now, mute), loose, mute })
         if loose { if open is .Some(i) { s.lose_tab(i) } }
+        if known.is_some() { s.back_to.going.push(t.rel.clone()) }
         if known.is_some() { s.jobs.push(.Remove { no: s.no, rel: t.rel.clone(), shown: .Some(project.Shown { led, stamp: known }), keep: if mute { "" } else { s.back_dir() } }) }
         return
     }
@@ -715,6 +732,7 @@ priv fn State.take_back(mut s: State, t: Taking, mut leg: Leg) {
     if t.rel != t.to {
         leg.files.push(Turned { rel: t.rel.clone(), act: "moved", to: t.to.clone(), mute })
         if s.tab_at(path) is .Some(i) { s.tabs[i].moving = true }
+        s.back_to.going.push(t.rel.clone())
         s.jobs.push(.Rename { no: s.no, from: t.rel.clone(), to: t.to.clone() })
     }
 }
