@@ -7,7 +7,7 @@ const BOX_ROWS: u64 = 9
 
 fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     look.flows.check(mut v)
-    let low = ask_h(mut v, s, w) + changed_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
+    let low = ask_h(mut v, s, w) + changed_h(s) + remarks_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
             title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.has_guest() { s.guest_called() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
@@ -27,6 +27,7 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         draw_plea(mut v, look, s, w)
         draw_check(mut v, look, s, w)
         draw_changed(mut v, look, s, w)
+        draw_remarks(mut v, look, s, w)
         draw_box(mut v, look, s, w)
     }
 }
@@ -45,7 +46,7 @@ priv enum Deed {
     /// The step `nth` of the message `said` printed something, which can be read: over so many points of width and height.
     Output { said: u64, nth: u64, w: f32, h: f32 }
     /// What really happened: pressed, it shows more of it.
-    Proof { w: f32, h: f32 }
+    Proof { w: f32, h: f32, cut: f32 }
 }
 
 priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
@@ -68,7 +69,8 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
         if s.proof.now.is_some() {
             let tall = proof_h(mut v, s, room) - PROOF_GAP
             paint_proof(mut v, s, y, h, room)
-            if y >= 0.0 && y < h && tall > 0.0 { deeds.push((.Proof { w: room, h: tall }, SIDE_PAD, y)) }
+            let cut = std.f32.max(0.0 - y, 0.0)
+            if y < h && tall - cut > 8.0 { deeds.push((.Proof { w: room, h: tall, cut }, SIDE_PAD, y + cut)) }
         }
         if most > 0.0 {
             let long = std.f32.max(h * h / all, 28.0)
@@ -81,7 +83,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Code(id) => icon(mut v, look, "copy", if ch.copied == id { .Check } else { .Copy }, if ch.copied == id { "Copied" } else { "Copy code" }, .Chat(.CopyCode(id)), 26.0, 14.0)
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
-                    .Proof { w: long, h: tall } => draw_proof(mut v, look, s, long, tall)
+                    .Proof { w: long, h: tall, cut } => draw_proof(mut v, look, s, long, tall, cut)
                     .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
                     .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))

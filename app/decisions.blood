@@ -57,10 +57,10 @@ priv fn State.proposed_here(s: State, rel: str) -> bool {
     } } }
     false
 }
-priv fn State.decided(mut s: State, rel: str, of: Matter, how: Ruling) {
+priv fn State.decided(mut s: State, rel: str, of: Matter, how: Ruling, why: str = "") {
     if s.decisions.talk != s.chat.talk.id { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
     if how is .No { s.note_denied(rel) }
-    s.decisions.all.push(Decision { rel: rel.clone(), of: of.clone(), how })
+    s.decisions.all.push(Decision { rel: rel.clone(), of: of.clone(), how, why: why.clone() })
     s.decisions.fresh = true
 }
 /// The person's word on the changes of the tab `i` that `which` names, before they go into its text, or away.
@@ -69,13 +69,15 @@ fn State.note_lines(mut s: State, i: u64, how: Ruling, which: (u64) -> bool) {
     if how is .Yes { s.before_yes(i) }
     let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
     if !s.proposed_here(rel) { return }
-    let b = s.tabs[i].doc.buf
-    let all: Vec<Matter> = []
+    let b = s.tabs[i].doc.buf.clone()
+    let all: Vec<(Matter, str)> = []
     for k in 0..s.tabs[i].blocks.len() { if which(k) {
-        let x = s.tabs[i].blocks[k]
-        all.push(.Lines { line: b.line_of(x.from) + 1, old: first_line(b.slice(x.from, x.to)), new: first_line(x.text) })
+        let x = s.tabs[i].blocks[k].clone()
+        let of: Matter = .Lines { line: b.line_of(x.from) + 1, old: first_line(b.slice(x.from, x.to)), new: first_line(x.text) }
+        // What the person said about it goes with their no.
+        all.push((of, if how is .No { s.why_lines(i, k) } else { "" }))
     } }
-    for m in all { s.decided(rel, m, how) }
+    for (m, why) in all { s.decided(rel, m, how, why) }
 }
 /// The same about the file itself.
 fn State.note_fate(mut s: State, i: u64, how: Ruling) {
@@ -83,7 +85,7 @@ fn State.note_fate(mut s: State, i: u64, how: Ruling) {
     if how is .Yes { if s.tabs[i].fate is .New { s.before_yes(i) } else { s.fate_yes(i) } }
     let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
     let of: Matter = match s.tabs[i].fate { .Stays => return, .New => .New, .Goes => .Goes, .Moves(to) => .Moves(to.clone()) }
-    if s.proposed_here(rel) { s.decided(rel, of, how) }
+    if s.proposed_here(rel) { s.decided(rel, of, how, if how is .No { s.take_why(i) { x => !x.loose } } else { "" }) }
 }
 /// So many changes of a tab are gone, because the person wrote in their lines.
 fn State.note_dropped(mut s: State, i: u64, n: u64) {
@@ -111,7 +113,8 @@ pub fn State.has_decided(s: State) -> bool { (!s.decisions.all.is_empty() || !s.
 
 /// After every message: goes on when everything is decided and something is left.
 fn State.tend_decisions(mut s: State) {
-    if !s.decisions.fresh || s.chat.busy || s.is_reviewing() || s.wanted() != 0 || s.ending { return }
+    // Who still writes remarks isn't done.
+    if !s.decisions.fresh || s.chat.busy || s.is_reviewing() || !s.remarks_open().is_empty() || s.wanted() != 0 || s.ending { return }
     s.decisions.fresh = false
     let n = s.chat.talk.said.len()
     if !s.has_decided() || n == 0 || !s.settings.prefs.go_on || s.decisions.times >= ONWARD_MOST { return }
@@ -154,6 +157,7 @@ fn State.told_decisions(mut s: State) { s.decisions = Decisions { talk: s.chat.t
 fn State.decision_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
     if s.has_decided() && !s.chat.busy { out.push(Command { name: "Have the agent go on", msg: .Review(.GoOn) }) }
+    if !s.remarks_open().is_empty() { out.push(Command { name: "Send the remarks to the agent", msg: .Remark(.Send) }) }
     if s.proof.now.is_some() { out.push(Command { name: if s.proof.open { "Show less of what really happened" } else { "Show what really happened" }, msg: .Review(.Proof) }) }
     if !s.chat.talk.said.is_empty() { out.push(Command { name: "Go back to before a change", msg: .Back(.Open) }) }
     out

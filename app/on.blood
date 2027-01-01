@@ -26,6 +26,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Key(x) => s.on_key(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
         .Quick(x) => s.on_quick(move x, mut c)
+        .Remark(x) => s.on_remark(move x, mut c)
         .Shell(x) => s.on_shell(move x, mut c)
         .Git(x) => s.on_git(move x, mut c)
         .Serve(x) => s.on_serve(move x, mut c)
@@ -53,6 +54,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     }
     s.tend_guest()
     s.tend_back()
+    s.tend_remarks(mut c)
     s.tend_decisions()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
@@ -152,6 +154,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             s.wake()
         }
         .Quit => c.quit()
+        .Press { x, y, .. } if s.is_beside(x, y) => s.press_beside(y, mut c)
         .Press { .. } | .Pull { .. } | .PullOn | .Release => if s.has_tab() { s.hand_on(m) }
         _ => if s.chat.writing { s.write_ask(m) } else if s.has_tab() {
             if s.list_takes(m) { return }

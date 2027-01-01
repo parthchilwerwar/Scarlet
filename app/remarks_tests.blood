@@ -1,0 +1,224 @@
+/// A word of the person on a line: it keeps to its line, and goes back to the agent.
+namespace scarlet
+
+priv fn Desk.remark(mut k: Desk, move m: RemarkMsg) needs { std.sys.Fs } { k.tells(.Remark(move m)) }
+/// Writes a remark at the caret, `down` lines below the first one.
+priv fn Desk.remarks(mut k: Desk, words: str, down: u64 = 0) needs { std.sys.Fs } {
+    k.remark(.Here)
+    for _ in 0..down { k.remark(.Step(.Ahead)) }
+    k.remark(.Text(words.clone()))
+    k.remark(.Keep)
+}
+priv fn Desk.open_ones(k: Desk) -> str {
+    let out: str = ""
+    for x in k.r.s.remarks_open() { out.push("${remark_place(x)} [${x.quote}] ${x.words}\n") }
+    out
+}
+/// What the person's last message said.
+priv fn Desk.wrote(k: Desk) -> str {
+    let n = k.r.s.chat.talk.said.len()
+    while n > 0 {
+        n -= 1
+        if k.r.s.chat.talk.said[n].mine { return k.r.s.chat.talk.said[n].text.clone() }
+    }
+    ""
+}
+/// Ten lines; in the second and the eighth a change, the first one with two new lines.
+priv fn remark_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = decided_desk()?
+    let _ = k.takes([read("ten.rs"), read("b.rs"), edit("ten.rs", "line 2\n", "two\ntwo and a half\n"), edit("ten.rs", "line 8\n", "eight\n"), edit("b.rs", "bee", "cow")])
+    k.says("Done.")
+    k.does(.Row("ten.rs"))
+    k.r.s.review_first()
+    k
+}
+/// The caret at the first change.
+priv fn State.review_first(mut s: State) { s.tabs[s.at].doc.place(s.tabs[s.at].blocks[0].from, false) }
+
+test "a remark on a new, an old and an unchanged line goes back with its line, and the proposals stay" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("Why a half?", 1)
+        k.looks()
+        k.r.s.review_first()
+        // Up from the first new line stands the old one.
+        k.remark(.Here)
+        k.remark(.Step(.Back))
+        k.remark(.Text("Keep `this`"))
+        k.remark(.Keep)
+        k.r.s.tabs[k.r.s.at].doc.place(k.r.s.tabs[k.r.s.at].doc.buf.line_start(4), false)
+        k.remarks("And this one?")
+        assert k.open_ones() == "ten.rs, line 2, which would go [line 2] Keep `this`\nten.rs, line 3 as you propose it [two and a half] Why a half?\nten.rs, line 6 [line 5] And this one?\n"
+        k.r.show()
+        k.looks()
+        k.remark(.Send)
+        assert k.wrote() == "I have 3 remarks on what you proposed. Change it accordingly and propose it again. If one is a question, answer it instead.\n\n1. ten.rs, line 2, which would go: `line 2`\nKeep `this`\n\n2. ten.rs, line 3 as you propose it: `two and a half`\nWhy a half?\n\n3. ten.rs, line 6: `line 5`\nAnd this one?"
+        assert k.r.s.chat.busy && k.open_ones() == "" && k.r.s.changes().0 == 2
+        // While the agent thinks about them, "Accept all" still leaves that change alone.
+        k.review(.All(true))
+        assert k.r.s.changes().0 == 1 && k.r.s.tabs[k.r.s.tab_at("/p/ten.rs") ?? 99].blocks.len() == 1
+        // It proposes again, and they are answered.
+        let _ = k.question()
+        let _ = k.takes([edit("ten.rs", "two\ntwo and a half\n", "line 2\ntwo\n")])
+        k.says("Better?")
+        assert !k.r.s.tabs.any { t => t.has_remarks() }
+        k.review(.All(true))
+        assert k.r.s.changes().0 == 0
+    }
+}
+test "a remark keeps to its line while the text moves, its change is accepted or undone, and the tab is closed" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("Why a half?", 1)
+        // Lines come in above.
+        k.r.s.tabs[k.r.s.at].doc.place(0, false)
+        k.type_in("new\n")
+        k.settle()
+        assert k.open_ones() == "ten.rs, line 4 as you propose it [two and a half] Why a half?\n"
+        // Accepted by itself it stays on its line.
+        k.r.s.review_first()
+        k.review(.Here(true))
+        assert k.open_ones() == "ten.rs, line 4 [two and a half] Why a half?\n"
+        k.looks()
+        let i = k.r.s.at
+        assert k.r.s.tabs[i].doc.buf.line(3) == "two and a half"
+        k.keys('z')
+        assert k.r.s.remarks_open().len() == 1
+        k.keys('s')
+        k.does(.CloseTab(k.r.s.tabs[i].id))
+        if k.r.s.ask.is_some() { k.does(.No) }
+        assert k.r.s.tab_at("/p/ten.rs").is_none() && k.open_ones().contains("[two and a half] Why a half?") && k.open_ones().contains("may be gone")
+        k.remark(.Send)
+        assert k.wrote().contains("which may be gone: `two and a half`\nWhy a half?") && k.open_ones() == ""
+    }
+}
+test "what has a remark isn't accepted with all the others, and that is said" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("No")
+        k.review(.All(true))
+        assert k.r.s.changes().0 == 1 && k.r.s.tabs[k.r.s.at].blocks.len() == 1
+        assert k.r.s.note is .Some(n) && n.what == "1 change with your remark stays open"
+        k.review(.File { id: k.r.s.tabs[k.r.s.at].id, yes: true })
+        assert k.r.s.changes().0 == 1
+        // The yes before a command says so, too.
+        k.says(LATER)
+        k.review(.Here(true))
+        assert k.r.s.changes().0 == 0
+    }
+}
+test "a no takes the remark along, and the agent goes on with it" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("Use 2.5")
+        k.review(.Here(false))
+        assert k.open_ones() == "" && !k.r.s.chat.busy
+        k.review(.All(true))
+        assert k.r.s.chat.busy
+        let x = k.r.s.chat.talk.said[k.r.s.chat.talk.said.len() - 2]
+        assert x.extras[0].text.contains("rejected: ten.rs, line 2, “line 2” to “two”\n  The person says about it: on `two`: Use 2.5")
+    }
+}
+test "what the agent proposes anew takes the remark to the same line, or lets it go loose" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("Half?", 1)
+        k.asks("Something else")
+        let _ = k.question()
+        let _ = k.takes([edit("ten.rs", "two\ntwo and a half\n", "zwei\nand\ntwo and a half\n")])
+        assert k.open_ones() == "ten.rs, line 4 as you propose it [two and a half] Half?\n"
+        let _ = k.takes([edit("ten.rs", "zwei\nand\ntwo and a half\n", "zwei\n")])
+        assert k.open_ones() == "ten.rs, line 4, which may be gone [two and a half] Half?\n"
+        k.looks()
+        k.says("Done.")
+        k.remark(.Drop(k.r.s.remarks_open()[0].id))
+        assert k.open_ones() == "" && !k.r.s.tabs.any { t => t.has_remarks() }
+    }
+}
+test "what is being written is kept when the tab is closed, and nothing is lost when nobody can take it" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remark(.Here)
+        k.remark(.Text("Half written"))
+        k.does(.CloseTab(k.r.s.tabs[k.r.s.at].id))
+        assert k.open_ones() == "ten.rs, line 2, which may be gone [two] Half written\n"
+        k.looks()
+        // A press opens its file there again.
+        k.remark(.Edit(k.r.s.remarks_open()[0].id))
+        k.settle()
+        assert k.r.s.tabs[k.r.s.at].name == "ten.rs" && k.r.s.tabs[k.r.s.at].doc.buf.line_of(k.r.s.tabs[k.r.s.at].doc.sel.caret) == 1
+        // While the agent is busy it stays here.
+        k.asks("Wait")
+        k.remark(.Send)
+        assert k.open_ones().contains("Half written") && k.r.s.note.is_some()
+        k.says("Yes?")
+        k.remark(.Send)
+        assert k.wrote().contains("Half written") && k.open_ones() == ""
+    }
+}
+test "the box opens beside a changed line, and by keys; Escape leaves no word behind" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.r.show()
+        let top = k.r.s.tabs[k.r.s.at].top.to_f32()
+        // The second new line is the fourth row.
+        k.tells(.Press { x: 5.0, y: CODE_TOP + CODE_ROW * 3.5 - top, clicks: 1, keep: false })
+        assert k.r.s.tabs[k.r.s.at].saying is .Some(x) && x.quote == "two and a half"
+        k.type_in("Oh")
+        k.r.hit(.Escape)
+        k.settle()
+        assert k.r.s.tabs[k.r.s.at].saying.is_none() && k.open_ones() == ""
+        // Beside a line that stays a press is a press.
+        k.tells(.Press { x: 5.0, y: CODE_TOP + CODE_ROW * 0.5 - top, clicks: 1, keep: false })
+        assert k.r.s.tabs[k.r.s.at].saying.is_none()
+        k.r.s.review_first()
+        k.remark(.Here)
+        k.type_in("Why")
+        k.r.hit(.Down)
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.open_ones() == "ten.rs, line 3 as you propose it [two and a half] Why\n"
+        k.remark(.Here)
+        k.r.hit(.Down)
+        k.type_in("Me too")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.r.s.remarks_open().len() == 2
+    }
+}
+test "a yes before a command leaves out what has a remark, and says so" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        k.remarks("No")
+        k.asks("Run it")
+        let _ = k.question()
+        let _ = k.takes([a_run("make")])
+        assert k.card() == "Accept 2 changes, save and run* | Run without them | Don't run" && k.asked().1.contains("1 of them has your remark and stays open.")
+        k.press_card(0)
+        assert k.ran() == "[1 /p 120 make]" && k.r.s.changes().0 == 1
+        k.ends(.Code(0), "")
+        assert k.step(0).result.contains("Your proposed change was not in the files")
+        let _ = k.takes([a_run("make")])
+        assert k.card() == "Run without it* | Don't run"
+    }
+}
+test "a remark on what the check found opens at its line, also in a file that isn't open, and goes with its words" {
+    provide { std.sys.MemFs } {
+        let k = remark_desk()?
+        let all: Vec<(agent.Finding, bool)> = []
+        for (rel, line, quote, wrong) in [("ten.rs", 3u64, "two and a half", "No whole number."), ("a.rs", 2, "two", "Too quiet.")] { all.push((agent.Finding { rel: rel.clone(), line, quote: quote.clone(), wrong: wrong.clone(), sure: .High }, true)) }
+        k.r.s.team.check = .Some(Check { no: 0, model: "m", root: "/p", found: all, what: "the changes" })
+        k.looks()
+        k.does(.CloseTab(k.r.s.tabs[k.r.s.tab_at("/p/a.rs") ?? 99].id))
+        for words in ["Round it", "Louder"] {
+            k.remark(.Found(if words == "Louder" { 1 } else { 0 }))
+            k.settle()
+            assert k.r.s.tabs[k.r.s.at].saying.is_some()
+            k.remark(.Text(words.clone()))
+            k.remark(.Keep)
+        }
+        assert k.open_ones() == "ten.rs, line 3 as you propose it [two and a half] Round it\na.rs, line 2 [two] Louder\n"
+        k.remark(.Send)
+        assert k.wrote().contains("2. a.rs, line 2: `two`\nThe check said: Too quiet.\nLouder")
+    }
+}

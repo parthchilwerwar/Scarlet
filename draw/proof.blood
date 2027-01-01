@@ -40,18 +40,18 @@ fn paint_proof(mut v: ui.View<Msg>, s: State, y: f32, h: f32, room: f32) {
         }
     }
 }
-/// The signs, and the button over all of it.
-fn draw_proof(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
+/// The signs, and the button over all of it. `cut`: so much of it is above the edge of the talk.
+fn draw_proof(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, cut: f32) {
     let (rows, _) = proof_rows(mut v, s, w)
     let words: Vec<str> = []
     for (_, x, _, _) in rows { words.push(x.clone()) }
-    v.stack("proof", ui.Box { w: px(w), h: px(h) }) { v =>
+    v.stack("proof", ui.Box { w: px(w), h: px(h - cut) }) { v =>
         unseen(mut v, "b", "What happened: ${std.text.join(words, ". ")}", ui.Style { radius: 10.0, bg: .Some(clear()), hover_bg: .Some(white(0.04)), pressed_bg: .Some(white(0.1)) }, .Review(.Proof))
         v.describe(0u8, if s.proof.open { "open, press to show less" } else { "press to show all" })
-        for i in 0..rows.len() { if rows[i].3 {
+        for i in 0..rows.len() { if rows[i].3 && rows[i].2 + 1.0 >= cut {
             let weighs = rows[i].0
-            v.row_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 10.0, top: rows[i].2 + 1.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", match weighs { .Good => .Check, .Mind => .Warning, .Told => .Info }, 16.0, 14.0, match weighs { .Good => ADDED, .Mind => AMBER, .Told => DIM }) }
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 10.0, top: rows[i].2 + 1.0 - cut, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", match weighs { .Good => .Check, .Mind => .Warning, .Told => .Info }, 16.0, 14.0, match weighs { .Good => ADDED, .Mind => AMBER, .Told => DIM }) }
         } }
-        v.row("more", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 28.0, top: PROOF_PAD, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", if s.proof.open { .ChevronUp } else { .ChevronDown }, 16.0, 12.0, FAINT) }
+        if PROOF_PAD >= cut { v.row("more", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 28.0, top: PROOF_PAD - cut, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v => sign(mut v, look, "i", if s.proof.open { .ChevronUp } else { .ChevronDown }, 16.0, 12.0, FAINT) } }
     }
 }

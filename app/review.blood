@@ -60,6 +60,7 @@ fn Tab.put_blocks(mut t: Tab, move blocks: Vec<text.Block>) {
     t.blocks = blocks
     t.heed()
     t.measure()
+    if t.has_remarks() { t.seat_remarks() }
 }
 fn Tab.measure(mut t: Tab) {
     t.hunks = []
@@ -71,12 +72,13 @@ fn Tab.measure(mut t: Tab) {
     for b in t.blocks { t.hunks.push(Hunk { first: t.doc.buf.line_of(b.from), line: b.line_after(t.doc.buf), rows: b.come() }) }
 }
 /// The text tells how its places move only while somebody keeps some.
-fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() }
+fn Tab.heed(mut t: Tab) { t.doc.followed = !t.blocks.is_empty() || t.quick.is_some() || !t.faults.is_empty() || t.has_remarks() }
 /// Brings the places of the proposed changes up to date with the text. Those whose lines were changed are gone.
 fn Tab.follow(mut t: Tab) {
     if !t.doc.followed { return }
     let changes = t.doc.take_changes()
     if changes.is_empty() { return }
+    let was = if t.has_remarks() { t.blocks.clone() } else { [] }
     t.dropped += text.follow(mut t.blocks, changes, t.doc.buf)
     t.move_faults(changes)
     if t.quick is .Some(q) { if q.span is .Some((a, z)) {
@@ -89,6 +91,10 @@ fn Tab.follow(mut t: Tab) {
         }
     } }
     t.measure()
+    if t.has_remarks() {
+        t.carry_remarks(was, changes)
+        t.seat_remarks()
+    }
 }
 
 /// Puts changes into the text, or away: those that `which` names, by their number.
@@ -100,6 +106,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
         let b = t.blocks[i]
         if !which(i) { left.push(b.clone()) } else if yes { edits.push(text.Edit { from: b.from, to: b.to, text: b.text.clone() }) }
     }
+    let said = t.settle_remarks(yes, which)
     if edits.is_empty() {
         t.put_blocks(left)
         return
@@ -112,6 +119,7 @@ priv fn Tab.decide(mut t: Tab, yes: bool, which: (u64) -> bool) {
     t.doc.apply(rev, edits, after, .Other) ?? {}
     t.lent = true
     t.follow()
+    t.settled_remarks(said)
     t.heed()
 }
 
@@ -174,11 +182,15 @@ priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
         } }
         .File { id, yes } => if s.tab_of(id) is .Some(i) {
             if s.guest_decides(i, yes) { return }
-            s.decide_file(i, yes)
+            let kept = if yes && !(s.tabs[i].fate is .Goes) && !s.tabs[i].blocks.is_empty() { s.tabs[i].kept_back() } else { 0 }
+            if kept > 0 { s.accept_rest(i) } else { s.decide_file(i, yes) }
+            s.tell_kept_back(kept)
             c.focus(code_id())
         }
         .All(yes) => {
+            let kept = if yes { s.all_kept_back() } else { 0 }
             s.decide_all(yes)
+            s.tell_kept_back(kept)
             c.focus(code_id())
         }
         // Without proposals the keys go through what changed since the last commit.
@@ -208,12 +220,21 @@ priv fn State.decide_file(mut s: State, i: u64, yes: bool) {
     s.tabs[i].decide(yes && !(s.tabs[i].fate is .Goes)) { _k => true }
     s.settle_fate(i, yes)
 }
+/// A yes to all of the tab `i`. What the person has said something about, and nobody has answered, isn't meant by it.
+priv fn State.accept_rest(mut s: State, i: u64) {
+    if s.tabs[i].kept_back() == 0 { s.decide_file(i, true) } else if s.tabs[i].fate is .Stays {
+        let free: Vec<u64> = []
+        for k in 0..s.tabs[i].blocks.len() { if !s.tabs[i].is_remarked(k) { free.push(k) } }
+        s.note_lines(i, .Yes) { k => free.contains(k) }
+        s.tabs[i].decide(true) { k => free.contains(k) }
+    }
+}
 fn State.decide_all(mut s: State, yes: bool) {
     // The button goes, and its tip with it.
     s.hush()
     let ids: Vec<u64> = []
     for t in s.tabs { if t.is_proposed() && t.guest == 0 { ids.push(t.id) } }
-    for id in ids { if s.tab_of(id) is .Some(i) { s.decide_file(i, yes) } }
+    for id in ids { if s.tab_of(id) is .Some(i) { if yes { s.accept_rest(i) } else { s.decide_file(i, false) } } }
 }
 /// Puts the caret on a change and brings it in sight.
 priv fn State.go_to(mut s: State, i: u64, nth: u64) {
