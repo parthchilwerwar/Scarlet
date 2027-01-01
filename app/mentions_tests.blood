@@ -1,0 +1,267 @@
+/// Files that a message names with `@`, from the keys to what goes out.
+namespace scarlet
+
+/// What goes along by name, with a `?` while it is read, and what doesn't go: "b.rs c.rs? -private.txt".
+priv fn Desk.along(k: Desk) -> str {
+    let out: Vec<str> = []
+    for x in k.r.s.chat.chips { if x.named { out.push("${x.extra.name}${if x.waiting { "?" } else { "" }}") } }
+    for m in k.r.s.unsent() { out.push("-${m.name}") }
+    std.text.join(out, " ")
+}
+priv fn Desk.box(k: Desk) -> str { k.r.s.chat.words.text() }
+priv fn Desk.told(k: Desk) -> str { if k.r.s.note is .Some(n) { n.why.clone() } else { "" } }
+/// The box with the keyboard in it, and these words.
+priv fn Desk.writes(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.keys('l')
+    k.r.ctrl('a')
+    k.r.hit(.Backspace)
+    k.type_in(words)
+    k.settle()
+}
+/// The same with a file that has a space in its name, and two with the same name.
+priv fn named_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    put("/p/src/c.rs", "sea\n")?
+    put("/p/my file.py", "print(1)\n")?
+    std.sys.Fs.make_dir_all("/p/old")?
+    put("/p/src/d.rs", "new dee\n")?
+    put("/p/old/d.rs", "old dee\n")?
+    put("/p/pic.png", "a\0b")?
+    put("/p/big.csv", "1234567890\n".repeat(20_000))?
+    k.r.s.names = ["a.rs", "b.rs", "big.csv", "my file.py", "old/d.rs", "pic.png", "src/c.rs", "src/d.rs", ".env"]
+    k.r.s.names_changed()
+    k
+}
+
+test "the open file that is chosen stays in the sentence, is marked, and the button never leaves more than one @" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.keys('l')
+        k.type_in("Explain ")
+        let button = ui.key("window").child("all").child("agent").child("ask").child("card").child("deeds").child("at")
+        for n in 0..5 {
+            let .Some(at) = k.r.w.rect_of(button) else { fail std.sys.io_of(2, "no button") }
+            k.r.press(at.x + 8.0, at.y + 8.0)
+            k.settle()
+            assert k.box() == if n % 2 == 0 { "Explain @" } else { "Explain " }
+            assert k.r.s.chat.hint.is_some() == (n % 2 == 0)
+        }
+        // The open file is the first, and the list says that it goes along already.
+        let assert .Some(h) = k.r.s.chat.hint
+        assert h.items[0] == "a.rs" && k.r.s.goes_along("a.rs") && !k.r.s.goes_along("b.rs")
+        let (files, _) = k.r.s.outgoing()
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.box() == "Explain @a.rs " && k.along() == "a.rs" && k.r.s.outgoing().0 == files && k.r.s.chat.hint.is_none()
+        k.type_in("to me")
+        k.r.hit(.Enter)
+        let (_, t) = k.question()
+        assert t.said[0].text == "Explain @a.rs to me" && sent_names(t) == "a.rs "
+        // In the talk the name has its mark.
+        assert k.r.s.chat.parts[0].all[0].runs[1].mark && k.r.s.chat.parts[0].all[0].runs[1].text == "@a.rs"
+    }
+}
+
+test "a name that is typed counts like one that is chosen, and goes when it is taken out of the text" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.writes("Why does (@b.rs) fail?")
+        assert k.along() == "b.rs" && k.r.s.outgoing().0 == 1
+        k.r.hit(.Enter)
+        let (_, t) = k.question()
+        assert sent_names(t) == "b.rs " && t.said[0].extras[0].text == "bee\n"
+        k.hear(.Done { no: 1, end: .Whole })
+        // Enter right behind the name sends it, for there is nothing left to choose.
+        k.writes("Look at @src/c.rs")
+        k.r.hit(.Enter)
+        k.settle()
+        assert sent_names(k.question().1) == "c.rs "
+        k.hear(.Done { no: 2, end: .Whole })
+        k.writes("And @b.rs")
+        assert k.along() == "b.rs"
+        k.r.hit(.Backspace)
+        assert k.along() == "" && k.r.s.outgoing().0 == 0
+        // It comes back with the letter, and with Ctrl+Z.
+        k.r.ctrl('z')
+        k.settle()
+        assert k.box() == "And @b.rs" && k.along() == "b.rs"
+        // Twice in the text it goes once, and as long as one of them is there.
+        k.writes("@b.rs and @b.rs again")
+        assert k.along() == "b.rs"
+        k.r.hit(.Home)
+        for _ in 0..5 { k.r.hit(.Delete) }
+        assert k.box() == " and @b.rs again" && k.along() == "b.rs"
+    }
+}
+
+test "names with a space, and the same name in two folders" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.writes("@my f")
+        let assert .Some(h) = k.r.s.chat.hint
+        assert h.items == ["my file.py"]
+        k.r.hit(.Tab)
+        k.settle()
+        assert k.box() == "@\"my file.py\" " && k.along() == "my file.py"
+        k.writes("Read @my file.py now")
+        assert k.along() == "my file.py"
+        // The shortest form that means only this one.
+        k.writes("@old")
+        k.r.hit(.Tab)
+        k.settle()
+        assert k.box() == "@old/d.rs " && k.along() == "old/d.rs"
+        k.writes("Is @d.rs right?")
+        assert k.along() == "-d.rs"
+        k.r.hit(.Enter)
+        assert !k.r.s.chat.busy && k.box() == "Is @d.rs right?" && k.told().contains("2 files are called d.rs: old/d.rs, src/d.rs")
+        k.writes("@old/d.rs @src/d.rs")
+        assert k.along() == "old/d.rs src/d.rs"
+    }
+}
+
+test "what can't go is said before anything is sent, and the message stays; a second Enter sends it without" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        put("/p/late.rs", "late\n")?
+        for (words, why) in [
+            ("Is @nofile.py there?", "There is no file nofile.py here.")
+            ("Is @pic.png good?", "pic.png is not text.")
+            ("Is @big.csv fine?", "big.csv is larger than 200 KB. Open it, and choose the part that matters.")
+            ("Is @.env right?", ".env may hold secrets. It goes only when you choose it in the list after the @.")
+            ("Is @private.txt right?", "Git leaves out private.txt, so it isn't sent.")
+            ("Is @../p/a.rs right?", "There is no file ../p/a.rs here.")
+        ] {
+            k.r.s.note = .None
+            k.writes(words)
+            k.r.hit(.Enter)
+            k.settle()
+            assert !k.r.s.chat.busy && k.box() == words && k.question().0 == 0
+            assert k.told() == "$why Enter again sends it without this file."
+            assert k.along().starts_with("-")
+            k.r.hit(.Enter)
+            k.settle()
+            let (no, t) = k.question()
+            assert no > 0 && t.said[t.said.len() - 1].text == words && sent_names(t) == "a.rs "
+            k.hear(.Done { no, end: .Whole })
+        }
+        // One that came after the list was made is found on the disk, and the message goes by itself when it is read.
+        k.writes("Is @late.rs right?")
+        k.r.hit(.Enter)
+        k.settle()
+        assert sent_names(k.question().1) == "a.rs late.rs "
+    }
+}
+
+test "an @ in an address, in code, before a decorator or a package stops nothing" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        for words in ["Write to me@example.com", "What does @dataclass do?", "Why does @app.route(\"/x\") fail?", "Is @types/node there?", "Run `cat @nofile.py`", "```\n@b.rs\n```"] {
+            k.r.s.note = .None
+            k.writes(words)
+            k.r.hit(.Escape)
+            k.keys('l')
+            k.r.hit(.Enter)
+            k.settle()
+            let (no, t) = k.question()
+            assert no > 0 && k.r.s.note.is_none() && t.said[t.said.len() - 1].text == words && sent_names(t) == "a.rs "
+            k.hear(.Done { no, end: .Whole })
+        }
+    }
+}
+
+test "the list opens while somebody writes, and a name is replaced as a whole" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.writes("See @b.rs now")
+        assert k.r.s.chat.hint.is_none()
+        k.r.hit(.Home)
+        for _ in 0..6 { k.r.hit(.Right) }
+        // The caret stands in the name, and the arrow keys still belong to the text.
+        assert k.r.s.chat.hint.is_none()
+        k.type_in("ig")
+        let assert .Some(h) = k.r.s.chat.hint
+        assert h.items[0] == "big.csv"
+        k.r.hit(.Escape)
+        k.r.hit(.Backspace)
+        k.r.hit(.Backspace)
+        assert k.r.s.chat.hint.is_some()
+        k.r.hit(.Down)
+        k.r.hit(.Tab)
+        k.settle()
+        assert k.box().starts_with("See @") && k.box().ends_with(" now") && !k.box().contains(".rs.rs") && !k.box().contains("  ")
+        k.writes("")
+        k.r.clip = "Compare @a.rs with @b.rs"
+        k.r.ctrl('v')
+        k.settle()
+        assert k.r.s.chat.hint.is_none() && k.along() == "a.rs b.rs"
+    }
+}
+
+test "a file that may hold secrets goes when it is chosen from the list, and only as long as it is named" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.writes("@.env")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.box() == "@.env " && k.along() == ".env" && !k.r.s.chat.busy
+        k.r.ctrl('a')
+        k.r.hit(.Backspace)
+        k.type_in("@.env ")
+        k.settle()
+        assert k.along() == "-.env"
+        k.type_in("what?")
+        k.r.hit(.Enter)
+        k.r.hit(.Enter)
+        k.settle()
+        let (no, t) = k.question()
+        assert no == 1 && !agent.sent_words(t, .Open).contains("hunter2")
+    }
+}
+
+test "the x on a chip leaves the name as a word, and the file stays at home" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.writes("Compare @b.rs with @\"my file.py\" and @b.rs")
+        assert k.along() == "b.rs my file.py"
+        let card = ui.key("window").child("all").child("agent").child("ask").child("card")
+        let .Some(at) = k.r.w.rect_of(card.index(0).index(0).child("x")) else { fail std.sys.io_of(2, "no chip") }
+        k.r.press(at.x + 8.0, at.y + 8.0)
+        assert k.box() == "Compare b.rs with @\"my file.py\" and b.rs" && k.along() == "my file.py"
+        assert k.r.s.chat.words.sel.caret == k.box().len()
+    }
+}
+
+test "a file that is renamed is still meant, one that is deleted is not, and a changed one goes as it is now" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.writes("Fix @src/c.rs please")
+        put("/p/src/c.rs", "sea and sand\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["src/c.rs"] }))
+        assert k.r.s.chat.chips[0].extra.text == "sea and sand\n"
+        k.does(.Got(.Renamed { no: k.r.s.no, from: "src", to: "lib", led: "/p/lib" }))
+        assert k.box() == "Fix @c.rs please" && k.along() == "lib/c.rs"
+        k.does(.Got(.Removed { no: k.r.s.no, rel: "lib" }))
+        assert k.along() == ""
+        k.r.hit(.Enter)
+        k.settle()
+        assert !k.r.s.chat.busy && k.told().contains("There is no file c.rs here.")
+    }
+}
+
+test "what is named in one folder isn't sent from the next" {
+    provide { std.sys.MemFs } {
+        let k = named_desk()?
+        k.writes("Fix @b.rs please")
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.box() == "Fix @b.rs please" && k.along() == "" && k.r.s.chat.chips.is_empty()
+        k.keys('l')
+        k.r.hit(.Enter)
+        k.settle()
+        assert !k.r.s.chat.busy && k.told().contains("There is no file b.rs here.")
+    }
+}

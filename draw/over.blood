@@ -79,11 +79,12 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
         }
         .Delete { rel, dir } => ("Delete ${project.name_of(rel)}?", if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
         .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
-        .Form => ("Save this agent?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
+        .Deed(x) => ("Delete /$x?", "What you wrote for it is deleted for good.", "Delete", "")
+        .Form => ("Save this ${if s.is_deed_form() { "command" } else { "agent" }}?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
         .Service(id) => ("Remove ${if s.owned(id) is .Some(x) { called(x) } else { "it" }}?", if s.owned(id) is .Some(x) { if s.shares_door(x.url, id) is .Some(y) { "Its key stays, because ${called(y)} at the same address needs it." } else { "Its key is forgotten too. Your chats and agents stay." } } else { "" }, "Remove", "")
         .Setup => ("Save this service?", "What you changed is lost if you don't save it.", "Save", "Don't save")
     }
-    let grave = a is .Delete { .. } | .Persona(_) | .Service(_)
+    let grave = a is .Delete { .. } | .Persona(_) | .Service(_) | .Deed(_)
     let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 178.0 } else { 156.0 }
     float(mut v, "ask", (s.w - ASK_W) * 0.5, std.f32.round(s.h * 0.3), ASK_W, high) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { v =>
@@ -106,7 +107,8 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
 /// Something that went wrong, over the lower right corner of the code.
 fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
     let w = std.f32.min(380.0, s.mid_w() - 32.0)
-    let h: f32 = 84.0
+    // As high as its words, for what is cut off can't be read anywhere else.
+    let h = std.f32.clamp(48.0 + rows_of(mut v, n.why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0))
     float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.floor() - h - 12.0, w, h) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
             sign(mut v, look, "i", if n.fine { .Check } else { .Warning }, 20.0, 17.0, if n.fine { ADDED } else { AMBER })

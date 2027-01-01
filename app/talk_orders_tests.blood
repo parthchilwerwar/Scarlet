@@ -1,6 +1,6 @@
 /// A talk in which everything happens in any order. Replies, looks, commands, helpers and checks come back when they like, also after
-/// Stop, in another talk or in another folder. Two things hold: a command starts only after a yes to exactly it, and when all have
-/// answered nothing is left waiting.
+/// Stop, in another talk or in another folder. Three things hold: a command starts only after a yes to exactly it, when all have
+/// answered nothing is left waiting, and every message of the person goes out once, whether it had to wait in line or not.
 namespace scarlet
 
 /// What is under way outside the window.
@@ -11,6 +11,9 @@ priv struct World {
     helps: Vec<HelpAsk> = []
     /// The commands that got a yes, by their numbers, and that may start.
     yes: Vec<(u64, str)> = []
+    /// What the person wrote, each in other words, and which of it was heard.
+    wrote: Vec<str> = []
+    heard: Vec<str> = []
     log: str = ""
 }
 priv fn World.takes_in(mut x: World, mut k: Desk) {
@@ -27,6 +30,13 @@ priv fn World.takes_in(mut x: World, mut k: Desk) {
                 i += n + 1
             }
             if all[all.len() - 1].who == "assistant" { assert x.log == "the agent has the last word" }
+            // A new message is the last one but for the empty reply to it.
+            for y in talk.said { if y.mine && y.text.starts_with("More ") && !x.heard.contains(y.text) { x.heard.push(y.text.clone()) } }
+            for w in x.heard {
+                let n: u64 = 0
+                for y in talk.said { if y.mine && y.text == w { n += 1 } }
+                if n > 1 { assert x.log == "twice: $w" }
+            }
         }
         .See { .. } | .Fetch { .. } => x.looks.push(a.clone())
         _ => {}
@@ -123,9 +133,11 @@ test "a talk in any order starts nothing without a yes, and leaves nothing waiti
                 }
                 13 => {
                     x.log.push("ask; ")
-                    k.r.s.chat.words = text.Doc.new("More")
+                    k.r.s.chat.words = text.Doc.new("More $n")
+                    x.wrote.push("More $n")
                     k.tells(.Chat(.Send))
                     k.settle()
+                    if k.r.s.chat.words.buf.len() != 0 { assert x.log == "the box still has More $n" }
                 }
                 14 => {
                     x.log.push("new; ")
@@ -178,6 +190,13 @@ test "a talk in any order starts nothing without a yes, and leaves nothing waiti
             k.settle()
             x.takes_in(mut k)
         }
+        // Those that still wait are kept for one of the folders, or they went. None did both.
+        let waits: Vec<str> = []
+        for dir in ["/p", "/p/src"] {
+            if k.r.s.root != dir { k.does(.Open(dir.clone())) }
+            for l in k.r.s.queue.all { waits.push(l.words.clone()) }
+        }
+        for w in x.wrote { if x.heard.contains(w) == waits.contains(w) { assert x.log == "$w: heard ${x.heard.contains(w)}, waits ${waits.contains(w)}" } }
         let left: str = ""
         if k.r.s.chat.busy { left.push("the reply, ") }
         if k.r.s.wanted() != 0 { left.push("a helper or check, ") }

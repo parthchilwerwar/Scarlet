@@ -22,6 +22,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
         .Chat(x) => s.on_chat(move x, mut c)
+        .Queue(x) => s.on_queue(x, mut c)
+        .Slash(x) => s.on_slash(move x, mut c)
         .Crew(x) => s.on_crew(move x, mut c)
         .Key(x) => s.on_key(move x, mut c)
         .Review(x) => s.on_review(x, mut c)
@@ -51,6 +53,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
     }
     s.tend_guest()
+    s.tend_agents()
     if s.has_tab() { s.settle(mut c) }
     s.ask_marks()
     s.tend_offers()
@@ -58,6 +61,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     s.tend_servers()
     s.fit_shell()
     s.tend_card()
+    s.tend_queue(mut c)
+    s.tend_notices()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -72,7 +77,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
                 s.look_git()
             }
             if focused && !s.focused { s.look_for_settings() }
-            if focused && !s.focused { s.wake() }
+            if focused && !s.focused {
+                s.wake()
+                s.guest.looked = .None
+            }
             s.focused = focused
         }
         .Toggle(side) => {

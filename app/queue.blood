@@ -1,0 +1,293 @@
+/// Messages that are written while the agent works. They wait in the order they were written, and the first one goes when the reply is
+/// done and nothing waits for a decision. None goes by itself after Stop, after trouble, or in another chat.
+namespace scarlet
+
+pub struct Letter {
+    pub id: u64
+    pub words: str
+    /// What goes with it: also the file that was open when it was written.
+    pub chips: Vec<Chip> = []
+    /// Files that were chosen by hand, although they may hold secrets.
+    picked: Vec<str> = []
+    /// A plan comes first.
+    pub plan: bool = false
+    /// It is none, but one of Scarlet's own commands, and what stands behind its name.
+    pub does: str = ""
+    pub args: str = ""
+    /// It goes on only when the person says so. Those that don't rest stand before those that do.
+    pub rests: bool = false
+    /// Its files are being read, and then it goes.
+    going: bool = false
+}
+pub struct Queue {
+    pub all: Vec<Letter> = []
+    /// The one that is in the box to be changed; 0 for none.
+    pub editing: u64 = 0
+    /// The first one in sight.
+    pub first: u64 = 0
+    priv draft: Option<Draft> = .None
+    priv count: u64 = 0
+    /// Where they are kept, beside the chats of the folder.
+    priv path: str = ""
+}
+/// What stood in the box before.
+priv struct Draft { words: text.Doc, chips: Vec<Chip>, named: Names }
+
+@derive(Copy)
+pub enum QueueMsg {
+    /// Back into the box, to be changed there. `EditLast` is the one that was written last.
+    Edit(u64)
+    EditLast
+    EditOff
+    Drop(u64)
+    /// The first one goes now, and the others follow.
+    Next
+    Roll(i64)
+}
+
+@derive(std.Json)
+priv struct KeptChip { extra: agent.Extra, pasted: bool = false, named: bool = false }
+@derive(std.Json)
+priv struct KeptLetter { words: str, chips: Vec<KeptChip> = [], picked: Vec<str> = [], plan: bool = false, does: str = "", args: str = "" }
+
+/// Something is being answered or written, so a new message waits.
+fn State.is_at_work(s: State) -> bool { s.chat.busy || s.wanted() != 0 }
+/// Nothing is being done, and nothing waits for a yes or a no.
+priv fn State.is_free(s: State) -> bool { !s.is_at_work() && s.card.is_none() && s.changes().0 == 0 }
+
+fn State.on_queue(mut s: State, m: QueueMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Edit(id) => {
+            s.edit_letter(id)
+            c.focus(ask_id())
+        }
+        .EditLast => if !s.queue.all.is_empty() {
+            s.edit_letter(s.queue.all[s.queue.all.len() - 1].id)
+            c.focus(ask_id())
+        }
+        .EditOff => {
+            s.edit_done()
+            c.focus(ask_id())
+        }
+        .Drop(id) => {
+            if s.queue.editing == id { s.edit_done() }
+            s.queue.all.retain { l => l.id != id }
+            s.keep_queue()
+            c.focus(ask_id())
+        }
+        .Next => s.wake_queue()
+        .Roll(by) => s.queue.first = std.num.clamp(s.queue.first.to_i64() + by, 0, std.num.max(s.queue.all.len().to_i64() - s.queue_rows().to_i64(), 0)).to_u64()
+    }
+    s.queue.first = std.num.min(s.queue.first, s.queue.all.len() - std.num.min(s.queue_rows(), s.queue.all.len()))
+}
+/// So many are in sight; none of them while a question needs the room.
+fn State.queue_rows(s: State) -> u64 { if s.h < 760.0 && s.card.is_some() { 0 } else { std.num.min(s.queue.all.len(), if s.h < 760.0 { 2 } else { 4 }) } }
+
+fn State.wake_queue(mut s: State) { for i in 0..s.queue.all.len() { s.queue.all[i].rests = false } }
+pub fn State.queue_rests(s: State) -> bool { !s.queue.all.is_empty() && s.queue.all[0].rests }
+
+/// The message in the box waits in line, and the box is free again.
+fn State.wait_in_line(mut s: State) {
+    let l = s.letter_here(s.chat.words.text().trim())
+    s.line_up([l], false)
+}
+/// A message with these words and with what is beside the box.
+fn State.letter_here(s: State, words: str) -> Letter {
+    let chips: Vec<Chip> = []
+    if s.queue.editing == 0 { if s.here_extra() is .Some(e) { chips.push(Chip { extra: e }) } }
+    for x in s.chat.chips { chips.push(x.clone()) }
+    Letter { id: 0, words: words.clone(), chips, picked: s.chat.named.chosen(), plan: s.team.plan && !s.has_guest() }
+}
+/// These wait in line, in the place of the one that was changed in the box, or `first`, or behind all that don't rest. The box is free again.
+fn State.line_up(mut s: State, all: Vec<Letter>, first: bool) {
+    let at: u64 = 0
+    let (rests, plan, had) = (false, false, s.queue.editing != 0)
+    if had {
+        while at < s.queue.all.len() && s.queue.all[at].id != s.queue.editing { at += 1 }
+        if at < s.queue.all.len() {
+            let was = s.queue.all.remove(at) ?? return
+            rests = was.rests
+            plan = was.plan
+        }
+        s.edit_done()
+    } else {
+        while !first && at < s.queue.all.len() && !s.queue.all[at].rests { at += 1 }
+        s.empty_box()
+    }
+    for l in all {
+        let x = l.clone()
+        s.queue.count += 1
+        x.id = s.queue.count
+        if had {
+            x.rests = rests
+            x.plan = plan
+        }
+        let _ = s.queue.all.insert(at, x) ?? return
+        at += 1
+    }
+    // What is new is in sight.
+    s.queue.first = std.num.min(at - std.num.min(std.num.max(s.queue_rows(), 1), at), s.queue.all.len() - std.num.min(s.queue_rows(), s.queue.all.len()))
+    s.keep_queue()
+}
+priv fn State.edit_letter(mut s: State, id: u64) {
+    if s.queue.editing == id { return }
+    s.edit_done()
+    for i in 0..s.queue.all.len() { if s.queue.all[i].id == id {
+        let l = s.queue.all[i].clone()
+        s.queue.all[i].going = false
+        s.queue.editing = id
+        let d = text.Doc.new(l.words)
+        d.place(d.buf.len(), false)
+        let names = Names { spaced: s.chat.named.spaced.clone() }
+        names.allow(l.picked)
+        s.queue.draft = .Some(Draft { words: std.mem.replace(mut s.chat.words, d), chips: std.mem.replace(mut s.chat.chips, []), named: std.mem.replace(mut s.chat.named, names) })
+        for x in l.chips { if !x.named && !x.extra.is_command() { s.chat.chips.push(x.clone()) } }
+        s.chat.hint = .None
+        s.tend_mentions()
+        return
+    } }
+}
+/// What was written before is in the box again.
+fn State.edit_done(mut s: State) {
+    s.queue.editing = 0
+    let .Some(d) = std.mem.take(mut s.queue.draft) else { return }
+    let Draft { words, chips, named } = d
+    s.chat.words = words
+    s.chat.chips = chips
+    s.chat.named = named
+    s.chat.hint = .None
+    s.tend_mentions()
+}
+/// They wait for the person now.
+fn State.rest_queue(mut s: State) { if !s.queue.all.is_empty() {
+    for i in 0..s.queue.all.len() { s.queue.all[i].rests = true }
+    // The one that "Send next" means is in sight.
+    s.queue.first = 0
+} }
+
+/// After every message: the first one goes when its time has come.
+fn State.tend_queue(mut s: State, mut c: ui.Cmds<Msg>) {
+    while !s.queue.all.is_empty() && !s.queue.all[0].does.is_empty() && !s.queue.all[0].rests && s.is_free() && s.queue.all[0].id != s.queue.editing {
+        let l = s.queue.all.remove(0) ?? return
+        s.keep_queue()
+        let after: Vec<u64> = []
+        for x in s.queue.all { if !x.rests { after.push(x.id) } }
+        let _ = s.run_slash(l.does, l.args, mut c)
+        // What was written after it is meant to follow it, also into a new chat or to another agent.
+        if l.does == "new" || l.does == "agent" { for i in 0..s.queue.all.len() { if after.contains(s.queue.all[i].id) { s.queue.all[i].rests = false } } }
+    }
+    if s.queue.all.is_empty() { return }
+    if s.queue.all[0].rests || !s.is_free() || s.queue.all[0].id == s.queue.editing {
+        // Its files are read again when it is its turn.
+        s.queue.all[0].going = false
+        return
+    }
+    if !s.queue.all[0].going {
+        if !s.guest_may_hear() {
+            s.rest_queue()
+            return
+        }
+        s.queue.all[0].going = true
+        for i in 0..s.queue.all[0].chips.len() {
+            let x = s.queue.all[0].chips[i].clone()
+            // As it is now: the agent may have changed it since.
+            let reads = !x.pasted && !x.extra.is_command() && x.extra.from == 0 && s.open_text(x.extra.name).is_none()
+            s.queue.all[0].chips[i].waiting = reads
+            if reads { s.jobs.push(.Take { no: s.no, rel: x.extra.name.clone() }) }
+        }
+    }
+    if s.queue.all[0].chips.any({ x => x.waiting }) { return }
+    let l = s.queue.all.remove(0) ?? return
+    if s.queue.first > 0 { s.queue.first -= 1 }
+    s.keep_queue()
+    let extras: Vec<agent.Extra> = []
+    for x in l.chips { extras.push(s.as_it_is(x)) }
+    let plan = std.mem.replace(mut s.team.plan, l.plan)
+    s.post(agent.Said { mine: true, text: l.words.clone(), extras })
+    s.team.plan = plan
+}
+/// The text of a file that is open.
+fn State.open_text(s: State, rel: str) -> Option<str> {
+    for t in s.tabs { if t.page is .Text && project.rel_of(s.root, t.path) == .Some(rel.clone()) { return .Some(t.proposed()) } }
+    .None
+}
+/// What goes along with a message: an open file goes as it is now.
+fn State.as_it_is(s: State, x: Chip) -> agent.Extra {
+    let e = x.extra.clone()
+    if !x.pasted && e.from == 0 && !e.is_command() { if s.open_text(e.name) is .Some(t) { e.text = t } }
+    e
+}
+/// A file for the message whose turn it is was read. When it can't go any more, the message stays and the person hears why.
+fn State.letter_read(mut s: State, rel: str, stands: project.Standing, content: project.Content) {
+    if s.queue.all.is_empty() || !s.queue.all[0].going { return }
+    for i in 0..s.queue.all[0].chips.len() { if s.queue.all[0].chips[i].waiting && s.queue.all[0].chips[i].extra.name == rel {
+        match read_for(stands, content, s.queue.all[0].picked.contains(rel)) {
+            .Ok(t) => {
+                s.queue.all[0].chips[i].extra.text = t
+                s.queue.all[0].chips[i].waiting = false
+            }
+            .Err(why) => {
+                s.queue.all[0].going = false
+                s.rest_queue()
+                s.tell("A message was not sent", "${why.words(rel)} The message still waits over the box: change it there.")
+                return
+            }
+        }
+    } }
+}
+
+// They are kept beside the chats of the folder, so that none is lost when the window closes
+
+priv fn State.keep_queue(mut s: State) {
+    if s.queue.path.is_empty() { return }
+    let all: Vec<KeptLetter> = []
+    for l in s.queue.all {
+        let chips: Vec<KeptChip> = []
+        for x in l.chips {
+            let e = x.extra.clone()
+            // Whole files are read again.
+            if !x.pasted && e.from == 0 && !e.is_command() { e.text = "" }
+            chips.push(KeptChip { extra: e, pasted: x.pasted, named: x.named })
+        }
+        all.push(KeptLetter { words: l.words.clone(), chips, picked: l.picked.clone(), plan: l.plan, does: l.does.clone(), args: l.args.clone() })
+    }
+    s.jobs.push(.Keep { path: s.queue.path.clone(), text: if all.is_empty() { "" } else { std.json.encode(all) } })
+}
+/// Another folder was opened. Those of the last one stay with it.
+fn State.queue_for(mut s: State) {
+    s.edit_done()
+    let count = s.queue.count
+    if s.chat.dir.is_empty() {
+        // Nothing can be kept, so only what belongs to the folder goes: its files.
+        s.rest_queue()
+        for i in 0..s.queue.all.len() { s.queue.all[i].chips.retain { x => x.pasted } }
+        return
+    }
+    s.queue = Queue { count, path: project.in_dir(s.chat.dir, "waiting") }
+    s.jobs.push(.Fetch { path: s.queue.path.clone() })
+}
+/// True when it was this file that came.
+fn State.heard_queue(mut s: State, path: str, words: str) -> bool {
+    if s.queue.path.is_empty() || path != s.queue.path { return false }
+    let all: Vec<KeptLetter> = (try std.json.decode<Vec<KeptLetter>>(words)).ok() ?? []
+    for k in all {
+        s.queue.count += 1
+        let chips: Vec<Chip> = []
+        for x in k.chips { chips.push(Chip { extra: x.extra.clone(), pasted: x.pasted, named: x.named }) }
+        // Nobody knows any more what it was an answer to.
+        s.queue.all.push(Letter { id: s.queue.count, words: k.words.clone(), chips, picked: k.picked.clone(), plan: k.plan, does: k.does.clone(), args: k.args.clone(), rests: true })
+    }
+    true
+}
+
+/// Why the first one doesn't go yet, in a few words.
+fn State.queue_waits(s: State) -> str { if s.queue.all.is_empty() { "" } else if s.queue_rests() { "for you" } else if s.queue.all[0].id == s.queue.editing { "until you changed this one" } else if s.is_at_work() { "until the agent is done" } else if s.card.is_some() { "for your answer" } else if s.changes().0 > 0 { "until you accept or reject" } else { "" } }
+fn State.queue_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if !s.queue.all.is_empty() && s.queue_rests() { out.push(Command { name: "Send the waiting message", msg: .Queue(.Next) }) }
+    for l in s.queue.all {
+        out.push(Command { name: "Change the waiting message: ${title_of(l.words)}", msg: .Queue(.Edit(l.id)) })
+        out.push(Command { name: "Take out the waiting message: ${title_of(l.words)}", msg: .Queue(.Drop(l.id)) })
+    }
+    out
+}

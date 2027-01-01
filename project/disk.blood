@@ -58,6 +58,8 @@ pub enum Job {
     Take { no: u64, rel: str }
     /// The names of the `most` last files in the app's folder `dir`, the newest first, and the first line of each.
     Heads { dir: str, most: u64 }
+    /// The texts that the person keeps in the app's folder `dir`, by their names.
+    Pages { dir: str }
     Fetch { path: str }
 }
 
@@ -79,8 +81,9 @@ pub enum News {
     Removed { no: u64, rel: str }
     /// `rel` is what it was about, if that was a file or a folder of the open one.
     NotDone { what: str, why: str, rel: str = "" }
-    Taken { no: u64, rel: str, content: Content }
+    Taken { no: u64, rel: str, content: Content, stands: Standing }
     Heads { dir: str, heads: Vec<(str, str)> }
+    Pages { dir: str, pages: Vec<(str, str)> }
     /// What a file that every window writes holds now. Or it was not reached.
     Shared { path: str, text: str }
     NotShared { path: str }
@@ -179,10 +182,17 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 out
             }
         }
-        .Take { no, rel } => if no != d.no { [] } else { [News.Taken { no, content: content_of(join(d.root, rel)), rel }] }
+        .Take { no, rel } => if no != d.no { [] } else { [d.take(no, rel)] }
         .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
+        .Pages { dir } => [News.Pages { pages: pages_in(dir), dir }]
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
     }
+}
+
+/// A file for a message. What isn't one of the project, or leads out of it, isn't read.
+priv fn Disk.take(d: Disk, no: u64, rel: str) -> News needs { std.sys.Fs } {
+    let stands = standing(d.root, rel)
+    News.Taken { no, content: if stands is .File | .Hidden { content_of(join(d.root, rel)) } else { .Gone }, rel: rel.clone(), stands }
 }
 
 /// Whether Git leaves the file out, itself or with a folder around it.
@@ -279,6 +289,22 @@ priv fn heads_in(dir: str, most: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
         let text = std.sys.Fs.read_text(in_dir(dir, n)) ?? ""
         out.push((n, text.split("\n")[0].clone()))
     }
+    out
+}
+
+/// At most so many, and none that is longer than a person would write.
+priv const PAGES: u64 = 200
+priv const PAGE_MOST: u64 = 60_000
+priv fn pages_in(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if out.len() == PAGES { break }
+        if !e.name.ends_with(".md") || !(e.kind is .File) { continue }
+        let path = in_dir(dir, e.name)
+        let size = (try std.sys.Fs.stat(path)).ok().map({ move x => x.len }) ?? std.u64.MAX
+        if size <= PAGE_MOST { if (try std.sys.Fs.read_text(path)).ok() is .Some(t) { out.push((e.name[0..e.name.len() - 3].clone(), t)) } }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
     out
 }
 

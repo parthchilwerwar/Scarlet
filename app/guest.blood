@@ -27,13 +27,15 @@ pub struct GuestPlea {
 }
 
 @derive(Copy, Eq, Show)
-pub enum GuestCard { Nothing, Trust, Get, Login }
+pub enum GuestCard { Nothing, Trust, Get, Install, Login }
 
 pub struct Guest {
     /// For the thread that has its program.
     pub asks: Vec<GuestAsk> = []
     /// Those that are installed; None while nobody looked.
     pub here: Option<Vec<project.GuestHere>> = .None
+    /// The folder for which somebody was asked to look, since the last empty talk came up.
+    pub looked: Option<str> = .None
     /// The command that the person typed for another one, and the one that is being typed.
     pub own: str = ""
     pub typing: Option<str> = .None
@@ -248,7 +250,12 @@ fn State.guest_may_hear(mut s: State) -> bool {
     if s.guest_here() is .Some(g) { if !g.ready {
         s.guest.card = .Get
         return false
-    } }
+    } } else if s.is_missing(s.chat.talk.guest) && s.chat.talk.guest != "own" {
+        // It may have been installed since then.
+        s.guest.card = .Install
+        s.guest.asks.push(.Look(s.root.clone()))
+        return false
+    }
     if !s.guest_trusted() {
         s.guest.card = .Trust
         // A word without a place stands for whatever program the system finds. The person should see which one that is.
@@ -368,11 +375,18 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             c.focus(ask_id())
         }
         .Get => {
-            if s.is_too_early(GET_CARD) { return }
+            let whole = s.guest.card is .Install
+            if s.is_too_early(if whole { INSTALL_CARD } else { GET_CARD }) { return }
             s.guest.card = .Nothing
-            s.type_in_shell(project.how_to_get_guest(s.chat.talk.guest), mut c)
-            // Afterwards somebody has to look again.
-            s.guest.here = .None
+            let command = if whole { project.how_to_install_guest(s.chat.talk.guest) } else { project.how_to_get_guest(s.chat.talk.guest) }
+            if command.is_empty() {
+                s.wishes.push(.Copy("https://${project.site_of_guest(s.chat.talk.guest)}"))
+                s.tell("The address was copied", "Its maker says there how to get ${s.guest_called()}.")
+                return
+            }
+            s.type_in_shell(command, mut c)
+            // Afterwards somebody has to look again. Until then one that isn't there is known to be missing.
+            if whole { s.guest.looked = .None } else { s.guest.here = .None }
         }
         .Login(i) => {
             if i >= s.guest.logins.len() || s.is_too_early(LOGIN_CARD) { return }
@@ -474,6 +488,7 @@ priv fn State.heard_guest(mut s: State, move n: GuestNews, mut c: ui.Cmds<Msg>) 
         .Here(all) => {
             s.guest.here = .Some(all)
             if s.guest.card is .Get { if s.guest_here() is .Some(g) { if g.ready { s.guest.card = .Nothing } } }
+            if s.guest.card is .Install && s.guest_here().is_some() { if s.guest_may_hear() { s.start_guest() } }
         }
         .Found { own, path } => if s.chat.talk.guest == "own" && own == s.guest.own { s.guest.found = path }
         // It is the first one since the yes, or the one that the yes was about.
@@ -602,8 +617,9 @@ priv fn State.guest_words(mut s: State, x: str) {
     if !s.chat.talk.said[last].steps.is_empty() {
         // What it says after its steps stands below them.
         s.chat.talk.said[last].end = .Whole
+        s.settle_parts()
         s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
-        s.chat.parts.push(agent.Parts.new())
+        s.chat.parts.push(agent.Parts.quiet(s.conceals()))
     }
     s.grow_reply(room_for(s.chat.talk.said[s.chat.talk.said.len() - 1].text.len(), x))
 }
@@ -932,15 +948,17 @@ priv fn lines_of_part(t: str) -> Vec<str> {
 /// What can be done about guests by its name. The answers of their cards are in `listed_ways`.
 fn State.guest_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
-    if !s.root.is_empty() && !s.chat.busy {
-        if s.guest.here is .Some(all) { for g in all { if g.id != s.chat.talk.guest { out.push(Command { name: "Ask ${g.name}", msg: .Guest(.Take(g.id.clone())) }) } } }
-        out.push(Command { name: "Ask another program", msg: .Guest(.Own) })
+    if !s.chat.busy {
+        // The chosen one too: whoever types its name should find it, and gets to the box.
+        for (id, name) in project.all_guests() { out.push(Command { name: "${if s.is_missing(id) { "Get" } else { "Ask" }} $name", msg: .Guest(.Take(id.clone())) }) }
+        if !s.root.is_empty() { out.push(Command { name: "Ask another program", msg: .Guest(.Own) }) }
     }
     out
 }
 
 const TRUST_CARD: str = "trust"
 const GET_CARD: str = "get"
+const INSTALL_CARD: str = "install"
 const LOGIN_CARD: str = "login"
 /// Which question it is, for `Plea.of`.
 priv fn guest_card(q: u64) -> str { "guest $q" }
@@ -973,6 +991,14 @@ fn State.guest_plea(s: State) -> Option<Plea> {
             words: "$name is on this computer, but not the piece that lets it work inside an editor. This command gets it. It needs Node.js."
             choices: [PleaWay { name: "Open it in the terminal", msg: .Guest(.Get), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }]
         })
+        .Install => {
+            let command = project.how_to_install_guest(s.chat.talk.guest)
+            let words = if command.is_empty() { "Its maker says there how to get it. Choose it again when it is installed." } else { "This is its maker's own command. It needs Node.js. Choose $name again when it is installed." }
+            return .Some(Plea { of: INSTALL_CARD, sign: .Info, title: "$name isn't on this computer", code: if command.is_empty() { project.site_of_guest(s.chat.talk.guest) } else { command.clone() }, words, choices: [
+                PleaWay { name: if command.is_empty() { "Copy the address" } else { "Open it in the terminal" }, msg: .Guest(.Get), main: true }
+                PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }
+            ] })
+        }
         .Login => {
             let ways: Vec<PleaWay> = []
             for i in 0..std.num.min(s.guest.logins.len(), 3) { ways.push(PleaWay { name: if s.guest.logins[i].name.is_empty() { "Log in" } else { s.guest.logins[i].name.clone() }, msg: .Guest(.Login(i)), main: i == 0 }) }

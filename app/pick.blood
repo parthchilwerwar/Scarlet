@@ -74,6 +74,8 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Earlier chats", msg: .MenuOpen { x: s.w, y: 40.0, of: .Talks } }
         Command { name: "Choose the model that checks", msg: .Team(.Checkers) }
         Command { name: "New agent", msg: .Crew(.New) }
+        Command { name: "New command of your own", msg: .Slash(.New("")) }
+        Command { name: "All commands and keys", msg: .Slash(.Help) }
         Command { name: "Set the key", msg: .Key(.Open) }
         Command { name: "Settings", msg: .Settings(.Open) }
         Command { name: if s.settings.prefs.speed { "Hide the speed" } else { "Show the speed" }, msg: .Speed(.Turn) }
@@ -100,6 +102,8 @@ pub fn commands(s: State) -> Vec<Command> {
     }
     for x in s.listed_ways() { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
+    for x in s.slash_commands() { out.push(x.clone()) }
+    for x in s.queue_commands() { out.push(x.clone()) }
     if s.has_tab() && !s.root.is_empty() { out.push(Command { name: "Check this file", msg: .Team(.Check(.File)) }) }
     if s.git.now.is_some() { out.push(Command { name: "Check my changes since the last commit", msg: .Team(.Check(.Commit)) }) }
     if changed > 0 { out.push(Command { name: "Check the changes", msg: .Team(.Check(.Changes)) }) }
@@ -143,6 +147,7 @@ pub fn key_of(name: str) -> str {
         "Hide the agent" | "Show the agent" => "Ctrl+Alt+B"
         "Ask the agent" => "Ctrl+L"
         "Settings" => "Ctrl+,"
+        "Show only what matters of a reply" | "Show all of a reply" => "Ctrl+Shift+E"
         "Plan first" | "Don't plan first" => "Shift+Tab"
         "Hide the terminals" | "Show the terminals" => "Ctrl+`"
         "New terminal" => "Ctrl+Shift+`"
@@ -320,6 +325,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     match move a {
         .Names { no, all } => if no == s.no {
             s.names = project.names_in(all)
+            s.names_changed()
             if s.chat.hint.is_some() { s.hinted() }
             if s.pick is .Some(p) { if p.kind is .Files {
                 let (at, top) = (p.at, p.top)

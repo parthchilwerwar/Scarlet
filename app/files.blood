@@ -17,6 +17,8 @@ pub enum Ask {
     /// An agent of the person's own is deleted, or its form left with something new in it.
     Persona(u64)
     Form
+    /// The same with a command of theirs.
+    Deed(str)
     /// A service is taken out of the settings, or its form left.
     Service(u64)
     Setup
@@ -357,6 +359,7 @@ priv fn State.answer(mut s: State, yes: bool, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         }
         .Some(.Persona(id)) => if yes { s.delete_persona(id, mut c) }
+        .Some(.Deed(name)) => if yes { s.delete_deed(name, mut c) }
         .Some(.Form) => if yes { s.save_form(mut c) } else { s.shut_form(mut c) }
         .Some(.Service(id)) => if yes { s.remove_service(id, mut c) }
         .Some(.Setup) => if yes { s.save_setup(mut c) } else { s.drop_setup(mut c) }
@@ -483,7 +486,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 if s.mark_seen(rel) is .Some(m) { s.saw(now, m) }
                 s.landed(i)
             }
-            if s.row == from { s.row = to }
+            if s.row == from { s.row = to.clone() }
+            s.mentions_renamed(from, to)
         }
         .Removed { no, rel } => if no == s.no {
             // It was asked, and answered; but nobody was asked about text that isn't saved.
@@ -496,6 +500,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
                 }
             }
             s.look_at(rel)
+            s.mentions_removed(rel)
         }
         .NotDone { what, why, rel } => {
             s.tell(what, why)
@@ -508,14 +513,16 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Touched { no, rels, gone } => if no == s.no {
             s.touched(rels)
+            s.mentions_touched(rels)
             s.touched_for_servers(rels, gone)
             s.look_git()
         }
-        .Taken { no, rel, content } => if no == s.no { s.taken(rel, move content) }
+        .Taken { no, rel, content, stands } => if no == s.no { s.taken(rel, stands, move content, mut c) }
+        .Pages { dir, pages } => if dir == s.deed_dir() { on(mut s, .Slash(.Pages(pages)), mut c) }
         .Heads { dir, heads } => if !s.heard_crew(dir, heads) { s.heard_heads(dir, heads) }
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
-        .Fetched { path, text: x } => s.heard_talk(path, x)
+        .Fetched { path, text: x } => if !s.heard_queue(path, x) { s.heard_talk(path, x) }
     }
 }
 

@@ -1,0 +1,97 @@
+/// Who can answer, on the panel of an empty talk.
+namespace scarlet
+
+priv fn Desk.has(mut k: Desk, all: Vec<(str, bool)>) {
+    let here: Vec<project.GuestHere> = []
+    for (id, ready) in all { here.push(project.GuestHere { id: id.clone(), name: project.guest_name(id), path: "/bin/$id", ready }) }
+    k.tells(.Guest(.Heard(.Here(here))))
+    k.r.show()
+}
+/// How often somebody was asked to look which ones there are.
+priv fn Desk.times_looked(mut k: Desk) -> u64 {
+    let n: u64 = 0
+    for a in std.mem.replace(mut k.r.s.guest.asks, []) { if a is .Look(_) { n += 1 } }
+    n
+}
+
+test "all agents stand side by side in the order of the alphabet, with what each is or needs" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.service.model = "qwen3"
+        k.has([("opencode", true), ("claude", false)])
+        let all: Vec<str> = []
+        for x in k.r.s.answerers() { all.push("${x.name}: ${x.stand}${if x.on { " *" } else { "" }}") }
+        assert all == ["Claude Code: Needs one more part", "Codex: Get it with npm", "Cursor CLI: Get it at cursor.com", "Gemini CLI: Get it with npm", "GitHub Copilot: Get it with npm", "goose: Get it at goose-docs.ai", "OpenCode: Ready", "Scarlet: qwen3 *"]
+        for x in k.r.s.answerers() { assert k.r.spoken().any({ y => y.1.starts_with("${x.name}: ${x.stand}") }) }
+        // None is left out when there is no room: the list of who answers has them.
+        k.tells(.Resized { w: 900.0, h: 420.0, scale: 1.0, focused: true })
+        k.r.show()
+        assert !k.r.spoken().any({ y => y.1.starts_with("OpenCode: ") })
+    }
+}
+
+test "somebody looks for them when an empty talk comes up and when the person was elsewhere, and not all the time" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(.Nothing)
+        let _ = k.times_looked()
+        k.tells(.Blink)
+        assert k.times_looked() == 0
+        k.tells(.Resized { w: 1280.0, h: 800.0, scale: 1.0, focused: false })
+        k.tells(.Resized { w: 1280.0, h: 800.0, scale: 1.0, focused: true })
+        assert k.times_looked() == 1
+        k.asks("One")
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        assert k.times_looked() == 0
+        k.tells(.Chat(.New))
+        assert k.times_looked() == 1
+    }
+}
+
+test "one that isn't here says how to get it, types its maker's command without running it, and goes on when it is there" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.has([])
+        k.tells(.Guest(.Take("opencode")))
+        let assert .Some(p) = k.r.s.plea()
+        assert p.title == "OpenCode isn't on this computer" && p.code == "npm install -g opencode-ai" && k.times_looked() > 0
+        // A message waits in the box, and nothing starts.
+        k.type_in("Hello")
+        k.r.hit(.Enter, ui.Mods {})
+        assert k.r.s.chat.words.text() == "Hello" && k.r.s.guest.run == 0 && k.r.s.chat.talk.said.is_empty()
+        k.r.s.rest_card()
+        k.tells(.Guest(.Get))
+        let typed = ""
+        for a in k.r.s.shells.asks { if a is .Keys { bytes, .. } { typed = std.text.from_utf8_lossy(bytes) } }
+        assert typed == "npm install -g opencode-ai"
+        // It is installed now: the next thing is whether it may work here.
+        k.tells(.Guest(.Take("opencode")))
+        assert k.r.s.guest.card is .Install
+        k.has([("opencode", true)])
+        assert k.r.s.guest.card is .Trust && k.r.s.guest.run == 0
+        // One whose maker has no plain command: only the address.
+        k.tells(.Guest(.Take("goose")))
+        assert if k.r.s.plea() is .Some(x) { x.code == "goose-docs.ai" && x.choices[0].name == "Copy the address" } else { false }
+        k.r.s.wishes = []
+        k.r.s.rest_card()
+        k.tells(.Guest(.Get))
+        assert k.r.s.wishes.any({ w => w is .Copy(x) && x == "https://goose-docs.ai" })
+    }
+}
+
+test "the command list finds each by its name, here or not, and the model of a guest is seen where its program tells it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.has([("claude", true)])
+        for (typed, id) in [("opencode", "opencode"), ("codex", "codex"), ("codex", "codex"), ("claude", "claude")] {
+            k.tells(.Pick(.Open(.Commands)))
+            k.type_in(typed)
+            k.r.hit(.Enter)
+            k.settle()
+            assert k.r.s.chat.talk.guest == id && (k.r.s.guest.card is .Install) == (id != "claude")
+        }
+        assert k.r.s.guest_model().is_empty()
+        k.r.s.guest.knobs = [project.GuestKnob { id: "model", name: "Model", now: "opus", all: [("default", "Default"), ("opus", "Opus")] }]
+        assert k.r.s.answerers()[0].stand == "Opus" && k.r.s.answerers()[0].on
+    }
+}

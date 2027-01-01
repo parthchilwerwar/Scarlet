@@ -59,11 +59,11 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
             v.key(ch('s'), ui.Mods { cmd: true }, .Crew(.Save))
             v.key(.Enter, ui.Mods { cmd: true }, .Crew(.Save))
             v.row("head", ui.Box { h: px(44.0), align: .Center }) { v =>
-                title(mut v, "t", if f.id == 0 { "New agent" } else { "Edit agent" }, .Fill, FORM_PT)
+                title(mut v, "t", if f.deed is .Some(was) { if was.is_empty() { "New command" } else { "Edit command" } } else if f.id == 0 { "New agent" } else { "Edit agent" }, .Fill, FORM_PT)
                 icon(mut v, look, "x", .Close, "Close", .Close)
             }
             gap(mut v, "g", 6.0)
-            if f.id == 0 {
+            if s.is_new_form() {
                 v.col("wish", ui.Box { h: px(FORM_WISH) }) { v =>
                     named(mut v, "What should it do?")
                     field(mut v, look, "w", "Look over my SQL and say what is slow", f.wish, .None, { mut v =>
@@ -76,13 +76,13 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
             v.row("who", ui.Box { h: px(58.0), gap: 14.0 }) { v =>
                 v.col("a", ui.Box {}) { v =>
                     named(mut v, "Name")
-                    field(mut v, look, "name", "Reviewer", f.name, .None, { mut v =>
+                    field(mut v, look, "name", if f.deed.is_some() { "tidy" } else { "Reviewer" }, f.name, .None, { mut v =>
                         v.on_key(.Tab, ui.Mods {}, .Crew(.To(.Model)))
-                        if f.id == 0 { v.on_key(.Tab, ui.Mods { shift: true }, .Crew(.To(.Wish))) }
+                        if s.is_new_form() { v.on_key(.Tab, ui.Mods { shift: true }, .Crew(.To(.Wish))) }
                         v.on_key(.Enter, ui.Mods {}, .Crew(.To(.Model)))
                     }) { move x => .Crew(.Name(x)) }
                 }
-                v.col("b", ui.Box {}) { v =>
+                if f.deed.is_some() { v.col("b", ui.Box {}) { v => lines(mut v, "how", "A line that begins with a / is a command. Other text is a message. $$ARGUMENTS stands for what is typed behind the name.", type_of(12.0, REGULAR, FAINT)) } } else { v.col("b", ui.Box {}) { v =>
                     named(mut v, "Model")
                     field(mut v, look, "model", "The one chosen in the panel", f.model, .None, { mut v =>
                         v.on_key(.Tab, ui.Mods {}, .Crew(.To(.Orders)))
@@ -90,17 +90,18 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
                         v.on_key(.Tab, ui.Mods { shift: true }, .Crew(.To(.Name)))
                         icon(mut v, look, "list", .ChevronDown, "Models there are", .Crew(.Models), 26.0, 12.0)
                     }) { move x => .Crew(.Model(x)) }
-                }
+                } }
             }
             gap(mut v, "g2", 12.0)
-            named(mut v, "Instructions")
+            named(mut v, if f.deed.is_some() { "What it does" } else { "Instructions" })
             v.col("box", ui.Box { pad: ui.Insets.xy(9.0, 8.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)), border_w: 1.0, border: .Some(white(if s.chat.writing { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
-                draw_words(mut v, look, s, f.orders, at.w - 68.0, Paper { least: at.rows, most: at.rows, x: at.x + 34.0, y: at.y + FORM_HEAD + 103.0 + (if f.id == 0 { FORM_WISH } else { 0.0 }), hint: "Read what I changed. Name every mistake, the worst one first.", label: "Instructions", form: true })
+                draw_words(mut v, look, s, f.orders, at.w - 68.0, Paper { least: at.rows, most: at.rows, x: at.x + 34.0, y: at.y + FORM_HEAD + 103.0 + (if s.is_new_form() { FORM_WISH } else { 0.0 }), hint: if f.deed.is_some() { "Look over what I changed in $$ARGUMENTS, and tidy it up." } else { "Read what I changed. Name every mistake, the worst one first." }, label: if f.deed.is_some() { "What it does" } else { "Instructions" }, form: true })
             }
             gap(mut v, "g3", 8.0)
-            line(mut v, "note", "Goes to ${if agent.is_here(s.chat.service.url) { "the model on this computer" } else { agent.host_of(s.chat.service.url) }} with every question. It still needs your Accept to change anything.", .Fill, type_of(12.0, REGULAR, FAINT))
+            line(mut v, "note", if f.deed.is_some() { "Its steps are done one after the other. What needs your yes still waits for it." } else { "Goes to ${if agent.is_here(s.chat.service.url) { "the model on this computer" } else { agent.host_of(s.chat.service.url) }} with every question. It still needs your Accept to change anything." }, .Fill, type_of(12.0, REGULAR, FAINT))
             v.space()
             v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
+                if f.deed is .Some(was) { if !was.is_empty() { pill(mut v, look, "gone", "Delete", .Slash(.Delete(was.clone())), .Some(.Trash)) } }
                 if f.id != 0 { pill(mut v, look, "gone", "Delete", .Crew(.Delete(f.id)), .Some(.Trash)) }
                 line(mut v, "lack", if f.writing { "Writing with ${if s.chat.service.model.is_empty() { "the first model there is" } else { s.chat.service.model }}" } else if !f.trouble.is_empty() { f.trouble } else { lack }, .Fill, type_of(12.5, REGULAR, if !f.trouble.is_empty() { AMBER } else { DIM }))
                 pill(mut v, look, "back", "Cancel", .Close)

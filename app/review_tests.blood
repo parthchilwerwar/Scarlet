@@ -278,7 +278,7 @@ test "Ctrl+K changes the chosen lines, with the same review" {
         assert no == 2 && k.r.s.wanted() == 2 && t.said[0].text == "Change lines 4 to 5 of ten.rs: make them loud" && t.said[0].extras[1].text == "line 4\nline 5\n"
         // Nothing else is asked meanwhile, and what is written above doesn't matter.
         k.asks("And you?")
-        assert !k.r.s.chat.busy && k.r.s.note.is_some()
+        assert !k.r.s.chat.busy && k.r.s.queue.all.len() == 1
         k.does(.Row("ten.rs"))
         k.r.hit(.Home, ui.Mods { cmd: true })
         k.type_in("top\n")
@@ -288,6 +288,8 @@ test "Ctrl+K changes the chosen lines, with the same review" {
         k.hear(.Done { no: 2, end: .Whole })
         assert k.tab().quick.is_none() && k.r.s.changes() == (1, 2, 1) && k.r.s.wanted() == 0
         k.review(.All(true))
+        // Now it is its turn.
+        assert k.r.s.queue.all.is_empty() && k.question().1.said[2].text == "And you?"
         assert k.text() == "top\nline 1\nline 2\nline 3\nLINE 4\nline 5\nMORE\nline 6\nline 7\nline 8\nline 9\nline 10\n" && on_disk("/p/ten.rs").starts_with("line 1\n")
     }
 }

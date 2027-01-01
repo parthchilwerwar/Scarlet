@@ -46,13 +46,15 @@ fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
         a = std.f32.min(a, std.f32.max(room * 0.5, room - b))
         b = room - a
     }
-    chooser(mut v, look, "who", name, "Who answers: $whole", a, s.chat.busy, .Crew(.Menu))
+    chooser(mut v, look, "who", name, if s.guest_model().is_empty() { "Who answers: $whole" } else { "Who answers: $whole, with ${s.guest_model()}" }, a, s.chat.busy, .Crew(.Menu))
     chooser(mut v, look, "model", mode, if mode == "Mode" { "How it works here" } else { "How freely it acts: $mode" }, b, false, .Guest(.Menu))
 }
 
 /// Before the first message.
-fn draw_no_guest(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
-    empty(mut v, look, "none", w, .Terminal, "Ask ${s.guest_called()}", "A program of yours that follows its own rules, not Scarlet's. It can change files and run commands by itself; the menu beside its name says when it asks you first.") { _v => {} }
+fn draw_no_guest(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
+    let words = "A program of yours that follows its own rules, not Scarlet's. It can change files and run commands by itself; the menu beside its name says when it asks you first."
+    let theirs = agents_take(mut v, s, words, w, h)
+    empty(mut v, look, "none", w, .Terminal, "Ask ${s.guest_called()}", words) { v => if theirs > 0.0 { draw_agents(mut v, look, s, w - SIDE_PAD * 2.0) } }
 }
 
 /// Where a message goes, and how full the guest's memory is.

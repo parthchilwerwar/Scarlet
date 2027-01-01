@@ -1,0 +1,412 @@
+/// Files that the message names with `@`. The text alone says what goes along: whoever takes a name out of it takes the file away, and a
+/// name that is typed counts like one that is chosen. What can't go is said before anything is sent.
+namespace scarlet
+
+/// Why a file that is named doesn't go along.
+@derive(Eq, Show)
+pub enum Bar { Large, NotText, Secret, Hidden, Link, Folder, Gone, Several(Vec<str>), Odd(str) }
+
+/// A name in the message, from the `@` on. `rel` is the file that is meant, or "".
+@derive(Eq, Show)
+pub struct Named { pub from: u64, pub to: u64, pub name: str, pub rel: str = "", pub bar: Option<Bar> = .None }
+
+pub struct Names {
+    pub marks: Vec<Named> = []
+    /// What can't go, by its place, or by the name that no file here has.
+    priv barred: Vec<(str, Bar)> = []
+    /// Chosen from the list by hand: so a file goes that may hold secrets.
+    priv picked: Vec<str> = []
+    /// Enter was pressed, and the message goes as soon as its files are read.
+    eager: bool = false
+    /// The message that was held back, for a second Enter.
+    priv told: str = ""
+    /// Names that are looked for on the disk, for no list has them.
+    priv looking: Vec<str> = []
+    /// What is known of a name, and the names with a space in them, as long as the files are the same.
+    priv known: Vec<(str, agent.Found)> = []
+    spaced: Vec<str> = []
+    /// When the list was put away because the keyboard left the box, as it does for a press on a button.
+    shut: u64 = 0
+}
+
+fn Names.chosen(n: Names) -> Vec<str> { n.picked.clone() }
+fn Names.allow(mut n: Names, files: Vec<str>) { n.picked = files.clone() }
+
+/// What the files of the project say to a name. One that is only open, and not on the disk yet, counts as well.
+priv fn State.file_named(s: State, name: str) -> agent.Found {
+    let open: Vec<str> = []
+    for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { open.push(rel) } }
+    let there = agent.file_called(name, s.names)
+    match agent.file_called(name, open) {
+        .One(rel) => match there {
+            .One(other) if other != rel => if rel == name { .One(rel) } else if other == name { .One(other.clone()) } else { .Several([other.clone(), rel]) }
+            .Several(all) if !all.contains(rel) => {
+                let more = all.clone()
+                more.push(rel)
+                .Several(more)
+            }
+            .Nobody => .One(rel)
+            _ => there.clone()
+        }
+        _ => there.clone()
+    }
+}
+/// Other files are there than before.
+fn State.names_changed(mut s: State) {
+    s.chat.named.known = []
+    s.chat.named.spaced = []
+    for n in s.names { if n.contains(" ") {
+        let end = n.clone()
+        loop {
+            if !end.contains(" ") { break }
+            s.chat.named.spaced.push(end.clone())
+            let i = (try end.find("/")).ok() ?? break
+            end = end[i + 1..].clone()
+        }
+    } }
+    s.tend_mentions()
+}
+/// How a file is written into the message.
+priv fn State.mention_of(s: State, rel: str) -> str {
+    let names: Vec<str> = []
+    // Only those with the same last name can be mistaken for it.
+    let last = project.name_of(rel).lower()
+    for n in s.names { if n.len() >= last.len() && n.lower().ends_with(last) { names.push(n.clone()) } }
+    for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(r) { if !names.contains(r) { names.push(r) } } }
+    if !names.contains(rel) { names.push(rel.clone()) }
+    agent.as_mention(agent.shortest(rel, names))
+}
+
+/// After every change of the message: finds the names in it, and brings what goes along up to date.
+fn State.tend_mentions(mut s: State) {
+    let words = s.chat.words.text()
+    let had = s.chat.named.marks.len()
+    let marks: Vec<Named> = []
+    if words.contains("@") && !s.root.is_empty() {
+        let known = std.mem.replace(mut s.chat.named.known, [])
+        if known.len() > 200 { known = [] }
+        let found = agent.mentions(words, s.chat.named.spaced) { name =>
+            for (n, f) in known { if n == name { return !(f is .Nobody) } }
+            let f = s.file_named(name)
+            known.push((name.clone(), f.clone()))
+            !(f is .Nobody)
+        }
+        for m in found {
+            let file = for (n, f) in known { if n == m.name { break f.clone() } } else { s.file_named(m.name) }
+            // Of several with this name it stays the one that goes along already.
+            let along: Vec<str> = []
+            if file is .Several(all) { for x in s.chat.chips { if x.named && all.contains(x.extra.name) { along.push(x.extra.name.clone()) } } }
+            if !along.is_empty() { file = .One(along[0].clone()) }
+            let mark = Named { from: m.from, to: m.to, name: m.name.clone() }
+            match file {
+                .One(rel) => {
+                    mark.bar = if agent.is_secret(rel) && !s.chat.named.picked.contains(rel) { .Some(.Secret) } else { s.bar_of(rel) }
+                    mark.rel = rel.clone()
+                }
+                .Several(all) => mark.bar = .Some(.Several(all.clone()))
+                .Nobody => mark.bar = s.bar_of(m.name)
+            }
+            marks.push(mark)
+        }
+        s.chat.named.known = known
+    }
+    if had == 0 && marks.is_empty() { return }
+    if had == 0 { s.look_for_names() }
+    s.chat.named.marks = marks.clone()
+    s.chat.named.barred.retain { b => marks.any { m => m.rel == b.0 || m.name == b.0 } }
+    s.chat.named.picked.retain { p => marks.any { m => m.rel == p } }
+    s.chat.chips.retain { x => !x.named || marks.any { m => m.rel == x.extra.name && m.bar.is_none() } }
+    for m in marks { if !m.rel.is_empty() && m.bar.is_none() && !s.chat.chips.any({ x => !x.pasted && x.extra.from == 0 && x.extra.name == m.rel }) { s.bring_along(m.rel) } }
+}
+priv fn State.bar_of(s: State, key: str) -> Option<Bar> {
+    for (k, b) in s.chat.named.barred { if k == key { return .Some(b.clone()) } }
+    .None
+}
+/// The list of the files is asked for, unless it is on its way.
+fn State.look_for_names(mut s: State) {
+    for a in s.asks { if a is .Names { .. } { return } }
+    s.asks.push(.Names { no: s.no, root: s.root.clone() })
+}
+/// A file goes with the message, as it is in its tab or else on the disk.
+priv fn State.bring_along(mut s: State, rel: str) {
+    if s.tab_at(project.join(s.root, rel)) is .Some(i) { if s.tabs[i].page is .Text {
+        let t = s.tabs[i].proposed()
+        let bar: Option<Bar> = if s.tabs[i].at.hidden && !s.chat.named.picked.contains(rel) { .Some(.Hidden) } else if t.len() > EXTRA_MOST { .Some(.Large) } else { .None }
+        if bar is .Some(b) { s.bar(rel, b) } else { s.chat.chips.push(Chip { named: true, extra: agent.Extra { name: rel.clone(), text: t } }) }
+        return
+    } }
+    s.chat.chips.push(Chip { named: true, waiting: true, extra: agent.Extra { name: rel.clone(), text: "" } })
+    s.jobs.push(.Take { no: s.no, rel: rel.clone() })
+}
+/// It can't go, and the message shows that.
+priv fn State.bar(mut s: State, key: str, why: Bar) {
+    s.chat.named.barred.retain { b => b.0 != key }
+    s.chat.named.barred.push((key.clone(), why.clone()))
+    s.chat.chips.retain { x => !(x.named && x.extra.name == key) }
+    for i in 0..s.chat.named.marks.len() { if s.chat.named.marks[i].rel == key || (s.chat.named.marks[i].rel.is_empty() && s.chat.named.marks[i].name == key) { s.chat.named.marks[i].bar = .Some(why.clone()) } }
+}
+
+/// The text that goes, or why it can't. `hand`: the person chose this file from the list.
+fn read_for(stands: project.Standing, content: project.Content, hand: bool) -> std.Result<str, Bar> {
+    match stands {
+        .File => {}
+        .Hidden => if !hand { return .Err(.Hidden) }
+        .Folder => return .Err(.Folder)
+        .Link => return .Err(.Link)
+        .Missing | .Shut => return .Err(.Gone)
+    }
+    match content {
+        .Text { text: t, .. } => if t.len() > EXTRA_MOST { .Err(.Large) } else { .Ok(t.clone()) }
+        .Large { .. } => .Err(.Large)
+        .Binary { .. } => .Err(.NotText)
+        .Gone => .Err(.Gone)
+        .Failed(why) => .Err(.Odd(why.clone()))
+    }
+}
+/// What the disk says to a file that is named.
+fn State.taken(mut s: State, rel: str, stands: project.Standing, move content: project.Content, mut c: ui.Cmds<Msg>) {
+    s.letter_read(rel, stands, content)
+    let hand = s.chat.named.picked.contains(rel)
+    let (words, bar): (str, Option<Bar>) = match read_for(stands, content, hand) {
+        .Ok(t) => (t, .None)
+        .Err(b) => ("", .Some(b))
+    }
+    if s.chat.named.looking.contains(rel) {
+        s.chat.named.looking.retain { x => x != rel }
+        if bar is .Some(b) { s.bar(rel, b) } else if !s.names.contains(rel) {
+            // It came after the list.
+            s.names.push(rel.clone())
+            s.names_changed()
+        }
+    }
+    for i in 0..s.chat.chips.len() { if s.chat.chips[i].waiting && s.chat.chips[i].named && s.chat.chips[i].extra.name == rel {
+        if bar is .Some(b) {
+            s.bar(rel, b)
+            if hand { s.tell("$rel was not added", b.words(rel)) }
+        } else {
+            s.chat.chips[i].extra.text = words.clone()
+            s.chat.chips[i].waiting = false
+        }
+        break
+    } }
+    if s.chat.named.eager && s.chat.named.looking.is_empty() && !s.chat.chips.any({ x => x.waiting }) { on(mut s, .Chat(.Send), mut c) }
+}
+
+/// A sentence for the person.
+fn Bar.words(b: Bar, name: str) -> str {
+    match b {
+        .Large => "$name is larger than 200 KB. Open it, and choose the part that matters."
+        .NotText => "$name is not text."
+        .Secret => "$name may hold secrets. It goes only when you choose it in the list after the @."
+        .Hidden => "Git leaves out $name, so it isn't sent."
+        .Link => "$name leads to another place, and that isn't followed."
+        .Folder => "$name is a folder. Name a file in it."
+        .Gone => "There is no file $name here."
+        .Several(all) => "${all.len()} files are called $name: ${std.text.join(all[0..std.num.min(all.len(), 3)].to_vec(), ", ")}${if all.len() > 3 { " and others" } else { "" }}. Write the folder as well."
+        .Odd(why) => "$name can't be read. $why"
+    }
+}
+/// A few words for the mark over the message.
+fn Bar.short(b: Bar, name: str) -> str {
+    match b {
+        .Large => "$name is too large"
+        .NotText => "$name is not text"
+        .Secret => "$name may hold secrets"
+        .Hidden => "Git leaves out $name"
+        .Link => "$name leads elsewhere"
+        .Folder => "$name is a folder"
+        .Gone => "No file $name"
+        .Several(all) => "${all.len()} files called $name"
+        .Odd(_) => "$name can't be read"
+    }
+}
+/// What is named and doesn't go, each once. A name that the person is still writing isn't judged yet.
+fn State.unsent(s: State) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for m in s.chat.named.marks { if m.bar is .Some(b) {
+        let writes = m.to == s.chat.words.sel.caret && s.chat.hint.is_some()
+        if !writes && !(b is .Folder && m.rel.is_empty()) && !out.any({ x => x.name == m.name }) { out.push(m.clone()) }
+    } }
+    out
+}
+
+const WAITS: str = "Your message waits"
+/// Whether the message can go as it is. Names that nobody knows are looked up first; then the person hears what can't go, once.
+fn State.mentions_ready(mut s: State) -> bool {
+    s.tend_mentions()
+    let words = s.chat.words.text()
+    for m in s.chat.named.marks.clone() { if m.rel.is_empty() && m.bar.is_none() && agent.looks_like_file(m.name) && !s.chat.named.looking.contains(m.name) {
+        let name = m.name.replace("\\", "/")
+        // A way out of the folder is never looked at.
+        if name.starts_with("/") || name.contains(":") || name.split("/").any({ x => x == ".." || x == "." || x.is_empty() }) { s.bar(m.name, .Gone) } else {
+            s.chat.named.looking.push(name.clone())
+            s.jobs.push(.Take { no: s.no, rel: name })
+        }
+    } }
+    if !s.chat.named.looking.is_empty() || s.chat.chips.any({ x => x.waiting && x.named }) {
+        s.chat.named.eager = true
+        return false
+    }
+    s.chat.named.eager = false
+    s.chat.hint = .None
+    let all = s.unsent()
+    if all.is_empty() || s.chat.named.told == words { return true }
+    s.chat.named.told = words
+    let why: Vec<str> = []
+    for m in all { if m.bar is .Some(b) { why.push(b.words(m.name)) } }
+    s.tell(WAITS, "${std.text.join(why, " ")} Enter again sends it without ${if all.len() == 1 { "this file" } else { "these files" }}.")
+    false
+}
+/// Something was written: an Enter from before doesn't count for it.
+fn State.mentions_wait(mut s: State) {
+    s.chat.named.eager = false
+    s.chat.named.looking = []
+}
+
+/// Changes names in the message, and leaves the caret where it was.
+priv fn State.reword(mut s: State, marks: Vec<(Named, str)>) {
+    let at = s.chat.words.sel.caret
+    for i in 0..marks.len() {
+        let (m, new) = marks[marks.len() - 1 - i]
+        s.chat.words.select(text.Sel { anchor: m.from, caret: m.to })
+        s.chat.words.insert(new)
+        if at >= m.to { at = at - (m.to - m.from) + new.len() } else if at > m.from { at = m.from + new.len() }
+    }
+    s.chat.words.place(at, false)
+    s.tend_mentions()
+}
+/// The mark over the message was closed: the name stays as a word, and the file doesn't go.
+fn State.unname(mut s: State, key: str) {
+    let all: Vec<(Named, str)> = []
+    for m in s.chat.named.marks { if m.rel == key || m.name == key { all.push((m.clone(), m.name.clone())) } }
+    s.reword(all)
+}
+
+/// A file, or a folder with all in it, has another name now.
+fn State.mentions_renamed(mut s: State, from: str, to: str) {
+    for i in 0..s.names.len() { if project.is_within(s.names[i], from) { s.names[i] = "$to${s.names[i][from.len()..]}" } }
+    let all: Vec<(Named, str)> = []
+    for m in s.chat.named.marks.clone() { if !m.rel.is_empty() && project.is_within(m.rel, from) { all.push((m.clone(), s.mention_of("$to${m.rel[from.len()..]}"))) } }
+    for i in 0..s.chat.chips.len() { if s.chat.chips[i].named && project.is_within(s.chat.chips[i].extra.name, from) { s.chat.chips[i].extra.name = "$to${s.chat.chips[i].extra.name[from.len()..]}" } }
+    for i in 0..s.chat.named.picked.len() { if project.is_within(s.chat.named.picked[i], from) { s.chat.named.picked[i] = "$to${s.chat.named.picked[i][from.len()..]}" } }
+    if !all.is_empty() { s.reword(all) }
+    s.names_changed()
+}
+fn State.mentions_removed(mut s: State, rel: str) {
+    s.names.retain { n => !project.is_within(n, rel) }
+    s.names_changed()
+}
+/// Files changed on the disk: those that go along are read again.
+fn State.mentions_touched(mut s: State, rels: Vec<str>) {
+    s.chat.named.barred.retain { b => !rels.contains(b.0) }
+    for i in 0..s.chat.chips.len() {
+        let x = s.chat.chips[i]
+        if !x.named || x.waiting || !rels.contains(x.extra.name) || s.tab_at(project.join(s.root, x.extra.name)).is_some() { continue }
+        s.chat.chips[i].waiting = true
+        s.jobs.push(.Take { no: s.no, rel: s.chat.chips[i].extra.name.clone() })
+    }
+    s.tend_mentions()
+}
+
+// The list after an `@`
+
+/// The list for what stands before the caret. It opens while somebody writes, and not when the caret only passes.
+fn State.mention_hint(mut s: State, was: Option<Hint>, opens: bool) -> Option<Hint> {
+    let (from, q, to) = agent.mention_at(s.chat.words.text(), s.chat.words.sel.caret)?
+    if let_go(was, from, opens) { return .None }
+    let items: Vec<str> = []
+    if q.is_empty() {
+        for t in s.tabs { if project.rel_of(s.root, t.path) is .Some(rel) { if items.len() < HINTS { items.push(rel) } } }
+        for n in s.names { if items.len() < HINTS && !items.contains(n) { items.push(n.clone()) } }
+    } else if q.contains(" ") {
+        // Without quotes a space ends the name, unless a file begins just so.
+        let low = q.lower()
+        for n in s.names { if items.len() < HINTS && n.contains(" ") && (n.lower().starts_with(low) || project.name_of(n).lower().starts_with(low)) { items.push(n.clone()) } }
+        if items.is_empty() { return .None }
+    } else {
+        let m = fuzzy.Matcher.new(.Smart)
+        for x in m.rank_lines(q, s.names, HINTS, .Fuzzy) { items.push(s.names[x.index].clone()) }
+    }
+    // With its whole name there, Enter sends the message.
+    let whole: str = ""
+    for m in s.chat.named.marks { if m.from == from && m.to == to && !m.rel.is_empty() && m.bar.is_none() { whole = m.rel.clone() } }
+    if was is .None { s.look_for_names() }
+    let had = if was is .Some(h) { if h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
+    // The chosen one stays chosen when only the list came anew.
+    let i = for k in 0..items.len() { if items[k] == had { break k } } else { 0u64 }
+    .Some(Hint { from, items, at: i, whole })
+}
+priv fn let_go(was: Option<Hint>, from: u64, opens: bool) -> bool {
+    if was is .Some(h) { h.slash || h.from != from && !opens } else { !opens }
+}
+/// A file from the list takes the place of what was written of its name.
+fn State.take_mention(mut s: State, h: Hint, rel: str) {
+    let end = s.chat.words.sel.caret
+    if agent.mention_at(s.chat.words.text(), end) is .Some((from, _, to)) { if from == h.from { end = to } }
+    let new = s.mention_of(rel)
+    let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
+    let next = if end < d.buf.len() { d.buf.byte(end) } else { 0u8 }
+    d.select(text.Sel { anchor: h.from, caret: end })
+    d.insert(if next == 0 || (next >= '0' && next <= '9') || next >= 'A' { "$new " } else { new })
+    if next == ' ' { d.place(d.sel.caret + 1, false) }
+    s.chat.words = d
+    s.chat.named.picked.push(rel.clone())
+    s.chat.named.barred.retain { b => b.0 != rel }
+    s.tend_mentions()
+}
+/// Whether the file goes along already, for the list.
+fn State.goes_along(s: State, rel: str) -> bool {
+    for x in s.chat.chips { if !x.pasted && x.extra.from == 0 && x.extra.name == rel { return true } }
+    s.here_file() == .Whole(rel.clone())
+}
+/// The button with the `@`: it opens the list, and pressed again it takes back what it put there.
+fn State.press_at(mut s: State) {
+    let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
+    if !d.sel.is_empty() { d.place(d.sel.to(), false) }
+    let at = d.sel.caret
+    let lone = at > 0 && d.buf.byte(at - 1) == '@' && agent.mention_at(d.text(), at) is .Some((_, "", _))
+    let opens = if s.chat.hint is .Some(h) { h.slash } else { s.chat.named.shut == 0 || s.now > s.chat.named.shut + 1500 }
+    if !opens && lone {
+        d.select(text.Sel { anchor: at - 1, caret: at })
+        d.insert("")
+    }
+    // In a name that stands there already it only opens the list.
+    let inside = if agent.mention_at(d.text(), at) is .Some((_, q, _)) { !q.contains(" ") } else { false }
+    if opens && !inside {
+        let space = at > 0 && !(d.buf.byte(at - 1) == ' ' || d.buf.byte(at - 1) == '\n')
+        let after = at < d.buf.len() && !(d.buf.byte(at) == ' ' || d.buf.byte(at) == '\n')
+        d.insert("${if space { " " } else { "" }}@${if after { " " } else { "" }}")
+        if after { d.place(d.sel.caret - 1, false) }
+    }
+    s.chat.words = d
+    s.chat.hint = .None
+    s.chat.named.shut = 0
+    if opens { s.hinted() } else { s.tend_mentions() }
+}
+/// Another file that goes along has the same last name.
+fn State.twins(s: State, rel: str) -> bool {
+    for x in s.chat.chips { if !x.pasted && x.extra.name != rel && project.name_of(x.extra.name) == project.name_of(rel) { return true } }
+    if s.here_file() is .Whole(h) { h != rel && project.name_of(h) == project.name_of(rel) } else { false }
+}
+
+/// The files that a text names which was not written into the box just now, as one of the person's commands. Why not, if one can't go.
+fn State.files_named_in(mut s: State, words: str) -> std.Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    if !words.contains("@") || s.root.is_empty() { return .Ok(out) }
+    for m in agent.mentions(words, s.chat.named.spaced, { name => !(s.file_named(name) is .Nobody) }) {
+        match s.file_named(m.name) {
+            .One(rel) => {
+                if agent.is_secret(rel) { return .Err(Bar.Secret.words(rel)) }
+                if !out.contains(rel) { out.push(rel) }
+            }
+            .Several(all) => return .Err(Bar.Several(all).words(m.name))
+            // `@dataclass` is a word, here as in the box.
+            .Nobody => if agent.looks_like_file(m.name) {
+                if !s.names.is_empty() { return .Err(Bar.Gone.words(m.name)) }
+                s.look_for_names()
+                return .Err("The files of this folder are still being read. Try again in a moment.")
+            }
+        }
+    }
+    .Ok(out)
+}
