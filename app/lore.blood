@@ -150,14 +150,16 @@ fn State.heard_skill(mut s: State, nth: u64, no: u64, name: str, move words: std
 
 // Commands that the person types
 
-/// The commands there are, each with what it is about: the guest's own, or the project's.
+/// The commands there are, each with what it is about: the guest's own and then ours and the person's, or those and then the project's.
 priv fn State.slashes(s: State) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    if s.has_guest() { for x in s.guest.commands { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } } else { for x in s.lore.skills { if x.typed { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } } }
+    if s.has_guest() { for x in s.guest.commands { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } }
+    for x in s.deeds.all { if s.slash_of(x.name) is .Mine(_) { out.push(("/${x.name}", x.about())) } }
+    for x in s.own_slashes() { if s.slash_of(x.name) is .Ours(_) { out.push(("/${x.name}", x.about.clone())) } }
+    if !s.has_guest() { for x in s.lore.skills { if x.typed && s.slash_of(x.name) is .Theirs { out.push(("/${x.name}", if x.hint.is_empty() { x.about.clone() } else { "${x.hint}: ${x.about}" })) } } }
     out
 }
 pub fn State.has_slashes(s: State) -> bool { !s.slashes().is_empty() }
-const SLASHES: u64 = 8
 /// The list for what is being written, when that is the beginning of a command.
 fn State.slash_hint(s: State, before: Option<Hint>) -> Option<Hint> {
     let b = s.chat.words.buf
@@ -171,13 +173,13 @@ fn State.slash_hint(s: State, before: Option<Hint>) -> Option<Hint> {
     for first in [true, false] { for (n, a) in all {
         let low = n.lower()
         let begins = low.starts_with("/${q.lower()}")
-        if names.len() < SLASHES && begins == first && (begins || low.contains(q.lower())) {
+        if begins == first && (begins || low.contains(q.lower())) {
             names.push(n.clone())
             about.push(a.clone())
         }
     } }
     // With its whole name there, Enter sends it.
-    if names.is_empty() || names[0] == "/$q" { return .None }
+    if names.is_empty() || names.contains("/$q") { return .None }
     let was = if before is .Some(h) { if h.slash && h.at < h.items.len() { h.items[h.at].clone() } else { "" } } else { "" }
     let at = for k in 0..names.len() { if names[k] == was { break k } } else { 0u64 }
     .Some(Hint { from: 0, items: names, at, slash: true, about })
@@ -186,9 +188,11 @@ fn State.slash_hint(s: State, before: Option<Hint>) -> Option<Hint> {
 fn State.slash_ready(mut s: State) -> bool {
     if s.has_guest() { return true }
     let words = s.chat.words.text().trim().clone()
-    if !words.starts_with("/") { return true }
+    if !words.starts_with("/") || s.chat.words.text().starts_with(" ") { return true }
     let ws = std.text.split_whitespace(words)
     let name = ws[0][1..].clone()
+    // Ours has no text that would have to be read, and wins where the names are the same.
+    if s.is_own_slash(name) { return true }
     let args = words[name.len() + 1..].trim().clone()
     if args == s.lore.args { for x in s.chat.chips { if x.extra.name == "/$name" { return true } } }
     s.chat.chips.retain { x => !x.extra.is_command() }

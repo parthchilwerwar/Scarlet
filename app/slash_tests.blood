@@ -1,0 +1,303 @@
+/// Commands behind a `/`: ours, the person's own, and who wins where a name is taken twice.
+namespace scarlet
+
+priv fn Desk.writes_this(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.r.ctrl('a')
+    k.type_in(words)
+    k.r.hit(.Enter)
+    k.settle()
+}
+priv fn Desk.note(k: Desk) -> str { if k.r.s.note is .Some(n) { "${n.what}. ${n.why}" } else { "" } }
+priv fn Desk.list(k: Desk) -> Vec<str> { if k.r.s.chat.hint is .Some(h) { h.items.clone() } else { [] } }
+priv fn Desk.wait_words(k: Desk) -> str {
+    let out: Vec<str> = []
+    for l in k.r.s.queue.all { out.push(l.words.clone()) }
+    std.text.join(out, "|")
+}
+priv fn Desk.hears_end(mut k: Desk) needs { std.sys.Fs } { k.hear(.Done { no: k.r.s.chat.no, end: .Whole }) }
+
+priv fn Desk.page(k: Desk) -> str { if k.r.s.sheet is .Some(x) { std.text.join(x.rows, "\n") } else { "" } }
+priv fn Desk.keeps(mut k: Desk, name: str, words: str) needs { std.sys.Fs } {
+    k.tells(.Slash(.New(name.clone())))
+    if std.mem.take(mut k.r.s.crew.form) is .Some(f) {
+        f.orders = text.Doc.new(words)
+        k.r.s.crew.form = .Some(f)
+    }
+    k.tells(.Crew(.Save))
+    k.settle()
+}
+
+/// With the keyboard in the box.
+priv fn slash_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    std.sys.Fs.make_dir_all("/home/app/slash")?
+    k.keys('l')
+    k
+}
+/// The words that went out after our rules, and what the agent may do.
+priv fn told_with(mut k: Desk) -> (str, agent.Hands) {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { lore, hands, .. } { return (lore.clone(), hands) } }
+    ("nothing went out", .None)
+}
+priv fn Desk.lack(k: Desk) -> str { if k.r.s.crew.form is .Some(f) { k.r.s.lacks(f) } else { "no form" } }
+
+test "every command of ours is in the list and in the help, and a wrong one is told and not sent" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.type_in("/")
+        let all = k.list()
+        assert all.len() == k.r.s.own_slashes().len() && all[0] == "/new"
+        // The arrows lead past the last one in sight.
+        for _ in 0..all.len() - 1 { k.r.hit(.Down) }
+        k.r.show()
+        assert k.r.spoken().any({ x => x.1.contains(all[all.len() - 1]) }) && !k.r.spoken().any({ x => x.1.starts_with("/new") })
+        k.writes_this("/help")
+        for x in k.r.s.own_slashes() { assert k.page().contains("/${x.name}") && k.page().contains(x.about) }
+        for key in ["Ctrl+Shift+P", "Shift+Tab", "Ctrl+Alt+B"] { assert k.page().contains(key) }
+        k.tells(.Close)
+        k.keys('l')
+        k.writes_this("/halp me")
+        assert k.question().0 == 0 && k.r.s.chat.words.text() == "/halp me" && k.note().starts_with("There is no command /halp. Nothing was sent.")
+        // A space before it makes it a word, and a way to a file is none.
+        k.writes_this(" /halp me")
+        assert k.question().1.said[0].text == "/halp me"
+        k.hears_end()
+        k.writes_this("/etc/hosts is wrong")
+        assert k.question().1.said[2].text == "/etc/hosts is wrong"
+    }
+}
+
+test "Enter in the list does a command that needs nothing, Tab and the others only write it" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.type_in("/hel")
+        k.r.hit(.Tab)
+        assert k.r.s.chat.words.text() == "/help " && k.page() == ""
+        k.r.ctrl('a')
+        k.type_in("/hel")
+        k.r.hit(.Enter)
+        assert k.page().contains("/compact") && k.r.s.chat.words.text() == ""
+        k.tells(.Close)
+        k.keys('l')
+        k.type_in("/comp")
+        k.r.hit(.Enter)
+        assert k.r.s.chat.words.text() == "/compact " && k.r.s.slash_room() == "what has to stay"
+        k.type_in("x")
+        assert k.r.s.slash_room() == ""
+    }
+}
+
+test "the commands do what their buttons do, now or when the agent is done" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.writes_this("/conceal on")
+        assert k.r.s.settings.prefs.conceal
+        k.writes_this("/conceal")
+        assert !k.r.s.settings.prefs.conceal
+        k.writes_this("/conceal maybe")
+        assert !k.r.s.settings.prefs.conceal && k.note().contains("maybe")
+        k.writes_this("/context")
+        assert k.r.s.room.open
+        k.tells(.Room(.Close))
+        k.writes_this("/rewind")
+        assert k.r.s.back_to.open
+        k.tells(.Back(.Close))
+        k.writes_this("/plan")
+        assert k.r.s.team.plan
+        k.writes_this("/plan")
+        assert !k.r.s.team.plan
+        k.r.s.chat.models = ["qwen3", "qwen3-coder", "llama3.2"]
+        k.writes_this("/model llama")
+        assert k.r.s.chat.service.model == "llama3.2"
+        k.writes_this("/model qwen")
+        assert k.r.s.chat.service.model == "llama3.2" && k.note().starts_with("No one model is called that")
+        k.writes_this("/model QWEN3")
+        assert k.r.s.chat.service.model == "qwen3"
+        // At work some of them wait for the end, and others don't.
+        k.asks("One")
+        k.writes_this("/conceal on")
+        assert k.r.s.settings.prefs.conceal && k.wait_words() == ""
+        k.writes_this("/model llama")
+        k.writes_this("Two")
+        assert k.r.s.chat.service.model == "qwen3" && k.wait_words() == "/model llama|Two"
+        let _ = k.question()
+        k.hears_end()
+        assert k.r.s.chat.service.model == "llama3.2" && k.question().1.said[2].text == "Two" && k.wait_words() == ""
+        k.hears_end()
+        k.writes_this("/clear")
+        assert k.r.s.chat.talk.said.is_empty() && !k.r.s.chat.busy
+    }
+}
+
+test "/debug and /plan go along with the message, also when it is asked again, and no rule of ours is lifted" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.writes_this("/debug the total is 0")
+        let (l, h) = told_with(mut k)
+        assert l == agent.DEBUGGER && h is .Open && k.r.s.chat.talk.said[0].text == "/debug the total is 0"
+        k.hear(.Done { no: k.r.s.chat.no, end: .Failed(.NoServer) })
+        k.tells(.Chat(.Retry))
+        assert told_with(mut k).0 == agent.DEBUGGER
+        k.hears_end()
+        k.writes_this("And now?")
+        assert told_with(mut k).0 == ""
+        k.writes_this("/plan make it loud")
+        k.hears_end()
+        let (l, h) = told_with(mut k)
+        assert l == agent.PLANNER && h is .Plan && !k.r.s.team.plan
+        k.hear(.Words { no: k.r.s.chat.no, text: "1. Loud." })
+        k.hears_end()
+        assert k.r.s.has_plan()
+        // What would be sent shows it as well.
+        k.r.ctrl('a')
+        k.type_in("/debug x")
+        k.tells(.Chat(.Show))
+        assert k.page().contains("they want the cause of a fault found and proven")
+    }
+}
+
+test "a command of the person's own does its steps one after the other, and each waits for the one before" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.keeps("tidy", "/conceal on\nLook over $$ARGUMENTS,\nand @b.rs too.\n\n/compact keep $$ARGUMENTS\nSay that you are done.")
+        assert on_disk("/home/app/slash/tidy.md").starts_with("/conceal on\n") && k.r.s.crew.form.is_none()
+        k.keys('l')
+        k.type_in("/ti")
+        assert k.list()[0] == "/tidy"
+        k.writes_this("/tidy the tests")
+        let (_, t) = k.question()
+        assert k.r.s.settings.prefs.conceal && t.said[0].text == "Look over the tests,\nand @b.rs too." && sent_names(t) == "a.rs b.rs " && k.wait_words() == "/compact keep the tests|Say that you are done."
+        // Stop keeps the rest, and nothing of it goes by itself.
+        k.tells(.Chat(.Stop))
+        k.settle()
+        assert k.question().0 == 0 && k.wait_words() == "/compact keep the tests|Say that you are done."
+        k.tells(.Queue(.Next))
+        k.settle()
+        let (_, t) = k.question()
+        assert t.said[t.said.len() - 1].text == "Say that you are done." && k.wait_words() == ""
+        // Without a place for them the words come last.
+        k.hears_end()
+        k.keeps("again", "Once more.")
+        k.keys('l')
+        k.writes_this("/again with care")
+        let (_, t) = k.question()
+        assert t.said[t.said.len() - 1].text == "Once more.\n\nwith care"
+        // A file that is named there goes along, and one that isn't there is told.
+        k.hears_end()
+        k.writes_this("/again with @src/c.rs")
+        assert k.question().0 == 0 && k.note().contains("no file src/c.rs")
+        k.writes_this("/again with @b.rs")
+        assert sent_names(k.question().1) == "a.rs b.rs "
+        // Typed behind the name, a command is only words.
+        k.hears_end()
+        k.writes_this("/again\n/new")
+        let (_, t) = k.question()
+        assert t.said.len() > 4 && t.said[t.said.len() - 1].text == "Once more.\n\n/new"
+    }
+}
+
+test "a command of the person's own can begin a new chat and go on there" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.hears_end()
+        k.keeps("fresh", "/new\nLook at this.\n/new\nAnd at that.")
+        k.keys('l')
+        k.writes_this("/fresh")
+        assert k.question().1.said.len() == 1 && k.wait_words() == "/new|And at that."
+        k.hears_end()
+        let (_, t) = k.question()
+        assert t.said.len() == 1 && t.said[0].text == "And at that." && k.wait_words() == ""
+    }
+}
+
+test "no command of the person's own runs for ever, and what can't be done is said before anything is" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        for (name, words) in [("a", "/b"), ("b", "/a"), ("c1", "/c2"), ("c2", "/c3"), ("c3", "/c4"), ("c4", "End."), ("odd", "/conceal on\n/nothing"), ("lost", "Look at @nowhere.rs."), ("key", "Look at @.env."), ("many", "/conceal\n".repeat(21)), ("env", "/usr/bin is a folder")] { put("/home/app/slash/$name.md", words)? }
+        k.r.s.look_for_deeds()
+        k.settle()
+        k.keys('l')
+        for (words, why) in [("/a", "for ever"), ("/c1", "too many"), ("/odd", "no command /nothing"), ("/lost", "no file nowhere.rs"), ("/key", "may hold secrets"), ("/many", "20 steps")] {
+            k.r.s.note = .None
+            k.writes_this(words)
+            if !k.note().contains(why) { assert "$words: ${k.note()}" == why }
+            assert k.question().0 == 0 && k.wait_words() == "" && !k.r.s.settings.prefs.conceal && k.r.s.chat.words.text() == words
+        }
+        k.writes_this("/c2")
+        assert k.question().1.said[0].text == "End."
+        k.hears_end()
+        k.writes_this("/env")
+        assert k.question().1.said[2].text == "/usr/bin is a folder"
+    }
+}
+
+test "names: ours can't be taken, the person's come before a project's, and a guest's before all" {
+    provide { std.sys.MemFs } {
+        let k = lore_desk()?
+        std.sys.Fs.make_dir_all("/home/app/slash")?
+        k.tells(.Guest(.Lore(true)))
+        k.reads_lore()
+        put("/home/app/slash/help.md", "Mine.")?
+        put("/home/app/slash/review.md", "My own way.")?
+        put("/home/app/slash/No Good.md", "x")?
+        k.r.s.look_for_deeds()
+        k.settle()
+        k.keys('l')
+        k.writes_this("/review")
+        assert k.question().1.said[0].text == "My own way."
+        k.hears_end()
+        k.writes_this("/help")
+        assert k.page().contains("Can't be used here") && k.question().0 == 0 && !k.page().contains("No Good")
+        k.tells(.Close)
+        k.tells(.Slash(.Delete("review")))
+        k.tells(.Files(.Yes))
+        k.settle()
+        assert on_disk("/home/app/slash/review.md") == "(none)"
+        k.keys('l')
+        k.writes_this("/review the loop")
+        k.reads_lore()
+        let (_, t) = k.question()
+        assert t.said[2].text == "/review the loop" && sent_names(t).contains("/review")
+        k.hears_end()
+        // A guest's own.
+        k.has_a_guest()
+        k.hears_end()
+        k.r.s.guest.commands = [project.GuestCommand { name: "conceal", about: "Theirs", hint: "" }]
+        k.r.s.look_for_deeds()
+        k.type_in("/")
+        assert k.list()[0] == "/conceal" && !k.list().contains("/compact") && !k.list().contains("/debug") && k.list().contains("/new")
+        k.writes_this("/conceal")
+        let n = k.r.s.chat.talk.said.len()
+        assert !k.r.s.settings.prefs.conceal && k.r.s.chat.talk.said[n - 2].text == "/conceal"
+    }
+}
+
+test "the form for a command: what is missing is said, another name takes the old file away, and Escape asks" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.writes_this("/command tidy")
+        assert k.r.s.is_deed_form() && k.lack() == "Write what it does."
+        k.type_in("Tidy up.")
+        k.r.show()
+        for (name, why) in [("help", "Scarlet's own"), ("a b", "small letters"), ("A", "small letters"), ("con", "small letters"), ("", "Give it a name.")] {
+            k.tells(.Crew(.Name(name.clone())))
+            if !k.lack().contains(why) { assert "$name: ${k.lack()}" == why }
+        }
+        k.tells(.Crew(.Name("/tidy")))
+        k.r.ctrl('s')
+        k.settle()
+        assert on_disk("/home/app/slash/tidy.md") == "Tidy up.\n" && !k.r.s.is_deed_form()
+        k.tells(.Slash(.Edit("tidy")))
+        k.tells(.Crew(.Name("neat")))
+        k.type_in("!")
+        k.r.hit(.Escape)
+        assert k.r.s.ask == .Some(.Form)
+        k.tells(.Files(.Yes))
+        k.settle()
+        assert on_disk("/home/app/slash/tidy.md") == "(none)" && on_disk("/home/app/slash/neat.md").contains("!") && k.r.s.deeds.all.len() == 1
+        // It is found by name among all commands.
+        assert commands(k.r.s).any({ x => x.name == "Edit /neat" })
+    }
+}

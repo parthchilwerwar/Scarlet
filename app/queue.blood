@@ -11,13 +11,16 @@ pub struct Letter {
     picked: Vec<str> = []
     /// A plan comes first.
     pub plan: bool = false
+    /// It is none, but one of Scarlet's own commands, and what stands behind its name.
+    pub does: str = ""
+    pub args: str = ""
+    /// It goes on only when the person says so. Those that don't rest stand before those that do.
+    pub rests: bool = false
     /// Its files are being read, and then it goes.
     going: bool = false
 }
 pub struct Queue {
     pub all: Vec<Letter> = []
-    /// They go on only when the person says so.
-    pub rests: bool = false
     /// The one that is in the box to be changed; 0 for none.
     pub editing: u64 = 0
     /// The first one in sight.
@@ -44,7 +47,7 @@ pub enum QueueMsg {
 @derive(std.Json)
 priv struct KeptChip { extra: agent.Extra, pasted: bool = false, named: bool = false }
 @derive(std.Json)
-priv struct KeptLetter { words: str, chips: Vec<KeptChip> = [], picked: Vec<str> = [], plan: bool = false }
+priv struct KeptLetter { words: str, chips: Vec<KeptChip> = [], picked: Vec<str> = [], plan: bool = false, does: str = "", args: str = "" }
 
 /// Something is being answered or written, so a new message waits.
 fn State.is_at_work(s: State) -> bool { s.chat.busy || s.wanted() != 0 }
@@ -71,7 +74,7 @@ fn State.on_queue(mut s: State, m: QueueMsg, mut c: ui.Cmds<Msg>) {
             s.keep_queue()
             c.focus(ask_id())
         }
-        .Next => s.queue.rests = false
+        .Next => s.wake_queue()
         .Roll(by) => s.queue.first = std.num.clamp(s.queue.first.to_i64() + by, 0, std.num.max(s.queue.all.len().to_i64() - s.queue_rows().to_i64(), 0)).to_u64()
     }
     s.queue.first = std.num.min(s.queue.first, s.queue.all.len() - std.num.min(s.queue_rows(), s.queue.all.len()))
@@ -79,27 +82,50 @@ fn State.on_queue(mut s: State, m: QueueMsg, mut c: ui.Cmds<Msg>) {
 /// So many are in sight; none of them while a question needs the room.
 fn State.queue_rows(s: State) -> u64 { if s.h < 760.0 && s.card.is_some() { 0 } else { std.num.min(s.queue.all.len(), if s.h < 760.0 { 2 } else { 4 }) } }
 
+fn State.wake_queue(mut s: State) { for i in 0..s.queue.all.len() { s.queue.all[i].rests = false } }
+pub fn State.queue_rests(s: State) -> bool { !s.queue.all.is_empty() && s.queue.all[0].rests }
+
 /// The message in the box waits in line, and the box is free again.
 fn State.wait_in_line(mut s: State) {
+    let l = s.letter_here(s.chat.words.text().trim())
+    s.line_up([l], false)
+}
+/// A message with these words and with what is beside the box.
+fn State.letter_here(s: State, words: str) -> Letter {
     let chips: Vec<Chip> = []
     if s.queue.editing == 0 { if s.here_extra() is .Some(e) { chips.push(Chip { extra: e }) } }
     for x in s.chat.chips { chips.push(x.clone()) }
-    let l = Letter { id: 0, words: s.chat.words.text().trim().clone(), chips, picked: s.chat.named.chosen(), plan: s.team.plan && !s.has_guest() }
-    if s.queue.editing != 0 {
-        for i in 0..s.queue.all.len() { if s.queue.all[i].id == s.queue.editing {
-            l.id = s.queue.editing
-            l.plan = s.queue.all[i].plan
-            s.queue.all[i] = l.clone()
-        } }
+    Letter { id: 0, words: words.clone(), chips, picked: s.chat.named.chosen(), plan: s.team.plan && !s.has_guest() }
+}
+/// These wait in line, in the place of the one that was changed in the box, or `first`, or behind all that don't rest. The box is free again.
+fn State.line_up(mut s: State, all: Vec<Letter>, first: bool) {
+    let at: u64 = 0
+    let (rests, plan, had) = (false, false, s.queue.editing != 0)
+    if had {
+        while at < s.queue.all.len() && s.queue.all[at].id != s.queue.editing { at += 1 }
+        if at < s.queue.all.len() {
+            let was = s.queue.all.remove(at) ?? return
+            rests = was.rests
+            plan = was.plan
+        }
         s.edit_done()
     } else {
-        s.queue.count += 1
-        l.id = s.queue.count
-        s.queue.all.push(l)
+        while !first && at < s.queue.all.len() && !s.queue.all[at].rests { at += 1 }
         s.empty_box()
-        // Those that wait already stay as they are; what is new is in sight.
-        s.queue.first = s.queue.all.len() - std.num.min(std.num.max(s.queue_rows(), 1), s.queue.all.len())
     }
+    for l in all {
+        let x = l.clone()
+        s.queue.count += 1
+        x.id = s.queue.count
+        if had {
+            x.rests = rests
+            x.plan = plan
+        }
+        let _ = s.queue.all.insert(at, x) ?? return
+        at += 1
+    }
+    // What is new is in sight.
+    s.queue.first = std.num.min(at - std.num.min(std.num.max(s.queue_rows(), 1), at), s.queue.all.len() - std.num.min(s.queue_rows(), s.queue.all.len()))
     s.keep_queue()
 }
 priv fn State.edit_letter(mut s: State, id: u64) {
@@ -133,25 +159,31 @@ fn State.edit_done(mut s: State) {
 }
 /// They wait for the person now.
 fn State.rest_queue(mut s: State) { if !s.queue.all.is_empty() {
-    s.queue.rests = true
+    for i in 0..s.queue.all.len() { s.queue.all[i].rests = true }
     // The one that "Send next" means is in sight.
     s.queue.first = 0
 } }
 
 /// After every message: the first one goes when its time has come.
 fn State.tend_queue(mut s: State, mut c: ui.Cmds<Msg>) {
-    if s.queue.all.is_empty() {
-        s.queue.rests = false
-        return
+    while !s.queue.all.is_empty() && !s.queue.all[0].does.is_empty() && !s.queue.all[0].rests && s.is_free() && s.queue.all[0].id != s.queue.editing {
+        let l = s.queue.all.remove(0) ?? return
+        s.keep_queue()
+        let after: Vec<u64> = []
+        for x in s.queue.all { if !x.rests { after.push(x.id) } }
+        let _ = s.run_slash(l.does, l.args, mut c)
+        // What was written after it is meant to follow it, also into a new chat.
+        if l.does == "new" { for i in 0..s.queue.all.len() { if after.contains(s.queue.all[i].id) { s.queue.all[i].rests = false } } }
     }
-    if s.queue.rests || !s.is_free() || s.queue.all[0].id == s.queue.editing {
+    if s.queue.all.is_empty() { return }
+    if s.queue.all[0].rests || !s.is_free() || s.queue.all[0].id == s.queue.editing {
         // Its files are read again when it is its turn.
         s.queue.all[0].going = false
         return
     }
     if !s.queue.all[0].going {
         if !s.guest_may_hear() {
-            s.queue.rests = true
+            s.rest_queue()
             return
         }
         s.queue.all[0].going = true
@@ -172,7 +204,6 @@ fn State.tend_queue(mut s: State, mut c: ui.Cmds<Msg>) {
     let plan = std.mem.replace(mut s.team.plan, l.plan)
     s.post(agent.Said { mine: true, text: l.words.clone(), extras })
     s.team.plan = plan
-    let _ = c
 }
 /// The text of a file that is open.
 fn State.open_text(s: State, rel: str) -> Option<str> {
@@ -196,7 +227,7 @@ fn State.letter_read(mut s: State, rel: str, stands: project.Standing, content: 
             }
             .Err(why) => {
                 s.queue.all[0].going = false
-                s.queue.rests = true
+                s.rest_queue()
                 s.tell("A message was not sent", "${why.words(rel)} The message still waits over the box: change it there.")
                 return
             }
@@ -217,7 +248,7 @@ priv fn State.keep_queue(mut s: State) {
             if !x.pasted && e.from == 0 && !e.is_command() { e.text = "" }
             chips.push(KeptChip { extra: e, pasted: x.pasted, named: x.named })
         }
-        all.push(KeptLetter { words: l.words.clone(), chips, picked: l.picked.clone(), plan: l.plan })
+        all.push(KeptLetter { words: l.words.clone(), chips, picked: l.picked.clone(), plan: l.plan, does: l.does.clone(), args: l.args.clone() })
     }
     s.jobs.push(.Keep { path: s.queue.path.clone(), text: if all.is_empty() { "" } else { std.json.encode(all) } })
 }
@@ -242,18 +273,17 @@ fn State.heard_queue(mut s: State, path: str, words: str) -> bool {
         s.queue.count += 1
         let chips: Vec<Chip> = []
         for x in k.chips { chips.push(Chip { extra: x.extra.clone(), pasted: x.pasted, named: x.named }) }
-        s.queue.all.push(Letter { id: s.queue.count, words: k.words.clone(), chips, picked: k.picked.clone(), plan: k.plan })
+        // Nobody knows any more what it was an answer to.
+        s.queue.all.push(Letter { id: s.queue.count, words: k.words.clone(), chips, picked: k.picked.clone(), plan: k.plan, does: k.does.clone(), args: k.args.clone(), rests: true })
     }
-    // Nobody knows any more what they were an answer to.
-    if !all.is_empty() { s.queue.rests = true }
     true
 }
 
 /// Why the first one doesn't go yet, in a few words.
-fn State.queue_waits(s: State) -> str { if s.queue.all.is_empty() { "" } else if s.queue.rests { "for you" } else if s.queue.all[0].id == s.queue.editing { "until you changed this one" } else if s.is_at_work() { "until the agent is done" } else if s.card.is_some() { "for your answer" } else if s.changes().0 > 0 { "until you accept or reject" } else { "" } }
+fn State.queue_waits(s: State) -> str { if s.queue.all.is_empty() { "" } else if s.queue_rests() { "for you" } else if s.queue.all[0].id == s.queue.editing { "until you changed this one" } else if s.is_at_work() { "until the agent is done" } else if s.card.is_some() { "for your answer" } else if s.changes().0 > 0 { "until you accept or reject" } else { "" } }
 fn State.queue_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
-    if !s.queue.all.is_empty() && s.queue.rests { out.push(Command { name: "Send the waiting message", msg: .Queue(.Next) }) }
+    if !s.queue.all.is_empty() && s.queue_rests() { out.push(Command { name: "Send the waiting message", msg: .Queue(.Next) }) }
     for l in s.queue.all {
         out.push(Command { name: "Change the waiting message: ${title_of(l.words)}", msg: .Queue(.Edit(l.id)) })
         out.push(Command { name: "Take out the waiting message: ${title_of(l.words)}", msg: .Queue(.Drop(l.id)) })

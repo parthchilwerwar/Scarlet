@@ -95,6 +95,8 @@ pub enum ChatMsg {
     Unname(str)
     HintMove(i64)
     HintTake(u64)
+    /// The same with Enter or a press: a command that needs nothing behind its name is done at once.
+    HintDo(u64)
     HintOff
     /// An `@` where the caret is, or away with it.
     AddFile
@@ -282,7 +284,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.chat.parts.truncate(n)
             s.chat.top = .None
             // What waited for this reply goes after it.
-            s.queue.rests = false
+            s.wake_queue()
             s.question()
         }
         .New => {
@@ -318,6 +320,11 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .HintTake(i) => {
             s.take_hint(i)
             c.focus(ask_id())
+        }
+        .HintDo(i) => {
+            let does = if s.chat.hint is .Some(h) { h.slash && i < h.items.len() && s.needs_nothing(h.items[i]) } else { false }
+            on(mut s, .Chat(.HintTake(i)), mut c)
+            if does { s.send(mut c) }
         }
         .HintOff => s.chat.hint = .None
         .AddFile => {
@@ -454,9 +461,11 @@ fn State.hinted(mut s: State, opens: bool = true) {
     if s.crew.form.is_some() { return }
     s.mentions_wait()
     s.tend_mentions()
-    if !s.chat.words.sel.is_empty() || s.root.is_empty() { return }
+    if !s.chat.words.sel.is_empty() { return }
     let slash = s.slash_hint(was)
-    s.chat.hint = if slash.is_some() { slash } else { s.mention_hint(was, opens) }
+    // The person may have put one into the folder meanwhile.
+    if slash.is_some() && was.is_none() { s.look_for_deeds() }
+    s.chat.hint = if slash.is_some() { slash } else if s.root.is_empty() { .None } else { s.mention_hint(was, opens) }
 }
 priv fn State.take_hint(mut s: State, i: u64) {
     let .Some(h) = std.mem.take(mut s.chat.hint) else { return }
@@ -469,8 +478,9 @@ priv fn State.take_hint(mut s: State, i: u64) {
     s.chat.words.insert("${h.items[i]} ")
 }
 
-fn State.send(mut s: State, mut _c: ui.Cmds<Msg>) {
-    if s.chat.words.text().trim().is_empty() || !s.mentions_ready() { return }
+fn State.send(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.chat.words.text().trim().is_empty() { return }
+    if s.slash_typed(mut c) || !s.mentions_ready() { return }
     for x in s.chat.chips { if x.waiting { return } }
     // The reply is there, and only the servers still look at it.
     if s.runs.check.is_some() && s.queue.all.is_empty() { s.stop() }

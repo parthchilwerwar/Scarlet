@@ -338,7 +338,7 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, gs[i], room)) } }
             }
             if !rows.is_empty() { gap(mut v, "g", 2.0) }
-            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.queue.editing != 0 { "Change the message" } else if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone() })
+            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.queue.editing != 0 { "Change the message" } else if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone(), ghost: s.slash_room() })
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
@@ -389,6 +389,8 @@ struct Paper {
     form: bool = false
     /// The files that are named in it.
     marks: Vec<Named> = []
+    /// Stands quietly behind what is written: what the command wants.
+    ghost: str = ""
 }
 
 /// The text being written: it grows by rows, and from then on shows those around the caret.
@@ -405,6 +407,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32,
     let first = if here < n { 0 } else { here + 1 - n }
     let sel = d.sel
     v.stack("box", ui.Box { h: px(std.num.max(n, p.least).to_f32() * BOX_ROW), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        if !p.ghost.is_empty() && rows.len() == 1 && s.composing.is_empty() { let _ = v.paint_text(p.ghost, ui.PaintText { at: ui.Rect { x: 4.0 + v.measure_text(all, font), y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
         if all.is_empty() { let _ = v.paint_text(p.hint, ui.PaintText { at: ui.Rect { x: 2.0, y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
         let caret_x: f32 = 2.0
         for k in 0..n {
@@ -466,7 +469,8 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 .Up => return .Send(.Chat(.HintMove(-1)))
                 .Down => return .Send(.Chat(.HintMove(1)))
                 .Enter if !h.whole.is_empty() && h.items[h.at] == h.whole => {}
-                .Enter | .Tab => return .Send(.Chat(.HintTake(h.at)))
+                .Enter => return .Send(.Chat(.HintDo(h.at)))
+                .Tab => return .Send(.Chat(.HintTake(h.at)))
                 _ => {}
             } } }
             match key {
@@ -518,14 +522,18 @@ priv fn row_end(rows: Vec<(u64, u64)>, k: u64) -> u64 {
 fn draw_hint(mut v: ui.View<Msg>, look: Look, s: State, h: Hint) {
     let w = s.width_of(.Agent)
     let low = ask_h(mut v, s, w)
-    let tall = std.num.max(h.items.len(), 1).to_f32() * 30.0 + 12.0
+    // Only so many are in sight, with the chosen one among them.
+    let n = std.num.min(h.items.len(), HINT_ROWS)
+    let first = if h.at < n { 0u64 } else { h.at + 1 - n }
+    let more = h.items.len() > n
+    let tall = std.num.max(n, 1).to_f32() * 30.0 + 12.0 + (if more { 22.0 } else { 0.0 })
     float(mut v, "hint", s.w - w + 12.0, std.f32.max(s.h - low - tall + 6.0, 8.0), w - 24.0, tall) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
             if h.items.is_empty() { v.row("no", ui.Box { h: px(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "No file has a name like that.", .Fill, type_of(12.5, REGULAR, FAINT)) } }
-            for i in 0..h.items.len() {
+            for i in first..first + n {
                 let on = i == h.at
                 v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) }) }) { v =>
-                    v.on_click(.Chat(.HintTake(i)))
+                    v.on_click(.Chat(.HintDo(i)))
                     if h.slash {
                         let st = type_of(13.0, MEDIUM, if on { 0xffffffu32 } else { TEXT })
                         let n = std.f32.min(wide(mut v, h.items[i], st) + 2.0, w - 84.0)
@@ -543,9 +551,12 @@ fn draw_hint(mut v: ui.View<Msg>, look: Look, s: State, h: Hint) {
                     }
                 }
             }
+            if more { v.row("more", ui.Box { h: px(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "${h.at + 1} of ${h.items.len()}", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }
+
+priv const HINT_ROWS: u64 = 9
 
 /// A text to read, over everything.
 fn draw_sheet(mut v: ui.View<Msg>, look: Look, s: State, x: Sheet) {

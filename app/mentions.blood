@@ -123,7 +123,7 @@ priv fn State.bar_of(s: State, key: str) -> Option<Bar> {
     .None
 }
 /// The list of the files is asked for, unless it is on its way.
-priv fn State.look_for_names(mut s: State) {
+fn State.look_for_names(mut s: State) {
     for a in s.asks { if a is .Names { .. } { return } }
     s.asks.push(.Names { no: s.no, root: s.root.clone() })
 }
@@ -387,4 +387,25 @@ fn State.press_at(mut s: State) {
 fn State.twins(s: State, rel: str) -> bool {
     for x in s.chat.chips { if !x.pasted && x.extra.name != rel && project.name_of(x.extra.name) == project.name_of(rel) { return true } }
     if s.here_file() is .Whole(h) { h != rel && project.name_of(h) == project.name_of(rel) } else { false }
+}
+
+/// The files that a text names which was not written into the box just now, as one of the person's commands. Why not, if one can't go.
+fn State.files_named_in(mut s: State, words: str) -> std.Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    if !words.contains("@") || s.root.is_empty() { return .Ok(out) }
+    for m in agent.mentions(words, s.chat.named.spaced, { name => !(s.file_named(name) is .Nobody) }) {
+        match s.file_named(m.name) {
+            .One(rel) => {
+                if agent.is_secret(rel) { return .Err(Bar.Secret.words(rel)) }
+                if !out.contains(rel) { out.push(rel) }
+            }
+            .Several(all) => return .Err(Bar.Several(all).words(m.name))
+            .Nobody => {
+                if !s.names.is_empty() { return .Err(Bar.Gone.words(m.name)) }
+                s.look_for_names()
+                return .Err("The files of this folder are still being read. Try again in a moment.")
+            }
+        }
+    }
+    .Ok(out)
 }

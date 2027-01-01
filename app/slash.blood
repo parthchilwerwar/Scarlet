@@ -1,20 +1,274 @@
-/// Scarlet's own commands, for the box of the agent: a word behind a `/`. Each only sends a message that a key or a button could send too, so
-/// none can do more than those.
+/// Commands for the box of the agent: a word behind a `/`. Scarlet's own only send a message that a key or a button could send too, so none
+/// can do more than those, and none can say yes to anything. Those of the person are in `deeds.blood`, those of a project in `lore.blood`.
 namespace scarlet
 
-pub struct Slash { pub name: str, pub hint: str = "", pub about: str }
+/// `hint`: what may stand behind the name. `also`: other names that people know it by, which count when nobody else has them.
+pub struct Slash { pub name: str, pub hint: str = "", pub about: str, pub also: Vec<str> = [] }
 
+/// Who a name belongs to. Ours and the person's come before the project's, and a guest's own before all.
+@derive(Eq, Show)
+enum SlashKind { Ours(str), Mine(u64), Theirs, Nobody }
+
+pub enum SlashMsg {
+    /// This command begins the message, and the rest of it is up to the person.
+    Begin(str)
+    /// The form for one of the person's own: a new one, perhaps with a name already, or one that there is.
+    New(str)
+    Edit(str)
+    Delete(str)
+    Pages(Vec<(str, str)>)
+    Help
+}
+
+/// Scarlet's own, as far as they make sense with the one that answers.
 fn State.own_slashes(s: State) -> Vec<Slash> {
-    let _ = s
-    []
+    let out: Vec<Slash> = [Slash { name: "new", about: "A new chat", also: ["clear", "reset"] }]
+    if !s.has_guest() {
+        out.push(Slash { name: "debug", hint: "what is wrong", about: "Finds the cause first, then mends it", also: ["bug", "fix"] })
+        out.push(Slash { name: "plan", hint: "what to do", about: "A plan first, the work after your yes" })
+        out.push(Slash { name: "compact", hint: "what has to stay", about: "Makes this chat shorter", also: ["summarize"] })
+        out.push(Slash { name: "context", about: "What fills the model's room", also: ["usage", "cost", "tokens"] })
+        out.push(Slash { name: "rewind", about: "Back to before a change", also: ["undo", "restore"] })
+    }
+    out.push(Slash { name: "check", about: "Looks for bugs in what changed", also: ["review"] })
+    if !s.has_guest() || !s.guest.knobs.is_empty() || !s.guest.modes.is_empty() { out.push(Slash { name: "model", hint: if s.has_guest() { "" } else { "name" }, about: "Chooses the model", also: ["models"] }) }
+    out.push(Slash { name: "agent", hint: "name", about: "Chooses who answers", also: ["agents"] })
+    out.push(Slash { name: "conceal", hint: "on or off", about: "Shows only what matters of a reply", also: ["focus"] })
+    out.push(Slash { name: "chats", about: "Earlier chats of this folder", also: ["resume", "history", "continue"] })
+    out.push(Slash { name: "sent", about: "Shows all that goes out" })
+    out.push(Slash { name: "command", hint: "name", about: "Makes a command of your own", also: ["commands"] })
+    out.push(Slash { name: "settings", about: "Opens the settings", also: ["config"] })
+    out.push(Slash { name: "help", about: "All commands and keys" })
+    out
+}
+/// What a message begins with, when that is a command: its name, and what stands behind it. A way to a file is none, and a space before it
+/// makes it a word like any other.
+fn slash_in(words: str) -> Option<(str, str)> {
+    if !words.starts_with("/") { return .None }
+    let n: u64 = 1
+    while n < words.len() && is_slash_letter(words.byte(n)) { n += 1 }
+    if n == 1 || (n < words.len() && !(words.byte(n) == ' ' || words.byte(n) == '\n' || words.byte(n) == '\t' || words.byte(n) == '\r')) { return .None }
+    .Some((words[1..n].clone(), words[n..].trim().clone()))
+}
+priv fn is_slash_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == ':' || b >= 128 }
+
+fn State.slash_of(s: State, name: str) -> SlashKind {
+    if s.has_guest() && s.guest.commands.any({ x => x.name == name }) { return .Theirs }
+    let low = name.lower()
+    let all = s.own_slashes()
+    for x in all { if x.name == low { return .Ours(low) } }
+    for i in 0..s.deeds.all.len() { if s.deeds.all[i].name == low { return .Mine(i) } }
+    // It knows best which ones it has.
+    if s.has_guest() || s.lore.skills.any({ x => x.typed && x.name == name }) { return .Theirs }
+    for x in all { if x.also.contains(low) { return .Ours(x.name.clone()) } }
+    .Nobody
+}
+fn State.is_own_slash(s: State, name: str) -> bool { s.slash_of(name) is .Ours(_) | .Mine(_) }
+/// What may stand behind the command, for the box as long as only its name is there.
+pub fn State.slash_room(s: State) -> str {
+    let words = s.chat.words.text()
+    if !words.ends_with(" ") { return "" }
+    let .Some((name, args)) = slash_in(words) else { return "" }
+    if !args.is_empty() { return "" }
+    match s.slash_of(name) {
+        .Ours(x) => for o in s.own_slashes() { if o.name == x { return o.hint.clone() } }
+        .Theirs => if s.has_guest() { for x in s.guest.commands { if x.name == name { return x.hint.clone() } } } else { for x in s.lore.skills { if x.name == name { return x.hint.clone() } } }
+        _ => {}
+    }
+    ""
+}
+/// Whether `/name` of the list is done as soon as it is chosen.
+fn State.needs_nothing(s: State, item: str) -> bool {
+    let name = item[1..].clone()
+    match s.slash_of(name) {
+        .Ours(x) => s.own_slashes().any({ o => o.name == x && o.hint.is_empty() })
+        .Mine(i) => !agent.filled_in(s.deeds.all[i].text, "").1
+        _ => false
+    }
+}
+/// These are messages for the agent, with the name in them, so that the same is asked when it is asked again.
+fn is_said(name: str, args: str) -> bool { name == "debug" || (name == "plan" && !args.is_empty()) }
+/// Those that change nothing in a reply that is under way.
+priv fn is_at_once(name: str) -> bool { name == "help" || name == "context" || name == "conceal" || name == "chats" || name == "sent" || name == "settings" || name == "command" || name == "new" }
+
+/// Does what stands in the box, when that is a command of ours or of the person, and says so when there is none of this name. False when it
+/// is a message.
+fn State.slash_typed(mut s: State, mut c: ui.Cmds<Msg>) -> bool {
+    let words = s.chat.words.text()
+    let .Some((typed, args)) = slash_in(words) else { return false }
+    match s.slash_of(typed) {
+        .Theirs => return false
+        .Ours(name) => {
+            if is_said(name, args) {
+                // By the name that the rules know.
+                if name != typed { s.chat.words = text.Doc.new(if args.is_empty() { "/$name" } else { "/$name $args" }) }
+                return false
+            }
+            if s.queue.editing != 0 || (s.is_at_work() && !is_at_once(name)) {
+                s.line_up([Letter { id: 0, words: words.trim().clone(), does: name, args }], false)
+                return true
+            }
+            s.chat.words = text.Doc.new("")
+            s.chat.hint = .None
+            s.composing = ""
+            s.tend_mentions()
+            let _ = s.run_slash(name, args, mut c)
+        }
+        .Mine(i) => {
+            // What is written behind the name may name files.
+            if !s.mentions_ready() || s.chat.chips.any({ x => x.waiting }) { return true }
+            match s.letters_of(s.deeds.all[i].clone(), args) {
+                .Ok(all) => s.line_up(all, !s.is_at_work())
+                .Err(why) => s.tell("/$typed can't be done", why)
+            }
+        }
+        .Nobody => s.tell("There is no command /$typed", "Nothing was sent. Type / to see those that there are, or put a space before it to send it as words.")
+    }
+    true
 }
 /// Does what `/name args` says. False when there is no such command.
 fn State.run_slash(mut s: State, name: str, args: str, mut c: ui.Cmds<Msg>) -> bool {
     match name {
+        "new" => on(mut s, .Chat(.New), mut c)
+        "plan" => on(mut s, .Team(.Plan), mut c)
         "context" => on(mut s, .Room(.Open), mut c)
         "compact" => on(mut s, .Room(.Compact(args.clone())), mut c)
         "rewind" => on(mut s, .Back(.Open), mut c)
+        "check" => on(mut s, .Team(.Check(if s.changes().0 == 0 && s.git.now.is_some() { .Commit } else if s.changes().0 == 0 && s.has_tab() { .File } else { .Changes })), mut c)
+        "model" => s.slash_model(args, mut c)
+        "agent" => s.slash_agent(args, mut c)
+        "conceal" => {
+            let on_ = match args.lower() { "on" => true, "off" => false, "" => !s.settings.prefs.conceal, _ => {
+                s.tell("/conceal knows on and off", "“$args” is neither. Alone it turns around what is chosen now.")
+                return true
+            } }
+            on(mut s, .Settings(.Prefs(Prefs { conceal: on_, ..s.settings.prefs.clone() })), mut c)
+        }
+        "chats" => on(mut s, .MenuOpen { x: s.w, y: 40.0, of: .Talks }, mut c)
+        "sent" => on(mut s, .Chat(.Show), mut c)
+        "command" => {
+            let low = args.lower()
+            on(mut s, .Slash(if s.deeds.all.any({ x => x.name == low }) { .Edit(low) } else { .New(low) }), mut c)
+        }
+        "settings" => on(mut s, .Settings(.Open), mut c)
+        "help" => s.read_words("Commands and keys", s.help_words())
         _ => return false
     }
     true
+}
+/// The one thing of `all` that is meant by `name`: written out, or the only one that begins so, or that has it somewhere.
+priv fn meant(name: str, all: Vec<str>) -> Option<u64> {
+    let low = name.lower()
+    for i in 0..all.len() { if all[i].lower() == low { return .Some(i) } }
+    for begins in [true, false] {
+        let fit: Vec<u64> = []
+        for i in 0..all.len() { if if begins { all[i].lower().starts_with(low) } else { all[i].lower().contains(low) } { fit.push(i) } }
+        if fit.len() == 1 { return .Some(fit[0]) }
+        if !fit.is_empty() { return .None }
+    }
+    .None
+}
+priv fn State.slash_model(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    if s.has_guest() {
+        on(mut s, .Guest(.Menu), mut c)
+        return
+    }
+    if name.is_empty() {
+        on(mut s, .Chat(.Models), mut c)
+        return
+    }
+    // As long as nobody knows which there are, the service itself says when it hasn't this one.
+    if s.chat.models.is_empty() { on(mut s, .Chat(.Model(name.clone())), mut c) } else if meant(name, s.chat.models) is .Some(i) { on(mut s, .Chat(.Model(s.chat.models[i].clone())), mut c) } else {
+        s.tell("No one model is called that", "“$name” fits none of the ${s.chat.models.len()} models there, or several. /model alone shows them.")
+    }
+}
+priv fn State.slash_agent(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    if name.is_empty() {
+        on(mut s, .Crew(.Menu), mut c)
+        return
+    }
+    let (names, msgs): (Vec<str>, Vec<Msg>) = (["Agent", "Scarlet"], [.Crew(.Take(0)), .Crew(.Take(0))])
+    for p in s.crew.all {
+        names.push(p.name.clone())
+        msgs.push(.Crew(.Take(p.id)))
+    }
+    for p in s.lore.agents {
+        names.push(p.name.clone())
+        msgs.push(.Crew(.Take(p.id)))
+    }
+    for (id, called) in project.all_guests() {
+        names.push(called.clone())
+        msgs.push(.Guest(.Take(id.clone())))
+    }
+    if meant(name, names) is .Some(i) { on(mut s, msgs[i].clone(), mut c) } else { s.tell("No one agent is called that", "“$name” fits nobody here, or several. /agent alone shows them.") }
+}
+
+fn State.on_slash(mut s: State, move m: SlashMsg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Begin(name) => {
+            s.agent.shown = true
+            s.menu = .None
+            s.pick = .None
+            if slash_in(s.chat.words.text()).is_none() {
+                s.chat.words.place(0, false)
+                s.chat.words.insert("/$name ")
+                s.chat.words.place(s.chat.words.buf.len(), false)
+                s.hinted(false)
+            }
+            c.focus(ask_id())
+        }
+        .New(name) => s.open_deed(Routine { name: if is_deed_name(name) { name } else { "" }, text: "" }, true, mut c)
+        .Edit(name) => for d in s.deeds.all.clone() { if d.name == name { s.open_deed(d, false, mut c) } }
+        .Delete(name) => if s.deeds.all.any({ d => d.name == name }) { s.ask(.Deed(name), mut c) }
+        .Pages(pages) => s.take_deeds(pages)
+        .Help => s.read_words("Commands and keys", s.help_words())
+    }
+}
+
+/// For the list of all commands: what there is no button for, and the person's own.
+fn State.slash_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if !s.has_guest() {
+        out.push(Command { name: "Find the cause of a bug", msg: .Slash(.Begin("debug")) })
+        for (name, slash) in [("What fills the model's room", Msg.Room(.Open)), ("Make this chat shorter", Msg.Room(.Compact(""))), ("Go back to before a change", Msg.Back(.Open))] { out.push(Command { name: name.clone(), msg: slash.clone() }) }
+    }
+    out.push(Command { name: if s.settings.prefs.conceal { "Show all of a reply" } else { "Show only what matters of a reply" }, msg: .Settings(.Prefs(Prefs { conceal: !s.settings.prefs.conceal, ..s.settings.prefs.clone() })) })
+    for d in s.deeds.all {
+        out.push(Command { name: "Use /${d.name}", msg: .Slash(.Begin(d.name.clone())) })
+        out.push(Command { name: "Edit /${d.name}", msg: .Slash(.Edit(d.name.clone())) })
+    }
+    out
+}
+
+/// All commands and all keys, to read.
+priv fn State.help_words(s: State) -> str {
+    let out = "Type a / in the box of the agent, and then:\n\n"
+    for x in s.own_slashes() { if s.slash_of(x.name) is .Ours(_) { out.push(row("/${x.name}${if x.hint.is_empty() { "" } else { " [${x.hint}]" }}", x.about)) } }
+    out.push("\n--- Commands of your own\n")
+    if s.deeds.all.is_empty() { out.push("None yet. /command makes one.\n") }
+    for x in s.deeds.all { out.push(row("/${x.name}", if s.slash_of(x.name) is .Mine(_) { x.about() } else { "Can't be used here: somebody else's command has the same name" })) }
+    let theirs = ""
+    if s.has_guest() { for x in s.guest.commands { theirs.push(row("/${x.name}${if x.hint.is_empty() { "" } else { " [${x.hint}]" }}", x.about)) } } else { for x in s.lore.skills { if x.typed && s.slash_of(x.name) is .Theirs { theirs.push(row("/${x.name}${if x.hint.is_empty() { "" } else { " [${x.hint}]" }}", x.about)) } } }
+    if !theirs.is_empty() { out.push("\n--- ${if s.has_guest() { "Commands of ${s.guest_called()}" } else { "Commands of this project" }}\n$theirs") }
+    out.push("\n--- Keys in the box of the agent\n")
+    for (a, b) in [("Enter", "Sends. While the agent works, the message waits in line"), ("Shift+Enter", "A new line"), ("Up, in an empty box", "Changes the message that waits"), ("Escape", "Stops the reply"), ("Shift+Tab", "Plan first"), ("@", "Names a file, which then goes along"), ("/", "A command")] { out.push(row(a, b)) }
+    out.push("\n--- Keys everywhere\n")
+    let had: Vec<str> = []
+    for x in commands(s) { if !key_of(x.name).is_empty() && !had.contains(x.name) {
+        out.push(row(key_of(x.name), x.name))
+        had.push(x.name.clone())
+    } }
+    for name in ["Commands", "Next", "Previous"] { out.push(row(key_of(name), match name { "Next" => "The next place that was found", "Previous" => "The one before it", _ => "All that can be done, by its name" })) }
+    out
+}
+priv fn row(a: str, b: str) -> str { "${padded(a, 30)}  $b\n" }
+priv fn padded(words: str, n: u64) -> str {
+    let out = words.clone()
+    let has: u64 = 0
+    for _ in words.chars() { has += 1 }
+    while has < n {
+        out.push(" ")
+        has += 1
+    }
+    out
 }

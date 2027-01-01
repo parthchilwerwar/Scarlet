@@ -107,10 +107,18 @@ priv fn scene_of(name: str) -> State {
             }
         }
         "settings" | "first" | "settings-first" | "settings-odd" | "settings-agent" | "settings-editor" | "settings-about" | "setup" | "setup-list" | "setup-more" | "setup-other" | "setup-bad" => pretend_settings(mut s, name, mut c)
+        "deed" | "slash" => {
+            s.deeds.all = [Routine { name: "tidy", text: "/conceal on\nLook over $$ARGUMENTS and tidy it up.\n/compact keep the names" }]
+            if name == "deed" { on(mut s, .Slash(.Edit("tidy")), mut c) } else {
+                s.typing = false
+                s.chat.writing = true
+                on(mut s, .Typed("/"), mut c)
+            }
+        }
         "queue" => {
             s = scene_of("chat")
             s.queue.all = [Letter { id: 1, words: "Then write a test for it" }, Letter { id: 2, words: "And say in the README how it is used", plan: true }]
-            s.queue.rests = true
+            s.rest_queue()
         }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => s.tabs[0].page = .Binary(48_213)
