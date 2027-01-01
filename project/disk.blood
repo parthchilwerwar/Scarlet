@@ -401,6 +401,8 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.s
 pub fn content_of(path: str, wish: Option<Coding> = .None) -> Content needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     if st.kind is .Dir { return .Failed("It is a folder.") }
+    // Somebody would have to write into it first, or it never ends. Until then no other file could be read or saved.
+    if !(st.kind is .File) { return .Failed("It is no file, but something that programs talk through, as a pipe.") }
     if st.len > LARGE {
         let head = try { first_of(path, LARGE_SHOWN)? } catch { std.sys.IoError { kind, .. } => return .Failed(why(kind)) }
         let stamp = Stamp { len: st.len, hash: stamp_of(head).hash }

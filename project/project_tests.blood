@@ -274,3 +274,15 @@ test "a long line shows the part around the words" {
     let two = places_in("  a\nb", scarlet.text.Query { text: "a\nb" }, 9)
     assert two[0].part == "a" && two[0].at == 0 && two[0].len == 1 && two[0].to == 5
 }
+
+test "a pipe and a device are not read: the worker would wait for ever, and nobody could save anything" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("pipe") { dir =>
+            let c = std.sys.command("mkfifo")
+            c.args = ["$dir/pipe"]
+            std.sys.Process.run(c)?
+            for x in ["$dir/pipe", "/dev/zero"] { assert content_of(x) is .Failed(_) }
+        }?
+    }
+}

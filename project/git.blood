@@ -326,8 +326,8 @@ fn ask_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> nee
 /// Git calls a conflict settled when the file is staged, whatever is in it.
 priv fn unsettled(root: str, rel: str) -> bool needs { std.sys.Fs } {
     let file = in_dir(root, rel)
-    let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? return false
-    if size > COMPARED_MOST { return false }
+    let st = (try std.sys.Fs.lstat(file)).ok() ?? return false
+    if !(st.kind is .File) || st.len > COMPARED_MOST { return false }
     let .Some((t, _)) = text_in(std.sys.Fs.read(file) ?? []) else { return false }
     let words = "\n$t"
     words.contains("\n<<<<<<< ") && words.contains("\n>>>>>>> ")
