@@ -36,6 +36,8 @@ pub struct Decisions {
     pub fresh: bool = false
     /// So often the agent went on by itself since the person last wrote.
     pub times: u64 = 0
+    /// Files that the person took back to what they were before, while the chat stayed.
+    pub taken: Vec<str> = []
 }
 /// After that it waits for the person's own words. Every round needs somebody who decides, so this is a second lock.
 const ONWARD_MOST: u64 = 8
@@ -63,6 +65,7 @@ priv fn State.decided(mut s: State, rel: str, of: Matter, how: Ruling) {
 /// The person's word on the changes of the tab `i` that `which` names, before they go into its text, or away.
 fn State.note_lines(mut s: State, i: u64, how: Ruling, which: (u64) -> bool) {
     if s.tabs[i].guest != 0 { return }
+    if how is .Yes { s.before_yes(i) }
     let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
     if !s.proposed_here(rel) { return }
     let b = s.tabs[i].doc.buf
@@ -76,6 +79,7 @@ fn State.note_lines(mut s: State, i: u64, how: Ruling, which: (u64) -> bool) {
 /// The same about the file itself.
 fn State.note_fate(mut s: State, i: u64, how: Ruling) {
     if s.tabs[i].guest != 0 { return }
+    if how is .Yes { if s.tabs[i].fate is .New { s.before_yes(i) } else { s.fate_yes(i) } }
     let .Some(rel) = project.rel_of(s.root, s.tabs[i].path) else { return }
     let of: Matter = match s.tabs[i].fate { .Stays => return, .New => .New, .Goes => .Goes, .Moves(to) => .Moves(to.clone()) }
     if s.proposed_here(rel) { s.decided(rel, of, how) }
@@ -102,7 +106,7 @@ priv fn first_line(x: str) -> str {
 /// The proposals that wait for an answer, of the agent and of Ctrl+K. Those of a guest are its own.
 fn State.is_reviewing(s: State) -> bool { s.tabs.any { t => t.guest == 0 && (t.is_proposed() || t.moving) } }
 /// Something was decided that the agent of the open chat doesn't know.
-pub fn State.has_decided(s: State) -> bool { !s.decisions.all.is_empty() && s.decisions.talk == s.chat.talk.id && !s.has_guest() }
+pub fn State.has_decided(s: State) -> bool { (!s.decisions.all.is_empty() || !s.decisions.taken.is_empty()) && s.decisions.talk == s.chat.talk.id && !s.has_guest() }
 
 /// After every message: goes on when everything is decided and something is left.
 fn State.tend_decisions(mut s: State) {
@@ -134,6 +138,7 @@ fn State.go_onward(mut s: State) {
     s.chat.talk.said.push(agent.Said { mine: true, text: agent.GO_ON_WORDS, extras: [agent.Extra { name: agent.GOES_ON, text: s.decision_words() }] })
     s.chat.parts.push(agent.Parts.new())
     s.decisions.all = []
+    s.decisions.taken = []
     s.decisions.fresh = false
     s.decisions.times += 1
     s.runs.rounds = 0
@@ -145,7 +150,12 @@ fn State.decided_extra(s: State) -> Option<agent.Extra> { if s.has_decided() { .
 fn State.told_decisions(mut s: State) { s.decisions = Decisions { talk: s.chat.talk.id.clone() } }
 
 /// By its name, whether or not it would do so by itself.
-fn State.decision_commands(s: State) -> Vec<Command> { if s.has_decided() && !s.chat.busy { [Command { name: "Have the agent go on", msg: .Review(.GoOn) }] } else { [] } }
+fn State.decision_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if s.has_decided() && !s.chat.busy { out.push(Command { name: "Have the agent go on", msg: .Review(.GoOn) }) }
+    if !s.chat.talk.said.is_empty() { out.push(Command { name: "Go back to before a change", msg: .Back(.Open) }) }
+    out
+}
 
 /// How many were accepted, rejected and lost: "accepted 2 changes, rejected 1".
 priv fn tally(all: Vec<Decision>) -> str {
@@ -158,7 +168,8 @@ priv fn tally(all: Vec<Decision>) -> str {
 /// All of it, for the agent. The first line is what the person sees of it.
 priv fn State.decision_words(s: State) -> str {
     let all = s.decisions.all
-    let out = "The person has decided about what you proposed: ${tally(all)}.\n"
+    let out: str = if all.is_empty() { "" } else { "The person has decided about what you proposed: ${tally(all)}.\n" }
+    if !s.decisions.taken.is_empty() { out.push("The person has taken back changes. These files are as they were before, and what you changed there is gone: ${std.text.join(s.decisions.taken, ", ")}. Read them again before you change anything there, and don't bring the changes back unless you are asked for it.\n") }
     let rows: Vec<str> = []
     for d in all {
         // Of a new file that was taken or left as a whole its lines need no words.

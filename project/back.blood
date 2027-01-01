@@ -1,0 +1,61 @@
+/// What the way back needs of the disk: what files hold now, what they held before, and a place for that in the app's own folder.
+namespace scarlet.project
+
+/// Larger files are not kept, and one talk keeps no more than this of all files together.
+pub const BACK_FILE: u64 = 2_000_000
+pub const BACK_ALL: u64 = 10_000_000
+/// So many talks of a project keep something.
+pub const BACK_TALKS: u64 = 20
+
+/// The name under which something is kept: what it holds, in a number.
+pub fn key_of(bytes: [u8]) -> str {
+    let x = stamp_of(bytes)
+    "${x.len}-${x.hash}"
+}
+/// What is kept under this name. None when it isn't there, or isn't that any more.
+priv fn kept_at(dir: str, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if key.is_empty() || dir.is_empty() { return .None }
+    let all = (try std.sys.Fs.read(in_dir(dir, key))).ok()?
+    if key_of(all) == key { .Some(all) } else { .None }
+}
+
+/// What files of the folder hold now, and the texts kept in `dir` under these names. One that isn't text is only known to be there.
+fn Disk.peek(d: Disk, no: u64, rels: Vec<str>, dir: str, keys: Vec<str>) -> News needs { std.sys.Fs } {
+    let files: Vec<(str, Content, Whereabouts)> = []
+    for rel in rels { files.push((rel.clone(), content_of(join(d.root, rel)), whereabouts(d.root, rel))) }
+    let texts: Vec<(str, Option<str>)> = []
+    for k in keys { if kept_at(dir, k) is .Some(all) { texts.push((k.clone(), std.Result.ok(try std.bytes.to_str(all)))) } }
+    .Peeked { no, files, texts }
+}
+/// Keeps what a file holds before it goes. Nothing is said when that fails, for then there is no way back, and the page tells so.
+fn keep_bytes(path: str, dir: str) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    let st = (try std.sys.Fs.stat(path)).ok() ?? return
+    if st.len > BACK_FILE { return }
+    let all = (try std.sys.Fs.read(path)).ok() ?? return
+    std.sys.Fs.make_dir_all(dir) ?? {}
+    std.sys.Fs.write_atomic(in_dir(dir, key_of(all)), all) ?? {}
+}
+/// Puts a file back that went, exactly as it was. Never over another one.
+fn Disk.bring(mut d: Disk, no: u64, rel: str, dir: str, key: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if no != d.no { return [] }
+    let what = "${name_of(rel)} didn't come back"
+    let .Some(all) = kept_at(dir, key) else { return [News.NotDone { what, why: "Scarlet has no copy of it any more.", rel: rel.clone() }] }
+    match stands_at(d.root, rel, false) {
+        .Missing => {}
+        .File | .Folder => return [News.NotDone { what, why: TAKEN, rel: rel.clone() }]
+        _ => return [News.NotDone { what, why: "Something else is in the way to $rel.", rel: rel.clone() }]
+    }
+    let path = join(d.root, rel)
+    if dir_of(path) is .Some(at) { std.sys.Fs.make_dir_all(at)? }
+    std.sys.Fs.write_atomic(path, all)?
+    [News.Brought { no, rel: rel.clone() }, News.Listed { no, rel: folder_of(rel), entries: d.list(folder_of(rel))? }]
+}
+/// Of the folders in `dir` that end with `end` only the last ones stay, and in `own` only what `names` says.
+fn thin(dir: str, end: str, own: str, names: Vec<str>) needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { if e.kind is .Dir && e.name.ends_with(end) && e.name != own { all.push(e.name.clone()) } }
+    all.sort()
+    for i in 0..all.len() { if i + BACK_TALKS <= all.len() { std.sys.Fs.remove_tree(in_dir(dir, all[i])) ?? {} } }
+    for e in std.sys.Fs.list(in_dir(dir, own)) ?? [] { if !names.contains(e.name) { std.sys.Fs.remove(in_dir(in_dir(dir, own), e.name)) ?? {} } }
+}

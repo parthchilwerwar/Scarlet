@@ -1,0 +1,32 @@
+/// Changes that are taken out of a text again.
+namespace scarlet.text
+
+test "a change is taken out, and what was written around it since stays" {
+    let (a, b) = ("one\ntwo\nthree\nfour\nfive\n", "one\n2\nthree\nfour\nfive\nsix\n")
+    assert without(a, b, b) == Without { text: a.clone() }
+    // Already taken out by hand.
+    assert without(a, b, a) == Without { text: a.clone() }
+    // Above, between and below.
+    assert without(a, b, "zero\none\n2\nTHREE\nfour\nfive\nsix\nseven\n") == Without { text: "zero\none\ntwo\nTHREE\nfour\nfive\nseven\n" }
+    // Right beside it.
+    assert without(a, b, "one\nnew\n2\nthree\nfour\nfive\nsix\n") == Without { text: "one\nnew\ntwo\nthree\nfour\nfive\n" }
+}
+test "what was written into the lines that go is told" {
+    let (a, b) = ("one\ntwo\nthree\n", "one\n2\n2b\nthree\n")
+    assert without(a, b, "one\n2 mine\n2b\nthree\nfour\n") == Without { text: "one\ntwo\nthree\nfour\n", lost: ["2 mine\n"] }
+    assert without(a, b, "one\n2\nmine\n2b\nthree\n") == Without { text: "one\ntwo\nthree\n", lost: ["mine\n"] }
+    // The file was made by the change, and the person wrote in it.
+    assert without("", "a\nb\n", "a\nmine\nb\n") == Without { text: "", lost: ["mine\n"] }
+    // One that reaches over two changes.
+    let (a, b) = ("1\n2\n3\n4\n5\n", "1\nx\n3\ny\n5\n")
+    assert without(a, b, "1\nmine\n5\n") == Without { text: "1\n2\n3\n4\n5\n", lost: ["mine\n"] }
+}
+test "no text is too odd to take a change out of it" {
+    let all = ["", "a", "a\n", "a\nb", "b\na\n", "\n\n", "a\r\nb\r\n", "ü\nπ", "a\na\na\n", "b\na\nb\na"]
+    for x in all { for y in all { for z in all {
+        let w = without(x, y, z)
+        // Nothing of the other kind comes in, and with nothing to take out all stays.
+        if x == y { assert w.text == z && w.lost.is_empty() }
+        if y == z { assert w.text == x && w.lost.is_empty() }
+    } } }
+}
