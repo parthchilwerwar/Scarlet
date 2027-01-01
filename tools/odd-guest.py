@@ -91,7 +91,8 @@ def opencode(says=None, writes=None, itself=True, content=True, part=False):
     t = threading.Thread(target=lambda: HERE.update(wrote=ask("fs/write_text_file", {"path": here("a.txt"), "content": writes or new})))
     t.start()
     if itself:
-        with open(here("a.txt"), "w", encoding="utf-8") as f:
+        # Line ends as they are: Python would make others of them on Windows.
+        with open(here("a.txt"), "w", encoding="utf-8", newline="") as f:
             f.write(new)
     tell(sessionUpdate="tool_call_update", toolCallId="t", title=bare("a.txt"), kind="edit", status="completed")
     t.join()
