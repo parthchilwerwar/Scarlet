@@ -61,6 +61,8 @@ pub enum Job {
     /// The names of the `most` last files in the app's folder `dir`, the newest first, and the first line of each.
     Heads { dir: str, most: u64 }
     Fetch { path: str }
+    /// Other words in several files of the open folder: in all of them or in none.
+    Mend { no: u64, q: u64, all: Vec<Mending> }
 }
 
 pub enum News {
@@ -89,6 +91,8 @@ pub enum News {
     Shared { path: str, text: str }
     NotShared { path: str }
     Fetched { path: str, text: str }
+    /// `back` takes it back. `why` nothing was done, or "".
+    Mended { no: u64, q: u64, back: Vec<Mending>, why: str }
     /// Something happened in these places; empty when nobody knows where. From the watcher.
     /// Of these, `gone` are not there any more.
     Touched { no: u64, rels: Vec<str>, gone: Vec<str> = [] }
@@ -186,6 +190,12 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
         .Take { no, rel } => if no != d.no { [] } else { [News.Taken { no, content: content_of(join(d.root, rel)), rel }] }
         .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
+        .Mend { no, q, all } => if no != d.no { [News.Mended { no, q, back: [], why: "Another folder was opened." }] } else {
+            match mend(d.root, all) {
+                .Ok(back) => [News.Mended { no, q, back, why: "" }]
+                .Err(why) => [News.Mended { no, q, back: [], why }]
+            }
+        }
     }
 }
 

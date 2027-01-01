@@ -1,0 +1,91 @@
+/// Uses of a name, lists of names and a new name, in the picker.
+namespace scarlet
+
+const RENAME_FOOT: f32 = 48.0
+
+/// The keys that open it work in it, too: what lies behind it gets none.
+priv fn name_keys(mut v: ui.View<Msg>, p: Picker) {
+    if p.kind is .Rename && p.text.is_empty() { v.on_key(.Tab, ui.Mods {}, .Pick(.Text(p.more.what.clone()))) }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.on_key(ch('p'), ui.Mods { cmd: true }, .Pick(.Open(.Files)))
+    v.on_key(ch('p'), both, .Pick(.Open(.Commands)))
+    v.on_key(ch('f'), both, .Pick(.Open(.Words)))
+    v.on_key(ch('o'), both, .Pick(.Open(.Names)))
+}
+
+priv fn hint_of_names(p: Picker) -> (Sign, str) {
+    match p.kind {
+        .Uses => (.Search, if p.more.what.is_empty() { "Uses" } else { "Uses of ${brief_name(p.more.what)}" })
+        .Names => (.Code, "Go to a name in this file")
+        .All => (.Code, "Go to a name in the project")
+        _ => (.Pencil, "New name for ${brief_name(p.more.what)}")
+    }
+}
+priv fn brief_name(x: str) -> str { if x.len() > 40 { "${x[0..x.floor_char_boundary(40)]}…" } else { x.clone() } }
+
+/// What the list doesn't say itself.
+priv fn told_of_names(p: Picker) -> str {
+    let places = "${agent.count_of(p.places, "place")} in ${agent.count_of(p.found.len(), "file")}"
+    let beyond = if p.more.beyond == 0 { "" } else { "${agent.count_of(p.more.beyond, "place")} outside of this folder" }
+    if !p.more.why.is_empty() { return p.more.why.clone() }
+    match p.kind {
+        .Uses => if p.busy { "Looking for all uses" } else if p.more.all.is_empty() { if beyond.is_empty() { "It is used nowhere." } else { "Only $beyond." } } else if p.items.is_empty() { "None of them goes with this." } else { "$places${if beyond.is_empty() { "" } else { ", and $beyond" }}${if p.more.partly.is_empty() { "" } else { ". ${p.more.partly}" }}" }
+        .Names => if p.busy { "Asking the server" } else if p.more.names.is_empty() { "The server knows no names in this file." } else if p.items.is_empty() { "Nothing here has a name like that." } else { "" }
+        .All => if p.text.trim().is_empty() { "Write a part of the name." } else if p.busy { "Asking the server" } else if p.items.is_empty() { "Nothing in the project has a name like that." } else { "" }
+        _ => match p.more.step {
+            .Writing => if p.text.is_empty() { "Write the new name, or press Tab to change the old one." } else if p.text.trim() == p.more.what { "This is the old name." } else { "Enter shows what it changes. Nothing is done yet." }
+            .Asking => "Looking what it changes"
+            .Seen => if p.more.partly.is_empty() { "$places would change." } else { "$places would change. ${p.more.partly}" }
+            .Doing => "Renaming"
+        }
+    }
+}
+
+priv fn draw_rename_foot(mut v: ui.View<Msg>, look: Look, p: Picker, told: str) {
+    v.row("foot", ui.Box { h: px(RENAME_FOOT), gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+        line(mut v, "t", told, .Fill, type_of(12.0, REGULAR, if !p.more.why.is_empty() || (!p.more.partly.is_empty() && p.more.step is .Seen) { AMBER } else { DIM }))
+        let ready = !p.busy && !p.text.trim().is_empty() && p.text.trim() != p.more.what
+        let seen = p.more.step is .Seen | .Doing
+        pill(mut v, look, "go", if seen { "Rename" } else { "Show what changes" }, .Pick(.Take), .None, if ready { .Main } else { .Resting })
+    }
+}
+
+/// The word for a kind of thing, as the protocol numbers them, and its letter and colour, as the list of offers has them.
+priv fn kind_called(n: u64) -> (str, str, u32) {
+    match n {
+        1 | 2 | 3 | 4 => ("module", "{}", DIM)
+        5 | 23 => ("type", "C", 0xffd7c2)
+        10 | 11 | 26 => ("type", "T", 0xffd7c2)
+        6 | 9 | 12 | 25 => ("function", "ƒ", 0xff8a96)
+        7 | 8 | 20 => ("field", "p", 0xe6cfd2)
+        14 | 22 => ("constant", "c", AMBER)
+        13 => ("variable", "v", TEXT)
+        _ => ("name", "a", DIM)
+    }
+}
+/// Where it is: what it lies in, and in the project its file, too.
+priv fn place_called(p: Picker, x: project.Symbol, root: str) -> str {
+    let rel = if p.kind is .All { project.rel_of(root, x.path) ?? x.path.clone() } else { "" }
+    if x.within.is_empty() { rel } else if rel.is_empty() { x.within.clone() } else { "${x.within}, $rel" }
+}
+priv fn name_said(p: Picker, x: project.Symbol, root: str) -> str {
+    let at = place_called(p, x, root)
+    "${x.name}, ${kind_called(x.kind).0}${if at.is_empty() { "" } else { " in $at" }}, line ${x.at.line + 1}"
+}
+priv fn draw_name(mut v: ui.View<Msg>, p: Picker, x: project.Symbol, root: str, w: f32, fg: u32, faint: u32) {
+    let on = faint != FAINT
+    // With nothing written the list shows what lies in what.
+    let nested = p.kind is .Names && p.text.trim().is_empty()
+    let deep = if nested { std.num.min(x.deep, 8).to_f32() * 16.0 } else { 0.0 }
+    if deep > 0.0 { v.spacer("in", px(deep), px(1.0)) }
+    let (_, letter, rgb) = kind_called(x.kind)
+    v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
+    let st = ui.Style { color: .Some(ink(fg)), font: ui.Font.sized(13.0, MONO) }
+    let room = w - deep - 26.0 - 60.0
+    let own = std.f32.min(wide(mut v, x.name, st), room)
+    line(mut v, "n", x.name, px(own), st)
+    let at = if nested { "" } else { place_called(p, x, root) }
+    if !at.is_empty() && room - own > 50.0 { line(mut v, "d", at, px(std.f32.min(wide(mut v, at, type_of(12.5, REGULAR, faint)), room - own - 8.0)), type_of(12.5, REGULAR, faint)) }
+    v.space()
+    word(mut v, "l", "${x.at.line + 1}", type_of(12.0, MEDIUM, faint))
+}

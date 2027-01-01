@@ -1,0 +1,464 @@
+/// What servers know about names, in the picker: all uses of one (Shift+F12), those in the file (Ctrl+Shift+O, or `@` in the picker) and in the
+/// project (`#`), and another name for one everywhere (F2). Renaming shows first what would change. Then it is done in all files or
+/// in none, and can be taken back.
+namespace scarlet
+
+/// What the picker needs for that.
+pub struct Names {
+    /// The name that it is about.
+    pub what: str = ""
+    pub names: Vec<project.Symbol> = []
+    /// All uses, of which those are shown that go with what is written.
+    pub all: Vec<project.Found> = []
+    /// So many more are in files outside of the folder.
+    pub beyond: u64 = 0
+    /// Why there may be more than is shown.
+    pub partly: str = ""
+    /// Why there is nothing to see.
+    pub why: str = ""
+    pub step: Renaming = .Writing
+    pub tab: u64 = 0
+    pub at: u64 = 0
+    /// The texts of all tabs when the server was asked.
+    pub revs: Vec<(u64, u64)> = []
+    /// What changes when it is called `to`.
+    pub to: str = ""
+    pub mends: Vec<project.Mending> = []
+}
+
+/// How far a new name is: it is written; somebody finds out what it changes; that is shown; it is done.
+@derive(Copy, Eq, Show)
+pub enum Renaming { Writing, Asking, Seen, Doing }
+
+/// What is being done to the files. Those that are open change last, for that can't go wrong any more.
+pub struct Mendings { pub q: u64, pub old: str, pub to: str, pub open: Vec<project.Mending>, pub undoes: bool }
+/// What takes the last new name back.
+pub struct Renamed { pub no: u64, pub old: str, pub to: str, pub back: Vec<project.Mending> }
+
+pub fn Pick.is_about_names(k: Pick) -> bool { k is .Uses | .Names | .All | .Rename }
+
+/// A word is all of letters or has none.
+priv fn is_name(x: str) -> bool {
+    if x.is_empty() { return false }
+    let c = std.text.decode_char(x, 0).c
+    c == '_' || std.text.is_alphanumeric(c)
+}
+/// Why a server doesn't know all uses, or "".
+priv fn State.partly(s: State, alone: bool, many: bool = false) -> str {
+    if many { return "The list ends here, there are more." }
+    if alone { return "Only open files count, as there is no compile_commands.json." }
+    if s.server_here() is .Some(k) { if s.serve.all[k].stand is .Reading(_) { return "The server is still reading the project." } }
+    ""
+}
+
+/// The files that are open, as they are here.
+priv fn State.opened(s: State) -> Vec<project.Opened> {
+    let out: Vec<project.Opened> = []
+    for t in s.tabs { if t.page is .Text && t.ghost.is_empty() { if project.rel_of(s.root, t.path) is .Some(rel) { out.push(project.Opened { rel, text: t.doc.text(), coding: t.coding }) } } }
+    out
+}
+priv fn State.revs(s: State) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for t in s.tabs { out.push((t.id, t.doc.rev())) }
+    out
+}
+priv fn State.change_names(mut s: State, how: |mut Picker| -> ()) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    how(mut p)
+    s.pick = .Some(p)
+}
+priv fn State.picks(s: State, kind: Pick) -> bool { if s.pick is .Some(p) { p.kind == kind } else { false } }
+
+/// Shift+F12, and F2.
+fn State.ask_uses(mut s: State, k: u64, caret: u64, mut c: ui.Cmds<Msg>) {
+    let word = s.tabs[s.at].doc.buf.word_at(caret)
+    s.serve.for_uses = s.ask_server(k, .Uses(caret))
+    if s.serve.for_uses == 0 {
+        s.not_there(k)
+        return
+    }
+    s.hush()
+    let here = s.tabs[s.at].doc.buf.slice(word.from(), word.to())
+    s.pick = .Some(Picker { kind: .Uses, busy: true, more: Names { what: if is_name(here) { here } else { "" } } })
+    c.focus(pick_id())
+}
+fn State.begin_rename(mut s: State, k: u64, caret: u64, mut c: ui.Cmds<Msg>) {
+    let t = s.tabs[s.at]
+    let word = t.doc.buf.word_at(caret)
+    let old = t.doc.buf.slice(word.from(), word.to())
+    let (why, tab) = (match s.serve.all[k].stand {
+        // It would leave out the files that it hasn't seen.
+        .Reading(_) => "The server is still reading the project, so it doesn't know every use yet. Try again in a moment."
+        _ => if !is_name(old) { "There is no name here." } else if s.runs.check.is_some() { "The agent's changes are just being checked. Try again in a moment." } else if s.serve.mending.is_some() { "The last new name is still being written." } else { "" }
+    }, t.id)
+    if able(s.serve.all[k].stand).is_none() {
+        s.not_there(k)
+        return
+    }
+    if !why.is_empty() {
+        s.say_here(why)
+        return
+    }
+    s.hush()
+    s.serve.for_name = 0
+    s.pick = .Some(Picker { kind: .Rename, more: Names { what: old, tab, at: caret } })
+    c.focus(pick_id())
+}
+
+/// Enter, or the button: first it asks what would change, then it does it.
+fn State.rename_on(mut s: State) {
+    let .Some(p) = s.pick else { return }
+    let to = p.text.trim()
+    match p.more.step {
+        .Writing => {
+            if to.is_empty() || to == p.more.what { return }
+            let bytes: [u8] = to
+            let odd = false
+            for b in bytes { if b <= ' ' || b == 127 { odd = true } }
+            let here = s.has_tab() && s.tabs[s.at].id == p.more.tab
+            let k = s.server_here()
+            let why = if odd { "A name has no spaces in it." } else if !here || k.is_none() { "The file is not open any more." } else { "" }
+            let q = if why.is_empty() { s.ask_server(k ?? 0, .Rename { at: p.more.at, to: to.clone() }) } else { 0 }
+            s.serve.for_name = q
+            let revs = s.revs()
+            s.change_names { mut p =>
+                p.more.why = if q == 0 && why.is_empty() { "The server isn't running any more." } else { why.clone() }
+                if q != 0 {
+                    p.more.step = .Asking
+                    p.more.to = to.clone()
+                    p.more.revs = revs.clone()
+                    p.busy = true
+                }
+            }
+        }
+        .Seen => if to == p.more.to {
+            let (all, old, new) = (p.more.mends.clone(), p.more.what.clone(), p.more.to.clone())
+            s.change_names { mut p =>
+                p.more.step = .Doing
+                p.busy = true
+            }
+            s.mend(all, old, new, false)
+        }
+        .Asking | .Doing => {}
+    }
+}
+/// Another name is written. What was found out is about the one before.
+fn State.rename_anew(mut s: State) {
+    s.serve.for_name = 0
+    s.change_names { mut p =>
+        p.more.step = .Writing
+        p.more.mends = []
+        p.more.why = ""
+        p.busy = false
+        p.items = []
+        p.found = []
+        p.places = 0
+    }
+}
+priv fn State.no_rename(mut s: State, why: str) {
+    s.rename_anew()
+    s.change_names { mut p => p.more.why = why.clone() }
+}
+
+// Doing it
+
+/// Whether what is to change in the open file `i` is about the text that it has. "" when it is.
+priv fn State.in_the_way(s: State, i: u64, m: project.Mending) -> str {
+    let t = s.tabs[i]
+    if t.doc.locked { "${t.name} can only be read here." } else if t.clash.is_some() { "${t.name} changed on the disk, too. Choose first which one counts." } else if project.text_stamp(t.doc.text()) != m.stamp { "${t.name} was changed since." } else { "" }
+}
+priv fn State.tab_for(s: State, rel: str) -> Option<u64> {
+    let .Some(i) = s.tab_at(project.join(s.root, rel)) else { return .None }
+    if s.tabs[i].page is .Text && s.tabs[i].ghost.is_empty() { .Some(i) } else { .None }
+}
+priv fn State.mend(mut s: State, all: Vec<project.Mending>, old: str, to: str, undoes: bool) {
+    let (open, files): (Vec<project.Mending>, Vec<project.Mending>) = ([], [])
+    for m in all {
+        let .Some(i) = s.tab_for(m.rel) else {
+            files.push(m.clone())
+            continue
+        }
+        let why = s.in_the_way(i, m)
+        if !why.is_empty() {
+            s.not_mended(undoes, why)
+            return
+        }
+        open.push(m.clone())
+    }
+    s.serve.no += 1
+    s.serve.mending = .Some(Mendings { q: s.serve.no, old: old.clone(), to: to.clone(), open, undoes })
+    if files.is_empty() { s.mended(s.serve.no, [], "") } else { s.jobs.push(.Mend { no: s.no, q: s.serve.no, all: files }) }
+}
+priv fn State.not_mended(mut s: State, undoes: bool, why: str) {
+    s.serve.mending = .None
+    if s.picks(.Rename) { s.no_rename("Nothing was renamed. $why") } else { s.tell(if undoes { "Nothing was taken back" } else { "Nothing was renamed" }, "$why${if undoes { " In each open file Ctrl+Z takes it back." } else { "" }}") }
+}
+/// The files that aren't open are written, or none is. Now the open ones.
+fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str) {
+    let .Some(w) = std.mem.take(mut s.serve.mending) else { return }
+    if w.q != q {
+        s.serve.mending = .Some(w)
+        return
+    }
+    if !why.is_empty() {
+        s.not_mended(w.undoes, why)
+        return
+    }
+    let ready: Vec<(u64, str, project.Mending, project.Mending)> = []
+    for m in w.open {
+        let bar: str = "${m.rel} was closed meanwhile."
+        if s.tab_for(m.rel) is .Some(i) {
+            bar = s.in_the_way(i, m)
+            if bar.is_empty() { if m.on(s.tabs[i].doc.text()) is .Some((words, undo)) { ready.push((i, words, m.clone(), undo)) } else { bar = "${m.rel} was changed since." } }
+        }
+        if bar.is_empty() { continue }
+        // Somebody was faster, so the files get back what they had.
+        if !back.is_empty() { s.jobs.push(.Mend { no: s.no, q: 0, all: back }) }
+        s.not_mended(w.undoes, bar)
+        return
+    }
+    for (i, words, m, undo) in move ready {
+        // Right after it, going back one step is the same, and then it is known to be saved.
+        if w.undoes && s.tabs[i].doc.undo_once() {
+            if s.tabs[i].doc.text() == words {
+                back.push(undo)
+                continue
+            }
+            s.tabs[i].doc.redo_once()
+        }
+        let sel = s.tabs[i].doc.sel
+        let after = text.Sel { anchor: text.moved(sel.anchor, m.edits), caret: text.moved(sel.caret, m.edits) }
+        let rev = s.tabs[i].doc.rev()
+        s.tabs[i].doc.apply(rev, m.edits, after, .Other) ?? {}
+        back.push(undo)
+    }
+    let places: u64 = 0
+    for m in back { places += m.edits.len() }
+    if s.picks(.Rename) { s.pick = .None }
+    let open = 0u64
+    for m in back { if s.tab_for(m.rel) is .Some(i) { if s.tabs[i].is_unsaved() { open += 1 } } }
+    let unsaved = if open == 0 { "" } else if back.len() == 1 { " It is not saved yet." } else if open == 1 { " The one that is open is not saved yet." } else { " The $open that are open are not saved yet." }
+    s.note = .Some(Note { what: if w.undoes { "${w.to} is ${w.old} again" } else { "${w.old} is now ${w.to}" }, why: "${agent.count_of(places, "place")} in ${agent.count_of(back.len(), "file")}.$unsaved", fine: true, undo: !w.undoes })
+    s.serve.renamed = if w.undoes { .None } else { .Some(Renamed { no: s.no, old: w.old, to: w.to, back }) }
+    s.look_git()
+    s.wake()
+    if s.has_tab() { s.reveal() }
+}
+pub fn State.can_unname(s: State) -> bool { if s.serve.renamed is .Some(x) { x.no == s.no && s.serve.mending.is_none() } else { false } }
+fn State.unname(mut s: State) {
+    if !s.can_unname() { return }
+    let .Some(x) = s.serve.renamed else { return }
+    let (back, old, to) = (x.back.clone(), x.old.clone(), x.to.clone())
+    s.note = .None
+    s.mend(back, old, to, true)
+}
+
+// Names in the file and in the project
+
+/// For the picker that was just opened, or whose text changed.
+fn State.ask_names(mut s: State) {
+    let .Some(p) = s.pick else { return }
+    let why = ""
+    if p.kind is .Names {
+        s.serve.for_names = 0
+        if s.server_here() is .Some(k) {
+            s.serve.for_names = s.ask_server(k, .Names)
+            if s.serve.for_names == 0 { why = s.why_not(k) }
+        } else { why = if s.has_tab() { "There is no language server for files like ${s.tabs[s.at].name}." } else { "No file is open." } }
+        let there = s.serve.for_names != 0
+        s.change_names { mut p =>
+            p.busy = there
+            p.more.why = why.clone()
+        }
+        return
+    }
+    s.serve.for_all = 0
+    let words = p.text.trim()
+    if s.seeker() is .Some(k) { if !words.is_empty() {
+        s.serve.no += 1
+        s.serve.for_all = s.serve.no
+        s.serve.asks.push((k, s.no, .Seek { q: s.serve.no, words: words.clone() }))
+    } } else { why = if s.server_here() is .Some(k) { s.why_not(k) } else { "No language server is running that could be asked." } }
+    let there = s.serve.for_all != 0
+    s.change_names { mut p =>
+        p.busy = there
+        p.more.why = why.clone()
+        if !there {
+            p.more.names = []
+            p.items = []
+        }
+    }
+}
+/// The server to ask about the whole project: the one for the open file, or else any that can.
+priv fn State.seeker(s: State) -> Option<u64> {
+    let first = s.server_here() ?? 0
+    for i in 0..s.serve.all.len() {
+        let k = (first + i) % s.serve.all.len()
+        if able(s.serve.all[k].stand) is .Some(c) { if c.seeks { return .Some(k) } }
+    }
+    .None
+}
+
+/// The list for what is written. Names in the file stand as they do there until something is written.
+fn State.rank_names(mut s: State) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    let words = p.text.trim()
+    match p.kind {
+        .Uses => {
+            p.items = []
+            p.found = []
+            p.places = 0
+            let low = words.lower()
+            for f in p.more.all {
+                let whole = low.is_empty() || f.rel.lower().contains(low)
+                let some: Vec<project.Place> = []
+                for x in f.places { if whole || x.part.lower().contains(low) { some.push(x.clone()) } }
+                if some.is_empty() { continue }
+                let n = p.found.len()
+                p.items.push(.Head(n))
+                for i in 0..some.len() { p.items.push(.Hit(n, i)) }
+                p.places += some.len()
+                p.found.push(project.Found { rel: f.rel.clone(), places: some })
+            }
+            p.at = if p.items.is_empty() { 0 } else { 1 }
+        }
+        .Names | .All => {
+            p.items = []
+            let names: Vec<str> = []
+            for x in p.more.names { names.push(x.name.clone()) }
+            if words.is_empty() {
+                for i in 0..names.len() { p.items.push(.Name(i)) }
+                // The one where the caret is.
+                if p.kind is .Names && s.has_tab() {
+                    let line = s.tabs[s.at].doc.buf.line_of(s.tabs[s.at].doc.sel.caret)
+                    for i in 0..names.len() { if p.more.names[i].at.line <= line && p.more.names[i].at.line > p.more.names[p.at].at.line { p.at = i } }
+                    p.top = std.f32.max((p.at.to_f32() - 4.0) * PICK_ROW, 0.0)
+                }
+            } else {
+                let m = fuzzy.Matcher.new(.Smart)
+                let had: Vec<bool> = []
+                for _ in names { had.push(false) }
+                for x in m.rank_lines(words, names, 0, .Fuzzy) {
+                    p.items.push(.Name(x.index))
+                    had[x.index] = true
+                }
+                // The server may have other reasons for one than its letters.
+                if p.kind is .All { for i in 0..names.len() { if !had[i] { p.items.push(.Name(i)) } } }
+            }
+        }
+        _ => {}
+    }
+    s.pick = .Some(p)
+}
+
+// What comes back
+
+/// From a server. False when it was no answer to any of these.
+fn State.heard_names(mut s: State, move n: project.LangNews) -> bool {
+    match move n {
+        .Uses { q, tab, rev, places } => if q == s.serve.for_uses && s.picks(.Uses) {
+            s.serve.for_uses = 0
+            if !s.is_now(tab, rev) {
+                s.pick = .None
+                return true
+            }
+            s.seek_no += 1
+            let no = s.seek_no
+            s.change_names { mut p => p.no = no }
+            s.asks.push(.Uses { no, root: s.root.clone(), asked: s.tabs[s.at].path.clone(), places, open: s.opened() })
+        }
+        .Rename { q, all, .. } => if q == s.serve.for_name && s.picks(.Rename) {
+            s.serve.for_name = 0
+            let .Some(p) = s.pick else { return true }
+            if p.more.revs != s.revs() {
+                s.no_rename("The text changed meanwhile. Try it again.")
+                return true
+            }
+            let (old, asked) = (p.more.what.clone(), if s.tab_of(p.more.tab) is .Some(i) { s.tabs[i].path.clone() } else { "" })
+            s.seek_no += 1
+            let no = s.seek_no
+            s.change_names { mut p => p.no = no }
+            s.asks.push(.Plan { no, root: s.root.clone(), asked, old, all, open: s.opened() })
+        }
+        .Names { q, tab, rev, names } => if q == s.serve.for_names && s.picks(.Names) {
+            s.serve.for_names = 0
+            let fits = s.is_now(tab, rev)
+            s.change_names { mut p =>
+                p.busy = false
+                if fits { p.more.names = names.clone() }
+            }
+            s.rank_names()
+        }
+        .Sought { q, names } => if q == s.serve.for_all && s.picks(.All) {
+            s.serve.for_all = 0
+            s.change_names { mut p =>
+                p.busy = false
+                p.more.names = names.clone()
+            }
+            s.rank_names()
+        }
+        .Nothing { q, why, .. } => {
+            if q == 0 { return false }
+            if q == s.serve.for_uses {
+                s.serve.for_uses = 0
+                if s.picks(.Uses) { s.change_names { mut p =>
+                    p.busy = false
+                    p.more.why = if why.is_empty() { "The text changed meanwhile. Try it again." } else { why.clone() }
+                } }
+            } else if q == s.serve.for_name {
+                s.serve.for_name = 0
+                if s.picks(.Rename) { s.no_rename(if why.is_empty() { "The text changed meanwhile. Try it again." } else { why }) }
+            } else if q == s.serve.for_names || q == s.serve.for_all {
+                if q == s.serve.for_names { s.serve.for_names = 0 } else { s.serve.for_all = 0 }
+                s.change_names { mut p => if p.kind is .Names | .All {
+                    p.busy = false
+                    p.more.why = why.clone()
+                } }
+            } else { return false }
+        }
+        _ => return false
+    }
+    true
+}
+/// From the worker that reads files. Only the last question counts.
+fn State.heard_lines(mut s: State, move a: project.Answer) {
+    let .Some(p) = s.pick else { return }
+    match move a {
+        .Uses { no, found, beyond, alone } => if p.kind is .Uses && p.no == no {
+            let n = beyond
+            for f in found { n += f.places.len() }
+            let partly = s.partly(alone, n >= project.USES_MOST)
+            s.change_names { mut p =>
+                p.busy = false
+                p.more.partly = partly.clone()
+                p.more.all = found.clone()
+                p.more.beyond = beyond
+            }
+            s.rank_names()
+        }
+        .Planned { no, all, found, why, alone } => if p.kind is .Rename && p.no == no && p.more.step is .Asking {
+            if !why.is_empty() || all.is_empty() {
+                s.no_rename(if why.is_empty() { "The server knows nothing here that could be renamed." } else { why })
+                return
+            }
+            let partly = s.partly(alone)
+            s.change_names { mut p =>
+                p.busy = false
+                p.more.partly = partly.clone()
+                p.more.step = .Seen
+                p.more.mends = all.clone()
+                p.found = found.clone()
+                p.items = []
+                p.places = 0
+                for n in 0..p.found.len() {
+                    p.items.push(.Head(n))
+                    for i in 0..p.found[n].places.len() { p.items.push(.Hit(n, i)) }
+                    p.places += p.found[n].places.len()
+                }
+                p.at = 1
+                p.top = 0.0
+            }
+        }
+        _ => {}
+    }
+}

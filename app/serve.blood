@@ -3,8 +3,8 @@
 namespace scarlet
 
 /// The languages, in the order of `Serve.all`. Each has a worker of its own.
-pub const LANGS: [project.Lang; 3] = [.TypeScript, .Python, .Rust]
-pub fn nth_of(l: project.Lang) -> u64 { match l { .TypeScript => 0, .Python => 1, .Rust => 2 } }
+pub const LANGS: [project.Lang; 6] = [.TypeScript, .Python, .Rust, .Go, .C, .Zig]
+pub fn nth_of(l: project.Lang) -> u64 { match l { .TypeScript => 0, .Python => 1, .Rust => 2, .Go => 3, .C => 4, .Zig => 5 } }
 
 pub struct Server {
     pub stand: project.Stand = .Off
@@ -17,7 +17,7 @@ pub struct Server {
 }
 
 pub struct Serve {
-    pub all: Vec<Server> = [Server {}, Server {}, Server {}]
+    pub all: Vec<Server> = [Server {}, Server {}, Server {}, Server {}, Server {}, Server {}]
     /// For the workers: whose, for which folder, and what.
     pub asks: Vec<(u64, u64, project.LangAsk)> = []
     /// Folders in which servers may be started. They can run code that is in them.
@@ -30,6 +30,13 @@ pub struct Serve {
     pub for_card: u64 = 0
     pub for_place: u64 = 0
     pub for_form: u64 = 0
+    pub for_uses: u64 = 0
+    pub for_name: u64 = 0
+    pub for_names: u64 = 0
+    pub for_all: u64 = 0
+    /// A new name that is being written into files, and what takes the last one back.
+    pub mending: Option<Mendings> = .None
+    pub renamed: Option<Renamed> = .None
     /// The list was asked for with a key, so it says so when it is empty.
     pub by_key: bool = false
     pub list: Option<Offered> = .None
@@ -105,6 +112,10 @@ pub enum ServeMsg {
     Go
     GoAt { x: f32, y: f32 }
     Form
+    /// All uses of the name at the caret, another name for it, and that taken back.
+    Uses
+    Rename
+    Unname
     /// To the next problem, or the one before.
     Fault(Way)
 }
@@ -175,6 +186,11 @@ priv fn State.serve_does(mut s: State, m: ServeMsg, mut c: ui.Cmds<Msg>) {
             s.serve.list = .Some(l)
             return
         }
+        .Unname => {
+            s.unname()
+            s.go_home(mut c)
+            return
+        }
         _ => s.menu = .None
     }
     let .Some(k) = s.server_here() else { return }
@@ -229,6 +245,8 @@ priv fn State.serve_does(mut s: State, m: ServeMsg, mut c: ui.Cmds<Msg>) {
             if s.serve.for_form == 0 { s.not_there(k) }
         }
         .Fault(way) => s.to_fault(way)
+        .Uses => s.ask_uses(k, caret, mut c)
+        .Rename => s.begin_rename(k, caret, mut c)
         _ => {}
     }
 }
@@ -310,7 +328,7 @@ fn State.touched_for_servers(mut s: State, rels: Vec<str>, gone: Vec<str>) {
 }
 
 /// Asks the server about the open file as it is now. Answers the number of the question; 0 when nobody is there to answer.
-priv fn State.ask_server(mut s: State, k: u64, move what: project.About) -> u64 {
+fn State.ask_server(mut s: State, k: u64, move what: project.About) -> u64 {
     if able(s.serve.all[k].stand).is_none() { return 0 }
     // It has to have this text before the question.
     s.tend_servers()
@@ -319,20 +337,24 @@ priv fn State.ask_server(mut s: State, k: u64, move what: project.About) -> u64 
     s.serve.no
 }
 /// Says why a question can't be asked.
-priv fn State.not_there(mut s: State, k: u64) {
+fn State.not_there(mut s: State, k: u64) { s.say_here(s.why_not(k)) }
+fn State.why_not(s: State, k: u64) -> str {
     let name = project.lang_name(LANGS[k])
-    let words = match s.serve.all[k].stand {
+    match s.serve.all[k].stand {
         .Missing => "There is no server for $name here. To get one: ${project.how_to_get(LANGS[k])}"
         .Starting | .Again(_) => "The server for $name is still starting."
         .Broken(why) => "The server for $name ended too often: $why"
         _ => "The server for $name isn't running. It can be started at the foot of the window."
     }
-    s.say_here(words)
 }
 
 // What they tell
 
 priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c: ui.Cmds<Msg>) {
+    if n is .Uses { .. } | .Rename { .. } | .Names { .. } | .Sought { .. } {
+        let _ = s.heard_names(move n)
+        return
+    }
     match move n {
         .Stand(x) => {
             // One that was stopped here still talks for a moment.
@@ -402,7 +424,9 @@ priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c
             let after = text.Sel { anchor: text.moved(sel.anchor, ours), caret: text.moved(sel.caret, ours) }
             if (try s.tabs[i].doc.apply(rev, ours, after, .Other)).ok().is_none() { s.tell("The text was left as it is", "The server's changes don't fit it.") }
         }
+        .Uses { .. } | .Rename { .. } | .Names { .. } | .Sought { .. } => {}
         .Nothing { q, tab, why } => {
+            if s.heard_names(.Nothing { q, tab, why: why.clone() }) { return }
             let here = s.has_tab() && s.tabs[s.at].id == tab
             if q == s.serve.for_form {
                 s.serve.for_form = 0
@@ -415,7 +439,7 @@ priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c
     }
 }
 /// Whether that is the text on the screen.
-priv fn State.is_now(s: State, tab: u64, rev: u64) -> bool { s.has_tab() && s.tabs[s.at].id == tab && s.tabs[s.at].doc.rev() == rev }
+fn State.is_now(s: State, tab: u64, rev: u64) -> bool { s.has_tab() && s.tabs[s.at].id == tab && s.tabs[s.at].doc.rev() == rev }
 
 // What is wrong
 
@@ -511,7 +535,7 @@ priv fn State.rested(mut s: State) {
     s.look_up(at, false)
 }
 /// A few words at the caret, until something else happens.
-priv fn State.say_here(mut s: State, words: str) {
+fn State.say_here(mut s: State, words: str) {
     let t = s.tabs[s.at]
     let at = t.doc.sel.caret
     s.chat.next += 1

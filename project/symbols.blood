@@ -1,0 +1,102 @@
+/// What servers tell about names: where one is used, which there are, and what would change with another one. Places are as servers
+/// count them (`text.Point`), for most of them are in files that nobody has read yet.
+namespace scarlet.project
+
+/// A part of a file.
+@derive(Eq, Show)
+pub struct Stretch { pub path: str, pub from: scarlet.text.Point, pub to: scarlet.text.Point }
+/// Other words in the place of some.
+@derive(Eq, Show)
+pub struct Mend { pub from: scarlet.text.Point, pub to: scarlet.text.Point, pub text: str }
+@derive(Eq, Show)
+pub struct Mends { pub path: str, pub mends: Vec<Mend> }
+/// A function, a type or something else that has a name. `kind` is a number of the protocol, `within` what it is a part of, and `deep`
+/// how many others are around it.
+@derive(Eq, Show)
+pub struct Symbol { pub name: str, pub kind: u64 = 0, pub within: str = "", pub path: str = "", pub at: scarlet.text.Point = scarlet.text.Point {}, pub deep: u64 = 0 }
+
+/// More than anybody reads.
+pub const USES_MOST: u64 = 5000
+const NAMES_LISTED: u64 = 10_000
+const DEEP_MOST: u64 = 30
+
+priv fn stretch_of(c: std.json.Cursor) -> (scarlet.text.Point, scarlet.text.Point) fails { std.json.Bad } { (point_in(c.field("start")?)?, point_in(c.field("end")?)?) }
+
+fn uses_in(flavor: std.path.PathFlavor, p: std.json.Cursor) -> Vec<Stretch> fails { std.json.Bad } {
+    let out: Vec<Stretch> = []
+    let had: std.Set<str> = std.Set.new()
+    if !there(p)? { return out }
+    let left = p
+    while left.next_elem()? is .Some(x) {
+        let .Some(path) = path_of(flavor, x.field("uri")?.as_str()?) else { continue }
+        let (from, to) = stretch_of(x.field("range")?)?
+        // Some servers tell a place twice, as its declaration and as a use.
+        if had.insert("${from.line}:${from.unit}:$path") { out.push(Stretch { path, from, to }) }
+        if out.len() == USES_MOST { break }
+    }
+    out
+}
+
+/// What another name would change. `Err` says why nothing can be done.
+fn mends_in(flavor: std.path.PathFlavor, p: std.json.Cursor) -> std.Result<Vec<Mends>, str> fails { std.json.Bad } {
+    let out: Vec<Mends> = []
+    if !there(p)? { return .Ok(out) }
+    if p.opt_field("documentChanges")? is .Some(all) { if there(all)? {
+        let left = all
+        while left.next_elem()? is .Some(x) {
+            // We said that we can't, but not all listen.
+            if x.opt_field("kind")?.is_some() { return .Err("The server would make, move or delete files for it, which Scarlet doesn't let it do.") }
+            if !take_mends(flavor, x.field("textDocument")?.field("uri")?.as_str()?, x.field("edits")?, mut out)? { return .Err(NO_FILE) }
+        }
+        return .Ok(out)
+    } }
+    if p.opt_field("changes")? is .Some(all) { if there(all)? {
+        let left = all
+        while left.next_field()? is .Some(f) {
+            // As it is written in the JSON, without its quotes.
+            let key = std.bytes.of_str("\"")
+            for b in f.key_raw { key.push(b) }
+            key.push('"')
+            if !take_mends(flavor, std.json.Cursor.new(key).as_str()?, f.value, mut out)? { return .Err(NO_FILE) }
+        }
+    } }
+    .Ok(out)
+}
+priv const NO_FILE: str = "The server would change something that is not a file."
+priv fn take_mends(flavor: std.path.PathFlavor, uri: str, all: std.json.Cursor, mut out: Vec<Mends>) -> bool fails { std.json.Bad } {
+    let .Some(path) = path_of(flavor, uri) else { return false }
+    let k: u64 = 0
+    while k < out.len() && out[k].path != path { k += 1 }
+    if k == out.len() { out.push(Mends { path, mends: [] }) }
+    let left = all
+    while left.next_elem()? is .Some(x) {
+        let (from, to) = stretch_of(x.field("range")?)?
+        out[k].mends.push(Mend { from, to, text: x.field("newText")?.as_str()? })
+    }
+    true
+}
+
+/// Names of a file (`path`), which may lie in one another, or of the project, where each says its file.
+fn names_in(flavor: std.path.PathFlavor, path: str, p: std.json.Cursor) -> Vec<Symbol> fails { std.json.Bad } {
+    let out: Vec<Symbol> = []
+    if there(p)? { take_names(flavor, path, p, "", 0, mut out)? }
+    out
+}
+priv fn take_names(flavor: std.path.PathFlavor, path: str, all: std.json.Cursor, within: str, deep: u64, mut out: Vec<Symbol>) fails { std.json.Bad } {
+    let left = all
+    while left.next_elem()? is .Some(x) {
+        if out.len() >= NAMES_LISTED { return }
+        let name = x.field("name")?.as_str()?.replace("\n", " ")
+        let kind = x.opt_u64("kind")? ?? 0
+        if x.opt_field("location")? is .Some(l) {
+            // In the project, or from servers that don't know what lies in what.
+            let .Some(file) = path_of(flavor, l.field("uri")?.as_str()?) else { continue }
+            let at = if l.opt_field("range")? is .Some(r) { stretch_of(r)?.0 } else { scarlet.text.Point {} }
+            out.push(Symbol { name, kind, within: x.opt_str("containerName")? ?? "", path: file, at, deep: 0 })
+            continue
+        }
+        let (at, _) = stretch_of(x.opt_field("selectionRange")? ?? x.field("range")?)?
+        out.push(Symbol { name: name.clone(), kind, within: within.clone(), path: path.clone(), at, deep })
+        if deep < DEEP_MOST { if x.opt_field("children")? is .Some(more) { if there(more)? { take_names(flavor, path, more, name, deep + 1, mut out)? } } }
+    }
+}

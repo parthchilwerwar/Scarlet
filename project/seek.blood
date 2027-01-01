@@ -6,6 +6,10 @@ pub enum Ask {
     Names { no: u64, root: str }
     /// `open` holds the texts that are not saved, which are looked through instead of their files.
     Words { no: u64, root: str, query: scarlet.text.Query, open: Vec<(str, str)> }
+    /// The lines where these places are, which a server has told.
+    Uses { no: u64, root: str, asked: str, places: Vec<Stretch>, open: Vec<Opened> }
+    /// What would change when `old` gets another name. Nothing is written. Like for uses, `asked` is the file in which it was asked.
+    Plan { no: u64, root: str, asked: str, old: str, all: Vec<Mends>, open: Vec<Opened> }
     Nothing
 }
 
@@ -19,6 +23,10 @@ pub enum Answer {
     Names { no: u64, rels: Vec<str> }
     /// Some more; with `done` the last ones. `full`: there are more than anybody reads.
     Words { no: u64, found: Vec<Found>, files: u64, done: bool, full: bool }
+    /// `beyond`: so many more are in files outside of the folder. `alone`: the server knows only the files that are open.
+    Uses { no: u64, found: Vec<Found>, beyond: u64, alone: bool }
+    /// `why` it can't be done, or "".
+    Planned { no: u64, all: Vec<Mending>, found: Vec<Found>, why: str, alone: bool }
 }
 
 pub const PLACES_MOST: u64 = 2000
@@ -32,6 +40,14 @@ const NAMES_MOST: u64 = 200_000
 pub fn seek(ask: Ask, on: () -> bool, tell: (move Answer) -> ()) needs { std.sys.Fs } {
     match ask {
         .Nothing => {}
+        .Uses { no, root, asked, places, open } => {
+            let (found, beyond) = lines_of(root, places, open)
+            tell(.Uses { no, found, beyond, alone: knows_only_open(asked) })
+        }
+        .Plan { no, root, asked, old, all, open } => match plan(root, old, all, open) {
+            .Ok((ready, found)) => tell(.Planned { no, all: ready, found, why: "", alone: knows_only_open(asked) })
+            .Err(why) => tell(.Planned { no, all: [], found: [], why, alone: false })
+        }
         .Names { no, root } => {
             let rels: Vec<str> = []
             let whole = walk(root, on) { rel, _path =>

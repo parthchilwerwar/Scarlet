@@ -27,9 +27,12 @@ pub fn how_to_get(l: Lang) -> str {
         .TypeScript => "npm install -g typescript"
         .Python => "npm install -g pyright"
         .Rust => "rustup component add rust-analyzer"
+        .Go => "go install golang.org/x/tools/gopls@latest"
+        .C => if std.os.windows() { "winget install -e --id LLVM.clangd" } else { "sudo apt install clangd" }
+        .Zig => if std.os.windows() { "winget install -e --id zigtools.zls" } else { "https://zigtools.org/zls/install" }
     }
 }
-pub fn lang_name(l: Lang) -> str { match l { .TypeScript => "TypeScript", .Python => "Python", .Rust => "Rust" } }
+pub fn lang_name(l: Lang) -> str { match l { .TypeScript => "TypeScript", .Python => "Python", .Rust => "Rust", .Go => "Go", .C => "C and C++", .Zig => "Zig" } }
 
 /// The servers we know. TypeScript 7 has one of its own; for older ones there is a program that stands between.
 priv fn programs_for(l: Lang) -> Vec<(str, Vec<str>)> {
@@ -37,6 +40,11 @@ priv fn programs_for(l: Lang) -> Vec<(str, Vec<str>)> {
         .TypeScript => [("tsc", ["--lsp", "--stdio"]), ("typescript-language-server", ["--stdio"])]
         .Python => [("pyright-langserver", ["--stdio"]), ("basedpyright-langserver", ["--stdio"]), ("pylsp", [])]
         .Rust => [("rust-analyzer", [])]
+        .Go => [("gopls", [])]
+        // It would offer names with an `#include` that has to be added, which is not done here. And it stops at 50 files with a new name, and after
+        // 1000 uses. Older ones don't know the words against that and end at once: then the next line is tried.
+        .C => [("clangd", ["--header-insertion=never", "--limit-references=0", "--rename-file-limit=0"]), ("clangd", ["--header-insertion=never", "--limit-references=0"]), ("clangd", ["--header-insertion=never"])]
+        .Zig => [("zls", [])]
     }
 }
 
@@ -66,6 +74,24 @@ priv fn found(name: str, root: str, env: Vec<str>) -> Option<str> needs { std.sy
     if flavor is .Windows && !is_script(path) && !path.lower().ends_with(".exe") { return .None }
     .Some(path)
 }
+/// `go install` puts programs into a folder of its own, where the system doesn't look by itself.
+priv fn with_go(env: Vec<str>, home: str) -> Vec<str> {
+    let (all, sep) = (value_of(env, "PATH"), if std.path.host_flavor() is .Windows { ";" } else { ":" })
+    for (d, under) in [(value_of(env, "GOBIN"), ""), (value_of(env, "GOPATH"), "bin"), (home.clone(), "go/bin")] {
+        // A path that doesn't begin at the top would lead into the open folder.
+        if !std.path.is_abs_in(std.path.host_flavor(), d) { continue }
+        all.push("$sep${if under.is_empty() { d.clone() } else { in_dir(d, under) }}")
+    }
+    let out: Vec<str> = []
+    for x in env { if !x.upper().starts_with("PATH=") { out.push(x.clone()) } }
+    out.push("PATH=$all")
+    out
+}
+/// Windows doesn't mind large and small letters there.
+priv fn value_of(env: Vec<str>, name: str) -> str {
+    for x in env { if x.starts_with("$name=") || (std.os.windows() && x.upper().starts_with("$name=")) { return x[name.len() + 1..].clone() } }
+    ""
+}
 priv fn is_script(path: str) -> bool { path.lower().ends_with(".cmd") || path.lower().ends_with(".bat") }
 
 /// The command that starts a program.
@@ -93,12 +119,15 @@ priv fn command_for(path: str, args: Vec<str>, root: str, home: str, env: Vec<st
 pub layer Programs(move env: Vec<str>, move home: str): Speak needs { std.sys.Process, std.sys.Fs } {
     fn find(lang: Lang, root: str) -> Vec<Program> {
         let out: Vec<Program> = []
-        for (name, args) in programs_for(lang) { if found(name, root, env) is .Some(path) { out.push(Program { name: name.clone(), path, args: args.clone() }) } }
+        let all = if lang is .Go { with_go(env, home) } else { env.clone() }
+        for (name, args) in programs_for(lang) { if found(name, root, all) is .Some(path) { out.push(Program { name: name.clone(), path, args: args.clone() }) } }
         out
     }
     fn run(p: Program, root: str, turn: ([u8]) -> Turn) -> str {
         let child = try { std.sys.spawn_io(command_for(p.path, p.args, root, home, env), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { kind, .. } => return "${p.name} could not be started. ${why(kind)}" }
         let (unsaid, last) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        // Its first words: some complain there instead of speaking the protocol.
+        let first: str = ""
         let quiet: u64 = 0
         let over = false
         loop {
@@ -112,6 +141,7 @@ pub layer Programs(move env: Vec<str>, move home: str): Speak needs { std.sys.Pr
             }
             let _ = (try child.read_stderr_within(mut last, if over { 200_000_000 } else { 0 })).ok()
             if last.len() > LAST_WORDS * 2 { last.consume(last.len() - LAST_WORDS) }
+            if first.len() < 500 && got.len() > 0 { first.push(std.text.from_utf8_lossy(got.view_of()[0..std.num.min(got.len(), 500)])) }
             let t = turn(got.view_of())
             quiet = if got.len() > 0 || !t.say.is_empty() { 0 } else { quiet + 1 }
             unsaid.push_bytes(t.say)
@@ -128,7 +158,7 @@ pub layer Programs(move env: Vec<str>, move home: str): Speak needs { std.sys.Pr
             }
             if over || unsaid.len() > UNHEARD_MOST {
                 child.abort()
-                return if over { last_words(std.text.from_utf8_lossy(last.view_of())) } else { "It didn't listen any more." }
+                return if over { last_words(if last.len() > 0 || first.starts_with("Content-Length") { std.text.from_utf8_lossy(last.view_of()) } else { first }) } else { "It didn't listen any more." }
             }
         }
     }
@@ -178,6 +208,7 @@ pub fn tend(lang: Lang, asks: std.sync.Channel<(u64, LangAsk)>, pause: u64, tell
             .Start(root) => next = serve(lang, no, root, asks, pause, tell)
             .Stop => tell(no, .Stand(.Off))
             .About { q, tab, .. } => tell(no, .Nothing { q, tab, why: "" })
+            .Seek { q, .. } => tell(no, .Nothing { q, tab: 0, why: "" })
             .Text { .. } | .Saved(_) | .Shut(_) | .Touched(_) => {}
         }
         if asks.is_closed() { return }

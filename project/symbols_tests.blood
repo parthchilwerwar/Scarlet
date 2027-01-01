@@ -1,0 +1,117 @@
+/// Uses, new names and lists of names, as servers really tell them.
+namespace scarlet.project
+
+priv fn at_line(line: u64, from: u64, to: u64) -> str { "{\"start\":{\"line\":$line,\"character\":$from},\"end\":{\"line\":$line,\"character\":$to}}" }
+/// One that was asked `what` about the text, and what it told.
+priv fn answered(what: About, method: str, says: str) -> LangNews {
+    let f = Fake.new()
+    f.able = ",\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":{}"
+    f.says = [(method.clone(), says.clone())]
+    let c = begun(mut f)
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "é ring\n" })
+    c.take(.About { q: 7, tab: 1, rev: 1, what: what.clone() })
+    talk(mut c, mut f)
+    let news = c.take_news()
+    news.pop() ?? .Stand(.Off)
+}
+priv fn why_of(n: LangNews) -> str { if n is .Nothing { why, .. } { why.clone() } else { "" } }
+
+test "uses are read, each once, and only those in files" {
+    let ring = "{\"uri\":\"file:///work/app/%C3%A9.go\",\"range\":${at_line(3, 5, 9)}}"
+    let assert .Uses { q: 7, tab: 1, rev: 1, places } = answered(.Uses(3), "textDocument/references", "[$ring,$ring,{\"uri\":\"jdt://x\",\"range\":${at_line(0, 0, 1)}}]")
+    assert places.len() == 1 && places[0] == Stretch { path: "/work/app/é.go", from: scarlet.text.Point { line: 3, unit: 5 }, to: scarlet.text.Point { line: 3, unit: 9 } }
+    let assert .Uses { places: none, .. } = answered(.Uses(3), "textDocument/references", "null")
+    assert none.is_empty()
+}
+
+test "both ways to tell a new name are read, and what would touch files themselves is refused" {
+    let edit = "{\"range\":${at_line(0, 2, 6)},\"newText\":\"cir\\\"cle\"}"
+    // As gopls tells it, and as clangd does.
+    let assert .Rename { q: 7, all: a, .. } = answered(.Rename { at: 3, to: "circle" }, "textDocument/rename", "{\"documentChanges\":[{\"textDocument\":{\"version\":0,\"uri\":\"file:///work/app/a%20b.go\"},\"edits\":[$edit]},{\"textDocument\":{\"version\":1,\"uri\":\"$MAIN_URI\"},\"edits\":[$edit,$edit]}]}")
+    assert a.len() == 2 && a[0].path == "/work/app/a b.go" && a[1].mends.len() == 2 && a[0].mends[0].text == "cir\"cle"
+    let assert .Rename { all: b, .. } = answered(.Rename { at: 3, to: "circle" }, "textDocument/rename", "{\"changes\":{\"$MAIN_URI\":[$edit],\"file:\\/\\/\\/work/b.c\":[$edit]}}")
+    assert b.len() == 2 && b[0].path == MAIN && b[1].path == "/work/b.c"
+    let assert .Rename { all: none, .. } = answered(.Rename { at: 3, to: "circle" }, "textDocument/rename", "null")
+    assert none.is_empty()
+    for kind in ["rename", "create", "delete"] { assert why_of(answered(.Rename { at: 3, to: "x" }, "textDocument/rename", "{\"documentChanges\":[{\"kind\":\"$kind\",\"uri\":\"file:///work/a\"}]}")).contains("doesn't let it") }
+    assert why_of(answered(.Rename { at: 3, to: "x" }, "textDocument/rename", "{\"changes\":{\"untitled:1\":[$edit]}}")).contains("not a file")
+    assert why_of(answered(.Rename { at: 3, to: "x" }, "textDocument/rename", "{\"changes\":[1]}")) == "Its answer made no sense."
+}
+
+test "names lie in one another, or say where they are" {
+    let inner = "{\"name\":\"put\",\"kind\":6,\"range\":${at_line(4, 0, 9)},\"selectionRange\":${at_line(4, 3, 6)}}"
+    let assert .Names { q: 7, names, .. } = answered(.Names, "textDocument/documentSymbol", "[{\"name\":\"Ring\",\"kind\":23,\"range\":${at_line(3, 0, 9)},\"selectionRange\":${at_line(3, 5, 9)},\"children\":[$inner]}]")
+    assert names.len() == 2 && names[0].name == "Ring" && names[1].within == "Ring" && names[1].deep == 1 && names[1].at.unit == 3 && names[1].path == MAIN
+    let assert .Names { names: flat, .. } = answered(.Names, "textDocument/documentSymbol", "[{\"name\":\"put\",\"kind\":6,\"containerName\":\"Ring\",\"location\":{\"uri\":\"$MAIN_URI\",\"range\":${at_line(4, 0, 9)}}}]")
+    assert flat.len() == 1 && flat[0].within == "Ring" && flat[0].deep == 0
+    // One that lies in itself without an end doesn't end the program.
+    let deep = "{\"name\":\"x\",\"range\":${at_line(0, 0, 1)}}"
+    for _ in 0..60 { deep = "{\"name\":\"x\",\"range\":${at_line(0, 0, 1)},\"children\":[$deep]}" }
+    let assert .Names { names: many, .. } = answered(.Names, "textDocument/documentSymbol", "[$deep]")
+    assert many.len() == DEEP_MOST + 1
+}
+
+test "names in the project are asked for, and a server that can't says so" {
+    let f = Fake.new()
+    f.able = ",\"workspaceSymbolProvider\":true"
+    f.says = [("workspace/symbol", "[{\"name\":\"Ring\",\"kind\":23,\"containerName\":null,\"location\":{\"uri\":\"file:///work/app/r.go\",\"range\":${at_line(3, 5, 9)}}},{\"name\":\"far\",\"kind\":12,\"location\":{\"uri\":\"file:///work/app/r.go\"}}]")]
+    let c = begun(mut f)
+    c.take(.Seek { q: 9, words: "ri\"ng" })
+    talk(mut c, mut f)
+    let news = c.take_news()
+    let assert .Sought { q: 9, names } = news[news.len() - 1]
+    assert names.len() == 2 && names[0].at.line == 3 && names[0].path == "/work/app/r.go" && f.heard[f.heard.len() - 1].1 == "{\"query\":\"ri\\\"ng\"}"
+    f.able = ""
+    let c = begun(mut f)
+    c.take(.Seek { q: 10, words: "x" })
+    c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "é ring\n" })
+    c.take(.About { q: 11, tab: 1, rev: 1, what: .Uses(3) })
+    talk(mut c, mut f)
+    let told: str = ""
+    for n in c.take_news() { if n is .Nothing { q, why, .. } { told.push("$q $why ") } }
+    assert told == "10 This server can't do that. 11 This server can't do that. " && f.count("workspace/symbol") == 1
+}
+
+test "while the servers for Go and C read the project that is told" {
+    for lang in [Lang.Go, .C, .Zig, .Python] {
+        let f = Fake.new()
+        let c = begun(mut f, lang)
+        for (token, value) in [("\"a\"", "begin"), ("7", "begin"), ("\"a\"", "report"), ("\"a\"", "end"), ("\"b\"", "end"), ("7", "end"), ("7", "report")] {
+            f.say("{\"jsonrpc\":\"2.0\",\"method\":\"$$/progress\",\"params\":{\"token\":$token,\"value\":{\"kind\":\"$value\"}}}")
+            talk(mut c, mut f)
+        }
+        assert stands(c.take_news()) == (if lang is .Python { "ready " } else { "ready reading ready " })
+        assert f.heard[0].1.contains("workDoneProgress") == !(lang is .Python) && std.json.Cursor.new(std.bytes.of_str(f.heard[0].1)).field("capabilities")?.opt_field("workspace")?.is_some()
+    }
+}
+
+test "the server for C knows all files only with a list of them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/src/deep")?
+        std.sys.Fs.make_dir_all("/p/build")?
+        assert knows_only_open("/p/src/deep/a.c") && knows_only_open("/p/a.hpp") && !knows_only_open("/p/a.go")
+        std.sys.Fs.write("/p/build/compile_commands.json", std.bytes.of_str("[]"))?
+        assert !knows_only_open("/p/src/deep/a.c")
+        std.sys.Fs.make_dir_all("/q/x")?
+        std.sys.Fs.write("/q/.clangd", std.bytes.of_str("CompileFlags:\n  CompilationDatabase: out\n"))?
+        assert !knows_only_open("/q/x/a.c")
+    }
+}
+
+test "Go's server is found in Go's own folders, but never in the open one" {
+    if std.os.windows() { return }
+    let env: Vec<str> = ["PATH=/bin", "GOPATH=/g", "GOBIN=bin", "X=1"]
+    assert with_go(env, "/home/ada") == ["GOPATH=/g", "GOBIN=bin", "X=1", "PATH=/bin:/g/bin:/home/ada/go/bin"]
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("go") { tmp =>
+            let dir = std.sys.Fs.resolve(tmp) ?? tmp.clone()
+            std.sys.Fs.make_dir_all("$dir/go/bin") ?? {}
+            shell_does("printf '#!/bin/sh\\n' > '$dir/go/bin/gopls'; chmod 755 '$dir/go/bin/gopls'")
+            provide { Programs(["PATH=/nowhere"], dir.clone()) } {
+                let all = Speak.find(.Go, "/elsewhere")
+                assert all.len() == 1 && all[0].path == "$dir/go/bin/gopls"
+                assert Speak.find(.Go, "$dir/go").is_empty() && Speak.find(.C, "/elsewhere").is_empty()
+            }
+        }?
+    }
+}

@@ -3,7 +3,8 @@
 namespace scarlet.project
 
 @derive(Copy, Eq, Show)
-pub enum Lang { TypeScript, Python, Rust }
+/// `C` is C and C++, which have one server.
+pub enum Lang { TypeScript, Python, Rust, Go, C, Zig }
 
 /// Longer texts are not given to servers.
 pub const SERVED_MOST: u64 = 2_000_000
@@ -27,7 +28,18 @@ pub struct Offer { pub label: str, pub kind: u64, pub more: str, pub filter: str
 
 /// What a server is good for.
 @derive(Eq, Show)
-pub struct Can { pub offers: bool = false, pub says: bool = false, pub finds: bool = false, pub forms: bool = false, pub signs: Vec<str> = [] }
+pub struct Can {
+    pub offers: bool = false
+    pub says: bool = false
+    pub finds: bool = false
+    pub forms: bool = false
+    pub signs: Vec<str> = []
+    /// All uses of a name, another name for it everywhere, the names in a file, and those in the whole project.
+    pub uses: bool = false
+    pub renames: bool = false
+    pub lists: bool = false
+    pub seeks: bool = false
+}
 
 pub enum About {
     /// What could be written at this place. `sign`: the letter that made us ask, or "".
@@ -35,6 +47,9 @@ pub enum About {
     Says(u64)
     Where(u64)
     Form { tabs: bool, width: u64 }
+    Uses(u64)
+    Rename { at: u64, to: str }
+    Names
 }
 
 pub enum LangAsk {
@@ -49,6 +64,8 @@ pub enum LangAsk {
     /// Files that changed on the disk, as seen from the folder, and whether they are there.
     Touched(Vec<(str, bool)>)
     About { q: u64, tab: u64, rev: u64, what: About }
+    /// Names in the whole project.
+    Seek { q: u64, words: str }
 }
 
 /// How a server does.
@@ -77,6 +94,11 @@ pub enum LangNews {
     Says { q: u64, tab: u64, rev: u64, from: u64, to: u64, words: str }
     Where { q: u64, tab: u64, rev: u64, places: Vec<(str, scarlet.text.Point)> }
     Form { q: u64, tab: u64, rev: u64, edits: Vec<scarlet.text.Edit> }
+    Uses { q: u64, tab: u64, rev: u64, places: Vec<Stretch> }
+    /// What would change, and nothing is done yet.
+    Rename { q: u64, tab: u64, rev: u64, all: Vec<Mends> }
+    Names { q: u64, tab: u64, rev: u64, names: Vec<Symbol> }
+    Sought { q: u64, names: Vec<Symbol> }
     /// No answer, and why when that is worth telling.
     Nothing { q: u64, tab: u64, why: str }
 }
@@ -94,7 +116,7 @@ priv struct Held {
     changed: u64 = 0
 }
 @derive(Copy, Eq)
-priv enum Want { Begin, Offers(u64), Says(u64), Where, Form, Faults }
+priv enum Want { Begin, Offers(u64), Says(u64), Where, Form, Faults, Uses, Rename, Names, Seek }
 /// A question on its way.
 @derive(Copy)
 priv struct Owed { id: i64, q: u64, tab: u64, rev: u64, want: Want, since: u64 }
@@ -117,6 +139,8 @@ pub struct Client {
     /// 0: it wants no changes, 1: whole texts, 2: what changed.
     priv sync: u64 = 0
     priv pulls: bool = false
+    /// What it is busy with, by its names for it.
+    priv busy: Vec<str> = []
     priv now: u64 = 1
 }
 
@@ -232,6 +256,9 @@ pub fn lang_of(name: str) -> Option<Lang> {
         "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs" => .Some(.TypeScript)
         "py" | "pyi" => .Some(.Python)
         "rs" => .Some(.Rust)
+        "go" => .Some(.Go)
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => .Some(.C)
+        "zig" => .Some(.Zig)
         _ => .None
     }
 }
@@ -247,6 +274,10 @@ priv fn word_for(name: str) -> str {
         "jsx" => "javascriptreact"
         "js" | "mjs" | "cjs" => "javascript"
         "rs" => "rust"
+        "go" => "go"
+        "c" | "h" => "c"
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "cpp"
+        "zig" => "zig"
         _ => "python"
     }
 }
@@ -254,7 +285,10 @@ priv fn word_for(name: str) -> str {
 // What we tell it
 
 /// What we understand. Not: snippets, and imports that would have to be added.
-priv const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-16\"]},\"experimental\":{\"serverStatusNotification\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"diagnostic\":{\"dynamicRegistration\":false},\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":false,\"documentationFormat\":[\"plaintext\"],\"labelDetailsSupport\":true}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"formatting\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"didChangeWatchedFiles\":{\"dynamicRegistration\":true},\"diagnostics\":{\"refreshSupport\":true}}}"
+priv const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-16\"]},\"experimental\":{\"serverStatusNotification\":true},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"diagnostic\":{\"dynamicRegistration\":false},\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":false,\"documentationFormat\":[\"plaintext\"],\"labelDetailsSupport\":true}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"formatting\":{},\"references\":{},\"rename\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"workspaceEdit\":{\"documentChanges\":true},\"symbol\":{},\"didChangeWatchedFiles\":{\"dynamicRegistration\":true},\"diagnostics\":{\"refreshSupport\":true}}}"
+
+/// Rust's server has a word of its own for it.
+priv fn tells_progress(l: Lang) -> bool { l is .Go | .C | .Zig }
 
 /// Begins with a program that was just started. What it is to know is told as soon as it has introduced itself.
 pub fn Client.begin(mut c: Client, root: str) {
@@ -265,12 +299,16 @@ pub fn Client.begin(mut c: Client, root: str) {
     c.frames = Frames.new()
     c.out = std.bytes.Bytes.new()
     c.pulls = false
+    c.busy = []
     for x in std.mem.replace(mut c.owed, []) { if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "" }) } }
     for i in 0..c.held.len() { c.held[i].told = false }
     let uri = uri_of(c.flavor, root)
     // TypeScript's old server would fetch types from the network by itself.
-    let own = if c.lang is .TypeScript { "{\"disableAutomaticTypingAcquisition\":true,\"preferences\":{\"includeCompletionsForModuleExports\":false}}" } else { "{}" }
-    c.ask("initialize", "{\"processId\":null,\"clientInfo\":{\"name\":\"Scarlet\"},\"rootPath\":${j(root)},\"rootUri\":${j(uri)},\"workspaceFolders\":[{\"uri\":${j(uri)},\"name\":${j(name_of(root.replace("\\", "/")))}}],\"initializationOptions\":$own,\"capabilities\":$ABLE}", 0, 0, 0, .Begin)
+    // And Rust's finds only types by their name unless it is told otherwise.
+    let own = match c.lang { .TypeScript => "{\"disableAutomaticTypingAcquisition\":true,\"preferences\":{\"includeCompletionsForModuleExports\":false}}", .Rust => "{\"workspace\":{\"symbol\":{\"search\":{\"kind\":\"all_symbols\"}}}}", _ => "{}" }
+    // All but its last bracket, when there is more to say.
+    let able = if tells_progress(c.lang) { "${ABLE[0..ABLE.len() - 1]},\"window\":{\"workDoneProgress\":true}}" } else { ABLE.clone() }
+    c.ask("initialize", "{\"processId\":null,\"clientInfo\":{\"name\":\"Scarlet\"},\"rootPath\":${j(root)},\"rootUri\":${j(uri)},\"workspaceFolders\":[{\"uri\":${j(uri)},\"name\":${j(name_of(root.replace("\\", "/")))}}],\"initializationOptions\":$own,\"capabilities\":$able}", 0, 0, 0, .Begin)
 }
 /// Says goodbye. After this its input can be closed.
 pub fn Client.leave(mut c: Client) {
@@ -308,6 +346,11 @@ pub fn Client.take(mut c: Client, move a: LangAsk) {
             c.rest_all()
         }
         .About { q, tab, rev, what } => c.wonder(q, tab, rev, move what)
+        .Seek { q, words } => if c.ready && c.can.seeks {
+            // Only what was asked last counts.
+            c.drop_owed { x => x.want is .Seek }
+            c.ask("workspace/symbol", "{\"query\":${j(words)}}", q, 0, 0, .Seek)
+        } else { c.news.push(.Nothing { q, tab: 0, why: if c.ready { "This server can't do that." } else { "It is still starting." } }) }
     }
 }
 /// What one file holds can change what is wrong in others.
@@ -348,9 +391,12 @@ priv fn Client.open(mut c: Client, i: u64) {
 }
 /// Nobody waits for answers about an older text of this file any more.
 priv fn Client.give_up(mut c: Client, tab: u64) {
+    c.drop_owed { x => x.tab == tab && !(x.want is .Begin | .Faults | .Seek) }
+}
+priv fn Client.drop_owed(mut c: Client, which: (Owed) -> bool) {
     let left: Vec<Owed> = []
     let old: Vec<i64> = []
-    for x in c.owed { if x.tab == tab && !(x.want is .Begin | .Faults) { old.push(x.id) } else { left.push(x) } }
+    for x in c.owed { if which(x) { old.push(x.id) } else { left.push(x) } }
     c.owed = left
     for id in old { c.tell("$$/cancelRequest", "{\"id\":$id}") }
 }
@@ -364,7 +410,7 @@ priv fn Client.wonder(mut c: Client, q: u64, tab: u64, rev: u64, move what: Abou
         return
     }
     let doc = "\"textDocument\":{\"uri\":${j(c.held[i].uri)}}"
-    let able = match what { .Offers { .. } => c.can.offers, .Says(_) => c.can.says, .Where(_) => c.can.finds, .Form { .. } => c.can.forms }
+    let able = match what { .Offers { .. } => c.can.offers, .Says(_) => c.can.says, .Where(_) => c.can.finds, .Form { .. } => c.can.forms, .Uses(_) => c.can.uses, .Rename { .. } => c.can.renames, .Names => c.can.lists }
     if !able {
         c.news.push(.Nothing { q, tab, why: "This server can't do that." })
         return
@@ -375,6 +421,9 @@ priv fn Client.wonder(mut c: Client, q: u64, tab: u64, rev: u64, move what: Abou
         .Says(x) => ("hover", "{$doc,\"position\":${point(b.point_of(x))}}", Want.Says(x))
         .Where(x) => ("definition", "{$doc,\"position\":${point(b.point_of(x))}}", Want.Where)
         .Form { tabs, width } => ("formatting", "{$doc,\"options\":{\"tabSize\":$width,\"insertSpaces\":${!tabs}}}", Want.Form)
+        .Uses(x) => ("references", "{$doc,\"position\":${point(b.point_of(x))},\"context\":{\"includeDeclaration\":true}}", Want.Uses)
+        .Rename { at: x, to } => ("rename", "{$doc,\"position\":${point(b.point_of(x))},\"newName\":${j(to)}}", Want.Rename)
+        .Names => ("documentSymbol", "{$doc}", Want.Names)
     }
     c.ask("textDocument/$method", params, q, tab, rev, want)
 }
@@ -390,7 +439,7 @@ pub fn Client.tick(mut c: Client, now: u64) {
     }
     let k: u64 = 0
     while k < c.owed.len() {
-        if c.now - std.num.min(c.owed[k].since, c.now) < (if c.owed[k].want is .Begin { PATIENCE_NS * 6 } else { PATIENCE_NS }) {
+        if c.now - std.num.min(c.owed[k].since, c.now) < (if c.owed[k].want is .Begin | .Rename | .Uses { PATIENCE_NS * 6 } else { PATIENCE_NS }) {
             k += 1
             continue
         }
@@ -476,6 +525,14 @@ priv fn Client.told(mut c: Client, method: str, params: str) {
             c.news.push(.Faults { tab: c.held[i].tab, rev: c.held[i].rev, pulled: false, faults })
         } else if method == "experimental/serverStatus" && c.ready {
             c.news.push(.Stand(if p.bool_or("quiescent", true)? { .Ready(c.can.clone()) } else { .Reading(c.can.clone()) }))
+        } else if method == "$$/progress" && c.ready && tells_progress(c.lang) {
+            // While it reads the project its answers are true, but not whole.
+            let (t, was) = (p.field("token")?, c.busy.len())
+            let token = if t.kind()? is .Str { t.as_str()? } else { "${t.as_i64()?}" }
+            let kind = p.field("value")?.str_or("kind", "")?
+            c.busy.retain { x => x != token }
+            if kind == "begin" || (kind == "report" && c.busy.len() < was) { c.busy.push(token) }
+            if c.busy.is_empty() != (was == 0) { c.news.push(.Stand(if c.busy.is_empty() { .Ready(c.can.clone()) } else { .Reading(c.can.clone()) })) }
         }
     } catch { std.json.Bad { .. } => return }
 }
@@ -529,6 +586,10 @@ priv fn Client.answered(mut c: Client, r: jsonrpc.Response) {
             c.met(p)?
             return
         }
+        if x.want is .Seek {
+            c.news.push(.Sought { q: x.q, names: names_in(c.flavor, "", p)? })
+            return
+        }
         let .Some(i) = c.at_tab(x.tab) else { return }
         let h = c.held[i]
         if h.rev != x.rev {
@@ -557,7 +618,13 @@ priv fn Client.answered(mut c: Client, r: jsonrpc.Response) {
                 if edits is .Some(e) { c.news.push(.Form { q, tab, rev, edits: e }) } else { c.news.push(.Nothing { q, tab, why: "Its changes contradict each other. Nothing was done." }) }
             }
             .Faults => if p.str_or("kind", "full")? == "full" { if p.opt_field("items")? is .Some(all) { c.news.push(.Faults { tab, rev, pulled: true, faults: faults_in(h.buf, all)? }) } }
-            .Begin => {}
+            .Uses => c.news.push(.Uses { q, tab, rev, places: uses_in(c.flavor, p)? })
+            .Rename => match mends_in(c.flavor, p)? {
+                .Ok(all) => c.news.push(.Rename { q, tab, rev, all })
+                .Err(why) => c.news.push(.Nothing { q, tab, why })
+            }
+            .Names => c.news.push(.Names { q, tab, rev, names: names_in(c.flavor, h.path, p)? })
+            .Begin | .Seek => {}
         }
     } catch {
         std.json.Bad { .. } => if x.want is .Begin { c.odd = "It introduced itself with words that make no sense." } else if x.q != 0 { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "Its answer made no sense." }) }
@@ -568,7 +635,7 @@ priv fn Client.answered(mut c: Client, r: jsonrpc.Response) {
 priv fn Client.met(mut c: Client, p: std.json.Cursor) fails { std.json.Bad } {
     let a = p.field("capabilities")?
     let has = able(a, "documentFormattingProvider")?
-    c.can = Can { offers: able(a, "completionProvider")?, says: able(a, "hoverProvider")?, finds: able(a, "definitionProvider")?, forms: has }
+    c.can = Can { offers: able(a, "completionProvider")?, says: able(a, "hoverProvider")?, finds: able(a, "definitionProvider")?, forms: has, uses: able(a, "referencesProvider")?, renames: able(a, "renameProvider")?, lists: able(a, "documentSymbolProvider")?, seeks: able(a, "workspaceSymbolProvider")? }
     if a.opt_field("completionProvider")? is .Some(o) { if o.kind()? is .Object { if o.opt_field("triggerCharacters")? is .Some(all) { if there(all)? {
         let left = all
         while left.next_elem()? is .Some(x) { c.can.signs.push(x.as_str()?) }

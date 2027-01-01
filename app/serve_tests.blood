@@ -15,12 +15,12 @@ priv fn lang_desk(words: str) -> LangDesk needs { std.sys.Fs } fails { std.sys.I
     g.tells(.Files(.Row("a.ts")))
     g
 }
-priv fn LangDesk.tells(mut g: LangDesk, move m: Msg) needs { std.sys.Fs } {
+fn LangDesk.tells(mut g: LangDesk, move m: Msg) needs { std.sys.Fs } {
     g.k.tells(m)
     g.pump()
 }
 /// Lets the workers do all there is to do.
-priv fn LangDesk.pump(mut g: LangDesk) needs { std.sys.Fs } {
+fn LangDesk.pump(mut g: LangDesk) needs { std.sys.Fs } {
     loop {
         g.k.settle()
         if g.k.r.s.serve.asks.is_empty() { return }
@@ -55,9 +55,9 @@ priv fn LangDesk.pump(mut g: LangDesk) needs { std.sys.Fs } {
         }
     }
 }
-priv fn LangDesk.news(mut g: LangDesk, nth: u64, no: u64, move x: project.LangNews) { g.k.tells(.Serve(.Heard { nth, no, news: x })) }
+fn LangDesk.news(mut g: LangDesk, nth: u64, no: u64, move x: project.LangNews) { g.k.tells(.Serve(.Heard { nth, no, news: x })) }
 /// They talk until both have nothing more to say.
-priv fn LangDesk.speak(mut g: LangDesk, no: u64) {
+fn LangDesk.speak(mut g: LangDesk, no: u64) {
     loop {
         let out = g.client.take_out()
         g.fake.hear(out)
@@ -69,11 +69,11 @@ priv fn LangDesk.speak(mut g: LangDesk, no: u64) {
         if out.len() == 0 && back.len() == 0 { return }
     }
 }
-priv fn LangDesk.types(mut g: LangDesk, words: str) needs { std.sys.Fs } {
+fn LangDesk.types(mut g: LangDesk, words: str) needs { std.sys.Fs } {
     g.k.type_in(words)
     g.pump()
 }
-priv fn LangDesk.hits(mut g: LangDesk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } {
+fn LangDesk.hits(mut g: LangDesk, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } {
     g.k.r.hit(key, mods)
     g.pump()
 }
@@ -92,7 +92,7 @@ priv fn LangDesk.spot_of(g: LangDesk, line: u64, col: f32) -> (f32, f32) {
     (at.x + g.k.tab().gutter() + CELL * col, at.y + g.k.tab().y_of(line) + CODE_ROW * 0.5)
 }
 /// Starts it in this folder, and puts the caret there.
-priv fn LangDesk.begins(mut g: LangDesk, at: u64) needs { std.sys.Fs } {
+fn LangDesk.begins(mut g: LangDesk, at: u64) needs { std.sys.Fs } {
     g.tells(.Serve(.Start))
     g.k.r.turn(.Focus { id: code_id() })
     g.k.r.s.tabs[g.k.r.s.at].doc.place(at, false)
@@ -105,7 +105,7 @@ priv fn LangDesk.offers(g: LangDesk) -> str {
     std.text.trim(out)
 }
 /// What the card says.
-priv fn LangDesk.card(g: LangDesk) -> str {
+fn LangDesk.card(g: LangDesk) -> str {
     let out: str = ""
     let .Some(c) = g.k.r.s.serve.card else { return "none" }
     for (_, ps) in c.faults { for p in ps.all { for x in p.runs { out.push("!${x.text} ") } } }
@@ -114,16 +114,36 @@ priv fn LangDesk.card(g: LangDesk) -> str {
 }
 priv const RINGS: str = "[{\"label\":\"radius\",\"kind\":5,\"detail\":\"number\"},{\"label\":\"area\",\"kind\":2},{\"label\":\"grow\",\"kind\":2}]"
 
+test "what a server may do is there to read in every window, and both answers can be pressed" {
+    provide { std.sys.MemFs } {
+        let g = lang_desk("let a = 1;\n")?
+        for w in [1600.0f32, 1280.0, 900.0] {
+            g.k.r.s.w = w
+            g.k.r.show()
+            let card = ui.key("window").child("starting").child("panel")
+            let assert .Some(all) = g.k.r.w.rect_of(card)
+            let t = g.k.r.w.rect_of(card.child("in").child("t")) ?? g.k.r.w.rect_of(card.child("in").child("say").child("t")) ?? return
+            // As wide as its letters are in tests, in as many lines as that takes.
+            let long = "Start the server for TypeScript? It can run code that is in this folder.".len().to_f32() * 7.0
+            assert t.w * std.f32.floor(t.h / 15.0) >= long && t.y + t.h <= all.y + all.h && all.y + all.h <= g.k.r.s.floor()
+            for name in ["Start, button", "Not here, button"] {
+                let seen = false
+                for (id, words) in g.k.r.spoken() { if words == name { if g.k.r.w.rect_of(id) is .Some(r) { seen = r.x >= all.x && r.x + r.w <= all.x + all.w && r.y + r.h <= all.y + all.h } } }
+                assert seen
+            }
+        }
+    }
+}
+
 test "a server is started only when it is there and the person says so, and that is kept" {
     provide { std.sys.MemFs } {
         let g = lang_desk("let a = 1;\n")?
         assert g.told == ["look"] && g.k.r.s.asks_to_start() == .Some(.TypeScript)
-        let assert .Some(yes) = g.k.r.w.rect_of(ui.key("window").child("starting").child("panel").child("in").child("yes"))
         // Another file of the same language doesn't make it look again.
         g.tells(.Files(.Row("b.ts")))
         assert g.told == ["look"]
         g.k.r.s.shelf = "/shelf"
-        g.k.r.press(yes.x + 5.0, yes.y + 5.0)
+        g.k.presses("Start")
         g.pump()
         assert g.told == ["look", "start"] && g.k.r.s.serve.all[0].stand is .Ready(_)
         assert g.fake.uris.len() == 2 && std.sys.Fs.read_text("/shelf/trusted")? == "/p\n"
