@@ -338,6 +338,22 @@ test "a folder that is a repository without a .git is left alone: it can lie in 
     }
 }
 
+test "a program that a repository names for finding changes is not run, also when Git is asked about line ends" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            // Of this file only Git can say whether it changed: it was turned on its way in.
+            p.puts("a/one.txt", "one\r\n")?
+            p.git("a", ["-c", "core.autocrlf=true", "add", "one.txt"])
+            p.git("a", ["config", "core.fsmonitor", "touch $dir/ran"])
+            assert !std.sys.Fs.exists("$dir/ran")?
+            let e = Eye.new()
+            let all = e.answer(.Look { no: 1, root: p.a(), sure: true }, p.env)
+            assert all.len() == 1 && !std.sys.Fs.exists("$dir/ran")?
+        }?
+    }
+}
+
 test "what Git prints is made short, and a password in an address is left out" {
     assert brief("hint: do this\nTo ../far.git\nerror: one\nhint: and that\nAborting\n") == "error: one"
     assert brief("at 1%\rat 50%\rat 100%, done.\r\nfatal: no\n") == "at 100%, done.\nfatal: no"

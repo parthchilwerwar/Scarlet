@@ -11,6 +11,12 @@ priv fn GuestTalk.says(mut g: GuestTalk, line: str) {
     g.pump()
 }
 priv fn GuestTalk.last(g: GuestTalk) -> str { if g.said.is_empty() { "" } else { g.said[g.said.len() - 1].clone() } }
+/// Its mode, as it was told last.
+priv fn GuestTalk.mode_told(g: GuestTalk) -> str {
+    let out: str = ""
+    for (_, x) in g.heard { if x is .Modes { now, .. } { out = now.clone() } }
+    out
+}
 /// The number of the last question we asked.
 priv fn GuestTalk.id(g: GuestTalk) -> str {
     let l = g.last()
@@ -55,6 +61,26 @@ test "a guest is met, goes into the mode that asks, and gets what waited" {
     assert g.last().contains("\"session/prompt\"") && g.last().contains("Say \\\"hi\\\"\\n") && g.last().contains("\"type\":\"resource_link\",\"uri\":\"file:///p/a%20b.rs\",\"name\":\"a b.rs\"") && g.last().contains("\"type\":\"resource\"")
     let assert (0, .Open { name, session, known: false }) = g.heard[0]
     assert name == "X 1" && session == "s"
+}
+
+test "a mode that a guest no longer has gives way to the one that asks, and one that it refuses isn't shown" {
+    let g = guest_talk(GuestBegin { root: "/p", mode: "careful" })
+    g.answers(MET)
+    g.answers(OPENED)
+    assert g.last().contains("\"session/set_mode\"") && g.last().contains("\"modeId\":\"default\"")
+    assert g.mode_told() == "default"
+    // It stays where it was, and that one doesn't ask.
+    g.refuses(-32603, "no")
+    assert g.mode_told() == "auto"
+    g.c.take(.Mode("default"))
+    g.pump()
+    g.answers("{}")
+    assert g.mode_told() == "default"
+    // Something else that it refuses changes nothing about it.
+    g.c.take(.Knob { id: "model", to: "x" })
+    g.pump()
+    g.refuses(-32603, "no")
+    assert g.mode_told() == "default"
 }
 
 test "a chat goes on where it can, and what it tells again is not heard twice" {

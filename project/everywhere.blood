@@ -1,0 +1,55 @@
+/// What a person leaves out of all repositories stands in a file of their own. Where that is only the environment and Git's settings say, and who reads
+/// the files of a project knows neither. So one name that no file has leads there, as a link would.
+namespace scarlet.project
+
+/// With the folder of a repository after it, this is a link to the file with the person's own rules for that.
+pub const EVERYWHERE: str = ":what is left out everywhere:"
+
+/// The files of this computer, and that link. `known`: what was asked last, and the answer.
+pub layer OwnIgnores(move env: Vec<str>, move known: std.sync.Shared<std.sync.Mutex<(str, str)>>): std.sys.Fs needs { std.sys.Fs, std.sys.Process } {
+    fn read_link(path: str) -> str fails { std.sys.IoError } {
+        if !path.starts_with(EVERYWHERE) { return std.sys.Fs.read_link(path)? }
+        ignores_for(path[EVERYWHERE.len()..].clone(), env, known)
+    }
+    ..
+}
+
+/// Git's settings that are read here: the person's two files, or the one that the environment names, and what is set for the computer and for this repository.
+priv fn settings_files(root: str, env: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let named = value_of(env, "GIT_CONFIG_GLOBAL")
+    if named.is_empty() {
+        out.push(in_dir(home_in(env), ".gitconfig"))
+        out.push(in_dir(git_folder(env), "config"))
+    } else { out.push(named) }
+    if !std.os.windows() { out.push("/etc/gitconfig") }
+    if (try git.discover(root)).ok() is .Some(r) { out.push(in_dir(r.common_dir, "config")) }
+    out
+}
+priv fn home_in(env: Vec<str>) -> str {
+    let home = value_of(env, "HOME")
+    if home.is_empty() { value_of(env, "USERPROFILE") } else { home }
+}
+priv fn git_folder(env: Vec<str>) -> str {
+    let own = value_of(env, "XDG_CONFIG_HOME")
+    in_dir(if own.is_empty() { in_dir(home_in(env), ".config") } else { own }, "git")
+}
+/// Where Git looks when no other file is named.
+fn usual_ignores(env: Vec<str>) -> str { in_dir(git_folder(env), "ignore") }
+
+/// The file for the repository `root`. Git is asked only when its settings may name another one than usual, and only once as long as they stay.
+priv fn ignores_for(move root: str, env: Vec<str>, known: std.sync.Shared<std.sync.Mutex<(str, str)>>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let files = settings_files(root, env)
+    let key = root.clone()
+    for x in files { if (try std.sys.Fs.stat(x)).ok() is .Some(st) { key.push("\n$x ${st.len} ${st.modified.ns}") } }
+    let had: Option<str> = known.with_mutex { mut k => if k.0 == key { .Some(k.1.clone()) } else { .None } }
+    if had is .Some(x) { return x }
+    let other = files.any({ x =>
+        let words = (try std.sys.Fs.read_regular_bounded(x, RULES_MOST)).ok().map({ move b => std.text.from_utf8_lossy(b.view_of()).lower() }) ?? ""
+        words.contains("excludesfile") || words.contains("include")
+    })
+    let out = usual_ignores(env)
+    if other { if look_git(root, ["config", "--path", "--get", "core.excludesfile"], env) is .Ok(x) { out = std.text.trim(x).clone() } }
+    known.with_mutex { mut k => k = (key.clone(), out.clone()) }
+    out
+}

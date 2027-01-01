@@ -117,7 +117,7 @@ pub enum GuestSays {
 }
 
 @derive(Copy, Eq)
-priv enum GuestWant { Hello, Gate, Know, New, Say, Set, Login }
+priv enum GuestWant { Hello, Gate, Know, New, Say, Mode, Set, Login }
 @derive(Copy)
 priv struct GuestOwed { id: i64, want: GuestWant, since: u64 }
 @derive(Copy, Eq)
@@ -140,6 +140,8 @@ pub struct GuestClient {
     priv ways: Vec<GuestLogin> = []
     priv modes: Vec<GuestMode> = []
     priv mode: str = ""
+    /// The mode that it is in by its own word: what it was told counts only when it doesn't refuse.
+    priv sure: str = ""
     priv acts: Vec<Act> = []
     priv next: Option<(u64, Vec<GuestPart>)> = .None
     /// Since when it is to stop; 0 when it isn't.
@@ -260,7 +262,7 @@ priv fn GuestClient.forget_asked(mut c: GuestClient) {
 priv fn GuestClient.set_mode(mut c: GuestClient, id: str) {
     if !c.open || c.mode == id { return }
     for m in c.modes { if m.id == id {
-        c.ask("session/set_mode", "{\"sessionId\":${j(c.session)},\"modeId\":${j(id)}}", .Set)
+        c.ask("session/set_mode", "{\"sessionId\":${j(c.session)},\"modeId\":${j(id)}}", .Mode)
         c.mode = id.clone()
         c.say(.Modes { now: id.clone(), all: c.modes.clone() })
         return
@@ -271,7 +273,7 @@ priv fn GuestClient.set_mode(mut c: GuestClient, id: str) {
 pub fn GuestClient.tick(mut c: GuestClient, now: u64) {
     c.now = std.num.max(now, 1)
     if c.stops != 0 && c.now - std.num.min(c.stops, c.now) >= GUEST_STOP_NS { c.odd = "It didn't stop when it was told to, so it was ended." }
-    for x in c.owed { if !(x.want is .Say | .Set | .Login) && c.now - std.num.min(x.since, c.now) >= GUEST_START_NS { c.odd = "It didn't answer for a minute." } }
+    for x in c.owed { if !(x.want is .Say | .Mode | .Set | .Login) && c.now - std.num.min(x.since, c.now) >= GUEST_START_NS { c.odd = "It didn't answer for a minute." } }
 }
 
 // What it says
@@ -505,6 +507,7 @@ priv fn GuestClient.told(mut c: GuestClient, p: std.json.Cursor) fails { std.jso
         }
         "current_mode_update" => {
             c.mode = u.field("currentModeId")?.as_str()?
+            c.sure = c.mode.clone()
             c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
         }
         "config_option_update" => c.knobs(u)?
@@ -547,6 +550,7 @@ priv fn GuestClient.modes_of(mut c: GuestClient, p: std.json.Cursor) fails { std
     let left = m.field("availableModes")?
     while left.next_elem()? is .Some(x) { if c.modes.len() < 30 { c.modes.push(GuestMode { id: x.field("id")?.as_str()?, name: one_line(words_in(x, "name")?, 60), about: one_line(words_in(x, "description")?, 200) }) } }
     c.mode = words_in(m, "currentModeId")?
+    c.sure = c.mode.clone()
 }
 priv fn GuestClient.knobs(mut c: GuestClient, p: std.json.Cursor) fails { std.json.Bad } {
     let .Some(all) = there_in(p, "configOptions")? else { return }
@@ -619,7 +623,11 @@ priv fn GuestClient.failed(mut c: GuestClient, want: GuestWant, code: i64, words
             c.rest()
         }
         .Login => c.say(.Failed("The login didn't work. $words"))
-        .Set => c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
+        .Mode => {
+            c.mode = c.sure.clone()
+            c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
+        }
+        .Set => {}
     }
 }
 priv fn GuestClient.wants_login(mut c: GuestClient) {
@@ -656,7 +664,8 @@ priv fn GuestClient.went_well(mut c: GuestClient, want: GuestWant, p: std.json.C
             c.say(.Modes { now: c.mode.clone(), all: c.modes.clone() })
             c.knobs(p)?
             // Before anything is asked of it, it goes into the mode that asks before it acts, or the one the person chose.
-            let wish = c.begin.mode.clone()
+            // One that it no longer has would leave it as free as it is.
+            let wish = if c.modes.any({ m => m.id == c.begin.mode }) { c.begin.mode.clone() } else { "" }
             if wish.is_empty() { for m in c.modes { if wish.is_empty() && (m.id == "default" || m.id == "read-only") { wish = m.id.clone() } } }
             if !wish.is_empty() { c.set_mode(wish) }
             c.go_on()
@@ -666,6 +675,10 @@ priv fn GuestClient.went_well(mut c: GuestClient, want: GuestWant, p: std.json.C
             c.ended(if why == "end_turn" { "" } else { why })
         }
         .Login => c.enter()
+        .Mode => {
+            c.sure = c.mode.clone()
+            c.knobs(p)?
+        }
         .Set => c.knobs(p)?
     }
 }
