@@ -202,6 +202,24 @@ priv fn scene_of(name: str) -> State {
             on(mut s, .Basic(.LineOpen), mut c)
             on(mut s, .Basic(.LineText("7:9")), mut c)
         }
+        "sweep" | "swept" => {
+            s.root = "/made-up"
+            s.tabs[0].path = "/made-up/src/main.rs"
+            on(mut s, .Basic(.Sweep(.Open)), mut c)
+            on(mut s, .Pick(.Text("files")), mut c)
+            on(mut s, .Basic(.SwapText("entries")), mut c)
+            let q = text.Query { text: "files" }
+            on(mut s, .Pick(.Heard(.Words { no: s.seek_no, files: 9, done: true, full: false, found: [
+                project.Found { rel: "src/main.rs", places: project.places_in(s.tabs[0].doc.text(), q, 9), stamp: project.stamp_of(std.bytes.of_str(s.tabs[0].doc.text())) }
+                project.Found { rel: "src/scan.rs", places: project.places_in("pub fn list(dir: &str) {\n    // All files, also 漢字, below it.\n\tlet files = vec![];\n}", q, 9) }
+                project.Found { rel: ".env", places: project.places_in("WHERE=/files", q, 9) }
+            ] })), mut c)
+            on(mut s, .Pick(.TakeAt(3)), mut c)
+            if name == "swept" {
+                on(mut s, .Basic(.Sweep(.Go)), mut c)
+                on(mut s, .Files(.Got(.Rewritten { no: s.no, all: [project.Rewritten.Left { rel: "src/scan.rs", why: project.CHANGED_SINCE }] })), mut c)
+            }
+        }
         "swap" => {
             on(mut s, .Basic(.SwapOpen), mut c)
             on(mut s, .FindText("files"), mut c)

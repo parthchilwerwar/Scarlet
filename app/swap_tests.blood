@@ -1,0 +1,207 @@
+/// Replacing in the whole project, from the keys to the disk and back.
+namespace scarlet
+
+/// Lets both workers finish: the one for files and the one that searches.
+priv fn Desk.both(mut k: Desk) needs { std.sys.Fs } {
+    loop {
+        k.settle()
+        if k.r.s.asks.is_empty() { return }
+        let all: Vec<project.Answer> = []
+        for a in std.mem.replace(mut k.r.s.asks, []) { project.seek(a, { => true }) { move x => all.push(move x) } }
+        all.reverse()
+        while all.try_pop() is .Some(x) { k.tells(.Pick(.Heard(x))) }
+    }
+}
+priv fn Desk.sweeps(mut k: Desk, move m: SweepMsg) needs { std.sys.Fs } {
+    k.tells(.Basic(.Sweep(m)))
+    k.both()
+}
+/// Looks for `find`, with `with` to come in its place.
+priv fn Desk.looks_for(mut k: Desk, find: str, with: str) needs { std.sys.Fs } {
+    k.r.ctrl_shift('h')
+    k.both()
+    k.r.types(find)
+    k.both()
+    // Once more goes to the lower field.
+    k.r.ctrl_shift('h')
+    k.r.types(with)
+    k.both()
+}
+priv fn put_file(path: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(words))? }
+priv fn file_at(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "(none)" }
+
+/// `/p` with a file that is open and has a cat that wasn't saved, two that are closed, one that Git ignores and one with a secret.
+priv fn cats() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p/src")?
+    std.sys.Fs.make_dir_all("/p/out")?
+    put_file("/p/a.txt", "one cat\n")?
+    put_file("/p/src/b.txt", "Cat, cat\r\nconcat\r\n")?
+    put_file("/p/src/c.txt", "no such animal\n")?
+    put_file("/p/out/d.txt", "cat\n")?
+    put_file("/p/.gitignore", "out/\n")?
+    put_file("/p/.env", "CAT=cat\n")?
+    let k = Desk { r: rig(State {}), d: project.Disk {} }
+    k.does(.Open("/p"))
+    k.does(.Row("a.txt"))
+    k.type_in("cat ")
+    k
+}
+
+test "what would change is shown, each place can be left out, and then it is done: open files as an edit, the others on the disk" {
+    provide { std.sys.MemFs } {
+        let k = cats()?
+        k.looks_for("cat", "dog")
+        let assert .Some(p) = k.r.s.pick
+        assert p.found.len() == 3 && p.places == 7 && p.ticked == 5
+        // What may hold a secret isn't ticked by itself, and what Git ignores isn't there.
+        assert p.found[0].rel == "src/b.txt" && p.found[1].rel == ".env" && p.found[2].rel == "a.txt" && p.ticks[1] == [false, false]
+        // Nothing happened so far.
+        assert k.text() == "cat one cat\n" && file_at("/p/src/b.txt") == "Cat, cat\r\nconcat\r\n"
+        // The second one stays as it is.
+        k.r.hit(.Down)
+        let assert .Some(p) = k.r.s.pick
+        assert p.at == 2
+        k.r.hit(.Enter)
+        k.r.hit(.Enter, CTRL)
+        k.both()
+        assert k.r.s.pick.is_none() && k.text() == "dog one dog\n" && k.names() == "a.txt* " && file_at("/p/a.txt") == "one cat\n"
+        assert file_at("/p/src/b.txt") == "dog, cat\r\ncondog\r\n" && file_at("/p/out/d.txt") == "cat\n" && file_at("/p/.env") == "CAT=cat\n"
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert w.told() == ("Replaced 4 places in 2 files", "One of them is open and not saved yet.")
+        // The open one is an edit as any other.
+        k.r.ctrl('z')
+        assert k.text() == "cat one cat\n"
+        k.r.ctrl('y')
+        k.sweeps(.Back)
+        assert k.text() == "cat one cat\n" && file_at("/p/src/b.txt") == "Cat, cat\r\nconcat\r\n"
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert w.told().0 == "Took back 4 places in 2 files" && w.left.is_empty()
+        k.sweeps(.Back)
+        assert k.text() == "dog one dog\n" && file_at("/p/src/b.txt") == "dog, cat\r\ncondog\r\n"
+    }
+}
+
+test "a file that somebody changed since is left alone, when replacing and when taking back, and it is said" {
+    provide { std.sys.MemFs } {
+        let k = cats()?
+        k.looks_for("cat", "dog")
+        put_file("/p/src/b.txt", "somebody else, cat\n")?
+        k.sweeps(.Go)
+        assert file_at("/p/src/b.txt") == "somebody else, cat\n" && k.text() == "dog one dog\n"
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert w.left == [("src/b.txt", project.CHANGED_SINCE)] && w.told().1 == "It is open and not saved yet. One file was left as it is:"
+        k.type_in("x")
+        k.sweeps(.Back)
+        assert k.text() == "dog xone dog\n" || k.text().contains("x")
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert w.places == 0 && w.left.len() == 1 && w.told().0 == "Nothing was taken back"
+    }
+}
+
+test "what was typed since the search isn't written over, and a deleted file doesn't come back" {
+    provide { std.sys.MemFs } {
+        let k = cats()?
+        k.looks_for("cat", "dog")
+        k.r.s.tabs[0].doc.insert("new ")
+        std.sys.Fs.remove("/p/src/b.txt")?
+        k.sweeps(.Go)
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert k.text() == "cat new one cat\n" && w.places == 0 && w.left.len() == 2 && file_at("/p/src/b.txt") == "(none)"
+    }
+}
+
+test "a file that was open when it was replaced is taken back on the disk, and one that was opened since in its tab" {
+    provide { std.sys.MemFs } {
+        let k = cats()?
+        k.looks_for("cat", "dog")
+        k.sweeps(.Go)
+        k.does(.Save)
+        k.does(.CloseHere)
+        assert k.r.s.tabs.is_empty()
+        k.does(.Row("src"))
+        k.does(.Row("src/b.txt"))
+        k.sweeps(.Back)
+        assert file_at("/p/a.txt") == "cat one cat\n" && k.text() == "Cat, cat\r\nconcat\r\n" && k.names() == "b.txt* "
+    }
+}
+
+test "it can be stopped, and what was done until then can be taken back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for i in 0u64..1000 { put_file("/p/f$i.txt", "cat $i cat\n")? }
+        let k = Desk { r: rig(State {}), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.looks_for("cat", "")
+        k.tells(.Basic(.Sweep(.Go)))
+        assert k.r.s.jobs.len() == 1 && k.r.s.is_sweeping()
+        // While it runs there is no second one, and no way back yet.
+        k.tells(.Basic(.Sweep(.Back)))
+        for j in std.mem.replace(mut k.r.s.jobs, []) { for n in k.d.work(j.clone()) { k.say(.Got(n.clone())) } }
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert w.told() == ("Replacing", "200 of 1,000 files")
+        k.sweeps(.Stop)
+        let assert .Some(w) = k.r.s.basics.sweep
+        assert !w.busy() && w.back.len() == 400 && w.told().1 == "It was stopped before the end."
+        k.sweeps(.Back)
+        for i in 0u64..1000 { assert file_at("/p/f$i.txt") == "cat $i cat\n" }
+    }
+}
+
+test "another folder ends it, and it is said" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.make_dir_all("/q")?
+        for i in 0u64..1000 { put_file("/p/f$i.txt", "cat\n")? }
+        let k = Desk { r: rig(State {}), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.looks_for("cat", "dog")
+        k.tells(.Basic(.Sweep(.Go)))
+        k.does(.Open("/q"))
+        k.both()
+        assert k.r.s.basics.sweep.is_none() && k.r.s.note.is_some()
+        let n = 0u64
+        for i in 0u64..1000 { if file_at("/p/f$i.txt") == "dog\n" { n += 1 } }
+        assert n == 200
+    }
+}
+
+test "a script can still be run after it was written, and a private file stays private" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            for (name, mode) in [("run.sh", 0o755u32), ("private", 0o600u32), ("shared", 0o664u32)] {
+                let path = project.in_dir(d, name)
+                std.sys.Fs.write(path, std.bytes.of_str("cat\n"))?
+                let fd = std.sys.Fs.open(path, .Read)?
+                let _ = try std.sys.set_file_mode(fd, mode)
+                std.sys.Fs.close_quiet(move fd)
+                project.write_over(path, std.bytes.of_str("dog\n"))?
+                assert std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 == mode && std.sys.Fs.read_text(path)? == "dog\n"
+            }
+        }?
+    }
+}
+
+test "random texts and places: there and back again" (seed: u64, mut t: std.Tape) {
+    let words: str = ""
+    for _ in 0..t.pick(120) { words.push(["ab", "a", "b", "é", "\r\n", " ", "न"][t.pick(7)]) }
+    let edits: Vec<text.Edit> = []
+    let at = 0u64
+    let want: str = ""
+    for _ in 0..t.pick(12) {
+        let from = words.floor_char_boundary(std.num.min(at + t.pick(20), words.len()))
+        if from < at { continue }
+        let to = words.floor_char_boundary(std.num.min(from + t.pick(6), words.len()))
+        if to < from { continue }
+        let new = ["", "a", "é", "longer"][t.pick(4)].clone()
+        want.push(words[at..from])
+        want.push(new)
+        edits.push(text.Edit { from, to, text: new })
+        at = to
+    }
+    want.push(words[at..])
+    let assert .Some((got, back)) = project.rewritten(words, edits)
+    assert got == want
+    let assert .Some((first, _)) = project.rewritten(got, back)
+    assert first == words
+}

@@ -5,15 +5,17 @@ namespace scarlet.project
 pub enum Ask {
     Names { no: u64, root: str }
     /// `open` holds the texts that are not saved, which are looked through instead of their files.
-    Words { no: u64, root: str, query: scarlet.text.Query, open: Vec<(str, str)> }
+    /// `most`: so many places are enough.
+    Words { no: u64, root: str, query: scarlet.text.Query, open: Vec<(str, str)>, most: u64 = PLACES_MOST }
     Nothing
 }
 
 /// A line where the words stand: the line's part that is worth showing, and where in it they are.
 @derive(Eq, Show)
 pub struct Place { pub line: u64, pub from: u64, pub to: u64, pub part: str, pub at: u64, pub len: u64 }
+/// The places in a file. `stamp`: the text that they are about.
 @derive(Eq, Show)
-pub struct Found { pub rel: str, pub places: Vec<Place> }
+pub struct Found { pub rel: str, pub places: Vec<Place>, pub stamp: Stamp = Stamp { len: 0, hash: 0 } }
 
 pub enum Answer {
     Names { no: u64, rels: Vec<str> }
@@ -40,21 +42,21 @@ pub fn seek(ask: Ask, on: () -> bool, tell: (move Answer) -> ()) needs { std.sys
             }
             if whole { tell(.Names { no, rels: std.mem.replace(mut rels, []) }) }
         }
-        .Words { no, root, query, open } => {
+        .Words { no, root, query, open, most } => {
             let found: Vec<Found> = []
             let files: u64 = 0
             let places: u64 = 0
             let whole = walk(root, on) { rel, path =>
                 files += 1
-                let more = sought(rel, path, query, open, PLACES_MOST - places)
+                let more = sought(rel, path, query, open, most - places)
                 if !more.places.is_empty() {
                     places += more.places.len()
                     found.push(move more)
                 }
                 if files % BATCH_FILES == 0 && !found.is_empty() { tell(.Words { no, found: std.mem.replace(mut found, []), files, done: false, full: false }) }
-                places < PLACES_MOST
+                places < most
             }
-            if whole { tell(.Words { no, found: std.mem.replace(mut found, []), files, done: true, full: places >= PLACES_MOST }) }
+            if whole { tell(.Words { no, found: std.mem.replace(mut found, []), files, done: true, full: places >= most }) }
         }
     }
 }
@@ -91,14 +93,18 @@ pub fn walk(root: str, on: () -> bool, see: (str, str) -> bool) -> bool needs { 
 
 /// The places in one file. `open` holds texts that count instead of what is on the disk.
 pub fn sought(rel: str, path: str, q: scarlet.text.Query, open: Vec<(str, str)>, most: u64) -> Found needs { std.sys.Fs } {
-    for (r, words) in open { if r == rel { return Found { rel: rel.clone(), places: places_in(words, q, most) } } }
-    let none = Found { rel: rel.clone(), places: [] }
+    for (r, words) in open { if r == rel { return found_in(rel, words, q, most) } }
+    let none = Found { rel: rel.clone(), places: [], stamp: Stamp { len: 0, hash: 0 } }
     let st = std.Result.ok(try std.sys.Fs.stat(path)) ?? return none
     if st.len == 0 || st.len > SOUGHT_LARGEST { return none }
     let bytes = std.Result.ok(try std.sys.Fs.read(path)) ?? return none
     let words = std.Result.ok(try std.bytes.to_str(bytes)) ?? return none
     if words.contains("\0") { return none }
-    Found { rel: rel.clone(), places: places_in(words, q, most) }
+    found_in(rel, words, q, most)
+}
+priv fn found_in(rel: str, words: str, q: scarlet.text.Query, most: u64) -> Found {
+    let places = places_in(words, q, most)
+    Found { rel: rel.clone(), stamp: if places.is_empty() { Stamp { len: 0, hash: 0 } } else { stamp_of(std.bytes.of_str(words)) }, places }
 }
 
 /// So much of a line is shown before the words, and in all.
@@ -108,14 +114,19 @@ const SHOWN: u64 = 220
 pub fn places_in(words: str, q: scarlet.text.Query, most: u64) -> Vec<Place> {
     let b = scarlet.text.Buffer.new(words)
     let out: Vec<Place> = []
+    // Thousands of places may be in one line of megabytes, which is measured once.
+    let (line, start, end, head) = (0u64, 0u64, 0u64, 0u64)
     for h in b.find_all(q, most) {
-        let line = b.line_of(h.from)
-        let (start, end) = (b.line_start(line), b.line_start(line) + b.line(line).len())
-        let from = start
-        // Without the indent, and not from too far away.
-        let head = b.slice(start, h.from)
-        from += head.len() - head.trim_start().len()
-        if h.from - from > SHOWN_BEFORE { from = b.snap(h.from - SHOWN_BEFORE) }
+        if out.is_empty() || h.from > end {
+            line = b.line_of(h.from)
+            start = b.line_start(line)
+            end = b.line_end(line)
+            // Without the indent.
+            head = start
+            while head < h.from && (b.byte(head) == ' ' || b.byte(head) == '\t') { head += 1 }
+        }
+        // Not from too far away.
+        let from = if h.from - head > SHOWN_BEFORE { b.snap(h.from - SHOWN_BEFORE) } else { head }
         let to = b.snap(std.num.min(end, from + SHOWN))
         // Words over several lines are shown as far as the first one goes.
         let stop = std.num.max(std.num.min(h.to, to), h.from)

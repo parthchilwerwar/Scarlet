@@ -1,0 +1,221 @@
+/// Replacing in the whole project: what would change is seen first, each place can be left out, and all of it can be taken back.
+/// Open files change as if it were typed. The others are written by the worker, some at a time, so that it can be stopped.
+namespace scarlet
+
+/// So many places are looked for when they are to be replaced.
+pub const SWAP_MOST: u64 = 50_000
+/// So many files go to the worker at once. Between them it does what else there is to do.
+const SWEEP_FILES: u64 = 200
+
+/// A replacement in the project, while it is done and after that.
+pub struct Sweep {
+    /// The folder that it is about.
+    pub no: u64
+    /// What is still to do, the last one first, and how many files the worker has just now.
+    pub todo: Vec<project.Rewrite> = []
+    pub out: u64 = 0
+    /// What leads back, for all that was done.
+    pub back: Vec<project.Rewrite> = []
+    pub places: u64 = 0
+    /// The files in all, those of them that are open and have to be saved, and those that were left alone, with the reason.
+    pub of: u64 = 0
+    pub open: u64 = 0
+    pub left: Vec<(str, str)> = []
+    pub stopped: bool = false
+    /// It takes back what was replaced before.
+    pub undoes: bool = false
+    /// The card that tells about it.
+    pub shown: bool = true
+}
+pub fn Sweep.busy(w: Sweep) -> bool { w.out > 0 || !w.todo.is_empty() }
+
+pub enum SweepMsg {
+    /// The picker that searches, with the row that replaces.
+    Open
+    Turn
+    /// Does it with what is ticked.
+    Go
+    Stop
+    /// The other way round: what was replaced is taken back, and what was taken back is replaced again.
+    Back
+    Hide
+}
+
+fn sweep_id() -> ui.Id { ui.key("window").child("pick").child("panel").child("in").child("swap").child("q").child("f") }
+
+fn State.on_sweep(mut s: State, m: SweepMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Open => {
+            let there = if s.pick is .Some(p) { p.kind is .Words } else { false }
+            if !there { s.on_pick(.Open(.Words), mut c) }
+            s.swap_in_pick(true)
+            if s.pick is .Some(p) { c.focus(if p.text.is_empty() { pick_id() } else { sweep_id() }) }
+        }
+        .Turn => if s.pick is .Some(p) {
+            s.swap_in_pick(!p.swap)
+            c.focus(pick_id())
+        }
+        .Go => {
+            let .Some(p) = s.pick else { return }
+            if !p.can_swap() || s.is_sweeping() { return }
+            let all: Vec<project.Rewrite> = []
+            for n in 0..p.found.len() {
+                let f = p.found[n]
+                let edits: Vec<text.Edit> = []
+                for i in 0..f.places.len() { if p.ticks[n][i] { edits.push(text.Edit { from: f.places[i].from, to: f.places[i].to, text: s.basics.with.clone() }) } }
+                if !edits.is_empty() { all.push(project.Rewrite { rel: f.rel.clone(), stamp: f.stamp, edits }) }
+            }
+            s.pick = .None
+            s.asks.push(.Nothing)
+            s.sweep(all, false)
+            s.go_home(mut c)
+        }
+        .Stop => if std.mem.take(mut s.basics.sweep) is .Some(w) {
+            w.stopped = !w.todo.is_empty()
+            w.todo = []
+            s.basics.sweep = .Some(w)
+        }
+        .Back => if s.can_sweep_back() { if std.mem.take(mut s.basics.sweep) is .Some(w) { s.sweep(w.back, !w.undoes) } }
+        .Hide => if std.mem.take(mut s.basics.sweep) is .Some(w) {
+            w.shown = false
+            s.basics.sweep = .Some(w)
+        }
+    }
+}
+pub fn State.is_sweeping(s: State) -> bool { if s.basics.sweep is .Some(w) { w.busy() } else { false } }
+pub fn State.can_sweep_back(s: State) -> bool { if s.basics.sweep is .Some(w) { !w.busy() && !w.back.is_empty() } else { false } }
+pub fn State.shows_sweep(s: State) -> bool { if s.basics.sweep is .Some(w) { w.shown && !w.busy() } else { false } }
+
+// The places that are ticked
+
+/// Whether what is shown can be replaced now: all of it is here, and something is ticked.
+pub fn Picker.can_swap(p: Picker) -> bool { p.swap && p.kind is .Words && !p.busy && !p.old && p.ticked > 0 }
+
+priv fn State.swap_in_pick(mut s: State, yes: bool) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    let more = p.swap != yes
+    p.swap = yes
+    // To replace, more places are looked for than anybody reads.
+    let again = more && (p.full || p.busy)
+    s.pick = .Some(p)
+    if again { s.ranked() }
+}
+/// Ticks for the places of one more file. What may hold a secret is changed only when somebody says so.
+fn Picker.tick_new(mut p: Picker, f: project.Found) {
+    let yes = !agent.is_secret(f.rel)
+    let row: Vec<bool> = []
+    for _ in f.places { row.push(yes) }
+    if yes { p.ticked += row.len() }
+    p.ticks.push(row)
+}
+/// Whether all places in the file are ticked, and whether any is.
+pub fn Picker.file_ticked(p: Picker, n: u64) -> (bool, bool) {
+    let (all, any) = (true, false)
+    for x in p.ticks[n] { if x { any = true } else { all = false } }
+    (all, any)
+}
+/// Turns the tick of a line of the list; that of a file counts for all places in it.
+fn State.tick(mut s: State, i: u64) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    if i < p.items.len() {
+        p.at = i
+        match p.items[i] {
+            .Hit(n, k) => {
+                let now = !p.ticks[n][k]
+                p.ticks[n][k] = now
+                if now { p.ticked += 1 } else { p.ticked -= 1 }
+            }
+            .Head(n) => {
+                let now = !p.file_ticked(n).0
+                for k in 0..p.ticks[n].len() { if p.ticks[n][k] != now {
+                    p.ticks[n][k] = now
+                    if now { p.ticked += 1 } else { p.ticked -= 1 }
+                } }
+            }
+            _ => {}
+        }
+    }
+    s.pick = .Some(p)
+}
+
+// Doing it
+
+/// Changes the files that are open at once, and gives the others to the worker.
+priv fn State.sweep(mut s: State, all: Vec<project.Rewrite>, undoes: bool) {
+    let w = Sweep { no: s.no, of: all.len(), undoes }
+    for r in all {
+        let .Some(i) = s.tab_at(project.join(s.root, r.rel)) else {
+            w.todo.push(r.clone())
+            continue
+        }
+        if !(s.tabs[i].page is .Text) {
+            w.todo.push(r.clone())
+            continue
+        }
+        let words = s.tabs[i].doc.text()
+        if s.tabs[i].doc.locked || project.stamp_of(std.bytes.of_str(words)) != r.stamp {
+            w.left.push((r.rel.clone(), if s.tabs[i].doc.locked { "It can only be read here." } else { project.CHANGED_SINCE }))
+            continue
+        }
+        let .Some((text_, back)) = project.rewritten(words, r.edits) else {
+            w.left.push((r.rel.clone(), project.CHANGED_SINCE))
+            continue
+        }
+        if back.is_empty() { continue }
+        let edits: Vec<text.Edit> = []
+        for e in r.edits { if words[e.from..e.to] != e.text { edits.push(e.clone()) } }
+        s.tabs[i].edit_in_place(edits)
+        w.places += back.len()
+        w.open += 1
+        w.back.push(project.Rewrite { rel: r.rel.clone(), stamp: project.stamp_of(std.bytes.of_str(text_)), edits: back })
+    }
+    w.todo.reverse()
+    s.basics.sweep = .Some(w)
+    s.sweep_on()
+    if s.find.is_some() { s.search() }
+    s.wake()
+}
+/// Gives the worker the next files.
+priv fn State.sweep_on(mut s: State) {
+    let .Some(w) = std.mem.take(mut s.basics.sweep) else { return }
+    let some: Vec<project.Rewrite> = []
+    while some.len() < SWEEP_FILES { if w.todo.try_pop() is .Some(r) { some.push(r) } else { break } }
+    w.out = some.len()
+    if !some.is_empty() { s.jobs.push(.Rewrite { no: w.no, all: some }) }
+    s.basics.sweep = .Some(w)
+}
+/// From the worker.
+fn State.heard_sweep(mut s: State, no: u64, all: Vec<project.Rewritten>) {
+    let .Some(w) = std.mem.take(mut s.basics.sweep) else { return }
+    let mine = w.no == no
+    if mine {
+        for x in all {
+            match x {
+                .Done { back } => if !back.edits.is_empty() {
+                    w.places += back.edits.len()
+                    w.back.push(back.clone())
+                }
+                .Left { rel, why } => w.left.push((rel.clone(), why.clone()))
+            }
+        }
+        w.out = 0
+    }
+    s.basics.sweep = .Some(w)
+    if mine { s.sweep_on() }
+}
+/// Another folder is open.
+fn State.sweep_for(mut s: State) {
+    let .Some(w) = std.mem.take(mut s.basics.sweep) else { return }
+    if w.busy() { s.tell("The replacement was not finished", "Another folder was opened. ${agent.count_of(w.back.len(), "file")} of ${thousands(w.of)} had been changed.") }
+}
+
+/// What the card says: the title, and what more there is to know.
+pub fn Sweep.told(w: Sweep) -> (str, str) {
+    let many = "${thousands(w.places)} ${if w.places == 1 { "place" } else { "places" }} in ${thousands(w.back.len())} ${if w.back.len() == 1 { "file" } else { "files" }}"
+    if w.busy() { return (if w.undoes { "Taking the replacement back" } else { "Replacing" }, "${thousands(w.of - w.todo.len() - w.out)} of ${thousands(w.of)} files") }
+    let more: str = ""
+    if w.stopped { more.push("It was stopped before the end. ") }
+    if w.open > 0 { more.push("${if w.back.len() == 1 { "It is open and not saved yet." } else if w.open == 1 { "One of them is open and not saved yet." } else { "${w.open} of them are open and not saved yet." }} ") }
+    if !w.left.is_empty() { more.push("${if w.left.len() == 1 { "One file was" } else { "${thousands(w.left.len())} files were" }} left as ${if w.left.len() == 1 { "it is" } else { "they are" }}:") }
+    (if w.places == 0 { "Nothing was ${if w.undoes { "taken back" } else { "replaced" }}" } else if w.undoes { "Took back $many" } else { "Replaced $many" }, more.trim().clone())
+}
