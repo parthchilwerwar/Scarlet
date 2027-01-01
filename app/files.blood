@@ -625,8 +625,11 @@ priv fn State.changed(mut s: State, i: u64, move content: project.Content) {
     }
     match content {
         .Text { text, stamp, coding } => {
-            // Seen before it was saved here, and told after.
-            if s.tabs[i].known == .Some(stamp) { return }
+            // Seen before it was saved here, and told after. Or changed back: what was asked is settled.
+            if s.tabs[i].known == .Some(stamp) {
+                s.tabs[i].clash = .None
+                return
+            }
             let mine = s.tabs[i].doc.text()
             // Untouched here: as it was read, also when the file was away for a moment.
             let same = s.tabs[i].base.is_some() && s.tabs[i].base == s.tabs[i].coding.stamp(mine)
@@ -679,7 +682,12 @@ fn State.look_at(mut s: State, rel: str) {
     for t in s.tabs {
         if t.path.is_empty() || t.page is .Waiting { continue }
         if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
-            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.wish })
+            // Of a file that changed already, whether it is still what was seen then.
+            let seen: Option<project.Stamp> = match t.clash {
+                .Some(.Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. }) => .Some(stamp)
+                _ => t.known
+            }
+            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: seen, wish: t.wish })
         }
     }
 }

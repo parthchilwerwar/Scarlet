@@ -254,6 +254,15 @@ test "a file changed on the disk and here asks which" {
         assert k.tab().clash.is_none() && k.names() == "a.rs* " && on_disk("/p/a.rs") == "theirs again\n"
         k.keys('s')
         assert on_disk("/p/a.rs") == "xone\n" && k.names() == "a.rs "
+        // Changed by somebody and changed back, as another branch of Git and the way back do: there is nothing to ask any more.
+        k.type_in("y")
+        put("/p/a.rs", "theirs\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+        assert k.tab().clash.is_some()
+        put("/p/a.rs", "xone\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+        assert k.tab().clash.is_none() && k.text() == "xyone\n" && k.names() == "a.rs* "
+        k.r.ctrl('z')
         // Changed once more after that answer: asked again.
         k.type_in("z")
         put("/p/a.rs", "new\n")?
