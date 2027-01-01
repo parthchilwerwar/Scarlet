@@ -8,11 +8,20 @@ fn fonts_dir() -> str needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists(beside) ?? false { beside } else { "fonts" }
 }
 
-fn set_type(mut sh: ui.Window, dir: str) needs { ui.WindowHost, std.sys.Stdio } {
+/// Before the window opens, so that already its first picture has them.
+fn set_type(mut r: ui.app.Runner<ui.app.Main, Msg>, dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     for (face, weight, file) in [(TITLES, 0u8, "instrument-serif"), (REGULAR, 0, "geist-regular"), (MEDIUM, 1, "geist-medium"), (HALF, 2, "geist-half"), (MONO, 0, "geist-mono-regular")] {
-        if !sh.font(face, project.in_dir(dir, "$file.ttf"), weight) { std.sys.Stdio.eprintln("font not loaded: $file") }
+        let path = project.in_dir(dir, "$file.ttf")
+        if !(std.sys.Fs.exists(path) ?? false) { std.sys.Stdio.eprintln("font not loaded: $file") }
+        r.font(face, path, weight)
     }
 }
+
+/// So many pictures at the start, each right after the other: the first has the text and the light, the second also the signs that the first asked for, and
+/// the third is there in case the system didn't show those. A picture that is kept or measured waits longer, until nothing changes any more.
+const FIRST: u64 = 3
+/// How long the window waits for a file, or at the start for those that were open last, before it shows itself without them.
+const PATIENCE_NS: u64 = 40_000_000
 
 /// How it is started: `scarlet` opens what was open last, `scarlet PATH` that folder or file; `scarlet --shot out.png [WIDTH HEIGHT [SCENE]]` draws one picture without
 /// one, of the made-up project (`app/pretend.blood` knows the scenes); `scarlet --speed [SCENE]` scrolls and types in a text of
@@ -53,6 +62,11 @@ fn told(what: str, took: Vec<u64>) -> str {
     let late: u64 = 0
     for t in v { if t > 16_666_667 { late += 1 } }
     "$what: middle ${ms(v[v.len() / 2])} ms, 99 of 100 within ${ms(v[v.len() * 99 / 100])} ms, longest ${ms(v[v.len() - 1])} ms, $late of ${v.len()} frames over 16.7 ms\n"
+}
+
+priv fn the_window(how: Start, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
+    sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
 }
 
 /// Does at once what the last message asked of the window, so that it happens before the next key.
@@ -101,7 +115,8 @@ priv fn from_env() -> FromEnv needs { std.sys.Env } {
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
+    keep_little()
     let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
     let news: std.sync.Channel<project.News> = std.sync.Channel.unbounded()
@@ -156,6 +171,8 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
     let tools = std.sync.Shared.new_mutex(project.tools_here(["curl", "secret-tool"], env))
     defer std.sync.Shared.release_mutex(move tools)
     let hide = agent.key_names()
+    if std.sys.Env.var_non_empty(LETTERS).is_none() { hide.push(LETTERS.clone()) }
+    plain_letters()
     let (shells, home) = (shells_here(env), home_dir())
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
@@ -211,11 +228,12 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, std.sy
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, wanted: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, wanted: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
+    set_type(mut r, fonts_dir())
     let look = Look.new()
     defer look.close()
     let s = if real { State {} } else { pretend(how.scene) }
@@ -235,7 +253,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     }
     s.w = how.w
     s.h = how.h
-    let dressed = false
+    let first: u64 = if real { FIRST } else { 8 }
     let pulled = false
     let turns: u64 = 0
     let took: Vec<u64> = []
@@ -247,6 +265,37 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let quiet = 0u64
     // The project whose Git is looked at, while the window is in front.
     let watching = 0u64
+    // Opening the window takes ten times as long as reading the files that were open. So they are read meanwhile, and its first picture shows them,
+    // with the light. What takes longer comes later, as always.
+    if real {
+        s.clock = ui.WindowHost.now_ns()
+        s.wake()
+        let since: Option<std.time.Timer> = .None
+        loop {
+            for j in s.jobs { if j is .Open { path, .. } { opening = path.clone() } }
+            tools.with_mutex { mut t => t.roots = .Some([s.root.clone(), opening.clone()]) }
+            for j in std.mem.replace(mut s.jobs, []) { let _ = jobs.try_send(j.clone()) }
+            if since.is_none() {
+                r.sh.clear()
+                the_window(how, mut r.sh)
+                r.reconcile_windows()
+                if r.window(ui.app.MAIN) is .Some(i) {
+                    // A small screen, or one with large letters, gives it less room than was asked for.
+                    s.w = i.w
+                    s.h = i.h
+                    s.scale = i.scale
+                    look.k = i.scale
+                    look.want_light()
+                }
+                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = look.signs.fill(mut w) }
+                since = .Some(std.time.Timer.start())
+            }
+            if !s.awaits_files() || !r.is_open(ui.app.MAIN) { break }
+            if since is .Some(t) { if t.elapsed_ns() > PATIENCE_NS { break } }
+            s.clock = ui.WindowHost.now_ns()
+            if std.Result.ok(news.recv_timeout(PATIENCE_NS / 4)) is .Some(n) { let _ = r.send(mut s, ui.app.MAIN, .Files(.Got(n))) { mut s, move m, mut c => on(mut s, move m, mut c) } }
+        }
+    }
     loop {
         let clock = std.time.Timer.start()
         if how.speed && turns >= 8 {
@@ -258,7 +307,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             r.wake_now()
         }
         look.k = s.scale
-        if turns < 8 { r.wake_now() }
+        if turns < first { r.wake_now() }
         // On X11 a key that comes in just while a picture is handed over is noticed only at the next wake: about one in a thousand stood still
         // until the caret blinked. So after each picture the window looks three times by itself, which costs nothing when there is nothing.
         if real && !std.os.windows() {
@@ -266,13 +315,15 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             quiet = if painted > 0 { 0 } else { quiet + 1 }
             r.set_idle_wait_ms(match quiet { 0 => 8, 1 => 30, 2 => 120, _ => ui.app.DEFAULT_IDLE_WAIT_MS })
         }
+        // For the speed in the status bar: the next turn paints the letter, and comes back at once instead of waiting.
+        let awaited = s.speed.since != 0
+        if awaited { r.wake_now() }
         let window = r.window_handle(ui.app.MAIN)
         let on_ = r.next(
             mut s,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
-                sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
-                if s.beats_on() { sh.every("blink", std.time.millis(530), .Blink) }
+                the_window(how, mut sh)
+                if s.beats_on() { sh.at("blink", s.beat_due, .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.serve.rest != 0 { sh.at("rest", s.serve.rest, .Serve(.Rested)) }
@@ -286,11 +337,21 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             },
             { mut s, move m, mut c =>
                 s.clock = ui.WindowHost.now_ns()
+                if m is .Typed(_) && s.settings.prefs.speed { s.speed.pressed(s.clock) }
                 on(mut s, move m, mut c)
                 grant(mut s, window, mut c)
             },
         )
         if s.ending || !on_ { break }
+        // Also when it was hidden meanwhile: as long as a letter is awaited, the window doesn't rest.
+        if awaited { s.speed.shown(ui.WindowHost.now_ns()) }
+        if s.settings.prefs.speed && real {
+            let now = ui.WindowHost.now_ns()
+            if s.speed.stale(now) {
+                s.speed.read = now
+                s.speed.memory = memory_now()
+            }
+        }
         turns += 1
         if how.speed && turns > 8 {
             took.push(clock.elapsed_ns())
@@ -389,7 +450,17 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 s.clock = ui.WindowHost.now_ns()
                 let _ = r.send(mut s, ui.app.MAIN, m) { mut s, move m, mut c => on(mut s, move m, mut c) }
             }
+            let asked = s.jobs.any { j => j is .Open { .. } || j is .Read { .. } }
             for j in std.mem.replace(mut s.jobs, []) { let _ = jobs.try_send(j.clone()) }
+            // A file that was asked for just now is mostly read before a picture could be painted. So the next one shows it, and not first an empty
+            // page. Only once: whatever takes longer comes later, and keys are answered meanwhile.
+            if asked && s.awaits_files() {
+                let t = std.time.Timer.start()
+                while s.awaits_files() && t.elapsed_ns() < PATIENCE_NS {
+                    let .Some(n) = std.Result.ok(news.recv_timeout(PATIENCE_NS - std.num.min(t.elapsed_ns(), PATIENCE_NS - 1))) else { break }
+                    let _ = r.send(mut s, ui.app.MAIN, .Files(.Got(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+                }
+            }
             // Not only at the end, for a program can end in many ways. Not before the last ones are back.
             if s.no != 0 && s.back.is_empty() {
                 let now = s.kept(false)
@@ -401,13 +472,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             if s.ending { break }
         }
         if !r.is_open(ui.app.MAIN) { return 2 }
-        if !dressed {
-            dressed = true
-            let _ = r.with_window(ui.app.MAIN) { mut w => set_type(mut w, fonts_dir()) }
-            r.invalidate(ui.app.MAIN)
-        }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
-            if look.signs.fill(mut w) { turns = std.num.min(turns, 6) }
+            if look.signs.fill(mut w) { turns = std.num.min(turns, if real { first - 1 } else { 6 }) }
             let over = s.edge.is_some() || s.held.is_some()
             if over != pulled {
                 pulled = over
@@ -418,7 +484,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             if s.typing && s.has_tab() { let _ = w.set_ime_cursor(ui.ImeCursor.at(s.caret_rect(), 0, 0)) }
             if s.chat.writing { let _ = w.set_ime_cursor(ui.ImeCursor.at(look.spot.with { mut r => r }, 0, 0)) }
         }
-        if turns < 8 { r.invalidate(ui.app.MAIN) } else if shot {
+        if turns < first { r.invalidate(ui.app.MAIN) } else if shot {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(how.shot) }
             return if ok { 0 } else { 3 }
@@ -435,5 +501,5 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, WinKeys, WinFolder, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
+    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } { run(start_of(std.os.args())) }
 }

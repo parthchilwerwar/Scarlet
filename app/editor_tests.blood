@@ -217,17 +217,26 @@ test "letters that are put together show in the line and are written once" {
 test "the caret blinks only while nothing happens" {
     let r = rig_of("ab")
     let c = ui.Cmds.new<Msg>()
-    on(mut r.s, .Blink, mut c)
-    assert r.s.lit
+    r.s.clock = r.s.beat_due
     on(mut r.s, .Blink, mut c)
     assert !r.s.lit
+    // A key lights it, and for a whole beat from then on nothing is painted for it: the next key would have to wait for that.
+    r.s.clock = 7_000_000_000
     r.hit(.Right)
+    assert r.s.lit && r.s.beat_due == 7_000_000_000 + BEAT
+    // One that came together with the key is too late.
+    on(mut r.s, .Blink, mut c)
     assert r.s.lit
+    r.s.clock = r.s.beat_due
+    on(mut r.s, .Blink, mut c)
+    assert !r.s.lit && r.s.beat_due == r.s.clock + BEAT
+    r.hit(.Right)
     // Left alone it stays lit in the end, and nothing is painted any more.
     r.s.focused = true
     r.s.typing = true
     let n = 0u64
     while r.s.beats_on() && n < 100 {
+        r.s.clock = r.s.beat_due
         on(mut r.s, .Blink, mut c)
         n += 1
     }

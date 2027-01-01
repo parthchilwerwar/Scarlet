@@ -49,15 +49,23 @@ const DAB: u64 = 8
 const SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
 priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
-/// Under everything else: both panels, and between them the light. Nothing that covers as much may be painted over it.
-fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
+/// Asks for what the ground is painted with, before there is a picture that could.
+fn Look.want_light(l: Look) {
+    let _ = l.signs.get(.Light(std.f32.round(LIGHT_H * l.k).to_u32()))
+    if std.os.windows() { for rgb in [SIDE, BACK] { let _ = l.signs.get(.Flat(rgb)) } }
+}
+
+/// Under everything else: both panels, and between them the light, the terminals from `foot` on, and the status bar. Nothing that covers
+/// as much may be painted over it.
+fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32, foot: f32) {
     let (w, h) = (v.width(), v.height())
     let mid = std.f32.max(w - left - right, 0.0)
     // Whole pixels, whatever the scale: between the light and what is below it nothing would be painted, or half of something.
     let high = std.f32.round(LIGHT_H * look.k).to_u32()
     let light = look.signs.get(.Light(high))
     let one = ui.Size { w: STRIP.to_f32() / look.k, h: high.to_f32() / look.k }
-    let from = if light.is_none() { 0.0 } else { one.h }
+    let low = look.snap(h - STATUS_H)
+    let from = std.f32.min(if light.is_none() { 0.0 } else { one.h }, look.snap(foot))
     let (side, back) = if std.os.windows() { (look.signs.get(.Flat(SIDE)), look.signs.get(.Flat(BACK))) } else { (ui.ImageId.none(), ui.ImageId.none()) }
     v.stack("ground", ui.Box { w: .Fill, h: .Fill }) { v =>
         v.decorative()
@@ -71,10 +79,10 @@ fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
             v.canvas_static("flat", ui.Size { w, h }) { c =>
                 if left > 0.0 { c.tri_solid(at(left, -h), at(left, h * 2.0), at(left * -3.0, h * 0.5), ink(SIDE), SHARP) }
                 if right > 0.0 { c.tri_solid(at(w - right, -h), at(w + right * 3.0, h * 0.5), at(w - right, h * 2.0), ink(SIDE), SHARP) }
-                if h > from && mid > 0.0 {
-                    c.tri_solid(at(left, from), at(w - right, from), at(w - right, h), ink(BACK), SHARP)
-                    c.tri_solid(at(left, from), at(w - right, h), at(left, h), ink(BACK), SHARP)
-                }
+                if mid > 0.0 { for (a, z, rgb) in [(from, low, BACK), (low, h, SIDE)] { if z > a {
+                    c.tri_solid(at(left, a), at(w - right, a), at(w - right, z), ink(rgb), SHARP)
+                    c.tri_solid(at(left, a), at(w - right, z), at(left, z), ink(rgb), SHARP)
+                } } }
             }
             return
         }
@@ -82,7 +90,8 @@ fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32) {
             if left > 0.0 { v.image("l", ui.Size { w: left, h }, side) }
             v.col("in", ui.Box { w: px(mid), h: .Fill }) { v =>
                 v.col("above", ui.Box { h: px(from) }) { _v => }
-                if h > from && mid > 0.0 { v.image("below", ui.Size { w: mid, h: h - from }, back) }
+                if low > from && mid > 0.0 { v.image("below", ui.Size { w: mid, h: low - from }, back) }
+                if mid > 0.0 { v.image("status", ui.Size { w: mid, h: h - low }, side) }
             }
             if right > 0.0 { v.image("r", ui.Size { w: right, h }, side) }
         }

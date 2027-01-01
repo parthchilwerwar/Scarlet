@@ -1,0 +1,40 @@
+namespace scarlet
+
+test "the speed is the middle of the last keys, stands in the status bar only when wanted, and is kept" {
+    let r = rig(pretend("start"))
+    assert r.s.speed_words() == ""
+    r.turn(.Key { key: ch('p'), mods: ui.Mods { cmd: true, shift: true } })
+    let named = commands(r.s).any({ x => x.name == "Show the speed" })
+    assert named
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Speed(.Turn), mut c)
+    assert r.s.settings.prefs.speed && r.s.settings_words().contains("\"speed\": true")
+    // Nothing is known yet.
+    assert r.s.speed_words() == ""
+    r.s.speed.memory = 83_600_000
+    assert r.s.speed_words() == "84 MB"
+    // Two keys that one picture shows are one; the first of them waited longest.
+    r.s.speed.pressed(1_000_000)
+    r.s.speed.pressed(9_000_000)
+    r.s.speed.shown(13_400_000)
+    assert r.s.speed.keys == [12_400_000u64] && (r.s.speed.since, r.s.speed_words()) == (0u64, "12 ms · 84 MB")
+    // A picture that no key waited for counts for nothing.
+    r.s.speed.shown(99_000_000)
+    assert r.s.speed.keys.len() == 1
+    for i in 1u64..40 {
+        r.s.speed.pressed(i * 100_000_000)
+        r.s.speed.shown(i * 100_000_000 + (if i % 5 == 0 { 90_000_000 } else { 300_000 }))
+    }
+    assert r.s.speed.keys.len() == SPEED_KEYS && r.s.speed_words() == "1 ms · 84 MB"
+    on(mut r.s, .Speed(.Turn), mut c)
+    assert r.s.speed_words() == ""
+}
+
+test "the memory is read from what Linux says, and is this program's own" {
+    assert memory_in("Name:\tscarlet\nVmRSS:\t  150000 kB\nRssAnon:\t   87264 kB\nRssFile:\t   60000 kB\nRssShmem:\t    1000 kB\n") == 88_264 * 1024
+    assert memory_in("") == 0
+    if std.os.target() is .Linux | .Windows { provide { WinMeter, std.sys.Host } {
+        let n = memory_now()
+        assert n > 100_000 && n < 64_000_000_000
+    } }
+}

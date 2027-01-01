@@ -6,7 +6,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
     let _ = v.width()
     v.stack("window", ui.Box { h: .Fill }) { v =>
         let (left, right) = (s.width_of(.Files), s.width_of(.Agent))
-        draw_ground(mut v, look, left, right)
+        draw_ground(mut v, look, left, right, s.floor())
         v.row("all", ui.Box { h: .Fill }) { v =>
             if left > 0.0 { draw_files(mut v, look, s, left) }
             v.col("mid", ui.Box { h: .Fill }) { v =>
@@ -185,7 +185,7 @@ priv fn draw_nothing(mut v: ui.View<Msg>, look: Look, s: State) {
 }
 
 priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
-    v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), clip_children: true }) }) { v =>
+    v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
         let st = type_of(12.0, REGULAR, FAINT)
         draw_branch(mut v, look, s)
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
@@ -198,11 +198,24 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
-            word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            // Who wants to see the speed in a narrow window sees it instead of these.
+            if s.speed_words().is_empty() || s.mid_w() >= 480.0 {
+                word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
+                word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
+            }
             draw_server(mut v, look, s)
-        }
+        } else { v.space() }
+        draw_speed(mut v, s)
     }
+}
+
+/// From a key to its letter, and the memory, for who wants to see them.
+priv fn draw_speed(mut v: ui.View<Msg>, s: State) {
+    let words = s.speed_words()
+    if words.is_empty() { return }
+    let hot = v.hover_within(v.scope_id().child("speed"))
+    word(mut v, "speed", words, type_of(12.0, REGULAR, FAINT))
+    tip(mut v, SPEED_TIP, hot)
 }
 
 /// Letters, as people count them; of a very long text only that it is long.

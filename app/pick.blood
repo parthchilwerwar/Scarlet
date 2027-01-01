@@ -76,6 +76,7 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "New agent", msg: .Crew(.New) }
         Command { name: "Set the key", msg: .Key(.Open) }
         Command { name: "Settings", msg: .Settings(.Open) }
+        Command { name: if s.settings.prefs.speed { "Hide the speed" } else { "Show the speed" }, msg: .Speed(.Turn) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
     if s.lore_allowed() is .Some(yes) { out.push(Command { name: if yes { "Don't follow this project's instructions" } else { "Follow this project's instructions" }, msg: .Guest(.Lore(!yes)) }) }
@@ -317,8 +318,8 @@ priv fn State.ranked(mut s: State) {
 /// From the worker. Only the answers to the last question count.
 priv fn State.heard_answer(mut s: State, move a: project.Answer) {
     match move a {
-        .Names { no, rels } => if no == s.no {
-            s.names = rels
+        .Names { no, all } => if no == s.no {
+            s.names = project.names_in(all)
             if s.chat.hint.is_some() { s.hinted() }
             if s.pick is .Some(p) { if p.kind is .Files {
                 let (at, top) = (p.at, p.top)

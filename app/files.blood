@@ -315,6 +315,7 @@ priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
         .Some(.Quit) => s.ending = true
         .Some(.Open(path)) => {
             s.asked_no += 1
+            s.folder_due = true
             s.jobs.push(project.Job.Open { no: s.asked_no, path })
         }
         .None => {}
@@ -384,6 +385,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
     match move n {
         .Opened { no, root, file, entries } => {
             if no != s.asked_no { return }
+            s.folder_due = false
             s.no = no
             s.root = root
             s.folder = project.title_of(s.root)
@@ -414,6 +416,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             if !file.is_empty() { s.open_file(file, mut c) }
         }
         .NotOpened { no, path, why } => if no == s.asked_no {
+            s.folder_due = false
             s.back = []
             s.tell("$path was not opened", why)
         }
@@ -639,6 +642,9 @@ pub fn State.kept(s: State, places: bool) -> str {
     }
     out
 }
+
+/// Whether the folder or the file in front is still being read.
+pub fn State.awaits_files(s: State) -> bool { s.folder_due || (s.has_tab() && s.tabs[s.at].page is .Waiting) }
 
 /// Opens what was open last. False when there was nothing.
 pub fn State.bring_back(mut s: State, kept: str, mut c: ui.Cmds<Msg>) -> bool {
