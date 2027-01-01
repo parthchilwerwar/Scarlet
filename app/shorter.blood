@@ -36,6 +36,9 @@ pub struct Shorter {
 fn Shorter.part_words(b: Shorter) -> str { if b.parts.len() < 2 { "" } else { " · part ${b.at + 1} of ${b.parts.len()}" } }
 /// So many new messages have to come before a talk is made shorter by itself once more.
 const SHORTER_AGAIN: u64 = 6
+/// Two notes that send the person to the page.
+const MADE_SHORTER: str = "The chat was made shorter"
+const IT_WAITS: str = "A summary waits for you"
 
 /// Where the summary would end. What was said last stays as it is, if that is little.
 priv fn State.shorter_to(s: State, alone: bool) -> u64 {
@@ -173,7 +176,7 @@ priv fn State.shorter_there(mut s: State, move b: Shorter) {
     s.chat.talk.said[n - 2].cost += cost
     s.room.again = n - 1
     let now = s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used())))
-    s.tell_fine("The chat was made shorter", "A summary takes the place of its beginning: ${short(was)} tokens became ${short(now)}. “See what fills the model's memory” shows it, and undoes it.")
+    s.tell_fine(MADE_SHORTER, "A summary takes the place of its beginning: ${short(was)} tokens became ${short(now)}. “See what fills the model's memory” shows it, and undoes it.")
     s.question(false)
 }
 /// From now on these words go out instead of all that was said before `upto`.
@@ -192,7 +195,7 @@ fn State.shortens(mut s: State, rest: u64) -> bool {
         let told = b.told
         b.told = true
         s.room.brief = .Some(b)
-        if !told { s.tell("A summary waits for you", "The chat fills the model's memory. Use the summary or not, on the page about the memory: until then none is written by itself.") }
+        if !told { s.tell(IT_WAITS, "The chat fills the model's memory. Use the summary or not, on the page about the memory: until then none is written by itself.") }
         return false
     }
     s.shorten("", true)
