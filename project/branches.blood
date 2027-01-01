@@ -233,7 +233,8 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
                 if lost > 0 { return .Err("${if lost == 1 { "A commit" } else { "$lost commits" }} here would be on no branch. Make a branch first, then switch.") }
             }
             let to = if far { own_name(name) } else { name.clone() }
-            match run_git_long(root, if far { ["switch", "--no-guess", "--track", name.clone()] } else { ["switch", "--no-guess", name.clone()] }, env, stop) {
+            // Git takes what is left out of it for worthless and writes over it, as over an `.env` with keys that the other branch has, too.
+            match run_git_long(root, if far { ["switch", "--no-guess", "--no-overwrite-ignore", "--track", name.clone()] } else { ["switch", "--no-guess", "--no-overwrite-ignore", name.clone()] }, env, stop) {
                 .Ok(_) => .Ok("")
                 .Err(why) => if ((try git.refs.head_branch(r)).ok() ?? .None) == .Some(to) { .Ok("It is done, but a hook said: $why") } else { .Err(in_the_way(why)) }
             }
@@ -272,7 +273,7 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
             let .Some((ahead, behind)) = apart(root, "refs/heads/$branch", t.full, env) else { return .Err("${t.short} isn't there any more.") }
             if behind == 0 { return .Ok("There is nothing new on ${t.short}.") }
             if ahead > 0 { return .Err("Both sides went on: ${commits(ahead)} only here, ${commits(behind)} only on ${t.short}. To put them together is a decision: in a terminal, git merge ${t.short} or git rebase ${t.short}.") }
-            match run_git_long(root, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-edit", t.full.clone()], env, { => false }) {
+            match run_git_long(root, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", t.full.clone()], env, { => false }) {
                 .Ok(_) => .Ok("${commits(behind)} came from ${t.short}.")
                 .Err(why) => .Err(in_the_way(why))
             }
@@ -291,7 +292,7 @@ priv fn in_the_way(why: str) -> str {
     let all = name_of(names[0]).clone()
     for i in 1..std.num.min(names.len(), 3) { all.push(", ${name_of(names[i])}") }
     if names.len() > 3 { all.push(" and ${names.len() - 3} more") }
-    if why.contains("untracked") { "Nothing was changed: the other side has files that lie here, too, and aren't in Git: $all. Move them away, or commit them." } else { "Nothing was changed: what you changed in $all would be lost. Commit it first." }
+    if why.contains("untracked") { "Nothing was changed: the other side has files that lie here, too, and aren't in Git: $all. Move them away first." } else { "Nothing was changed: what you changed in $all would be lost. Commit it first." }
 }
 /// Nobody is asked for a name and a password here.
 priv fn no_entry(why: str) -> str {

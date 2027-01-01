@@ -159,7 +159,7 @@ test "pulling only goes forward, and pushing never overwrites" {
             assert std.sys.Fs.read_text("$dir/a/one.txt")? == "mine" && p.git("a", ["stash", "list"]) == ""
             p.git("a", ["checkout", "--", "one.txt"])
             p.puts("a/new.txt", "mine")?
-            assert p.does(.Pull) == "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: new.txt. Move them away, or commit them."
+            assert p.does(.Pull) == "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: new.txt. Move them away first."
             std.sys.Fs.remove("$dir/a/new.txt")?
             // A change that is in nobody's way stays, too.
             p.puts("a/own.txt", "mine")?
@@ -222,6 +222,31 @@ test "another branch is opened when nothing is lost by it" {
             p.commits("a", "lost.txt", "lost")?
             assert p.does(.Switch { name: "old", far: false }) == "no: A commit here would be on no branch. Make a branch first, then switch."
             assert p.does(.Make("found")) == "ok: " && p.does(.Switch { name: "old", far: false }) == "ok: "
+        }?
+    }
+}
+
+test "a file that Git leaves out is not written over by the one that another branch has" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.puts("b/.env", "KEY=theirs")?
+            p.git("b", ["switch", "-q", "-c", "theirs"])
+            p.git("b", ["add", "-f", ".env"])
+            p.git("b", ["commit", "-q", "-m", "keys"])
+            p.git("b", ["push", "-q", "-u", "origin", "theirs"])
+            p.git("a", ["fetch", "-q"])
+            p.puts("a/.git/info/exclude", ".env\n")?
+            p.puts("a/.env", "KEY=mine")?
+            let held = "no: Nothing was changed: the other side has files that lie here, too, and aren't in Git: .env. Move them away first."
+            assert p.does(.Switch { name: "origin/theirs", far: true }) == held
+            p.git("a", ["branch", "-q", "theirs", "origin/theirs"])
+            assert p.does(.Switch { name: "theirs", far: false }) == held
+            // The same when it comes from the server.
+            p.git("b", ["push", "-q", "origin", "theirs:main"])
+            assert p.does(.Pull) == held && std.sys.Fs.read_text("$dir/a/.env")? == "KEY=mine"
+            std.sys.Fs.remove("$dir/a/.env")?
+            assert p.does(.Pull) == "ok: 1 commit came from origin/main." && std.sys.Fs.read_text("$dir/a/.env")? == "KEY=theirs"
         }?
     }
 }
