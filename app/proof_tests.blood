@@ -167,3 +167,16 @@ test "what the person took back isn't told as a change of the agent's" {
         assert k.proof() == "+ You took back 1 file +1 −1, saved\n! No tests were run\n" && k.proof_more().starts_with("b.rs: changed +1 −1, taken back by you, saved\n")
     }
 }
+test "what was accepted in part and then taken back was not turned down" {
+    provide { std.sys.MemFs } {
+        let k = proof_desk("Change it")?
+        let _ = k.takes([read("b.rs"), read("a.rs"), edit("b.rs", "bee", "cow"), edit("a.rs", "two", "TWO")])
+        k.says("Done.")
+        k.review(.File { id: k.r.s.tabs[k.r.s.tab_at("/p/a.rs") ?? 99].id, yes: false })
+        k.review(.All(true))
+        k.does(.SaveAll)
+        k.goes(.Open)
+        k.goes(.Do(.Files))
+        assert k.proof().starts_with(". Nothing is changed: you took it back\n")
+    }
+}
