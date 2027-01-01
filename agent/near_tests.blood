@@ -1,0 +1,78 @@
+/// Services at home: how long they are waited for, and what each way to fail is called.
+namespace scarlet.agent
+
+test "which services are at home" {
+    for url in ["http://localhost:11434/v1", "http://192.168.1.20:8080/v1", "http://10.0.0.5/v1", "http://172.16.0.1/v1", "http://172.31.9.9:1/v1", "http://169.254.3.4/v1", "http://100.100.1.2:8000/v1", "http://box:8080/v1", "http://nas.local/v1", "http://ai.lan:1234/v1", "http://[fd12::1]:80/v1", "http://[fe80::1]/v1", "http://[FD12::1]/v1", "http://0.0.0.0:8080/v1"] { assert is_near(url) }
+    for url in ["https://api.openai.com/v1", "http://192.168.1.20.evil.com/v1", "http://172.32.0.1/v1", "http://172.15.0.1/v1", "http://11.0.0.1/v1", "http://100.128.0.1/v1", "http://8.8.8.8/v1", "http://[2001:db8::1]/v1", "http://local.example.com", "", "http://"] { assert !is_near(url) }
+}
+
+test "a service at home is waited for as long as the connection lives, one on the internet ten minutes" {
+    let home = settings(Call { url: "http://192.168.1.20:8080/v1/models", key: Key.new(""), body: "" }, false, patience("http://192.168.1.20:8080/v1"))
+    assert !home.contains("speed-") && home.contains("connect-timeout = 20\n") && !home.contains("max-time")
+    let away = settings(Call { url: "https://api.openai.com/v1/models", key: Key.new(""), body: "" }, false, patience("https://api.openai.com/v1"))
+    assert away.contains("speed-limit = 1\nspeed-time = 600\n")
+}
+
+test "silence after the connection is not the same as no connection" {
+    provide { std.sys.Host } { serving_as([]) { url =>
+        let call = Call { url: "$url/chat/completions", key: Key.new(""), body: "{\"model\":\"mute\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}" }
+        let tools = curl_here()
+        defer std.sync.Shared.release_mutex(move tools)
+        let .Some(curl) = tools.with_mutex({ mut t => t.clone() }).place("curl") else { return }
+        let r = Reader {}
+        let none = ""
+        assert run_curl(curl, env_without_key(), call, false, 1, { => true }) { x => r.feed(x, mut none) } is .Quiet
+        assert r.end(.Quiet, "mute", Key.new(""), mut none) == .Failed(.Quiet(QUIET_MIN))
+    }? }
+}
+
+test "each way to fail says what happened" {
+    let none = ""
+    for (gone, t) in [(Gone.Lost(6), Trouble.NoHost), (.Lost(7), .NoServer), (.Lost(28), .Mute), (.Quiet, .Quiet(10)), (.Lost(52), .Hung), (.Lost(56), .Hung), (.Ended, .Hung), (.Lost(60), .NotSafe), (.Lost(3), .BadUrl), (.Lost(23), .Odd(23)), (.Lost(1), .Server(0, "What came back is not a reply."))] {
+        let r = Reader {}
+        assert r.end(gone, "m", Key.new(""), mut none) == .Failed(t.clone())
+        for url in [LOCAL, "http://192.168.1.20:8080/v1", "https://api.example.com/v1"] {
+            let (what, why) = t.words(Service { url: url.clone() })
+            assert !what.is_empty() && !why.is_empty()
+            // Only one of them means that nobody is there.
+            assert t is .NoServer || !what.contains("Nothing answers")
+        }
+    }
+    // In the middle of a reply.
+    let r = Reader {}
+    r.feed(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Half\"}}]}\n"), mut none)
+    assert r.end(.Quiet, "m", Key.new(""), mut none) == .Failed(.Quiet(10)) && r.end(.Lost(18), "m", Key.new(""), mut none) == .Failed(.Cut)
+}
+
+test "a service that hangs up before a word is called that" {
+    provide { std.sys.Host } { serving_as([]) { url => assert told_by(.Say { no: 1, talk: talk_of("hello"), model: "drops", hands: .None }, Service { url: url.clone() }, "").end == .Failed(.Hung) }? }
+}
+
+test "while the model reads it is told how long and how far" {
+    provide { std.sys.Host } { serving_as(["llamacpp", "8000"]) { url =>
+        let paces: std.sync.Channel<Pace> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move paces)
+        let (said, sized) = ("", 0u64)
+        provide { Curl(env_without_key(), curl_here()) } {
+            // A second takes a tenth of one.
+            aloud(.Say { no: 1, talk: talk_of("hello"), model: "reads", hands: .None, size: .Some(Size { room: 8000 }) }, Service { url: url.clone() }, Key.new(""), 100_000_000, { => true }, { how => let _ = paces.try_send(how) }) { move n =>
+                if n is .Words { text, .. } { said.push(text) }
+                if n is .Sized { size, .. } { sized = size.room }
+            }
+        }
+        let all: Vec<Pace> = []
+        while paces.try_recv() is .Ok(x) { all.push(x) }
+        assert said == "Read it." && sized == 8000 && all.len() > 8
+        let last = all[all.len() - 1]
+        assert last.seconds >= 12 && last.of == 2000 && last.done > 1000
+        for i in 1..all.len() { assert all[i].seconds > all[i - 1].seconds && all[i].done >= all[i - 1].done }
+    }? }
+}
+
+test "the first seconds are not worth a word, and after a minute every fifth is enough" {
+    let (w, told) = (Waiting {}, 0u64)
+    for i in 0u64..120 { if w.is_due(i).is_some() { told += 1 } }
+    assert told == 57 + 12
+    w.over = true
+    assert w.is_due(500).is_none()
+}

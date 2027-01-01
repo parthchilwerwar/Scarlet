@@ -34,6 +34,8 @@ pub struct Quick {
     pub no: u64 = 0
     pub reply: str = ""
     pub trouble: Option<(str, str)> = .None
+    /// It was asked once more with less around the lines, for a model that can't read so much.
+    pub anew: bool = false
 }
 pub enum QuickMsg { Open, Text(str), Send, Close }
 
@@ -358,7 +360,7 @@ fn State.tab_beside(mut s: State, path: str, spot: project.Whereabouts) -> u64 {
 // A change to some lines, with Ctrl+K
 
 /// The question that may still be answered; 0 for none.
-pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { s.team_wants() } }
+pub fn State.wanted(s: State) -> u64 { if s.chat.busy { s.chat.no } else if s.shorter_wants() != 0 { s.shorter_wants() } else if s.quick_at() is .Some(i) { if s.tabs[i].quick is .Some(q) { q.no } else { 0 } } else { s.team_wants() } }
 /// The tab whose lines are being changed right now.
 priv fn State.quick_at(s: State) -> Option<u64> {
     for i in 0..s.tabs.len() { if s.tabs[i].quick is .Some(q) { if q.no != 0 { return .Some(i) } } }
@@ -403,12 +405,8 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             let .Some(q) = std.mem.take(mut s.tabs[i].quick) else { return }
             if q.no == 0 && !q.words.trim().is_empty() {
                 if s.chat.busy || s.team_wants() != 0 { q.trouble = .Some(("The agent is busy", "Wait for its reply, or stop it.")) } else if q.span is .Some((a, z)) { if !s.tabs[i].is_free((a, z)) { q.trouble = .Some(("There is a proposed change in these lines", "Accept or reject it first.")) } else {
-                    s.chat.no += 1
-                    q.no = s.chat.no
-                    q.reply = ""
-                    q.trouble = .None
-                    s.tune()
-                    s.chat.asks.push(.Say { no: q.no, talk: s.tabs[i].quick_talk(s.root, a, z, q.words), model: s.chat.service.model.clone(), hands: .Lines })
+                    q.anew = false
+                    s.ask_quick(i, mut q, a, z)
                 } } else { q.trouble = .Some(LOST) }
             }
             s.tabs[i].quick = .Some(q)
@@ -419,6 +417,16 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         }
     }
+}
+priv fn State.ask_quick(mut s: State, i: u64, mut q: Quick, a: u64, z: u64) {
+    s.chat.no += 1
+    q.no = s.chat.no
+    q.reply = ""
+    q.trouble = .None
+    s.tune()
+    // At most half of what the model can read: as many bytes on each side as it has tokens.
+    let around = std.num.min(AROUND, agent.room_for(s.in_its_size(s.chat.service)))
+    s.chat.asks.push(.Say { no: q.no, talk: s.tabs[i].quick_talk(s.root, a, z, q.words, around), model: s.chat.service.model.clone(), hands: .Lines, seen: s.size_known() })
 }
 const LOST: (str, str) = ("The lines have changed", "Close this, and choose them again.")
 
@@ -439,12 +447,12 @@ priv fn Tab.is_free(t: Tab, span: (u64, u64)) -> bool {
 }
 /// So much of a large file goes along: this many bytes before the lines, and after them.
 const AROUND: u64 = 40_000
-priv fn Tab.quick_talk(t: Tab, root: str, a: u64, z: u64, words: str) -> agent.Talk {
+priv fn Tab.quick_talk(t: Tab, root: str, a: u64, z: u64, words: str, around_it: u64 = AROUND) -> agent.Talk {
     let b = t.doc.buf
     let name = project.rel_of(root, t.path) ?? t.name.clone()
     let (from, to) = (b.line_of(a) + 1, b.line_of(a) + std.num.max(text.lines_in(b.slice(a, z)), 1))
-    let first = if a > AROUND { b.line_of(b.snap(a - AROUND)) } else { 0 }
-    let last = if z + AROUND < b.len() { b.line_of(b.snap(z + AROUND)) } else { b.lines() - 1 }
+    let first = if a > around_it { b.line_of(b.snap(a - around_it)) } else { 0 }
+    let last = if z + around_it < b.len() { b.line_of(b.snap(z + around_it)) } else { b.lines() - 1 }
     let whole = first == 0 && last + 1 == b.lines()
     let around = agent.Extra { name: name.clone(), from: if whole { 0 } else { first + 1 }, to: if whole { 0 } else { last + 1 }, text: b.slice(b.line_start(first), b.line_end(last)).replace("\r\n", "\n") }
     agent.Talk { said: [agent.Said { mine: true, text: "Change ${if from == to { "line $from" } else { "lines $from to $to" }} of $name: ${words.trim()}", extras: [around, agent.Extra { name, from, to, text: b.slice(a, z).replace("\r\n", "\n") }] }] }
@@ -458,6 +466,16 @@ fn State.heard_quick(mut s: State, n: agent.News) -> bool {
     match n {
         .Words { no, text: x } => if no == q.no { q.reply.push(x) } else { mine = false }
         .Model { no, name } => if no == q.no { s.model_heard(name) } else { mine = false }
+        .Sized { no, size } => if no == q.no { s.heard_size(size) } else { mine = false }
+        // It can read less than was thought: once more with less around the lines.
+        .Anew { no } => if no == q.no {
+            q.no = 0
+            if q.span is .Some((a, z)) { if !q.anew {
+                q.anew = true
+                s.ask_quick(i, mut q, a, z)
+            } }
+            if q.no == 0 { q.trouble = .Some(("Too much at once", "These lines are more than the model can read. Choose fewer, or another model.")) }
+        } else { mine = false }
         .Steps { no, .. } => if no == q.no {
             q.no = 0
             q.trouble = .Some(("No code came back", "The model asked for something else."))

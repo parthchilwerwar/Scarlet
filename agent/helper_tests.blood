@@ -82,7 +82,7 @@ priv fn helped(t: Task, most: u64 = 100) -> (Option<Report>, Vec<str>) needs { s
     defer { let _ = std.sync.Mutex.into_inner(move left) }
     let r = provide { Played } {
         help(t, Service { url: "http://localhost:1/v1" }, Key.new(""), { => left.with { mut n => n } > 0 }) { move b =>
-            left.with { mut n => n -= 1 }
+            left.with { mut n => if n > 0 { n -= 1 } }
             match b {
                 .Looks { looks, now } => told.push("$looks $now")
                 .Model(m) => told.push("model $m")
@@ -241,5 +241,28 @@ test "a helper that looks at much goes on without the oldest of it, and says whe
         assert x.trouble.is_none() && x.text == "Much of the same." && x.looked.len() == 5
         let assert .Some(x) = helped(Task { room: 5_000, extras: [Extra { name: "big", text: "0123456789\n".repeat(5_000) }], ..t.clone() }).0
         assert x.trouble == .Some(.TooLong) && x.looked.is_empty()
+    }
+}
+
+test "a helper that has used up what it may cost writes its report at once" {
+    provide { std.sys.MemFs } {
+        small_project()?
+        let t = small_task("do [[\"list_files\",{}]]\n---\nsay That is all.")
+        for (most, looked) in [(0u64, "Listed 2 files"), (100_000, "Listed 2 files"), (300, "")] {
+            let assert .Some(x) = helped(Task { tokens_most: most, ..t.clone() }).0
+            assert x.text == "That is all." && x.trouble.is_none() && std.text.join(x.looked, "") == looked
+        }
+    }
+}
+
+test "what a helper reads is told also when its service doesn't count, its report too" {
+    provide { std.sys.MemFs } {
+        small_project()?
+        let told: Vec<u64> = []
+        provide { Played } {
+            let r = help(small_task("do [[\"list_files\",{}]]\n---\nsay That is all."), Service { url: "http://localhost:1/v1" }, Key.new(""), { => true }) { move b => if b is .Used { used, .. } { told.push(used.into) } }
+            assert r.is_some()
+        }
+        assert told.len() == 2 && told[0] > 100 && told[1] > told[0]
     }
 }

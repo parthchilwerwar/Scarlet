@@ -369,26 +369,32 @@ fn State.moment(s: State) -> Option<Moment> {
     let all = s.moments()
     if s.back_to.at < all.len() { .Some(all[s.back_to.at].clone()) } else { .None }
 }
-/// The messages as they were then. None when what was taken out of the talk isn't there any more.
-priv fn State.said_then(s: State, m: Moment) -> Option<Vec<agent.Said>> {
-    let out = s.chat.talk.said.clone()
+/// The talk as it was then: its messages, and the summaries that stood for the first of them. None when what was taken out of it isn't there any more.
+priv fn State.talk_then(s: State, m: Moment) -> Option<agent.Talk> {
+    let out = s.chat.talk.clone()
     if m.said is .Some(i) {
-        out.truncate(i)
+        out.said.truncate(i)
+        out.shed()
         return .Some(out)
     }
     let k = s.back_to.legs.len()
     while k > m.leg {
         k -= 1
         let l = s.back_to.legs[k]
-        out.truncate(l.said)
-        if !l.cut.is_empty() { for x in agent.talk_in("", s.text_kept(l.cut)?)?.said { out.push(x.clone()) } }
+        out.said.truncate(l.said)
+        out.shed()
+        if !l.cut.is_empty() {
+            let cut = agent.talk_in("", s.text_kept(l.cut)?)?
+            for x in cut.said { out.said.push(x.clone()) }
+            for x in cut.briefs { out.briefs.push(x.clone()) }
+        }
     }
     .Some(out)
 }
 /// How many messages go, and how many come back.
 fn State.talk_moves(s: State) -> (u64, u64) {
     let m = s.moment() ?? return (0, 0)
-    let then = s.said_then(m) ?? return (0, 0)
+    let then = (s.talk_then(m) ?? return (0, 0)).said
     let (a, b) = (s.chat.talk.said.len(), then.len())
     let same: u64 = 0
     while same < a && same < b && s.chat.talk.said[same] == then[same] { same += 1 }
@@ -662,14 +668,17 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
     let new = Leg { said: s.chat.talk.said.len(), ran: s.count_ran(), back: true, to: if files { leg } else { at } }
     let (words, untold): (str, str) = ("", "")
     if talk {
-        let .Some(then) = s.said_then(m) else {
+        let .Some(then) = s.talk_then(m) else {
             s.tell("The chat can't go back there", "Scarlet has no copy of the messages that were taken out of it.")
             return
         }
         let same: u64 = 0
-        while same < then.len() && same < s.chat.talk.said.len() && s.chat.talk.said[same] == then[same] { same += 1 }
+        while same < then.said.len() && same < s.chat.talk.said.len() && s.chat.talk.said[same] == then.said[same] { same += 1 }
         let rows = agent.Rows.new()
-        rows.follow(agent.Talk { said: s.chat.talk.said[same..].to_vec() })
+        // A summary of messages that go is taken out with them.
+        let briefs: Vec<agent.Brief> = []
+        for b in s.chat.talk.briefs { if b.upto > same { briefs.push(b.clone()) } }
+        rows.follow(agent.Talk { said: s.chat.talk.said[same..].to_vec(), briefs })
         if same < s.chat.talk.said.len() { new.cut = s.hold_all(rows.words(), false) }
         new.said = same
         if m.said is .Some(i) {
@@ -709,9 +718,7 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
     if talk && s.agent.shown { c.focus(ask_id()) } else { s.go_home(mut c) }
 }
 /// The talk with these messages. What the agent still proposes goes, for it belongs to what was said.
-priv fn State.cut_talk(mut s: State, said: Vec<agent.Said>, mut _c: ui.Cmds<Msg>) {
-    let t = s.chat.talk.clone()
-    t.said = said.clone()
+priv fn State.cut_talk(mut s: State, move t: agent.Talk, mut _c: ui.Cmds<Msg>) {
     let ids: Vec<u64> = []
     for x in s.tabs { if x.guest == 0 && x.is_proposed() && !x.moving { ids.push(x.id) } }
     for id in ids { if s.tab_of(id) is .Some(i) {

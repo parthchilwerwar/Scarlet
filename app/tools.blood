@@ -1,0 +1,150 @@
+/// Which tools the agent has in a project: each is asked about, or always used, or switched off. What only looks can be used always;
+/// what changes something or runs something never is. That is kept in the app's own folder, by the place of the project, and nothing
+/// in a project can set it.
+namespace scarlet
+
+@derive(Copy, Eq, Show)
+pub enum ToolWay { Ask, Always, Off }
+priv fn ToolWay.word(w: ToolWay) -> str { match w { .Ask => "ask", .Always => "always", .Off => "off" } }
+
+/// The tools as the person knows them, and whether they only look.
+pub const TOOL_ROWS: [(str, str, bool); 12] = [
+    ("list_files", "List the files", true)
+    ("search", "Search in the files", true)
+    ("read_file", "Read files", true)
+    ("problems", "See what the language servers found", true)
+    ("use_skill", "Read the project's skills", true)
+    ("start_helper", "Start helpers, which only look", true)
+    ("propose_edit", "Propose changes to files", false)
+    ("propose_file", "Propose new files", false)
+    ("propose_delete", "Propose to delete files", false)
+    ("propose_move", "Propose to rename files", false)
+    ("run_command", "Ask to run commands", false)
+    ("propose_agent", "Fill in the form for a new agent", false)
+]
+priv fn only_looks_there(name: str) -> bool {
+    for (n, _, looks) in TOOL_ROWS { if n == name { return looks } }
+    false
+}
+
+pub struct Tools {
+    /// What isn't as it is at the start: the folder, the tool, and its way.
+    priv all: Vec<(str, str, ToolWay)> = []
+    /// Folders in which nothing is changed or run.
+    priv looks: Vec<str> = []
+    /// The looks that the person has said yes to: the number of the question, and the step in it.
+    priv said: Vec<(u64, u64)> = []
+    /// The look that waits for it.
+    priv now: Option<(u64, u64)> = .None
+}
+
+pub enum ToolsMsg {
+    Set(str, ToolWay)
+    OnlyLook(bool)
+    /// The answer to the look with this number: yes, yes to all of this kind here, or no.
+    Yes(u64, u64)
+    Always(u64, u64)
+    No(u64, u64)
+}
+
+/// How a tool is used in the open project.
+pub fn State.way_of(s: State, name: str) -> ToolWay {
+    let looks = only_looks_there(name)
+    if !looks && s.only_looks_here() { return .Off }
+    for (root, n, way) in s.room.tools.all { if root == s.root && n == name { return way } }
+    if looks { .Always } else { .Ask }
+}
+pub fn State.only_looks_here(s: State) -> bool { !s.root.is_empty() && s.room.tools.looks.contains(s.root) }
+/// What the person switched off here. `asks`: nobody can be asked there, so what has to be asked about is off as well.
+fn State.tools_off(s: State, asks: bool = true) -> agent.Bounds {
+    let b = agent.Bounds {}
+    for (name, _, looks) in TOOL_ROWS {
+        let way = s.way_of(name)
+        if way is .Off || (looks && !asks && way is .Ask) { b = b.without(name) }
+    }
+    b
+}
+
+fn State.on_tools(mut s: State, m: ToolsMsg) {
+    match m {
+        .Set(name, way) => s.set_way(name, way)
+        .OnlyLook(yes) => if !s.root.is_empty() {
+            s.room.tools.looks.retain { x => x != s.root }
+            if yes { s.room.tools.looks.push(s.root.clone()) }
+            s.keep_shared(.Tools)
+        }
+        .Yes(no, nth) | .Always(no, nth) => {
+            if s.room.tools.now != .Some((no, nth)) || s.is_too_early(look_card(no, nth)) { return }
+            s.room.tools.now = .None
+            if !s.chat.busy || no != s.chat.no { return }
+            s.room.tools.said.push((no, nth))
+            if m is .Always(_, _) { s.set_way(s.chat.talk.said[s.chat.talk.said.len() - 1].steps[nth].name.clone(), .Always) }
+            s.take_steps()
+        }
+        .No(no, nth) => {
+            if s.room.tools.now != .Some((no, nth)) { return }
+            s.room.tools.now = .None
+            if !s.chat.busy || no != s.chat.no { return }
+            s.end_step(s.chat.talk.said.len() - 1, nth, "The person doesn't want this. Don't try it again, also not in another way. Go on without it, or ask what they would rather have.", "You said no: ${s.chat.talk.said[s.chat.talk.said.len() - 1].steps[nth].want().doing()}", true)
+        }
+    }
+}
+priv fn State.set_way(mut s: State, name: str, way: ToolWay) {
+    let looks = only_looks_there(name)
+    // "Always" is for what only looks, whoever asks for it.
+    if s.root.is_empty() || (way is .Always && !looks) { return }
+    s.room.tools.all.retain { x => !(x.0 == s.root && x.1 == name) }
+    if way != (if looks { ToolWay.Always } else { ToolWay.Ask }) { s.room.tools.all.push((s.root.clone(), name.clone(), way)) }
+    s.keep_shared(.Tools)
+}
+
+/// Whether the person has to say yes to this step first. Then it waits for that, and its card comes up.
+fn State.asks_first(mut s: State, name: str, nth: u64) -> bool {
+    if !(s.way_of(name) is .Ask) || !only_looks_there(name) || s.room.tools.said.contains((s.chat.no, nth)) { return false }
+    s.room.tools.now = .Some((s.chat.no, nth))
+    true
+}
+fn refuse_off(mut step: agent.Step) { step.finish("Refused: the person switched ${step.name} off in this project. Go on without it, and say so if that leaves something open.", "Not done: ${agent.in_marks(step.name)} is switched off here", true) }
+
+priv fn look_card(no: u64, nth: u64) -> str { "look $no $nth" }
+fn State.look_plea(s: State) -> Option<Plea> {
+    let .Some((no, nth)) = s.room.tools.now else { return .None }
+    if !s.chat.busy || no != s.chat.no { return .None }
+    let step = s.chat.talk.said[s.chat.talk.said.len() - 1].steps[nth]
+    let (title, code) = match step.want() {
+        .List { folder } => ("May the agent list the files?", if folder.is_empty() { s.folder.clone() } else { folder.clone() })
+        .Read { rel, from, to } => ("May the agent read this?", if from == 0 && to == 0 { rel.clone() } else { "$rel, ${if to == 0 { "from line $from" } else { "lines ${std.num.max(from, 1)} to $to" }}" })
+        .Search { words, folder } => ("May the agent search for this?", if folder.is_empty() { words.clone() } else { "$words\nin $folder" })
+        .Problems { rel } => ("May the agent see what the language servers found?", if rel.is_empty() { "in all open files" } else { rel.clone() })
+        .Skill { name } => ("May the agent read this skill of the project?", name.clone())
+        .Helper { name, orders, task, .. } => ("May the agent start this helper?", "$name\n$task${if orders.is_empty() { "" } else { "\n\n$orders" }}")
+        _ => ("May the agent do this?", "${step.name} ${step.args}")
+    }
+    .Some(Plea { of: look_card(no, nth), sign: .Search, title, code, words: "You are asked because you set it so for this project. What it finds goes to ${if agent.is_here(s.chat.service.url) { "the model on this computer" } else { agent.host_of(s.chat.service.url) }}.", choices: [
+        PleaWay { name: "Yes", msg: .Room(.Tools(.Yes(no, nth))), main: true }
+        PleaWay { name: "Always in this project", msg: .Room(.Tools(.Always(no, nth))) }
+        PleaWay { name: "No", msg: .Room(.Tools(.No(no, nth))), safe: true }
+    ] })
+}
+
+// The file in the app's own folder
+
+fn State.tools_words(s: State) -> str {
+    let out: str = ""
+    for (root, name, way) in s.room.tools.all { out.push("${project.entry_line(["tool", root.clone(), name.clone(), way.word()])}\n") }
+    for root in s.room.tools.looks { out.push("${project.entry_line(["looks", root.clone(), "yes"])}\n") }
+    out
+}
+fn State.take_tools(mut s: State, words: str) {
+    s.room.tools.all = []
+    s.room.tools.looks = []
+    for l in words.split("\n") {
+        let x = project.entry_parts(l, shape_of(.Tools))
+        if x.len() == 3 && x[0] == "looks" && x[2] == "yes" && !s.room.tools.looks.contains(x[1]) { s.room.tools.looks.push(x[1].clone()) }
+        if x.len() != 4 || x[0] != "tool" { continue }
+        // Whoever wrote it: what changes something isn't done without a question. A word that isn't understood counts as the careful one.
+        let way: ToolWay = if x[3] == "always" && only_looks_there(x[2]) { .Always } else if x[3] == "off" { .Off } else { .Ask }
+        s.room.tools.all.retain { y => !(y.0 == x[1] && y.1 == x[2]) }
+        s.room.tools.all.push((x[1].clone(), x[2].clone(), way))
+    }
+}

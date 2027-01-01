@@ -23,7 +23,7 @@ priv fn plain_name(s: str, none: str) -> str {
 
 /// Up to these places the service remembers what it has read: the rules with the tools before them, the end of the last question, and
 /// the end of this one. So the next step finds everything again, however many results come between two of them.
-fn messages_asking(all: Vec<Turn>, model: str, h: Hands, to: Service, bare: bool) -> Asking {
+fn messages_asking(all: Vec<Turn>, model: str, h: Hands, to: Service, bare: bool, b: Bounds) -> Asking {
     let whom = of_whom(to, model)
     let w = std.json.Writer.new()
     let (some, mark) = (false, 0u64)
@@ -39,10 +39,11 @@ fn messages_asking(all: Vec<Turn>, model: str, h: Hands, to: Service, bare: bool
         w.end_object()
     }
     // A talk with steps in it is refused when no tools are named.
-    let ts = tools(h)
+    let ts = tools(h, b)
     let shut = h is .Closed
     if ts.is_empty() && all.any({ x => !x.steps.is_empty() }) {
-        ts = tools(.Open)
+        // They are only named, whether they are off or not: none can be used.
+        ts = tools(.Open, Bounds { off: 0, ..b })
         shut = true
     }
     if !ts.is_empty() {

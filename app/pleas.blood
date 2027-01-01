@@ -47,6 +47,8 @@ const CARD_REST_NS: u64 = 500_000_000
 /// The one that is asked first.
 pub fn State.plea(s: State) -> Option<Plea> {
     if s.run_plea() is .Some(c) { return .Some(c) }
+    if s.look_plea() is .Some(c) { return .Some(c) }
+    if s.limit_plea() is .Some(c) { return .Some(c) }
     if s.guest_plea() is .Some(c) { return .Some(c) }
     s.team_plea()
 }
@@ -74,7 +76,7 @@ fn State.tend_card(mut s: State) {
         s.card = .None
         return
     }
-    let open = s.agent.shown && s.sheet.is_none() && s.ask.is_none() && s.key.is_none() && s.crew.form.is_none() && s.guest.typing.is_none() && !s.settings.open
+    let open = s.agent.shown && s.sheet.is_none() && s.ask.is_none() && s.key.is_none() && s.crew.form.is_none() && s.guest.typing.is_none() && !s.settings.open && !s.room.open && !s.back_to.open
     let cols = std.f32.max((s.width_of(.Agent) - CARD_SIDES) / CARD_CELL, 1.0).to_u64()
     if std.mem.take(mut s.card) is .Some(k) { if k.plea.of == p.of && k.plea.title == p.title && k.plea.code == p.code {
         if k.open != open || k.plea.words != p.words || !have_same_names(k.plea.choices, p.choices) {
@@ -136,7 +138,7 @@ fn State.listed_ways(s: State) -> Vec<PleaWay> {
     let .Some(k) = s.card else { return [] }
     if !s.agent.shown { return [] }
     let out = s.card_ways()
-    if k.plea.of.starts_with("run ") || k.plea.of == PLAN_CARD { return out }
+    if k.plea.of.starts_with("run ") || k.plea.of.starts_with("look ") || k.plea.of.starts_with("limit ") || k.plea.of == PLAN_CARD { return out }
     for i in 0..out.len() { if !(out[i].msg is .Card(_)) { out[i].name = "Answer: ${out[i].name}" } }
     out
 }

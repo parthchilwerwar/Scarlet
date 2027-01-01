@@ -9,6 +9,9 @@ pub struct Extra {
     pub from: u64 = 0
     pub to: u64 = 0
     pub text: str
+    /// The person took it out of the chat: only that is told of it. Or it stays whatever happens.
+    pub gone: bool = false
+    pub pin: bool = false
 }
 
 /// Whether it is the text of a command that the person typed, like /review, and no file.
@@ -23,7 +26,18 @@ pub fn Extra.label(e: Extra) -> str {
 @derive(Eq, Show)
 pub enum Trouble {
     NoCurl
+    /// The computer is there, or its name is known, and nobody answers at this address.
     NoServer
+    /// Nobody knows a computer of this name.
+    NoHost
+    /// No connection came about in the time there was for it.
+    Mute
+    /// There was a connection, and for so many minutes nothing came over it.
+    Quiet(u64)
+    /// The connection was closed before anything came.
+    Hung
+    /// curl has another number for it, which says little to a person.
+    Odd(u8)
     NoKey
     WrongKey
     /// The key would travel where others can read it.
@@ -85,6 +99,8 @@ pub struct Talk {
     pub guest: str = ""
     pub session: str = ""
     pub said: Vec<Said> = []
+    /// What goes out instead of its beginning; the last one counts, and those before it are for going back.
+    pub briefs: Vec<Brief> = []
 }
 
 /// How many steps the last question has taken.
@@ -102,7 +118,8 @@ pub fn Talk.cost(t: Talk) -> u64 {
 /// The files that the person added themself, by their place in the project.
 pub fn Talk.given(t: Talk) -> Vec<str> {
     let out: Vec<str> = []
-    for x in t.said { for e in x.extras { if !out.contains(e.name) { out.push(e.name.clone()) } } }
+    // What the person took out again is theirs again, too.
+    for x in t.said { for e in x.extras { if !e.gone && !out.contains(e.name) { out.push(e.name.clone()) } } }
     out
 }
 
@@ -134,7 +151,12 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
     let here = is_here(to.url)
     match t {
         .NoCurl => ("curl is missing", "Scarlet reaches the network with the system's curl. Windows 10 and 11 have it; elsewhere install it. One that lies in the open folder is never used.")
-        .NoServer => if here { ("Nothing answers on this computer", "Is Ollama running? Start it, or choose another service in the settings.") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoServer => if here { ("Nothing answers on this computer", "Is ${if maker_of(to.url) is .Some(m) { m.name.clone() } else { "the service" }} running? Start it, or choose another one in the settings.") } else if is_near(to.url) { ("Nothing answers at $where_", "Is the service running there, and may other computers reach it?") } else { ("$where_ can't be reached", "Is this computer online?") }
+        .NoHost => ("$where_ can't be found", "Nobody knows a computer of this name. Is the address right, and is this computer online?")
+        .Mute => ("$where_ doesn't answer", "No connection in ${count_of(CONNECT_S, "second")}. Is the address right, and is the computer there switched on?")
+        .Quiet(n) => ("$where_ went quiet", "Nothing came for ${count_of(n, "minute")}, so I stopped waiting. What came before is still here.")
+        .Hung => if here { ("The model gave up", "The service on this computer closed the connection before a word came. It may need more memory than there is: try a smaller model, or look at what the service says.") } else { ("$where_ hung up", "It closed the connection before a word came. Try again in a moment.") }
+        .Odd(n) => ("The question didn't go through", "curl ended with number $n. Try again, and if it stays like this look at the address in the settings.")
         .NoKey => ("$where_ wants a key", "Give it one with “Set the key”.")
         .WrongKey => ("$where_ refused the key", "Give it another one with “Set the key”.")
         .OpenKey => ("The key was not sent", "$where_ would get it over http, where others can read it. Use an address that begins with https.")
@@ -145,7 +167,7 @@ pub fn Trouble.words(t: Trouble, to: Service) -> (str, str) {
             ("$where_ has no model called $name", if here { "Choose another one, or get it with: ollama pull $name" } else { "Choose another one." })
         }
         .Busy(n) => ("Too many questions for now", if n > 0 { "$where_ asks to wait $n seconds." } else { "$where_ asks to wait a little." })
-        .TooLong => ("Too much at once", "This is more than the model can read. Take away a file, or start a new chat.")
+        .TooLong => ("Too much at once", "This is more than the model can read. Take away a file, make the chat shorter, or start a new one.")
         .Missed => ("No reply came", "Something went wrong at the time.")
         .Enough => ("That took $STEPS_MOST steps", "One request may not take more. Ask it to go on.")
         .Cut => ("The reply broke off", "The connection ended before the reply did.")
@@ -160,7 +182,7 @@ pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey |
 // Kept in the app's folder: a line about the talk, then one for each message
 
 @derive(std.Json)
-struct Head { scarlet: u64, title: str, who: u64 = 0, guest: str = "", session: str = "" }
+struct Head { scarlet: u64, title: str, who: u64 = 0, guest: str = "", session: str = "", briefs: Vec<Brief> = [] }
 /// What is read of a line; `Said.row` writes it.
 @derive(std.Json)
 struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [], thoughts: Thoughts = Thoughts {}, used: Used = Used {}, cost: u64 = 0 }
@@ -170,7 +192,7 @@ pub struct Rows { priv lines: Vec<str> = [], priv marks: Vec<u64> = [] }
 pub fn Rows.new() -> Rows { Rows {} }
 pub fn Rows.follow(mut r: Rows, t: Talk) {
     if r.lines.is_empty() { r.lines.push("") }
-    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who, guest: t.guest.clone(), session: t.session.clone() })
+    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who, guest: t.guest.clone(), session: t.session.clone(), briefs: t.briefs.clone() })
     r.marks.truncate(t.said.len())
     r.lines.truncate(t.said.len() + 1)
     for i in 0..t.said.len() {
@@ -206,9 +228,9 @@ pub fn Rows.words(r: Rows) -> str { "${std.text.join(r.lines, "\n")}\n" }
 priv fn Said.mark(x: Said) -> u64 {
     let m = marked("${x.mine} ${x.end is .Whole} ${x.end is .Failed(.Full)} ${x.end is .Failed(_)} ${x.used} ${x.cost} ${x.extras.len()} ${x.steps.len()} ${x.thoughts.all.len()}", 1)
     m = marked(x.text, m)
-    for e in x.extras { m = marked(e.text, marked("${e.name} ${e.from} ${e.to}", m)) }
+    for e in x.extras { m = marked(e.text, marked("${e.name} ${e.from} ${e.to} ${e.gone} ${e.pin}", m)) }
     for s in x.steps {
-        m = marked("${s.done} ${s.refused} ${s.out} ${s.id} ${s.name}", m)
+        m = marked("${s.done} ${s.refused} ${s.out} ${s.id} ${s.name} ${s.gone} ${s.pin} ${s.most}", m)
         m = marked(s.did, marked(s.result, marked(s.args, m)))
     }
     m = marked("${x.thoughts.of} ${x.thoughts.before}", m)
@@ -227,7 +249,7 @@ pub fn title_in(line: str) -> Option<str> { head_in(line).map({ move h => h.titl
 pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     let rows = kept.split("\n")
     let h = head_in(rows[0])?
-    let out = Talk { id: id.clone(), title: h.title, who: h.who, guest: h.guest, session: h.session }
+    let out = Talk { id: id.clone(), title: h.title, who: h.who, guest: h.guest, session: h.session, briefs: h.briefs }
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }

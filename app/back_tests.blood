@@ -445,3 +445,21 @@ test "what was ticked stays so while files change on the disk" {
         assert all_files().contains("b.rs=bee/")
     }
 }
+
+test "going back before a summary takes it out, and the way forward brings it back" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.r.s.chat.without = "a.rs"
+        for (ask, reply) in [("Sort by size", "I sorted it in `list`, and nothing else. ".repeat(300)), ("And a flag?", "It is `--sorted`."), ("And a test?", "There is one.")] {
+            k.asks(ask)
+            k.says(reply)
+        }
+        k.r.s.chat.talk.briefs = [agent.Brief { upto: 2, words: "It sorts." }, agent.Brief { upto: 4, words: "It sorts, with a flag." }]
+        k.back_at("And a flag?")
+        k.goes(.Do(.Both))
+        assert k.r.s.chat.talk.said.len() == 2 && k.r.s.chat.talk.briefs == [agent.Brief { upto: 2, words: "It sorts." }]
+        k.back_at("You went back")
+        k.goes(.Do(.Both))
+        assert k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.talk.briefs.len() == 2 && k.r.s.chat.talk.briefs[1] == agent.Brief { upto: 4, words: "It sorts, with a flag." }
+    }
+}

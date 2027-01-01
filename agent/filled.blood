@@ -1,0 +1,68 @@
+/// What fills the model's memory: the very words that go out with a question, each with what it is. Pure.
+namespace scarlet.agent
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// Scarlet's rules, and what an agent of the person's own was told.
+    Rules
+    Tools
+    /// What the project says about itself.
+    Project
+    Files
+    Results
+    Talk
+}
+pub const SORTS: [Sort; 6] = [.Rules, .Tools, .Project, .Files, .Results, .Talk]
+pub fn Sort.name(k: Sort) -> str {
+    match k { .Rules => "Rules", .Tools => "Tools", .Project => "The project's words", .Files => "Files", .Results => "Results of tools", .Talk => "The chat" }
+}
+
+/// Where in the talk something stands that the person can take out or pin: a file with a message, or what a step gave.
+@derive(Copy, Eq, Show)
+pub enum Spot { Nowhere, Extra { said: u64, nth: u64 }, Step { said: u64, nth: u64 } }
+
+@derive(Eq, Show)
+pub struct Share {
+    pub kind: Sort
+    pub name: str
+    /// As they are sent.
+    pub words: str
+    pub spot: Spot = .Nowhere
+    pub gone: bool = false
+    pub pin: bool = false
+}
+
+/// A talk that got too long, made short: `words` stand for the messages before `upto`. These stay in the talk, and in the kept file.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Brief { pub upto: u64 = 0, pub words: str = "" }
+/// The first message that still goes out as it is.
+pub fn Talk.begins(t: Talk) -> u64 { if t.briefs.is_empty() { 0 } else { std.num.min(t.briefs[t.briefs.len() - 1].upto, t.said.len()) } }
+/// A summary that also tells of messages that are gone now is gone with them.
+pub fn Talk.shed(mut t: Talk) { while !t.briefs.is_empty() { if t.briefs[t.briefs.len() - 1].upto <= t.said.len() { return } else { let _ = t.briefs.pop() ?? Brief {} } } }
+/// The summary that goes out for those before it, and what the person pinned in them.
+fn Talk.before(t: Talk) -> Vec<Share> {
+    if t.briefs.is_empty() { return [] }
+    let b = t.briefs[t.briefs.len() - 1]
+    let out: Vec<Share> = [Share { kind: .Talk, name: SUMMARY_NAME.clone(), words: "This chat was long, so its beginning is not sent any more. Here is a summary of it. What it says about the project may have changed since: read a file again before you change it.\n\n${tagged(Extra { name: "summary", text: b.words.clone() }, false)}" }]
+    for i in 0..std.num.min(b.upto, t.said.len()) {
+        let x = t.said[i]
+        for k in 0..x.extras.len() { if x.extras[k].pin && !x.extras[k].gone { out.push(Share { kind: .Files, name: x.extras[k].label(), words: tagged(x.extras[k], false), spot: .Extra { said: i, nth: k }, pin: true }) } }
+        for k in 0..x.steps.len() { if x.steps[k].pin && x.steps[k].done && !x.steps[k].gone { out.push(Share { kind: .Results, name: x.steps[k].heading(), words: tagged(Extra { name: x.steps[k].heading(), text: x.steps[k].result.clone() }, false), spot: .Step { said: i, nth: k }, pin: true }) } }
+    }
+    out
+}
+/// What it did, on one line.
+pub fn Step.heading(s: Step) -> str { if s.did.is_empty() { s.name.clone() } else { s.did[0..std.bytes.find_byte(s.did, 0, s.did.len(), '\n')].trim().clone() } }
+
+/// Everything that is sent with this talk, in its order: the words of the turns one behind the other, then the tools. What is sent
+/// besides them is only the way it is wrapped up. With `to`, also what the model thought and only its own service can read.
+pub fn shares_of(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "", b: Bounds = Bounds {}, to: str = "") -> Vec<Share> {
+    let (turns, out) = laid_out(t, h, by, lore, b, true)
+    for x in turns {
+        for s in x.steps { out.push(Share { kind: .Talk, name: "What the agent asked for", words: "${s.name} ${s.args}" }) }
+        if !to.is_empty() && x.thoughts.of == to { for o in x.thoughts.all { if !o.raw.is_empty() { out.push(Share { kind: .Talk, name: "What the agent thought", words: o.raw.clone() }) } } }
+    }
+    let ts = tools(h, b)
+    for x in ts { out.push(Share { kind: .Tools, name: "${count_of(ts.len(), "tool")} and how to use them", words: "${x.name} ${x.about} ${x.takes}" }) }
+    out
+}

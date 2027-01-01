@@ -1,0 +1,50 @@
+/// The map of the project at the beginning of each talk. It is made on a worker when a folder is opened and with each new talk, and
+/// stays the same as long as a talk goes on: what a service remembers of it would be lost with every other word in there.
+namespace scarlet
+
+pub struct MapHere {
+    /// The one that goes along.
+    priv now: agent.ProjectMap = agent.ProjectMap {}
+    /// A newer one, for the next talk.
+    priv next: Option<agent.ProjectMap> = .None
+    /// One is being made.
+    priv asked: bool = false
+    /// Its words for a model with so much room, for they are needed often.
+    priv words: str = ""
+    priv fits: u64 = 0
+}
+
+fn State.look_for_map(mut s: State) {
+    if s.root.is_empty() || s.room.map.asked { return }
+    s.room.map.asked = true
+    s.team.asks.push(.Map { root: s.root.clone() })
+}
+/// Another folder was opened.
+fn State.map_for_folder(mut s: State) {
+    s.room.map = MapHere {}
+    s.look_for_map()
+}
+fn State.map_heard(mut s: State, root: str, map: agent.ProjectMap) {
+    if root != s.root { return }
+    s.room.map.asked = false
+    s.room.map.next = .Some(map.clone())
+}
+/// After every message. A new map counts from the beginning of a talk on; one that came too late for the first talk goes with its next question.
+fn State.tend_map(mut s: State) {
+    let room = agent.room_for(s.in_use())
+    let fresh = s.room.map.next.is_some() && !s.chat.busy && (s.chat.talk.said.is_empty() || s.room.map.now.rows.is_empty())
+    if fresh { s.room.map.now = std.mem.take(mut s.room.map.next) ?? agent.ProjectMap {} }
+    if fresh || s.room.map.fits != room {
+        s.room.map.fits = room
+        s.room.map.words = agent.map_for(s.room.map.now, room)
+    }
+}
+/// Whether a map goes along. Whoever wants to be asked before something is listed or read, or switched that off, gets none.
+fn State.has_map(s: State) -> bool { !s.room.map.words.is_empty() && s.way_of("list_files") is .Always && s.way_of("read_file") is .Always }
+/// These words behind the map, for the one that answers or for a helper that runs at `to`.
+fn State.with_map(s: State, lore: str) -> str { s.with_map_for(lore, s.room.map.fits) }
+fn State.with_map_for(s: State, lore: str, room: u64) -> str {
+    if !s.has_map() { return lore.clone() }
+    let map = if room == s.room.map.fits { s.room.map.words.clone() } else { agent.map_for(s.room.map.now, room) }
+    if map.is_empty() { lore.clone() } else if lore.is_empty() { map } else { "$map\n\n$lore" }
+}

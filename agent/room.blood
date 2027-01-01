@@ -30,53 +30,76 @@ pub fn without_middle(words: str, most: u64) -> str {
 /// 900 bytes, 12 KB
 fn size_of(n: u64) -> str { if n < 1000 { "$n bytes" } else { "${(n + 500) / 1000} KB" } }
 
+/// What a step gave, as it goes out: whole, without its middle, or only a word that it was taken out.
+pub fn Step.sent(s: Step) -> str { if !s.done { "Not done: the person stopped it." } else if s.gone { s.gone_words() } else if s.most > 0 { without_middle(s.result, s.most) } else { s.result.clone() } }
+priv fn Step.gone_words(s: Step) -> str { "$TAKEN: ${size_of(s.result.len())} of what ${s.name} gave. ${s.did}. Use the tool again if you still need it." }
+/// Its bytes, roughly where something is left out.
+pub fn Step.size(s: Step) -> u64 { if s.gone { s.gone_words().len() } else if s.most > 0 { std.num.min(s.result.len(), s.most) } else { s.result.len() } }
+/// A file or a text as it goes out. `again`: the same went before it.
+fn Extra.sent(e: Extra, again: bool) -> str {
+    if !e.gone { return tagged(e, again) }
+    "<file-0 name=\"${e.name.replace("\"", "'").replace("\n", " ")}\">The person took this out of the chat. Ask for it if you need it.</file-0>\n\n"
+}
+
+/// The longest result that goes out at once, in bytes: a fifth of what the model can read. So a few of them fit beside each other.
+pub fn piece_for(room: u64) -> u64 { std.num.min(std.num.max(room / 5 * 4, 2_000), RESULT_MOST) }
+/// The same for a look, whose text gets a few words around it.
+pub fn look_for(room: u64) -> u64 { std.num.min(piece_for(room) - 500, READ_MOST) }
+
 /// Roughly how many tokens the next question is, with `rest` bytes of rules and tools: as many as the service counted the last time,
 /// and what came since then.
 pub fn Talk.tokens(t: Talk, rest: u64) -> u64 {
-    let (n, i) = (0u64, t.said.len())
-    while i > 0 {
+    let (n, i, first) = (0u64, t.said.len(), t.begins())
+    while i > first {
         i -= 1
         let x = t.said[i]
         if x.used.into > 0 {
-            for s in x.steps { n += s.result.len() }
+            for s in x.steps { n += s.size() }
             return x.used.into + x.used.out + tokens(n)
         }
         n += x.weight()
     }
+    for p in t.before() { n += p.words.len() }
     tokens(n + rest)
 }
+/// What was counted from message `from` on holds no longer, for something before the count changed.
+pub fn Talk.recount(mut t: Talk, from: u64) { for i in from..t.said.len() { t.said[i].used = Used {} } }
 
-/// Makes room when four fifths are full: old results go, the oldest first, until half of it is free. That is much at once, and seldom:
-/// each time the service has to read everything after the first change anew, at the full price. What the last steps found stays,
-/// for nobody has read that yet. True when something changed.
+/// Makes room. No result that nobody has read yet is larger than a fifth of it. When four fifths are full, old results go, the oldest
+/// first, until half of it is free. That is much at once, and seldom: each time the service has to read everything after the first
+/// change anew, at the full price. What the last steps found stays, for nobody has read that yet, and so does what the person pinned.
+/// Nothing is lost: it only isn't sent any more. True when something changed.
 pub fn Talk.make_room(mut t: Talk, room: u64, rest: u64) -> bool {
     let all = std.num.min(if room == 0 { ROOM_GUESS } else { room }, ROOM_MOST)
-    let now = t.tokens(rest)
-    if now <= all / 5 * 4 { return false }
-    let (first, saved) = (t.said.len(), 0u64)
+    let first = t.said.len()
     let last = for k in 0..t.said.len() { if !t.said[t.said.len() - 1 - k].steps.is_empty() { break t.said.len() - 1 - k } } else { 0u64 }
-    for i in 0..last {
+    let shorter = false
+    if last + 1 == t.said.len() { for k in 0..t.said[last].steps.len() { if !t.said[last].steps[k].pin && t.said[last].steps[k].size() > piece_for(all) {
+        t.said[last].steps[k].most = piece_for(all)
+        shorter = true
+    } } }
+    let (now, saved) = (t.tokens(rest), 0u64)
+    if now <= all / 5 * 4 { return shorter }
+    for i in t.begins()..last {
         for k in 0..t.said[i].steps.len() {
             if now - std.num.min(tokens(saved), now) <= all / 2 { break }
             let s = t.said[i].steps[k]
-            if !s.done || s.result.len() < WORTH || s.result.starts_with(TAKEN) { continue }
-            let note = "$TAKEN: ${size_of(s.result.len())} of what ${s.name} gave. ${s.did}. Use the tool again if you still need it."
-            saved += s.result.len() - std.num.min(note.len(), s.result.len())
-            t.said[i].steps[k].result = note
+            if !s.done || s.gone || s.pin || s.size() < WORTH || s.result.starts_with(TAKEN) { continue }
+            saved += s.size() - std.num.min(s.gone_words().len(), s.size())
+            t.said[i].steps[k].gone = true
             first = std.num.min(first, i)
         }
     }
     // Now only the newest are left, and they have to be read: at least their beginning and their end.
     if now - std.num.min(tokens(saved), now) > all / 5 * 4 && last < t.said.len() {
         let each = std.num.max(all * 4 / 2 / std.num.max(t.said[last].steps.len(), 1), WORTH)
-        for k in 0..t.said[last].steps.len() { if t.said[last].steps[k].result.len() > each {
-            t.said[last].steps[k].result = without_middle(t.said[last].steps[k].result, each)
+        for k in 0..t.said[last].steps.len() { if !t.said[last].steps[k].pin && t.said[last].steps[k].size() > each {
+            t.said[last].steps[k].most = each
             first = std.num.min(first, last)
         } }
     }
-    if first == t.said.len() { return false }
-    // What was counted before holds no longer.
-    for i in first..t.said.len() { t.said[i].used = Used {} }
+    if first == t.said.len() { return shorter }
+    t.recount(first)
     true
 }
 /// Whether it can be read at all. It is only a guess, so it has to be clearly too much, and somebody must have said how much fits.

@@ -16,6 +16,8 @@ fn talk_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
     k.does(.Open("/p"))
     k.does(.Row("a.rs"))
     k.r.s.names = ["a.rs", "b.rs", "src/c.rs", ".env", "private.txt"]
+    // The map of the project is asked for when a folder opens; its own tests look at that.
+    k.r.s.team.asks = []
     k
 }
 fn Desk.hear(mut k: Desk, move n: agent.News) needs { std.sys.Fs } {
@@ -252,10 +254,14 @@ test "what is shown as sent is what is sent" {
         k.type_in("Why?")
         let .Some(at) = k.r.w.rect_of(ui.key("window").child("all").child("agent").child("ask").child("size")) else { fail std.sys.io_of(2, "no line") }
         k.r.press(at.x + 10.0, at.y + 10.0)
+        assert k.r.s.room.open && k.r.s.sheet.is_none()
+        k.clicks(ui.key("window").child("room").child("panel").child("in").child("foot").child("all"))
         let assert .Some(x) = k.r.s.sheet
         let shown = std.text.join(x.rows, "\n")
         k.r.hit(.Escape)
         assert k.r.s.sheet.is_none() && !k.r.s.chat.busy
+        k.r.hit(.Escape)
+        assert !k.r.s.room.open
         k.keys('l')
         k.r.hit(.Enter)
         let (_, t) = k.question()

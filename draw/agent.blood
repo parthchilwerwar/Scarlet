@@ -368,7 +368,7 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let room = w - 24.0 - 20.0
     let ch = s.chat
     v.col("ask", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 6.0 } }) { v =>
-        v.col("card", ui.Box { pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(if ch.writing && s.crew.form.is_none() { 0.2 } else { 0.0 })) }) }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(if ch.writing && s.crew.form.is_none() && !s.drafting() { 0.2 } else { 0.0 })) }) }) { v =>
             let gs = going(s)
             let rows = chip_rows(mut v, gs, room)
             for (a, z) in rows {
@@ -395,10 +395,11 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 /// What would be sent, and roughly how much it is.
 priv fn draw_size(mut v: ui.View<Msg>, s: State, w: f32) {
     v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
-        v.on_click(.Chat(.Show))
-        line(mut v, "t", s.sizes(), px(w - 34.0), type_of(11.5, REGULAR, FAINT))
+        v.on_click(.Room(.Open))
+        let full = draw_fullness(mut v, s)
+        line(mut v, "t", s.sizes(), px(w - 34.0 - full), type_of(11.5, REGULAR, FAINT))
     }
-    tip(mut v, "See what is sent", v.hover_within(v.scope_id().child("size")))
+    tip(mut v, "See what fills the model's memory", v.hover_within(v.scope_id().child("size")))
 }
 /// 940, 3.2k, 120k
 fn short(n: u64) -> str { if n < 1000 { "$n" } else if n < 10_000 { "${n / 1000}.${n / 100 % 10}k" } else { "${n / 1000}k" } }
@@ -428,20 +429,23 @@ struct Paper {
     marks: Vec<Named> = []
     /// Stands quietly behind what is written: what the command wants.
     ghost: str = ""
+    /// The first row in sight. With `free` it stays there wherever the caret is, for it was turned to with the wheel.
+    top: u64 = 0
+    free: bool = false
 }
 
 /// The text being written: it grows by rows, and from then on shows those around the caret.
 fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32, p: Paper) {
     let ch = s.chat
     // While the form is open, only what is in it is written in.
-    let live = ch.writing && p.form == s.crew.form.is_some()
+    let live = ch.writing && p.form == (s.crew.form.is_some() || s.drafting())
     let font = say_font()
     let (all, caret) = written(s, d)
     let rows = rows_of(mut v, all, room - 4.0, font)
     let here: u64 = 0
     for i in 0..rows.len() { if rows[i].0 <= caret { here = i } }
     let n = std.num.min(rows.len(), p.most)
-    let first = if here < n { 0 } else { here + 1 - n }
+    let first = if p.free || (here >= p.top && here < p.top + n) { std.num.min(p.top, rows.len() - n) } else if here < p.top { here } else { here + 1 - n }
     let sel = d.sel
     v.stack("box", ui.Box { h: px(std.num.max(n, p.least).to_f32() * BOX_ROW), style: v.style(ui.Style { clip_children: true }) }) { v =>
         if !p.ghost.is_empty() && rows.len() == 1 && s.composing.is_empty() { let _ = v.paint_text(p.ghost, ui.PaintText { at: ui.Rect { x: 4.0 + v.measure_text(all, font), y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
@@ -468,7 +472,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32,
         if live { look.spot.with { mut r => r = ui.Rect { x: p.x + caret_x, y: p.y + (here - first).to_f32() * BOX_ROW - (if p.up { n.to_f32() * BOX_ROW } else { 0.0 }), w: 2.0, h: BOX_ROW } } }
         unseen(mut v, "keys", p.label, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         holds(mut v, all)
-        v.on_input { move e => box_input(e, s, rows, first, here, caret_x, p.form) }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { if p.form && s.drafting() { .Send(.Room(.Scroll(if dy > 0.0 { std.num.min(first + 3, rows.len() - n) } else { first - std.num.min(first, 3) }))) } else { .Pass } } else { box_input(e, s, rows, first, here, caret_x, p.form) } }
     }
 }
 
@@ -512,8 +516,8 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
             } } }
             match key {
                 .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.queue.editing != 0 { .Send(.Queue(.EditOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
-                .Enter => if form && word { .Send(.Crew(.Save)) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
-                .Tab if form && keep => .Send(.Crew(.To(.Model)))
+                .Enter => if form && word { .Send(if s.drafting() { .Room(.Take) } else { .Crew(.Save) }) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
+                .Tab if form && keep => if s.drafting() { .Pass } else { .Send(.Crew(.To(.Model))) }
                 .Tab if keep => .Send(.Team(.Plan))
                 .Space => if word { .Pass } else { .Send(.Typed(" ")) }
                 .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))

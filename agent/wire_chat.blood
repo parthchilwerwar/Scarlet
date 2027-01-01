@@ -8,7 +8,7 @@ priv fn needs_thoughts(host: str) -> bool {
 }
 const NO_SIGN: str = "{\"extra_content\":{\"google\":{\"thought_signature\":\"skip_thought_signature_validator\"}}}"
 
-fn chat_asking(id: str, all: Vec<Turn>, model: str, h: Hands, to: Service) -> Asking {
+fn chat_asking(id: str, all: Vec<Turn>, model: str, h: Hands, to: Service, b: Bounds) -> Asking {
     let (host, whom) = (host_of(to.url), of_whom(to, model))
     let gemini = host.ends_with(".googleapis.com")
     let w = std.json.Writer.new()
@@ -20,7 +20,7 @@ fn chat_asking(id: str, all: Vec<Turn>, model: str, h: Hands, to: Service) -> As
     // Claude and Qwen remember only what is marked for it; this one marks the end by itself.
     if host == "openrouter.ai" && (model.starts_with("anthropic/") || model.starts_with("qwen/")) { w.field_raw("cache_control", "{\"type\":\"ephemeral\"}") ?? {} }
     cache_key(mut w, id, to)
-    let ts = tools(h)
+    let ts = tools(h, b)
     if !ts.is_empty() {
         w.key("tools")
         w.begin_array()
@@ -93,6 +93,8 @@ priv fn put_fields(mut w: std.json.Writer, raw: str) -> bool {
 }
 
 fn Reader.chat_piece(mut r: Reader, c: std.json.Cursor, mut out: str) fails { std.json.Bad } {
+    // llama.cpp's own, when it is asked for that.
+    if c.opt_field("prompt_progress")? is .Some(p) { if p.kind()? is .Object { r.read = Pace { done: count_in(p, "processed")?, of: count_in(p, "total")? } } }
     if c.opt_field("usage")? is .Some(u) { if u.kind()? is .Object { r.chat_used(u)? } }
     let .Some(all) = c.opt_field("choices")? else { return }
     if !(all.kind()? is .Array) { return }

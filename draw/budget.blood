@@ -1,0 +1,36 @@
+/// What a task may cost, in the settings and on the page about the model's memory.
+namespace scarlet
+
+fn draw_limits(mut v: ui.View<Msg>, s: State) {
+    let p = s.settings.prefs
+    named(mut v, "Long chats")
+    switch_row(mut v, "compact", "Make a long chat shorter before the model's memory is full", p.compact, .Settings(.Prefs(Prefs { compact: !p.compact, ..p.clone() })))
+    gap(mut v, "g1", 4.0)
+    lines(mut v, "why1", "First old results of tools are left out. When that isn't enough, the model writes a summary of the beginning, and the agent goes on with that. You can read it, and go back to the whole chat.", type_of(12.5, REGULAR, FAINT))
+    gap(mut v, "g2", 22.0)
+    named(mut v, "What one task may cost")
+    let costs: Vec<(str, bool, Msg)> = []
+    for (n, label, on) in limit_ways(COSTS, p.budget, money) { costs.push((label.clone(), on, .Settings(.Prefs(Prefs { budget: n, ..p.clone() })))) }
+    segments(mut v, "cost", costs)
+    gap(mut v, "g3", 8.0)
+    lines(mut v, "why2", "At the limit the agent stops between two steps and asks you. Helpers, checks and summaries count. One reply can go over it, for what it takes is known only at its end.${if s.has_price() || s.has_guest() { "" } else { " Nobody said what ${if s.model().is_empty() { "the model" } else { s.model() }} costs: you can set its price with the service, or choose a limit in tokens." }}", type_of(12.5, REGULAR, FAINT))
+    gap(mut v, "g4", 22.0)
+    named(mut v, "How many tokens one task may take")
+    let tokens: Vec<(str, bool, Msg)> = []
+    for (n, label, on) in limit_ways(TOKENS, p.tokens, many_tokens) { tokens.push((label.clone(), on, .Settings(.Prefs(Prefs { tokens: n, ..p.clone() })))) }
+    segments(mut v, "tokens", tokens)
+    gap(mut v, "g5", 8.0)
+    lines(mut v, "why3", if s.has_guest() { "${s.guest_called()} counts for itself, by its own rules." } else { "What is read counts again with each step, so a long task takes many." }, type_of(12.5, REGULAR, FAINT))
+}
+
+/// The limit for the tasks of this chat, on the page about the model's memory: in money where a price is known.
+fn draw_chat_limit(mut v: ui.View<Msg>, s: State) {
+    let (cost, tokens) = s.limits()
+    let paid = s.has_price()
+    v.row("limit", ui.Box { h: px(36.0), gap: 12.0, align: .Center }) { v =>
+        line(mut v, "t", if s.room.budget.own.is_some() { "A task in this chat may take" } else { "A task may take" }, .Fill, type_of(13.0, REGULAR, DIM))
+        let all: Vec<(str, bool, Msg)> = []
+        if paid { for (n, label, on) in limit_ways(COSTS, cost, money) { all.push((label.clone(), on, .Room(.Budget(.Here(n, tokens))))) } } else { for (n, label, on) in limit_ways(TOKENS, tokens, many_tokens) { all.push(("$label${if n > 0 { " tokens" } else { "" }}", on, .Room(.Budget(.Here(cost, n))))) } }
+        segments(mut v, "ways", all)
+    }
+}

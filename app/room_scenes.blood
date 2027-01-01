@@ -1,0 +1,48 @@
+/// A long talk in the made-up project, for tests and pictures of what fills the model's room.
+namespace scarlet
+
+/// A question, and what the agent looked at for it.
+priv fn long_scene(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.chat.words = text.Doc.new("Sort the files by size, and add a flag for it.")
+    on(mut s, .Chat(.Send), mut c)
+    let found: Vec<(str, str, str)> = [
+        ("list_files", "Listed 42 files", "src/name.rs\n".repeat(150))
+        ("read_file", "Read src/scan.rs", "    let size = meta.len();\n".repeat(700))
+        ("read_file", "Read Cargo.lock, lines 1 to 1200", "name = \"libc\"\nversion = \"0.2.1\"\n".repeat(900))
+        ("search", "Looked for “--sorted”: 3 places in 2 files", "src/main.rs:4: // --sorted\n".repeat(30))
+        ("run_command", "Ran cargo test", "test sorts_by_size ... ok\n".repeat(300))
+    ]
+    on(mut s, .Chat(.Heard(.Words { no: 1, text: "I look at how the files are read first." })), mut c)
+    for (tool, did, out) in found {
+        let x = agent.Step { id: did.clone(), name: tool.clone(), args: "{\"path\":\"src\"}" }
+        x.finish(out, did)
+        s.chat.talk.said[1].steps.push(x)
+    }
+    s.chat.talk.said[1].used = agent.Used { into: 3_900, out: 240 }
+    s.chat.talk.said[1].end = .Whole
+    s.chat.talk.said.push(agent.Said { mine: false, text: "", end: .Open })
+    s.chat.parts.push(agent.Parts.new())
+    on(mut s, .Chat(.Heard(.Words { no: 1, text: TOLD })), mut c)
+    on(mut s, .Chat(.Heard(.Done { no: 1, end: .Whole })), mut c)
+}
+fn room_scene(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.tabs[0].path = "/made-up/src/main.rs"
+    s.tabs[1].path = "/made-up/Cargo.toml"
+    s.typing = false
+    s.chat.writing = true
+    s.chat.service = if name == "room-little" { agent.Service { url: agent.LOCAL, model: "qwen3.5-4b" } } else { agent.Service { url: "https://api.anthropic.com/v1", model: "claude-opus-5-6", wire: .Messages, room: 200_000, price: agent.Price { into: 5_000_000, cached: 500_000, written: 6_250_000, out: 25_000_000 } } }
+    s.serve.trusted = ["/made-up"]
+    s.lore.words = "The project says about itself:\nUse four spaces. Every function has a test.".repeat(20)
+    long_scene(mut s, mut c)
+    s.chat.talk.said[1].steps[1].pin = true
+    on(mut s, .Room(.Open), mut c)
+    if name.starts_with("shorter") {
+        on(mut s, .Room(.Compact("the name of the flag")), mut c)
+        if name == "shorter" {
+            on(mut s, .Chat(.Heard(.Words { no: s.wanted(), text: "## Goal\nThe files are to come out **sorted by size**, the largest first, and a flag `--sorted` switches that on. The person wants four spaces and a test for every function.\n\n## Decided\n- `list` in `src/scan.rs` stays as it is. The sorting is done in `main`.\n\n## Files\n- `src/main.rs`: `main` prints each file with its size.\n- `src/scan.rs`: `list(dir)` gives a `Vec<Entry>`.\n\n## Tried\n- `cargo test` passes.\n\n## Open\n- The loop leaves out the last file: `0..files.len() - 1`." })), mut c)
+            on(mut s, .Chat(.Heard(.Done { no: s.wanted(), end: .Whole })), mut c)
+            s.chat.writing = true
+        } else { on(mut s, .Chat(.Heard(.Reads { no: s.wanted(), how: agent.Pace { seconds: 12 } })), mut c) }
+    }
+}

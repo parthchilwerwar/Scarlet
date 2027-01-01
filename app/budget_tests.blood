@@ -1,0 +1,143 @@
+/// What a task may cost: the limit, the card at it, and what counts. The service is played by hand.
+namespace scarlet
+
+priv fn Desk.pays(mut k: Desk, into: u64, out: u64) needs { std.sys.Fs } { k.hear(.Used { no: k.r.s.chat.no, used: agent.Used { into, out } }) }
+priv fn Desk.next_look(mut k: Desk) needs { std.sys.Fs } {
+    k.hear(.Steps { no: k.r.s.chat.no, steps: [agent.Step { id: "1", name: "read_file", args: "{\"path\":\"b.rs\"}" }] })
+    k.looks()
+}
+priv fn Desk.answers(mut k: Desk, move m: BudgetMsg) needs { std.sys.Fs } { k.room(.Budget(m)) }
+/// One million tokens cost a dollar, in and out.
+priv fn dollar_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    k.r.s.chat.service.url = "https://api.example.com/v1"
+    k.r.s.chat.service.price = agent.Price { into: 1_000_000, out: 1_000_000 }
+    k.r.s.chat.service.room = 1_000_000
+    k
+}
+
+test "at the limit the agent stops between two steps, and goes on when it may" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        k.r.s.settings.prefs.budget = 200_000
+        k.asks("Look")
+        assert k.question().0 == 1
+        k.pays(150_000, 10_000)
+        assert k.r.s.sizes().contains(" · $$0.16 of $$0.20")
+        k.next_look()
+        assert k.question().0 == 2 && k.r.s.plea().is_none()
+        k.pays(60_000, 0)
+        k.next_look()
+        // What was found is there, and nothing more is asked.
+        let assert .Some(p) = k.r.s.plea()
+        assert k.question().0 == 0 && k.r.s.chat.busy && p.title == "This task has reached your limit" && p.words.contains("It has taken $$0.22") && p.words.contains("the limit for a task is $$0.20") && k.r.s.waiting() == "Waiting for your answer"
+        assert k.r.s.chat.talk.said[2].steps[0].result.contains("bee")
+        k.answers(.More(k.r.s.chat.no + 1))
+        assert k.r.s.chat.busy && k.question().0 == 0
+        k.answers(.More(k.r.s.chat.no))
+        let (no, t) = k.question()
+        assert no == k.r.s.chat.no && t.said.len() == 3 && k.r.s.chat.talk.said.len() == 4 && k.r.s.plea().is_none()
+        k.pays(190_000, 0)
+        k.next_look()
+        let assert .Some(p) = k.r.s.plea()
+        assert p.words.contains("which you have raised")
+        k.answers(.Free(k.r.s.chat.no))
+        for _ in 0..3 {
+            assert k.question().0 != 0
+            k.pays(900_000, 0)
+            k.next_look()
+        }
+        assert k.r.s.plea().is_none()
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        // The next task begins at nothing, with the limit as it was.
+        k.asks("Once more")
+        assert k.r.s.room.budget.cost == 0 && k.question().0 != 0
+        k.pays(210_000, 0)
+        k.next_look()
+        assert k.r.s.plea().is_some()
+        k.answers(.Stop(k.r.s.chat.no))
+        let n = k.r.s.chat.talk.said.len()
+        assert !k.r.s.chat.busy && k.r.s.chat.talk.said[n - 1].end is .Stopped && k.r.s.chat.talk.said[n - 2].steps[0].done && k.r.s.plea().is_none()
+    }
+}
+
+test "a question that alone is dearer than the limit is asked about first" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        k.r.s.settings.prefs.budget = 50_000
+        k.type_in("")
+        k.asks("Look at this. ${"word ".repeat(80_000)}")
+        let assert .Some(p) = k.r.s.plea()
+        assert p.title == "This would go over your limit" && p.words.contains("costs up to $$0.10") && p.words.contains("may take $$0.05") && k.question().0 == 0
+        k.answers(.More(k.r.s.chat.no))
+        assert k.question().0 == k.r.s.chat.no && k.r.s.plea().is_none() && k.r.s.chat.talk.said.len() == 2
+    }
+}
+
+test "without a price the limit is in tokens, and a service that doesn't count is counted for" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.settings.prefs.budget = 10_000
+        k.asks("Look")
+        // A limit in money can't hold where nobody knows a price.
+        assert k.question().0 == 1 && !k.r.s.has_price()
+        k.pays(100_000, 0)
+        k.next_look()
+        assert k.r.s.plea().is_none() && k.question().0 == 2
+        k.answers(.Here(0, 110_000))
+        k.hear(.Words { no: 2, text: "word ".repeat(40_000) })
+        k.next_look()
+        let assert .Some(p) = k.r.s.plea()
+        assert p.words.contains("tokens, with helpers") && p.words.contains("the limit for a task is 110k tokens") && p.choices[0].name == "Go on, 110k tokens more"
+        // The limit of this chat goes with it.
+        k.r.s.put_talk(agent.Talk {})
+        assert k.r.s.limits() == (10_000, 0)
+        // Nonsense in the file is no nonsense here.
+        k.r.s.settings.prefs = Prefs { budget: std.u64.MAX, tokens: 1 }
+        k.r.s.room.budget.cost = 90_000_000
+        assert k.r.s.limits() == (1_000_000_000_000, 1_000) && k.r.s.left().0 > 1
+    }
+}
+
+test "helpers count, and get no more than what is left" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        k.r.s.settings.prefs.budget = 200_000
+        k.asks("Look")
+        k.pays(100_000, 0)
+        let help = agent.Step { id: "1", name: "start_helper", args: "{\"name\":\"A\",\"instructions\":\"Look.\",\"task\":\"Look.\"}" }
+        k.hear(.Steps { no: 1, steps: [help.clone(), agent.Step { id: "2", ..help.clone() }] })
+        let n: u64 = 0
+        for a in k.r.s.team.asks { if a is .Help { task, .. } {
+            assert task.cost_most == 50_000 && task.tokens_most == 0
+            n += 1
+        } }
+        assert n == 2
+        k.team(.Heard(.Beat { no: 1, nth: 0, beat: .Used { used: agent.Used { into: 120_000, out: 0 }, model: "m" } }))
+        assert k.r.s.room.budget.cost == 220_000
+        for nth in 0u64..2 { k.team(.Heard(.Helped { no: 1, nth, report: agent.Report { text: "Fine." } })) }
+        assert k.r.s.plea().is_some() && k.r.s.chat.talk.said[1].steps[1].done
+    }
+}
+
+test "the rough price of a long question stands under the box before it is sent" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        k.keys('l')
+        k.type_in("word ".repeat(400))
+        assert k.r.s.sizes().contains(" tokens") && !k.r.s.sizes().contains("$$")
+        k.type_in("word ".repeat(200_000))
+        assert k.r.s.sizes().contains("up to $$0.25 to read")
+    }
+}
+
+test "the limits and the tools are found by their commands" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        for c in commands(k.r.s) { if c.name == "Limit what a task may cost" { k.tells(c.msg.clone()) } }
+        assert k.r.s.settings.open && k.r.s.settings.topic is .Limits
+        k.r.s.settings.open = false
+        for c in commands(k.r.s) { if c.name == "Choose which tools the agent may use" { k.tells(c.msg.clone()) } }
+        assert k.r.s.settings.open && k.r.s.settings.topic is .Tools
+    }
+}

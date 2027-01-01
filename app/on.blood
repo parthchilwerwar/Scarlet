@@ -36,7 +36,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Run(x) => s.on_run(move x, mut c)
         .Team(x) => s.on_team(move x, mut c)
         .Guest(x) => s.on_guest(move x, mut c)
-        .Room(x) => s.on_room(move x, mut c)
+        .Room(x) => s.on_room(x, mut c)
         .Back(x) => s.on_back(move x, mut c)
         .Basic(x) => s.on_basic(move x, mut c)
         .Speed(x) => s.on_speed(move x, mut c)
@@ -68,6 +68,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     s.tend_proof()
     s.tend_lineup()
     s.tend_card()
+    s.tend_map()
+    s.tend_room()
     s.tend_queue(mut c)
     s.tend_notices()
 }
@@ -139,6 +141,9 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.settings.open {
                 s.leave_settings(mut c)
                 return
+            } else if s.room.open {
+                s.on_room(.Close, mut c)
+                return
             } else if s.guest.typing.is_some() { s.guest.typing = .None } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
@@ -177,7 +182,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.key.is_some() { c.focus(key_id()) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.key.is_some() { c.focus(key_id()) } else if s.room.open { c.focus(room_row_id(s.room.first)) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat. So while somebody types, no picture is made for the caret alone, which the next letter would wait for.
