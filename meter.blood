@@ -1,10 +1,26 @@
-/// What Scarlet asks of the computer about itself: how much memory it takes. And on Windows, how letters are painted.
+/// What Scarlet asks of the computer about itself: how much memory it takes, and that what it gives back is taken back. And on Windows, how
+/// letters are painted.
 namespace scarlet
 
 @target(os: "windows")
 extern service WinMeter {
     fn memory() -> u64 = "scarlet_memory"
     fn plain_letters() = "scarlet_plain_letters"
+}
+
+@target(os: "linux")
+extern service LinuxMemory { fn mallopt(what: i32, value: i32) -> i32 = "mallopt" }
+
+/// Linux keeps memory that was given back for the next time, for every thread by itself: three copies of a large file, and 25 MB for the list of
+/// what Git knows about 98,000 files. Asked for once, and before there is a second thread, pieces from a megabyte on are really given back.
+/// Windows does so by itself.
+fn keep_little() needs { LinuxMemory } {
+    if !(std.os.target() is .Linux) { return }
+    // Blood asks for the opposite as soon as a program takes its first 128 KB, and only then. So that comes first.
+    let first = std.bytes.Bytes.zeroed(200_000)
+    if first.len() == 0 { return }
+    // M_MMAP_THRESHOLD and M_TRIM_THRESHOLD of <malloc.h>.
+    for what in [-3i32, -1] { let _ = LinuxMemory.mallopt(what, 1_048_576) }
 }
 
 /// The toolkit's switch for ClearType, which the programs in the terminals needn't see.
