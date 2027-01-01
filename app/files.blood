@@ -271,7 +271,7 @@ fn State.save(mut s: State, i: u64, anyway: bool) {
     }
     let point = s.tabs[i].doc.point()
     s.tabs[i].saving = true
-    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point, led: if s.tabs[i].lent { .Some(s.tabs[i].at.led.clone()) } else { .None }, coding: s.tabs[i].coding })
+    s.jobs.push(project.Job.Save { tab: s.tabs[i].id, path: s.tabs[i].path.clone(), text: s.tabs[i].doc.text(), known: s.tabs[i].known, anyway, point, led: if s.tabs[i].lent { .Some(s.tabs[i].at.led.clone()) } else { .None }, coding: s.tabs[i].coding, wish: s.tabs[i].reads() })
 }
 
 /// The file is where it shall be. A saving that waited for that goes on.
@@ -283,6 +283,7 @@ priv fn State.landed(mut s: State, i: u64) {
 }
 /// What was going to happen after saving doesn't.
 priv fn State.stay(mut s: State, i: u64) {
+    s.tabs[i].turn_back()
     s.tabs[i].saving = false
     s.tabs[i].again = false
     s.tabs[i].closing = false
@@ -317,7 +318,8 @@ priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
     s.go_on(mut c)
 }
 priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
-    if s.then.is_none() { return }
+    // A new name is in all files or in none, so that comes to an end first.
+    if s.then.is_none() || s.serve.mending.is_some() { return }
     for t in s.tabs { if t.saving || t.is_unsaved() { return } }
     match std.mem.take(mut s.then) {
         .Some(.Quit) => s.ending = true
@@ -445,6 +447,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.tabs[i].gone = false
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
+            s.tabs[i].before = .None
             s.tabs[i].doc.mark_saved_at(point)
             if !s.tabs[i].doc.is_changed() { s.tabs[i].lent = false }
             if s.tabs[i].fate is .New { s.tabs[i].fate = .Stays }
@@ -461,9 +464,12 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         }
         .Clash { tab, content } => {
             let .Some(i) = s.tab_of(tab) else { return }
+            let turned = s.tabs[i].before.is_some()
             s.stay(i)
             s.show(i, mut c)
             s.changed(i, move content)
+            // Nothing was changed here, so the new text is simply shown. But what was asked for wasn't done.
+            if turned && s.tabs[i].clash.is_none() { s.tell("${s.tabs[i].name} was not saved in another encoding", "It had just changed on the disk, and is shown as it is there now. Try it again.") }
             s.run_waits("${s.tabs[i].name} changed on the disk, too. Choose first which one counts.")
         }
         .Unfit { tab, at } => {
@@ -531,7 +537,10 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
         .Fetched { path, text: x } => s.heard_talk(path, x)
-        .Mended { no, q, back, why } => if no == s.no { s.mended(q, back, why) }
+        .Mended { no, q, back, why } => if no == s.no {
+            s.mended(q, back, why)
+            if s.serve.mending.is_none() && s.ask.is_none() { if std.mem.take(mut s.then) is .Some(x) { s.leave(x, mut c) } }
+        }
     }
 }
 
@@ -644,7 +653,7 @@ fn State.look_at(mut s: State, rel: str) {
     for t in s.tabs {
         if t.path.is_empty() || t.page is .Waiting { continue }
         if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
-            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.wish })
+            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: t.known, wish: t.reads() })
         }
     }
 }

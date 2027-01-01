@@ -41,7 +41,7 @@ pub enum Job {
     Read { tab: u64, path: str, wish: Option<Coding> = .None }
     /// Writes `text`, if the file still is what it was: `known`. None: there was none. `anyway` writes over whatever there is.
     /// `led`: a part of the text was proposed for the file there, and goes to no other place.
-    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8 }
+    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8, wish: Option<Coding> = .None }
     /// What an open file is now, after something happened to it from outside.
     Look { tab: u64, path: str, known: Option<Stamp>, wish: Option<Coding> = .None }
     Make { no: u64, rel: str, dir: bool }
@@ -149,7 +149,7 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             }
         }
         .Read { tab, path, wish } => [News.Read { tab, at: Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }, content: content_of(path, wish) }]
-        .Save { tab, path, text, known, anyway, point, led, coding } => [save(tab, path, text, known, anyway, point, led, coding)]
+        .Save { tab, path, text, known, anyway, point, led, coding, wish } => [save(tab, path, text, known, anyway, point, led, coding, wish)]
         .Look { tab, path, known, wish } => {
             let c = content_of(path, wish)
             let same = match c {
@@ -379,8 +379,9 @@ priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.
     got?
 }
 
-/// Saves by writing a new file beside the old one and swapping it in. When the file is not what it was, nothing is written.
-priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>, coding: Coding) -> News needs { std.sys.Fs } {
+/// Saves by writing a new file beside the old one and swapping it in. When the file is not what it was, nothing is written, and what is there is read
+/// in the way of `wish`.
+priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>, coding: Coding, wish: Option<Coding>) -> News needs { std.sys.Fs } {
     let bytes = match coding.write(text) {
         .Ok(b) => b
         .Err(at) => return .Unfit { tab, at }
@@ -390,7 +391,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     // The swap would put a file in the place of a link, so it goes to where the link points.
     let to = if now.is_empty() { path.clone() } else { now }
     if !anyway {
-        let now = content_of(to)
+        let now = content_of(to, wish)
         let fits = match now {
             .Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. } => known == .Some(stamp)
             // Deleted by somebody: saving brings it back, which loses nothing.

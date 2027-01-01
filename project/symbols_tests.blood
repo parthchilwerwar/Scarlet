@@ -51,6 +51,25 @@ test "names lie in one another, or say where they are" {
     assert many.len() == DEEP_MOST + 1
 }
 
+test "a question about a text that is gone gets an answer, too" {
+    for what in [About.Uses(3), About.Rename { at: 3, to: "x" }, About.Names] {
+        let f = Fake.new()
+        f.able = ",\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true"
+        let c = begun(mut f)
+        c.take(.Text { tab: 1, path: MAIN, rev: 1, text: "é ring\n" })
+        let _ = c.take_news()
+        c.take(.About { q: 7, tab: 1, rev: 1, what: what.clone() })
+        assert c.take_news().is_empty()
+        // It is changed while the server thinks. Asked about the old one still, or about a file that it hasn't got, is the same.
+        c.take(.Text { tab: 1, path: MAIN, rev: 2, text: "é rings\n" })
+        c.take(.About { q: 8, tab: 1, rev: 1, what: what.clone() })
+        c.take(.About { q: 9, tab: 2, rev: 1, what: what.clone() })
+        let told: Vec<u64> = []
+        for n in c.take_news() { if n is .Nothing { q, why: "", .. } { told.push(q) } }
+        assert told == [7u64, 8, 9]
+    }
+}
+
 test "names in the project are asked for, and a server that can't says so" {
     let f = Fake.new()
     f.able = ",\"workspaceSymbolProvider\":true"

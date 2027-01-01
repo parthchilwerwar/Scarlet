@@ -5,9 +5,10 @@ namespace scarlet.project
 /// The branch on a server that the one here goes with. `gone`: it was deleted there.
 @derive(Eq, Show)
 pub struct Away { pub name: str, pub remote: str = "", pub ahead: u64 = 0, pub behind: u64 = 0, pub gone: bool = false }
-/// Where a push goes: always to a branch of the same name. `new`: it isn't there yet.
+/// Where a push goes: always to a branch of the same name. `new`: it isn't there yet. `ahead`: so many commits aren't there.
+/// It needn't be the one that is pulled from.
 @derive(Eq, Show)
-pub struct Target { pub remote: str, pub new: bool }
+pub struct Target { pub remote: str, pub new: bool = true, pub ahead: u64 = 0 }
 /// Something that Git has begun and that somebody has to end.
 @derive(Copy, Eq, Show)
 pub enum Halfway { Merge, Rebase { at: u64, of: u64 }, Pick, Revert, Bisect }
@@ -57,21 +58,21 @@ priv fn without(env: Vec<str>, names: Vec<str>) -> Vec<str> {
     out
 }
 
-/// What is set for a branch: the full name of the one on the server, its short one, the server and its name there, and the server for pushing.
+/// What is set for a branch: the full name of the one on the server, its short one, the server, and the one for pushing. Without a branch only which there are.
 @derive(Eq, Show)
-pub struct Ties { pub full: str = "", pub short: str = "", pub remote: str = "", pub there: str = "", pub push: str = "", pub remotes: Vec<str> = [] }
+pub struct Ties { pub full: str = "", pub short: str = "", pub remote: str = "", pub push: str = "", pub remotes: Vec<str> = [] }
 priv fn ties_of(root: str, branch: str, env: Vec<str>) -> Ties needs { std.sys.Fs, std.sys.Process } {
     let out = Ties {}
     for l in (look_git(root, ["remote"], env).ok() ?? "").lines() { if !l.trim().is_empty() { out.remotes.push(l.clone()) } }
-    let said = look_git(root, ["for-each-ref", "--count=1", "--format=%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)", "refs/heads/$branch"], env).ok() ?? ""
+    if branch.is_empty() { return out }
+    let said = look_git(root, ["for-each-ref", "--count=1", "--format=%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(push:remotename)", "refs/heads/$branch"], env).ok() ?? ""
     let all: Vec<str> = []
     for x in std.text.trim(said).split("\0") { all.push(x.clone()) }
-    if all.len() < 5 { return out }
+    if all.len() < 4 { return out }
     out.full = all[0].clone()
     out.short = all[1].clone()
     out.remote = all[2].clone()
-    out.there = all[3].clone()
-    out.push = all[4].clone()
+    out.push = all[3].clone()
     out
 }
 /// How many commits are only here, and how many only there.
@@ -80,11 +81,11 @@ priv fn apart(root: str, ours: str, theirs: str, env: Vec<str>) -> Option<(u64, 
     let tab = std.text.find(said, "\t") ?? return .None
     .Some((std.num.parse_u64(std.text.trim(said[0..tab])) ?? 0, std.num.parse_u64(std.text.trim(said[tab..])) ?? 0))
 }
-/// The server to push to. None when there is none, or several and nobody said which.
-fn target_of(t: Ties, branch: str) -> Option<Target> {
-    let remote = if !t.push.is_empty() { t.push.clone() } else if !t.remote.is_empty() && t.remote != "." { t.remote.clone() } else if t.remotes.contains("origin") { "origin" } else if t.remotes.len() == 1 { t.remotes[0].clone() } else { return .None }
-    // One that goes with a branch of another name is pushed under its own, as Git does it. Never its work onto that other one.
-    .Some(Target { new: !(t.remote == remote && t.there == "refs/heads/$branch"), remote })
+/// The server to push to. "" when there is none, or several and nobody said which, or an address without a name.
+/// A branch that goes with one of another name is pushed under its own, as Git does it. Never its work onto that other one.
+fn target_of(t: Ties) -> str {
+    let remote: str = if !t.push.is_empty() { t.push.clone() } else if !t.remote.is_empty() && t.remote != "." { t.remote.clone() } else if t.remotes.contains("origin") { "origin" } else if t.remotes.len() == 1 { t.remotes[0].clone() } else { "" }
+    if t.remotes.contains(remote) { remote } else { "" }
 }
 
 /// All branches, those with the newest commits first. Of those on a server only what isn't here.
@@ -232,15 +233,17 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
             }
             .Err(why) => .Err(no_entry(why))
         }
-        .Push { remote, name, new } => {
+        .Push { remote, name } => {
             if name != branch { return .Err("Another branch was opened meanwhile.") }
             // Said in full, whatever is set for pushing: this branch, to one of the same name, and nothing by force.
             let args: Vec<str> = ["push", "--no-force", "--no-force-with-lease"]
-            if new { args.push("--set-upstream") }
+            let t = ties_of(root, name, env)
+            // Where it is pulled from is set only when nothing is set. Who pulls from one server and pushes to another wants to go on so.
+            if t.full.is_empty() || apart(root, "refs/heads/$name", t.full, env).is_none() { args.push("--set-upstream") }
             for x in ["--", remote.clone(), "refs/heads/$name:refs/heads/$name"] { args.push(x.clone()) }
             match run_git_long(root, args, env, stop) {
                 .Ok(_) => .Ok("$name is on $remote.")
-                .Err(why) => .Err(if why.contains("[rejected]") && (why.contains("fetch first") || why.contains("non-fast-forward")) { "$remote/$name has commits that aren't here. Nothing was pushed. Pull them first." } else { no_entry(why) })
+                .Err(why) => .Err(if why.contains("[rejected]") && (why.contains("fetch first") || why.contains("non-fast-forward")) { "$remote/$name has commits that aren't here. Nothing was pushed. ${if t.full.is_empty() || t.full == "refs/remotes/$remote/$name" { "Pull them first." } else { "To get them, in a terminal: git pull $remote $name." }}" } else { no_entry(why) })
             }
         }
         .Pull => {

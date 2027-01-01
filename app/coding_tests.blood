@@ -108,6 +108,49 @@ test "a file is saved in the way that the person chooses" {
     }
 }
 
+test "a file in a chosen encoding that changed on the disk, too, is read again in that one" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        k.does(.ReadAs(.Cyrillic))
+        assert k.text() == "fьr\n"
+        k.type_in("ж")
+        // Saved before anybody saw the change.
+        std.sys.Fs.write("/p/old.txt", [0xef, 0xf0, '\n'])?
+        k.keys('s')
+        assert k.tab().clash.is_some() && k.text() == "жfьr\n"
+        k.does(.Reload)
+        assert k.text() == "пр\n" && k.tab().coding is .Cyrillic && k.tab().wish == .Some(.Cyrillic)
+        k.type_in("ж")
+        k.keys('s')
+        let want: Vec<u8> = [0xef, 0xe6, 0xf0, '\n']
+        assert raw("/p/old.txt") == want
+    }
+}
+
+test "a file that couldn't be saved in another way is still what it was" {
+    provide { std.sys.MemFs } {
+        let k = old_desk()?
+        std.sys.Fs.write("/p/new.txt", std.bytes.of_str("é\n"))?
+        let c = ui.Cmds.new<Msg>()
+        k.r.s.open_file("/p/new.txt", mut c)
+        k.settle()
+        provide { project.HeldFile } { k.does(.SaveAs(.Western)) }
+        assert k.r.s.note.is_some() && on_disk_at("/p/new.txt") == "é\n" && k.tab().coding is .Utf8 && k.tab().wish.is_none()
+        std.sys.Fs.write("/p/new.txt", std.bytes.of_str("éa\n"))?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["new.txt"] }))
+        assert k.tab().clash.is_none() && k.text() == "éa\n"
+        // Changed meanwhile: what is there is read as it was written, and it is said that it wasn't saved.
+        std.sys.Fs.write("/p/new.txt", std.bytes.of_str("éb\n"))?
+        k.r.s.note = .None
+        k.does(.SaveAs(.Western))
+        assert k.tab().clash.is_none() && k.text() == "éb\n" && k.tab().coding is .Utf8 && k.r.s.note.is_some()
+        k.does(.SaveAs(.Western))
+        let want: Vec<u8> = [0xe9, 'b', '\n']
+        assert raw("/p/new.txt") == want
+        assert k.tab().coding is .Western
+    }
+}
+
 test "the status bar says how the letters are written, and its menu lets choose" {
     provide { std.sys.MemFs } {
         let k = old_desk()?

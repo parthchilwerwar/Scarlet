@@ -396,15 +396,22 @@ priv fn Client.give_up(mut c: Client, tab: u64) {
 priv fn Client.drop_owed(mut c: Client, which: (Owed) -> bool) {
     let left: Vec<Owed> = []
     let old: Vec<i64> = []
-    for x in c.owed { if which(x) { old.push(x.id) } else { left.push(x) } }
+    for x in c.owed { if which(x) {
+        old.push(x.id)
+        // Somebody looks at an empty list and waits. Offers and cards just don't come.
+        if x.want is .Uses | .Rename | .Names { c.news.push(.Nothing { q: x.q, tab: x.tab, why: "" }) }
+    } else { left.push(x) } }
     c.owed = left
     for id in old { c.tell("$$/cancelRequest", "{\"id\":$id}") }
 }
 
 priv fn Client.wonder(mut c: Client, q: u64, tab: u64, rev: u64, move what: About) {
-    let .Some(i) = c.at_tab(tab) else { return }
+    let i = c.at_tab(tab) ?? c.held.len()
     // It was asked about a text that is gone.
-    if c.held[i].rev != rev { return }
+    if i == c.held.len() || c.held[i].rev != rev {
+        if what is .Uses(_) | .Rename { .. } | .Names { c.news.push(.Nothing { q, tab, why: "" }) }
+        return
+    }
     if !c.ready || !c.held[i].told {
         c.news.push(.Nothing { q, tab, why: "It is still starting." })
         return

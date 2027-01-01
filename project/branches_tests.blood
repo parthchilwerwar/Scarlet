@@ -20,16 +20,18 @@ priv fn Pair.commits(p: Pair, at: str, rel: str, words: str) needs { std.sys.Fs,
     p.git(at, ["add", "."])
     let _ = p.git(at, ["commit", "-q", "-m", words.clone()])
 }
-priv fn Pair.does(p: Pair, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    match act_far(p.a(), deed, p.env, { => false }) {
+priv fn Pair.does(p: Pair, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { p.does_in("a", deed) }
+priv fn Pair.does_in(p: Pair, at: str, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match act_far("${p.dir}/$at", deed, p.env, { => false }) {
         .Ok(x) => "ok: $x"
         .Err(x) => "no: $x"
     }
 }
 /// The branch, and how it stands to the one on the server.
-priv fn Pair.stands(p: Pair, mut e: Eye) -> str needs { std.sys.Fs, std.sys.Process } {
-    let .Some(r) = e.state(p.a(), p.env) else { return "none" }
-    "${r.branch}${if r.alone { " alone" } else { "" }}${if r.halfway is .Some(h) { " ${"$h".replace("Halfway.", "")}" } else { "" }}${if r.away is .Some(a) { " ${a.name} +${a.ahead} -${a.behind}${if a.gone { " gone" } else { "" }}" } else { "" }}${if r.target is .Some(t) { " > ${t.remote}${if t.new { " new" } else { "" }}" } else { "" }}"
+priv fn Pair.stands(p: Pair, mut e: Eye) -> str needs { std.sys.Fs, std.sys.Process } { p.stands_in("a", mut e) }
+priv fn Pair.stands_in(p: Pair, at: str, mut e: Eye) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(r) = e.state("${p.dir}/$at", p.env) else { return "none" }
+    "${r.branch}${if r.alone { " alone" } else { "" }}${if r.halfway is .Some(h) { " ${"$h".replace("Halfway.", "")}" } else { "" }}${if r.away is .Some(a) { " ${a.name} +${a.ahead} -${a.behind}${if a.gone { " gone" } else { "" }}" } else { "" }}${if r.target is .Some(t) { " > ${t.remote}${if t.new { " new" } else { "" }}${if t.ahead == (if r.away is .Some(a) { a.ahead } else { 0 }) { "" } else { " +${t.ahead}" }}" } else if !r.remote.is_empty() { " ? ${r.remote}" } else { "" }}"
 }
 priv fn pair(dir: str) -> Pair needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let env: Vec<str> = []
@@ -57,15 +59,15 @@ test "how far a branch is from the server is told, and counted anew when one of 
             p.git("b", ["push", "-q"])
             // Nobody asked the server yet.
             assert p.stands(mut e) == "main origin/main +1 -0 > origin"
-            let before = signs_of(p.a(), e.away_ref)
+            let before = signs_of(p.a(), e.refs)
             assert p.does(.Fetch("origin")) == "ok: 1 commit on origin/main can be pulled."
-            assert signs_of(p.a(), e.away_ref) != before
+            assert signs_of(p.a(), e.refs) != before
             assert p.stands(mut e) == "main origin/main +1 -1 > origin"
             // A branch of its own is on no server, and would get its own name there.
             assert p.does(.Make("fix/a b")) == "no: fix/a b can't be the name of a branch."
             assert p.does(.Make("fix/a")) == "ok: "
             assert p.stands(mut e) == "fix/a > origin new"
-            assert p.does(.Push { remote: "origin", name: "fix/a", new: true }) == "ok: fix/a is on origin."
+            assert p.does(.Push { remote: "origin", name: "fix/a" }) == "ok: fix/a is on origin."
             assert p.stands(mut e) == "fix/a origin/fix/a +0 -0 > origin"
             // It was deleted there.
             p.git("b", ["push", "-q", "origin", ":fix/a"])
@@ -75,6 +77,12 @@ test "how far a branch is from the server is told, and counted anew when one of 
             // One that goes with a branch of another name is not pushed onto that one.
             p.git("a", ["switch", "-q", "-c", "mine", "--track", "origin/main"])
             assert p.stands(mut e) == "mine origin/main +0 -0 > origin new"
+            // Nor does it go with another one only because it was pushed: what it pulls from was chosen by somebody.
+            p.commits("a", "mine.txt", "mine")?
+            assert p.does(.Push { remote: "origin", name: "mine" }) == "ok: mine is on origin."
+            assert p.stands(mut e) == "mine origin/main +1 -0 > origin +0"
+            p.commits("a", "mine.txt", "mine again")?
+            assert p.stands(mut e) == "mine origin/main +2 -0 > origin +1"
             // Without a server there is nothing to say.
             p.git("a", ["switch", "-q", "main"])
             p.git("a", ["remote", "remove", "origin"])
@@ -86,6 +94,41 @@ test "how far a branch is from the server is told, and counted anew when one of 
             assert p.stands(mut e) == "main"
             p.git("a", ["checkout", "-q", "--detach"])
             assert p.stands(mut e).ends_with(" alone")
+            // A server can be asked all the same when it is clear which.
+            p.git("a", ["remote", "remove", "y"])
+            p.git("a", ["branch", "-q", "-u", "x/main", "main"])
+            assert p.stands(mut e).ends_with(" alone ? x") && p.does(.Fetch("x")) == "ok: All branches of x are as they are there."
+            p.git(".", ["init", "-q", "n"])
+            p.git("n", ["remote", "add", "origin", "../far.git"])
+            assert p.stands_in("n", mut Eye.new()) == "main ? origin" && p.does_in("n", .Fetch("origin")).starts_with("ok: ")
+        }?
+    }
+}
+
+test "a push to a fork leaves alone where the branch is pulled from" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            p.git(".", ["clone", "-q", "--bare", "far.git", "fork.git"])
+            p.git("a", ["remote", "add", "fork", "../fork.git"])
+            p.git("a", ["config", "remote.pushDefault", "fork"])
+            p.git("a", ["fetch", "-q", "fork"])
+            let e = Eye.new()
+            assert p.stands(mut e) == "main origin/main +0 -0 > fork"
+            p.commits("a", "two.txt", "two")?
+            p.git("a", ["push", "-q", "origin", "main"])
+            assert p.stands(mut e) == "main origin/main +0 -0 > fork +1"
+            assert p.does(.Push { remote: "fork", name: "main" }) == "ok: main is on fork."
+            assert p.stands(mut e) == "main origin/main +0 -0 > fork" && p.git("a", ["rev-parse", "--abbrev-ref", "@{u}"]) == "origin/main"
+            // What somebody else pushed there can't be pulled from here.
+            p.git(".", ["clone", "-q", "fork.git", "c"])
+            p.commits("c", "three.txt", "three")?
+            p.git("c", ["push", "-q"])
+            p.commits("a", "four.txt", "four")?
+            assert p.does(.Push { remote: "fork", name: "main" }) == "no: fork/main has commits that aren't here. Nothing was pushed. To get them, in a terminal: git pull fork main."
+            // An address instead of a name may have a password in it, and isn't shown.
+            p.git("a", ["config", "remote.pushDefault", "https://me:secret@127.0.0.1:8159/x.git"])
+            assert p.stands(mut e) == "main origin/main +1 -0 ? origin"
         }?
     }
 }
@@ -94,7 +137,7 @@ test "pulling only goes forward, and pushing never overwrites" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("branches") { dir =>
             let p = pair(dir)?
-            let push = Deed.Push { remote: "origin", name: "main", new: false }
+            let push = Deed.Push { remote: "origin", name: "main" }
             assert p.does(.Pull) == "ok: There is nothing new on origin/main."
             p.commits("b", "one.txt", "theirs")?
             p.commits("b", "new.txt", "theirs, too")?
@@ -182,19 +225,19 @@ test "what Git has begun is told" {
             p.commits("a", "two.txt", "side, too")?
             p.git("a", ["switch", "-q", "main"])
             p.commits("a", "one.txt", "main")?
-            let before = signs_of(p.a(), "")
+            let before = signs_of(p.a(), [])
             p.git("a", ["merge", "side"])
-            assert p.stands(mut e).starts_with("main Merge origin/main") && signs_of(p.a(), "") != before
+            assert p.stands(mut e).starts_with("main Merge origin/main") && signs_of(p.a(), []) != before
             p.git("a", ["merge", "--abort"])
             p.git("a", ["cherry-pick", "side~1"])
             assert p.stands(mut e).starts_with("main Pick")
             p.git("a", ["cherry-pick", "--abort"])
             p.git("a", ["switch", "-q", "side"])
             p.git("a", ["rebase", "main"])
-            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 }"
+            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 } ? origin"
             p.git("a", ["rebase", "--abort"])
             p.git("a", ["rebase", "--apply", "main"])
-            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 }"
+            assert p.stands(mut e) == "side alone Rebase { at: 1, of: 2 } ? origin"
             p.git("a", ["rebase", "--abort"])
             p.git("a", ["bisect", "start"])
             assert p.stands(mut e).starts_with("side Bisect")
@@ -216,7 +259,7 @@ test "hooks run and their words are told, something that hangs is stopped, and n
             let c = std.sys.command("chmod")
             c.args = ["+x", "$dir/a/.git/hooks/pre-push"]
             std.sys.Process.run(c)?
-            let push = Deed.Push { remote: "origin", name: "main", new: false }
+            let push = Deed.Push { remote: "origin", name: "main" }
             let why = p.does(push)
             assert why.starts_with("no: the tests: none, not a tty")
             // It waits for ever. Everything that it started ends with it.

@@ -31,7 +31,8 @@ pub struct Names {
 pub enum Renaming { Writing, Asking, Seen, Doing }
 
 /// What is being done to the files. Those that are open change last, for that can't go wrong any more.
-pub struct Mendings { pub q: u64, pub old: str, pub to: str, pub open: Vec<project.Mending>, pub undoes: bool }
+/// `bar`: why it can't be after all. Then `open` is what gives the files back what they had.
+pub struct Mendings { pub q: u64, pub old: str, pub to: str, pub open: Vec<project.Mending>, pub undoes: bool, pub bar: str = "" }
 /// What takes the last new name back.
 pub struct Renamed { pub no: u64, pub old: str, pub to: str, pub back: Vec<project.Mending> }
 
@@ -200,6 +201,21 @@ fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str)
         s.serve.mending = .Some(w)
         return
     }
+    if !w.bar.is_empty() {
+        if why.is_empty() {
+            s.not_mended(w.undoes, w.bar)
+            return
+        }
+        if s.picks(.Rename) { s.pick = .None }
+        let names: str = ""
+        for i in 0..std.num.min(w.open.len(), 3) { names.push("${if i == 0 { "" } else { ", " }}${w.open[i].rel}") }
+        if w.open.len() > 3 { names.push(" and ${w.open.len() - 3} more") }
+        s.tell("The ${if w.undoes { "old" } else { "new" }} name is in some files only", "${w.bar} These have it and could not be put back: $names. $why")
+        // Once what is in the way is gone, it can be tried again.
+        s.serve.renamed = if w.undoes { .None } else { .Some(Renamed { no: s.no, old: w.old, to: w.to, back: w.open }) }
+        s.look_git()
+        return
+    }
     if !why.is_empty() {
         s.not_mended(w.undoes, why)
         return
@@ -212,9 +228,14 @@ fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str)
             if bar.is_empty() { if m.on(s.tabs[i].doc.text()) is .Some((words, undo)) { ready.push((i, words, m.clone(), undo)) } else { bar = "${m.rel} was changed since." } }
         }
         if bar.is_empty() { continue }
-        // Somebody was faster, so the files get back what they had.
-        if !back.is_empty() { s.jobs.push(.Mend { no: s.no, q: 0, all: back }) }
-        s.not_mended(w.undoes, bar)
+        if back.is_empty() {
+            s.not_mended(w.undoes, bar)
+            return
+        }
+        // Somebody was faster, so the files get back what they had. What came of it is told when that is done.
+        s.serve.no += 1
+        s.jobs.push(.Mend { no: s.no, q: s.serve.no, all: back.clone() })
+        s.serve.mending = .Some(Mendings { q: s.serve.no, old: w.old.clone(), to: w.to.clone(), open: back, undoes: w.undoes, bar })
         return
     }
     for (i, words, m, undo) in move ready {
@@ -412,7 +433,7 @@ fn State.heard_names(mut s: State, move n: project.LangNews) -> bool {
                 if q == s.serve.for_names { s.serve.for_names = 0 } else { s.serve.for_all = 0 }
                 s.change_names { mut p => if p.kind is .Names | .All {
                     p.busy = false
-                    p.more.why = why.clone()
+                    p.more.why = if why.is_empty() { "The server has no answer just now. Try it again." } else { why.clone() }
                 } }
             } else { return false }
         }

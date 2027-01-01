@@ -7,8 +7,8 @@ const FAR_W: f32 = 330.0
 
 /// Everything over the list of changes: where the branch stands, and the box of the commit.
 pub fn commit_h(s: State, r: project.RepoState) -> f32 { COMMIT_H + WAY_H + told_h(s) + (if r.halfway.is_some() { BEGUN_H } else { 0.0 }) }
-/// Whether there is somebody to push to or to pull from.
-priv fn has_far(r: project.RepoState) -> bool { r.target.is_some() || r.away.is_some() }
+/// Whether there is somebody to push to, to pull from or to ask.
+priv fn has_far(r: project.RepoState) -> bool { r.target.is_some() || r.away.is_some() || !r.remote.is_empty() }
 
 fn draw_way(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoState) {
     v.row("way", ui.Box { h: px(WAY_H), gap: 2.0, align: .Start, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
@@ -26,7 +26,7 @@ fn draw_way(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoState) {
         }
         if !has_far(r) { return }
         if r.away is .Some(a) { counted(mut v, look, "pull", .Down, a.behind, pull_words(r), .Git(.Far(.Pull))) }
-        if r.target is .Some(t) { counted(mut v, look, "push", .Send, if t.new { 0 } else { ahead_of(r) }, push_words(r), .Git(.Far(.Push))) }
+        if r.target is .Some(t) { counted(mut v, look, "push", .Send, t.ahead, push_words(r), .Git(.Far(.Push))) }
         icon(mut v, look, "fetch", .Refresh, fetch_words(r), .Git(.Far(.Fetch)), 30.0, 13.0)
     }
     if r.halfway is .Some(h) {
@@ -101,7 +101,7 @@ fn far_choices(s: State) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { label: apart_words(r), msg: .Nothing, quiet: true }]
     if r.away.is_some() { out.push(Choice { label: pull_words(r), msg: .Git(.Far(.Pull)), sign: .Some(.Down), line: true }) }
     if r.target.is_some() { out.push(Choice { label: push_words(r), msg: .Git(.Far(.Push)), sign: .Some(.Send), line: r.away.is_none() }) }
-    out.push(Choice { label: fetch_words(r), msg: .Git(.Far(.Fetch)), sign: .Some(.Refresh) })
+    out.push(Choice { label: fetch_words(r), msg: .Git(.Far(.Fetch)), sign: .Some(.Refresh), line: r.away.is_none() && r.target.is_none() })
     out.push(Choice { label: "Switch the branch, or make one", msg: .Git(.Far(.Open)), sign: .Some(.Branch), line: true })
     out
 }

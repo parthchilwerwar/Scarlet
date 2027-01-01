@@ -136,6 +136,56 @@ test "a new name is done everywhere or nowhere" {
     }
 }
 
+test "files that couldn't get their old name back are told, and it can be tried again" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        g.key(.F { n: 2 })
+        g.writes("Circle")
+        g.key(.Enter)
+        g.k.r.hit(.Enter)
+        g.k.r.s.tabs[0].doc.place(0, false)
+        g.k.r.s.tabs[0].doc.type_text("x")
+        // The closed file is written, and now it has to be taken back. But somebody else is in it.
+        for j in move std.mem.replace(mut g.k.r.s.jobs, []) { for n in move g.k.d.work(move j) { g.k.tells(.Files(.Got(move n))) } }
+        assert std.sys.Fs.read_text("/p/b.ts")?.contains("class Circle") && g.k.r.s.serve.mending.is_some()
+        let theirs = "${std.sys.Fs.read_text("/p/b.ts")?}// theirs\n"
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str(theirs))?
+        g.works()
+        assert g.k.r.s.pick.is_none() && g.note() == "The new name is in some files only. a.ts was changed since. These have it and could not be put back: b.ts. b.ts was changed since."
+        assert std.sys.Fs.read_text("/p/b.ts")? == theirs && g.k.text().contains("new Ring();")
+        // Once that is settled, they are put back after all.
+        std.sys.Fs.write("/p/b.ts", std.bytes.of_str(theirs.replace("// theirs\n", "")))?
+        assert g.k.r.s.can_unname()
+        g.k.tells(.Serve(.Unname))
+        g.works()
+        assert std.sys.Fs.read_text("/p/b.ts")?.contains("class Ring") && g.k.text().starts_with("ximport { Ring }")
+    }
+}
+
+test "another folder waits for a new name, and a new name doesn't wait for ever" {
+    provide { std.sys.MemFs } {
+        let g = names_desk()?
+        std.sys.Fs.make_dir_all("/q")?
+        g.key(.F { n: 2 })
+        g.writes("Circle")
+        g.key(.Enter)
+        // First the name, for it is being written. What it changed in the open file isn't saved, so that is asked.
+        g.k.r.hit(.Enter)
+        g.k.tells(.Files(.Open("/q")))
+        g.works()
+        assert g.k.r.s.root == "/p" && g.k.r.s.ask is .Some(.All) && g.k.text().contains("new Circle();") && std.sys.Fs.read_text("/p/b.ts")?.contains("class Circle")
+        g.k.tells(.Files(.No))
+        g.works()
+        assert g.k.r.s.root == "/q"
+        // The other way round the files are the old folder's, and nothing may hang because of it.
+        g.k.tells(.Files(.Open("/p")))
+        g.k.r.s.serve.mending = .Some(Mendings { q: 99, old: "a", to: "b", open: [], undoes: false })
+        g.k.r.s.jobs.push(.Mend { no: g.k.r.s.no, q: 99, all: [] })
+        g.works()
+        assert g.k.r.s.root == "/p" && g.k.r.s.serve.mending.is_none() && !g.k.r.s.can_unname()
+    }
+}
+
 test "a new name that can't be is told, and another one starts anew" {
     provide { std.sys.MemFs } {
         let g = names_desk()?
@@ -218,6 +268,15 @@ test "late answers and a server that can't do it change nothing" {
         g.fake.wakes()
         g.works()
         assert g.k.r.s.pick.is_none()
+        // The file changes under the list, and the list doesn't wait for ever.
+        g.fake.slow = true
+        g.key(.F { n: 12 }, ui.Mods { shift: true })
+        std.sys.Fs.write("/p/a.ts", std.bytes.of_str("new Ring();\n"))?
+        g.k.tells(.Files(.Got(.Touched { no: g.k.r.s.no, rels: ["a.ts"] })))
+        g.works()
+        assert g.k.text() == "new Ring();\n" && g.list().contains("The text changed meanwhile. Try it again.")
+        g.key(.Escape)
+        g.fake.wakes()
         g.fake.able = ""
         g.tells(.Serve(.Start))
         g.key(.F { n: 12 }, ui.Mods { shift: true })

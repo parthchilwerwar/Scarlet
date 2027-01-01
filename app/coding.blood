@@ -5,6 +5,22 @@ namespace scarlet
 /// Whether the agent, a search or a server has to be given the text of this tab, because the file alone would say something else.
 pub fn Tab.differs(t: Tab) -> bool { t.is_unsaved() || t.wish.is_some() }
 
+/// How what lies on the disk now has to be read, as far as the person said so.
+pub fn Tab.reads(t: Tab) -> Option<project.Coding> { if t.before is .Some((_, w)) { w } else { t.wish } }
+/// From now on it is written like this, if the saving that comes next succeeds.
+priv fn Tab.turn(mut t: Tab, x: project.Coding, wish: Option<project.Coding>) {
+    if t.before.is_none() { t.before = .Some((t.coding, t.wish)) }
+    t.coding = x
+    t.wish = wish
+}
+/// It didn't.
+fn Tab.turn_back(mut t: Tab) {
+    let .Some((coding, wish)) = t.before else { return }
+    t.coding = coding
+    t.wish = wish
+    t.before = .None
+}
+
 /// The tab in place `i` was read, and its letters are written so.
 fn State.read_so(mut s: State, i: u64, coding: project.Coding) {
     s.tabs[i].coding = coding
@@ -59,8 +75,7 @@ fn State.save_as(mut s: State, x: project.Coding, mut c: ui.Cmds<Msg>) {
         s.choose(i, at, at + s.tabs[i].letter(at).len())
         return
     }
-    s.tabs[i].coding = x
-    s.tabs[i].wish = .Some(x)
+    s.tabs[i].turn(x, .Some(x))
     // The text is the same and the file isn't.
     s.tabs[i].doc.mark_unsaved()
     s.save(i, false)
@@ -80,8 +95,7 @@ fn State.fit(mut s: State, tab: u64, at: u64, closing: bool, yes: bool, mut c: u
         s.choose(i, at, at + s.tabs[i].letter(at).len())
         return
     }
-    s.tabs[i].coding = .Utf8
-    s.tabs[i].wish = .None
+    s.tabs[i].turn(.Utf8, .None)
     s.save(i, false)
     s.tabs[i].closing = closing && s.tabs[i].saving
 }

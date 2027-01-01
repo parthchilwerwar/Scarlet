@@ -33,6 +33,8 @@ pub struct RepoState {
     /// None: it goes with no branch on a server.
     pub away: Option<Away> = .None
     pub target: Option<Target> = .None
+    /// The server to ask for what is new there; "" when there is none, or several and nobody said which.
+    pub remote: str = ""
 }
 
 /// Lines `from` to `to` of a text are not what they were at the last commit: there stood `gone`.
@@ -53,7 +55,7 @@ pub enum GitAsk {
 }
 /// The last ones are told in `branches.blood`. `name` of a push is the branch here, and there it is called the same; `new`: it isn't there yet.
 @derive(Eq, Show)
-pub enum Deed { Stage(Vec<str>), Unstage(Vec<str>), Commit(str), Switch { name: str, far: bool }, Make(str), Fetch(str), Pull, Push { remote: str, name: str, new: bool } }
+pub enum Deed { Stage(Vec<str>), Unstage(Vec<str>), Commit(str), Switch { name: str, far: bool }, Make(str), Fetch(str), Pull, Push { remote: str, name: str } }
 /// Whether it may take long. Such things are done on a thread of their own.
 pub fn Deed.is_far(d: Deed) -> bool { !(d is .Stage(_) | .Unstage(_) | .Commit(_)) }
 
@@ -79,9 +81,9 @@ pub struct Eye {
     priv past: Vec<(str, Option<str>)> = []
     /// What is set about line ends, for the folder and the settings of its repository as they were then.
     priv turning: Option<(str, Turning)> = .None
-    /// The same for the branch on the server, and its name in full.
-    priv away: Option<(str, Option<Away>, Option<Target>)> = .None
-    priv away_ref: str = ""
+    /// The same for the branches on servers, the one to pull from and the one to push to, and what these are called in full.
+    priv away: Option<(str, Option<Away>, Option<Target>, str)> = .None
+    priv refs: Vec<str> = []
 }
 
 pub fn Eye.new() -> Eye { Eye {} }
@@ -90,7 +92,7 @@ pub fn Eye.new() -> Eye { Eye {} }
 pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move a {
         .Look { no, root, sure } => {
-            let now = signs_of(root, e.away_ref)
+            let now = signs_of(root, e.refs)
             if !sure && now == e.seen { return [] }
             e.seen = now
             [GitNews.Stands { no, now: e.state(root, env) }]
@@ -105,7 +107,7 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
                 .Ok(said) => ("", said.clone())
                 .Err(why) => (why.clone(), "")
             } } else { (act(root, deed, env), "") }
-            e.seen = signs_of(root, e.away_ref)
+            e.seen = signs_of(root, e.refs)
             [GitNews.Done { no, deed, why, said }, GitNews.Stands { no, now: e.state(root, env) }]
         }
         .Branches { no, root } => match branches_of(root, env) {
@@ -123,40 +125,52 @@ fn Eye.state(mut e: Eye, root: str, env: Vec<str>) -> Option<RepoState> needs { 
     let now = t ?? turning_of(root, env)
     e.turning = .Some((key.clone(), now))
     let out = state_for_git(root, now, env) ?? return .None
-    if out.alone || out.first { return .Some(out) }
-    // How far it is from the one on the server is counted anew only when one of both went on, or something was set.
-    let about = "$key ${out.branch} ${head_of(r)}"
-    if e.away is .Some((k, away, target)) { if k == "$about ${set_at(r, e.away_ref)}" {
+    // Without a branch, or one that has no commit yet, there is nothing to compare. A server can be asked all the same.
+    let name: str = if out.alone || out.first { "" } else { out.branch.clone() }
+    // How far it is from the ones on servers is counted anew only when one of them went on, or something was set.
+    let about = "$key $name ${head_of(r)}"
+    if e.away is .Some((k, away, target, remote)) { if k == "$about ${set_at(r, e.refs)}" {
         out.away = away.clone()
         out.target = target.clone()
+        out.remote = remote.clone()
         return .Some(out)
     } }
-    let ties = ties_of(root, out.branch, env)
-    e.away_ref = ties.full.clone()
-    out.target = target_of(ties, out.branch)
+    let ties = ties_of(root, name, env)
+    let to = target_of(ties)
+    out.remote = if !ties.remote.is_empty() && ties.remote != "." { ties.remote.clone() } else { to.clone() }
+    e.refs = []
+    let n: Option<(u64, u64)> = if ties.full.is_empty() { .None } else { apart(root, "refs/heads/$name", ties.full, env) }
     if !ties.full.is_empty() {
-        let n = apart(root, "refs/heads/${out.branch}", ties.full, env)
-        if n.is_none() { if out.target is .Some(t) { out.target = .Some(Target { new: true, remote: t.remote.clone() }) } }
         out.away = .Some(Away { name: ties.short.clone(), remote: ties.remote.clone(), ahead: n.map({ move x => x.0 }) ?? 0, behind: n.map({ move x => x.1 }) ?? 0, gone: n.is_none() })
+        e.refs.push(ties.full.clone())
     }
-    e.away = .Some(("$about ${set_at(r, e.away_ref)}", out.away.clone(), out.target.clone()))
+    if !name.is_empty() && !to.is_empty() {
+        let there = "refs/remotes/$to/$name"
+        if there != ties.full {
+            n = apart(root, "refs/heads/$name", there, env)
+            e.refs.push(there)
+        }
+        out.target = .Some(Target { remote: to, new: n.is_none(), ahead: n.map({ move x => x.0 }) ?? 0 })
+    }
+    e.away = .Some(("$about ${set_at(r, e.refs)}", out.away.clone(), out.target.clone(), out.remote.clone()))
     .Some(out)
 }
-/// When the branch `name` was last moved, without reading all that there are: in a file of its own, or in the one for all.
-priv fn set_at(r: git.Repo, name: str) -> str needs { std.sys.Fs } {
-    if name.is_empty() { return "" }
-    let out: str = ""
-    for x in [name.clone(), "packed-refs"] { out.push(if (try std.sys.Fs.lstat(in_dir(r.common_dir, x))).ok() is .Some(i) { " ${i.len} ${i.modified.ns}" } else { " -" }) }
+/// When these branches were last moved, without reading all that there are: each in a file of its own, or in the one for all.
+priv fn set_at(r: git.Repo, refs: Vec<str>) -> str needs { std.sys.Fs } {
+    if refs.is_empty() { return "" }
+    let (out, all): (str, Vec<str>) = ("", refs.clone())
+    all.push("packed-refs")
+    for x in all { out.push(if (try std.sys.Fs.lstat(in_dir(r.common_dir, x))).ok() is .Some(i) { " ${i.len} ${i.modified.ns}" } else { " -" }) }
     out
 }
 
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
-priv fn signs_of(root: str, away: str) -> str needs { std.sys.Fs } {
+priv fn signs_of(root: str, refs: Vec<str>) -> str needs { std.sys.Fs } {
     let .Some(r) = (try git.discover(root)).ok() else { return "none" }
     let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
     if halfway_in(r) is .Some(x) { out.push(" $x") }
-    out.push(set_at(r, away))
+    out.push(set_at(r, refs))
     out
 }
 /// The commit that HEAD is at; "" when there is none.

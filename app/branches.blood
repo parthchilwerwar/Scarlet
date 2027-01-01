@@ -65,7 +65,7 @@ fn State.on_far(mut s: State, move m: FarMsg, mut c: ui.Cmds<Msg>) {
             c.focus(pick_id())
         }
         .Fetch => {
-            let remote = if s.git.now is .Some(r) { asked_remote(r) } else { "" }
+            let remote: str = if s.git.now is .Some(r) { r.remote.clone() } else { "" }
             if remote.is_empty() && s.git.now.is_some() { s.tell("There is no server to ask", NO_SERVER) } else { s.does_far(.Fetch(remote)) }
         }
         .Pull => s.does_far(.Pull)
@@ -79,7 +79,7 @@ fn State.on_far(mut s: State, move m: FarMsg, mut c: ui.Cmds<Msg>) {
                 s.tell("There is no server to push to", NO_SERVER)
                 return
             }
-            s.does_far(.Push { remote: t.remote.clone(), name: r.branch.clone(), new: t.new })
+            s.does_far(.Push { remote: t.remote.clone(), name: r.branch.clone() })
         }
         .Explain => if s.git.now is .Some(r) { if r.halfway is .Some(h) { s.tell(begun(h).1, begun(h).2) } }
         .Stop => if s.git.stops && !s.git.busy.is_empty() { s.git.asks.push(.Stop) }
@@ -87,19 +87,20 @@ fn State.on_far(mut s: State, move m: FarMsg, mut c: ui.Cmds<Msg>) {
 }
 const NO_SERVER: str = "This repository knows none, or several. In a terminal: git remote add origin ADDRESS, or git push -u NAME BRANCH."
 
-/// The server of the branch that this one goes with, or else the one to push to.
-priv fn asked_remote(r: project.RepoState) -> str {
-    if r.away is .Some(a) { if !a.remote.is_empty() && a.remote != "." { return a.remote.clone() } }
-    if r.target is .Some(t) { t.remote.clone() } else { "" }
-}
-pub fn ahead_of(r: project.RepoState) -> u64 { if r.away is .Some(a) { a.ahead } else { 0 } }
-pub fn fetch_words(r: project.RepoState) -> str { "Look for new commits on ${asked_remote(r)}" }
-/// How the branch stands to the one on the server.
+/// So many commits would be pushed, wherever that is.
+pub fn ahead_of(r: project.RepoState) -> u64 { if r.target is .Some(t) { t.ahead } else { 0 } }
+pub fn fetch_words(r: project.RepoState) -> str { if r.remote.is_empty() { "Look for new commits on the server" } else { "Look for new commits on ${r.remote}" } }
+/// How the branch stands to the ones on servers.
 pub fn apart_words(r: project.RepoState) -> str {
-    let .Some(a) = r.away else { return "${r.branch} isn't on a server yet" }
-    if a.gone { return "${a.name} isn't on the server any more" }
-    if a.ahead + a.behind == 0 { return "As ${a.name}" }
-    "As last fetched: ${if a.behind > 0 { "${a.behind} to pull" } else { "" }}${if a.ahead > 0 && a.behind > 0 { ", " } else { "" }}${if a.ahead > 0 { "${a.ahead} to push" } else { "" }}"
+    if r.alone { return "No branch is open" }
+    if r.first { return "Nothing is committed yet" }
+    if r.away is .Some(a) { if a.gone { return "${a.name} isn't on the server any more" } }
+    let (ahead, behind) = (ahead_of(r), if r.away is .Some(a) { a.behind } else { 0 })
+    if ahead + behind == 0 {
+        if r.target is .Some(t) { if t.new { return "${r.branch} isn't on ${t.remote} yet" } }
+        return if r.away is .Some(a) { "As ${a.name}" } else if r.target is .Some(t) { "As ${t.remote}/${r.branch}" } else { "${r.branch} isn't on a server yet" }
+    }
+    "As last fetched: ${if behind > 0 { "$behind to pull" } else { "" }}${if ahead > 0 && behind > 0 { ", " } else { "" }}${if ahead > 0 { "$ahead to push" } else { "" }}"
 }
 
 /// What the button for pushing says: where it goes, letter for letter.
