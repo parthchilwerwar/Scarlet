@@ -190,21 +190,24 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                     line(mut v, "t", goes_words(s), .Fill, type_of(12.0, REGULAR, AMBER))
                 }
             }
-            let shown: u64 = 0
-            for i in 0..s.tabs.len() {
+            let all = s.lined_up()
+            let shown = std.num.min(all.len(), changed_most(s))
+            // The open one stays in sight.
+            let first: u64 = for k in 0..all.len() { if all[k] == s.at && k >= shown && shown > 0 { break k + 1 - shown } } else { 0 }
+            for i in all[first..first + shown] {
                 let t = s.tabs[i]
-                if !t.is_proposed() || shown == changed_most(s) { continue }
-                shown += 1
+                let (_, why) = s.risk(i)
                 let (a, b) = t.counts()
                 let named = if t.fate is .Moves(to) { moved_words(s, t, to) } else { t.name.clone() }
                 v.row_ix(t.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, i == s.at) }) { v =>
                     v.on_click(.Review(.Open(t.id)))
                     sign(mut v, look, "i", match t.fate { .New => .Plus, .Goes => .Trash, _ => .Pencil }, 16.0, 13.0, match t.fate { .New => ADDED, .Goes => GONE, _ => DIM })
                     line(mut v, "n", named, .Fill, type_of(12.5, MEDIUM, TEXT))
+                    if !why.is_empty() { word(mut v, "w", why, type_of(11.5, REGULAR, if why == "no test" { FAINT } else { AMBER })) }
                     draw_counts(mut v, a, b, 12.0)
                 }
                 v.describe_label(named)
-                chosen(mut v, i == s.at, "${match t.fate { .New => "new file, ", .Goes => "to be deleted, ", _ => "" }}${say_counts(a, b)}")
+                chosen(mut v, i == s.at, "${if why.is_empty() { "" } else { "$why, " }}${match t.fate { .New => "new file, ", .Goes => "to be deleted, ", _ => "" }}${say_counts(a, b)}")
             }
             if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }

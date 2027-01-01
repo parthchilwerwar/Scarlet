@@ -147,6 +147,7 @@ fn State.on_review(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
     if s.tabs.len() != n && s.has_tab() { s.show(s.at, mut c) }
 }
 priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
+    if m is .One { .. } | .Here(_) | .File { .. } | .Go(_) | .Open(_) { s.reads_lineup() }
     match m {
         .One { id, nth, from, yes } => if s.tab_of(id) is .Some(i) {
             // Something else may have happened since it was drawn.
@@ -228,8 +229,7 @@ priv fn State.go_to(mut s: State, i: u64, nth: u64) {
     if foot > h { s.tabs[i].top += std.f32.min(foot - h, std.f32.max(s.tabs[i].y_of(k.first) - CODE_ROW * 1.5, 0.0)).to_f64() }
 }
 priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
-    let n = s.tabs.len()
-    if n == 0 { return }
+    if s.tabs.is_empty() { return }
     let line = s.tabs[s.at].doc.buf.line_start(s.tabs[s.at].doc.buf.line_of(s.tabs[s.at].doc.sel.caret))
     // In the open file first, then in the others and around.
     let bs = s.tabs[s.at].blocks
@@ -243,15 +243,11 @@ priv fn State.jump(mut s: State, way: Way, mut c: ui.Cmds<Msg>) {
         c.focus(code_id())
         return
     }
-    for k in 1..n + 1 {
-        let i = if way is .Ahead { (s.at + k) % n } else { (s.at + n * 2 - k) % n }
-        if !s.tabs[i].is_proposed() { continue }
-        if i != s.at { s.show(i, mut c) }
-        // A file that would go, or go elsewhere, may have no changes in its text.
-        if !s.tabs[i].blocks.is_empty() { s.go_to(i, if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }) }
-        c.focus(code_id())
-        return
-    }
+    let .Some(i) = s.next_lined_up(way is .Ahead) else { return }
+    if i != s.at { s.show(i, mut c) }
+    // A file that would go, or go elsewhere, may have no changes in its text.
+    if !s.tabs[i].blocks.is_empty() { s.go_to(i, if way is .Ahead { 0 } else { s.tabs[i].blocks.len() - 1 }) }
+    c.focus(code_id())
 }
 
 // What the agent proposes

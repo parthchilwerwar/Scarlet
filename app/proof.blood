@@ -155,10 +155,6 @@ fn State.tend_proof(mut s: State) {
     s.proof.now = if s.has_guest() { s.guest_proof() } else { s.proof_now() }
 }
 
-/// Something that tests could be about. Words and pictures aren't.
-fn is_code(rel: str) -> bool { !any_end(rel, ".md .txt .rst .adoc .png .jpg .jpeg .gif .svg .ico .webp .pdf .csv .lock .log LICENSE") }
-fn any_end(rel: str, ends: str) -> bool { ends.split(" ").any({ e => rel.lower().ends_with(e.lower()) }) }
-
 priv fn State.proof_now(mut s: State) -> Option<Proof> {
     let from = s.task_from()?
     let out = Proof {}
@@ -170,7 +166,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     let names: Vec<str> = []
     for f in all {
         names.push(f.rel.clone())
-        if is_code(f.rel) { code = true }
+        if !agent.is_plain(f.rel) { code = true }
         let (a, b) = (0u64, 0u64)
         if s.lines_turned(if f.came { "" } else { f.was }, if f.went { "" } else { f.now }, f.came, f.went) is .Some((x, y)) {
             a = x
@@ -201,7 +197,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
         if s.mark_seen(rel).is_none() && t.fate is .Stays { continue }
         let (a, b) = t.counts()
         waits.push(rel.clone())
-        if is_code(rel) { code = true }
+        if !agent.is_plain(rel) { code = true }
         out.more.push((.Told, "$rel: proposed${lines_words(a, b)}, waits for your answer"))
     } }
     let denied: Vec<str> = []
