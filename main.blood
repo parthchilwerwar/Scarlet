@@ -268,6 +268,9 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             quiet = if painted > 0 { 0 } else { quiet + 1 }
             r.set_idle_wait_ms(match quiet { 0 => 8, 1 => 30, 2 => 120, _ => ui.app.DEFAULT_IDLE_WAIT_MS })
         }
+        // For the speed in the status bar: the next turn paints the letter, and comes back at once instead of waiting.
+        let awaited = s.speed.since != 0
+        if awaited { r.wake_now() }
         let window = r.window_handle(ui.app.MAIN)
         let on_ = r.next(
             mut s,
@@ -288,11 +291,20 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             },
             { mut s, move m, mut c =>
                 s.clock = ui.WindowHost.now_ns()
+                if m is .Typed(_) && s.settings.prefs.speed { s.speed.pressed(s.clock) }
                 on(mut s, move m, mut c)
                 grant(mut s, window, mut c)
             },
         )
         if s.ending || !on_ { break }
+        if s.settings.prefs.speed && real {
+            let now = ui.WindowHost.now_ns()
+            if awaited { s.speed.shown(now) }
+            if s.speed.stale(now) {
+                s.speed.read = now
+                s.speed.memory = memory_now()
+            }
+        }
         turns += 1
         if how.speed && turns > 8 {
             took.push(clock.elapsed_ns())

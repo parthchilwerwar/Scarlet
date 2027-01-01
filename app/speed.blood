@@ -1,21 +1,53 @@
-/// How fast Scarlet is on this computer, measured by itself.
+/// How fast Scarlet is on this computer, measured by itself: a quiet place in the status bar, for who wants it.
 namespace scarlet
 
+/// So many keys are kept, and the middle of them is shown.
+const SPEED_KEYS: u64 = 15
+
 pub struct Speed {
+    /// When the key came whose letter isn't shown yet; 0 for none.
+    pub since: u64 = 0
     /// From a key to its letter, in nanoseconds: the last ones.
     pub keys: Vec<u64> = []
     /// The memory that the program uses, in bytes; 0 when nobody knows.
     pub memory: u64 = 0
+    /// When that was read.
+    pub read: u64 = 0
 }
 
 pub enum SpeedMsg {
-    Key(u64)
-    Memory(u64)
+    /// Shows or hides it.
+    Turn
 }
 
-fn State.on_speed(mut s: State, move m: SpeedMsg, mut _c: ui.Cmds<Msg>) {
+fn State.on_speed(mut s: State, move m: SpeedMsg, mut c: ui.Cmds<Msg>) {
     match m {
-        .Key(ns) => s.speed.keys.push(ns)
-        .Memory(n) => s.speed.memory = n
+        .Turn => on(mut s, .Settings(.Prefs(Prefs { speed: !s.settings.prefs.speed, ..s.settings.prefs.clone() })), mut c)
     }
 }
+
+// What follows is called by the window itself and paints nothing. What was measured is seen in the next picture, whatever that is made for.
+
+/// A letter was typed. Of several that one picture shows, the first counts.
+fn Speed.pressed(mut x: Speed, now: u64) { if x.since == 0 { x.since = now } }
+/// The picture with that letter was handed to the system.
+fn Speed.shown(mut x: Speed, now: u64) {
+    let since = std.mem.replace(mut x.since, 0)
+    if since == 0 || now < since { return }
+    x.keys.push(now - since)
+    if x.keys.len() > SPEED_KEYS { x.keys = x.keys[1..].to_vec() }
+}
+/// Whether it is time to ask for the memory again.
+fn Speed.stale(x: Speed, now: u64) -> bool { x.read == 0 || now > x.read + 2_000_000_000 }
+
+/// "12 ms · 84 MB"; "" when it isn't wanted or nothing is known yet.
+fn State.speed_words(s: State) -> str {
+    if !s.settings.prefs.speed { return "" }
+    let memory = if s.speed.memory == 0 { "" } else { "${(s.speed.memory + 500_000) / 1_000_000} MB" }
+    if s.speed.keys.is_empty() { return memory }
+    let v = s.speed.keys.clone()
+    v.sort()
+    // Whole milliseconds; less than one is one.
+    "${std.num.max((v[v.len() / 2] + 500_000) / 1_000_000, 1)} ms${if memory.is_empty() { "" } else { " · $memory" }}"
+}
+const SPEED_TIP: str = "From a key to its letter, as handed to the system (the screen adds its own time), and the memory in use"
