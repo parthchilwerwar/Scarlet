@@ -142,7 +142,9 @@ priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change
         v.on_click(.Git(.Open(x.rel.clone())))
         let st = type_of(13.0, if here { MEDIUM } else { REGULAR }, if here { TEXT } else { DIM })
         let name = project.name_of(x.rel)
-        let dir = project.folder_of(x.rel)
+        // Opened, such a file shows no changed line.
+        let ends = x.ends && part is .Open
+        let dir = if ends { "line ends only" } else { project.folder_of(x.rel) }
         let room = s.width_of(.Files) - 16.0 - 12.0 - 14.0 - 24.0 - 18.0
         let w = std.f32.min(wide(mut v, name, st), room)
         line(mut v, "n", name, px(w), st)
@@ -152,5 +154,5 @@ priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change
         icon(mut v, look, "a", if take { .Plus } else { .Minus }, if part is .Clash { "Settled: stage it" } else if take { "Stage" } else { "Unstage" }, .Git(.Put { rel: x.rel.clone(), take }), 24.0, 12.0)
     }
     v.describe_label(x.rel)
-    chosen(mut v, here, say_kind(kind))
+    chosen(mut v, here, if x.ends && part is .Open { "only its line ends changed" } else { say_kind(kind) })
 }

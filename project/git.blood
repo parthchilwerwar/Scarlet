@@ -8,7 +8,13 @@ pub enum Kind { New, Changed, Gone, Clash }
 /// A file that isn't what it was at the last commit. `rel` is seen from the open folder, so it can begin with "../".
 /// `staged`: what the next commit takes of it; `open`: what it doesn't take yet.
 @derive(Eq, Show)
-pub struct Change { pub rel: str, pub staged: Option<Kind>, pub open: Option<Kind> }
+pub struct Change {
+    pub rel: str
+    pub staged: Option<Kind>
+    pub open: Option<Kind>
+    /// What is open are its line ends, and nothing else.
+    pub ends: bool = false
+}
 
 /// How the folder stands.
 @derive(Eq, Show)
@@ -57,6 +63,8 @@ pub struct Eye {
     priv seen: str = ""
     /// Texts of the last commit: the commit and the file, and what it held.
     priv past: Vec<(str, Option<str>)> = []
+    /// What is set about line ends, for the folder and the settings of its repository as they were then.
+    priv turning: Option<(str, Turning)> = .None
 }
 
 pub fn Eye.new() -> Eye { Eye {} }
@@ -68,7 +76,7 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
             let now = signs_of(root)
             if !sure && now == e.seen { return [] }
             e.seen = now
-            [GitNews.Stands { no, now: state_of(root) }]
+            [GitNews.Stands { no, now: e.state(root, env) }]
         }
         .Watch { .. } => []
         .Marks { no, root, tab, rev, rel, text, coding } => {
@@ -78,9 +86,18 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
         .Do { no, root, deed } => {
             let why = act(root, deed, env)
             e.seen = signs_of(root)
-            [GitNews.Done { no, deed, why }, GitNews.Stands { no, now: state_of(root) }]
+            [GitNews.Done { no, deed, why }, GitNews.Stands { no, now: e.state(root, env) }]
         }
     }
+}
+
+fn Eye.state(mut e: Eye, root: str, env: Vec<str>) -> Option<RepoState> needs { std.sys.Fs, std.sys.Process } {
+    let r = (try git.discover(root)).ok() ?? return .None
+    let key = "$root ${if (try std.sys.Fs.lstat(in_dir(r.common_dir, "config"))).ok() is .Some(x) { "${x.len} ${x.modified.ns}" } else { "" }}"
+    let t: Option<Turning> = if e.turning is .Some((k, t)) { if k == key { .Some(t) } else { .None } } else { .None }
+    let now = t ?? turning_of(root, env)
+    e.turning = .Some((key, now))
+    state_for_git(root, now, env)
 }
 
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
@@ -95,14 +112,22 @@ priv fn signs_of(root: str) -> str needs { std.sys.Fs } {
 priv fn head_of(r: git.Repo) -> str needs { std.sys.Fs } { ((try git.refs.resolve_head(r)).ok() ?? .None).map({ move x => x.to_hex() }) ?? "" }
 
 /// None when there is no repository, or none that can be read.
-/// `ends`: a text that differs from Git's only by its line ends has not changed.
-fn state_of(root: str, ends: bool = loose_ends()) -> Option<RepoState> needs { std.sys.Fs } {
+/// Every file that isn't byte for byte what Git holds counts as changed. What Git makes of its line ends is not asked.
+fn state_of(root: str) -> Option<RepoState> needs { std.sys.Fs } {
     let .Some(r) = (try git.discover(root)).ok() else { return .None }
     let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
+    .Some(state_in(r, all, Endings { same: std.Set.new(), other: [], only: std.Set.new() }))
+}
+/// The same as `git status` says. `turning` is what is set about line ends, and `env` what the installed Git gets to see when it is asked about some files.
+fn state_for_git(root: str, turning: Turning, env: Vec<str>) -> Option<RepoState> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(r) = (try git.discover(root)).ok() else { return .None }
+    let .Some(all) = (try git.status.status(r, git.status.Options {})).ok() else { return .None }
+    .Some(state_in(r, all, endings_in(r, all, turning, env)))
+}
+priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> RepoState needs { std.sys.Fs } {
     let at = head_of(r)
     let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? (if at.len() > 8 { at[0..8].clone() } else { "no branch" })
     let out = RepoState { branch, first: at.is_empty(), changes: [], more: 0, words: "" }
-    let same: std.Set<str> = if ends { only_ends(r, all) } else { std.Set.new() }
     for x in all {
         let staged: Option<Kind> = match x.index {
             .Unchanged => .None
@@ -119,17 +144,21 @@ fn state_of(root: str, ends: bool = loose_ends()) -> Option<RepoState> needs { s
             }
         }
         if open == .Some(.Clash) { staged = .None }
-        if open == .Some(.Changed) && same.contains(x.path) { open = .None }
+        if open == .Some(.Changed) && ends.same.contains(x.path) { open = .None }
         if staged.is_none() && open.is_none() { continue }
         let rel = seen_from(r.prefix, x.path)
-        out.changes.push(Change { rel, staged, open })
+        out.changes.push(Change { rel, staged, open, ends: open == .Some(.Changed) && ends.only.contains(x.path) })
     }
+    for x in ends.other { out.changes.push(Change { rel: seen_from(r.prefix, x), staged: .None, open: .Some(.Changed), ends: true }) }
     out.changes.sort_by_key { x => x.rel.clone() }
     // A file that was taken out of Git but is still there comes twice.
     for i in 1..std.num.max(out.changes.len(), 1) { if i < out.changes.len() { if out.changes[i].rel == out.changes[i - 1].rel {
         let twin = out.changes.remove(i) ?? continue
         if twin.staged.is_some() { out.changes[i - 1].staged = twin.staged }
-        if twin.open.is_some() { out.changes[i - 1].open = twin.open }
+        if twin.open.is_some() {
+            out.changes[i - 1].open = twin.open
+            out.changes[i - 1].ends = twin.ends
+        }
     } } }
     if out.changes.len() > CHANGES_MOST {
         out.more = out.changes.len() - CHANGES_MOST
@@ -141,27 +170,6 @@ fn state_of(root: str, ends: bool = loose_ends()) -> Option<RepoState> needs { s
             break
         } }
     }
-    .Some(out)
-}
-
-/// On Windows Git usually keeps LF and writes CRLF to the disk. Blood's reader doesn't know that.
-priv fn loose_ends() -> bool { std.path.host_flavor() is .Windows }
-/// Those of the files that differ in nothing else.
-priv fn only_ends(r: git.Repo, all: Vec<git.status.Entry>) -> std.Set<str> needs { std.sys.Fs } {
-    let out: std.Set<str> = std.Set.new()
-    let ix = (try git.index.read_with(r.git_dir, git.index.Options.with_oids())).ok() ?? return out
-    let store = (try git.object.Store.open(r)).ok() ?? return out
-    for x in all { if x.worktree is .Modified {
-        let file = in_dir(r.root, x.path)
-        let oid = ix.entry_oid(ix.find(std.bytes.of_str(x.path)) ?? continue) ?? continue
-        let size = (try std.sys.Fs.lstat(file)).ok().map({ move x => x.len }) ?? continue
-        if size > COMPARED_MOST { continue }
-        // What can't be read, or isn't text, stays in the list.
-        let was = (try store.read_blob(oid)).ok() ?? continue
-        let old = (try std.text.from_utf8(was)).ok() ?? continue
-        let now = (try std.sys.Fs.read_text(file)).ok() ?? continue
-        if now.replace("\r\n", "\n") == old { out.insert(x.path.clone()) }
-    } }
     out
 }
 
@@ -218,32 +226,31 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 /// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
 fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
+    let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
+    for args in words_for(deed, first) { if ask_git(root, args, env) is .Err(why) { return if why.is_empty() { "It ended without a word." } else { why.clone() } } }
+    ""
+}
+
+/// Runs the installed Git with these words. Answers what it prints, or what went wrong, in its words: "" when it says nothing.
+fn ask_git(root: str, args: Vec<str>, env: Vec<str>) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process } {
     let tools = tools_here(["git"], env)
     tools.roots = .Some([root.clone()])
-    let .Some(program) = tools.place("git") else { return "Is Git installed? It wasn't found." }
-    let first = (try git.discover(root)).ok().map({ move r => head_of(r).is_empty() }) ?? false
-    for args in words_for(deed, first) {
-        let c = std.sys.command(program)
-        c.args = args.clone()
-        c.cwd = root.clone()
-        // Nobody is there to answer a question. And a repository is found by where we are, whatever the surroundings say.
-        let own: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
-        for x in env { if !(["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_PREFIX=", "GIT_TERMINAL_PROMPT="].any({ p => x.upper().starts_with(p) })) { own.push(x.clone()) } }
-        c.env = .Some(own)
-        c.timeout_ns = 300_000_000_000
-        let why = try {
-            let _ = std.sys.Process.run(c)?
-            ""
-        } catch {
-            std.sys.Nonzero { output } => {
-                let said = std.text.trim(if output.stderr.trim().is_empty() { output.stdout } else { output.stderr })
-                if said.is_empty() { "It ended without a word." } else if said.len() > 600 { "${said[0..said.floor_char_boundary(600)]}…" } else { said }
-            }
-            std.sys.IoError { kind, .. } => why(kind)
+    let .Some(program) = tools.place("git") else { return .Err("Is Git installed? It wasn't found.") }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.cwd = root.clone()
+    // Nobody is there to answer a question. And a repository is found by where we are, whatever the surroundings say.
+    let own: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
+    for x in env { if !(["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_PREFIX=", "GIT_TERMINAL_PROMPT="].any({ p => x.upper().starts_with(p) })) { own.push(x.clone()) } }
+    c.env = .Some(own)
+    c.timeout_ns = 300_000_000_000
+    try { .Ok(std.sys.Process.run(c)?.stdout) } catch {
+        std.sys.Nonzero { output } => {
+            let said = std.text.trim(if output.stderr.trim().is_empty() { output.stdout } else { output.stderr })
+            .Err(if said.len() > 600 { "${said[0..said.floor_char_boundary(600)]}…" } else { said })
         }
-        if !why.is_empty() { return why }
+        std.sys.IoError { kind, .. } => .Err(why(kind))
     }
-    ""
 }
 
 /// Git calls a conflict settled when the file is staged, whatever is in it.
