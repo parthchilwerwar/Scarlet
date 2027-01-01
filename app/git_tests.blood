@@ -169,6 +169,43 @@ test "a message that was written while Git commits stays for the next one" {
     }
 }
 
+/// How many the parts of the list say that they have.
+fn GitDesk.heads(g: GitDesk) -> str {
+    let out = ""
+    for x in g.k.r.s.git_rows() { if x is .Head { part, n } { out.push("${if part is .Staged { "staged" } else { "open" }} $n ") } }
+    out
+}
+test "all files are staged, also those for which there is no room in the list" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let g = git_desk(d)?
+            // Very many files that Git knows and that are gone from the disk: nothing has to be written for that.
+            let (most, lines) = (project.CHANGES_MOST, "")
+            for i in 0..most + 7 { lines.push("100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\tmany/n$i.txt\n") }
+            g.git(["hash-object", "-w", "--stdin"])
+            let c = std.sys.command("git")
+            c.cwd = d.clone()
+            c.args = ["update-index", "--add", "--index-info"]
+            c.env = .Some(g.env.clone())
+            let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+            child.write_all(std.bytes.of_str(lines)) ?? {}
+            child.close_stdin()
+            let _ = child.close()?
+            g.git(["commit", "-q", "-m", "many"])
+            g.touched([])
+            assert g.heads() == "open ${most + 7} " && (if g.k.r.s.git.now is .Some(r) { r.changes.len() } else { 0 }) == most
+            g.tells(.Git(.PutAll(true)))
+            assert g.heads() == "staged ${most + 7} "
+            g.tells(.Git(.PutAll(false)))
+            assert g.heads() == "open ${most + 7} "
+            g.tells(.Git(.PutAll(true)))
+            g.tells(.Git(.Message("gone")))
+            g.tells(.Git(.Commit))
+            assert g.heads() == ""
+        }?
+    }
+}
+
 test "a merge with a conflict is ended here" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>

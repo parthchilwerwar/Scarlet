@@ -25,6 +25,9 @@ pub struct RepoState {
     pub changes: Vec<Change>
     /// There are so many more.
     pub more: u64
+    /// Of those, so many are staged, and so many have changes that are not.
+    pub more_staged: u64 = 0
+    pub more_open: u64 = 0
     /// Git's own words for the commit that ends a merge; "" when there is none on its way.
     pub words: str
     /// No branch is open: a single commit is, or one is being rebased.
@@ -229,6 +232,12 @@ priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> Repo
     } } }
     if out.changes.len() > CHANGES_MOST {
         out.more = out.changes.len() - CHANGES_MOST
+        // No conflict may be missing.
+        out.changes.sort_by_key { x => (x.open != .Some(.Clash), x.rel.clone()) }
+        for x in out.changes[CHANGES_MOST..] {
+            if x.staged.is_some() { out.more_staged += 1 }
+            if x.open.is_some() { out.more_open += 1 }
+        }
         out.changes.truncate(CHANGES_MOST)
     }
     if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false {

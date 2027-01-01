@@ -78,6 +78,11 @@ fn State.on_git(mut s: State, move m: GitMsg, mut c: ui.Cmds<Msg>) {
             let rels: Vec<str> = []
             // A conflict is settled file by file.
             if s.git.now is .Some(r) { for x in r.changes { if (if take { x.open.is_some() && x.open != .Some(.Clash) } else { x.staged.is_some() }) { rels.push(x.rel.clone()) } } }
+            // Those that are not in the list, for there are too many, belong to all of them as well.
+            if s.git.now is .Some(r) { if (if take { r.more_open } else { r.more_staged }) > 0 && !(take && r.changes.any({ x => x.open == .Some(.Clash) })) {
+                rels.retain { x => x.starts_with("../") }
+                rels.push(".")
+            } }
             if !rels.is_empty() { s.does_git(if take { "Staging" } else { "Unstaging" }, if take { .Stage(rels) } else { .Unstage(rels) }) }
         }
         .Open(rel) => s.open_change(rel, mut c)
@@ -113,7 +118,7 @@ priv fn State.does_git(mut s: State, what: str, move deed: project.Deed) {
     if s.note is .Some(n) { if n.what.starts_with("Git didn't") { s.note = .None } }
     if !s.git.busy.is_empty() || s.git.now.is_none() { return }
     // Git takes what is on the disk. Without a word the last changes would be missing.
-    if deed is .Stage(rels) { for t in s.tabs { if !t.path.is_empty() && t.doc.is_changed() { if project.rel_of(s.root, t.path) is .Some(rel) { if rels.contains(rel) {
+    if deed is .Stage(rels) { for t in s.tabs { if !t.path.is_empty() && t.doc.is_changed() { if project.rel_of(s.root, t.path) is .Some(rel) { if rels.contains(rel) || rels.contains(".") {
         s.tell("${t.name} isn't saved", "Git takes what is on the disk. Save it, then stage it.")
         return
     } } } } }
@@ -123,7 +128,7 @@ priv fn State.does_git(mut s: State, what: str, move deed: project.Deed) {
 pub fn State.can_commit(s: State) -> bool {
     let .Some(r) = s.git.now else { return false }
     if !s.git.busy.is_empty() || s.git.message.trim().is_empty() { return false }
-    let any = !r.words.is_empty()
+    let any = !r.words.is_empty() || r.more_staged > 0
     for x in r.changes {
         if x.open == .Some(.Clash) { return false }
         any = any || x.staged.is_some()
@@ -211,7 +216,7 @@ pub fn State.git_rows(s: State) -> Vec<GitRow> {
             let clash = x.open == .Some(.Clash)
             if match part { .Clash => clash, .Staged => x.staged.is_some(), .Open => x.open.is_some() && !clash } { out.push(.File { nth, part }) }
         }
-        let n = out.len() - at - 1
+        let n = out.len() - at - 1 + match part { .Clash => 0, .Staged => r.more_staged, .Open => r.more_open }
         if n == 0 { out.truncate(at) } else { out[at] = .Head { part, n } }
     }
     out
