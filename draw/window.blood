@@ -89,13 +89,14 @@ fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 /// The keys that work anywhere in the window. Ctrl comes as `cmd` everywhere but on the Mac.
 priv fn keys(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
+    for (key, mods, msg) in zoom_keys() { v.key(key, mods, msg.clone()) }
     if s.key.is_some() { return }
     // The form has its own.
     if (s.crew.form.is_some() || s.settings.open || s.back_to.open || s.room.open) && s.ask.is_none() { return }
     v.key(ch('f'), ctrl, .FindOpen)
     v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
     v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
-    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() || s.sheet.is_some() || s.serve.list.is_some() || s.serve.card.is_some() { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() || s.sheet.is_some() || s.serve.list.is_some() || s.serve.card.is_some() || s.line_box().is_some() || s.shows_sweep() || s.has_cursors() { v.key(.Escape, ui.Mods {}, .Close) }
     if s.ask.is_some() {
         v.key(.Enter, ui.Mods {}, .Files(.Yes))
         return
@@ -120,6 +121,10 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('n'), ctrl, .Files(.New { dir: s.here(), folder: false }))
     v.key(.Tab, ctrl, .Files(.Turn(.Ahead)))
     v.key(.Tab, both, .Files(.Turn(.Back)))
+    v.key(ch('g'), ctrl, .Basic(.LineOpen))
+    v.key(ch('h'), ctrl, .Basic(.SwapOpen))
+    v.key(ch('h'), both, .Basic(.Sweep(.Open)))
+    for alt in [ui.Mods { cmd: true, opt: true }, ui.Mods { opt: true }] { v.key(ch('z'), alt, .Basic(.Wrap)) }
     v.key(ch('g'), both, .Git(.Show))
     v.key(ch('e'), both, s.with_conceal(!s.conceals()))
     v.key(ch('g'), ui.Mods { cmd: true, opt: true }, .Git(.Compare))
@@ -194,15 +199,17 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
             let d = s.tabs[s.at].doc
             let line = d.buf.line_of(d.sel.caret)
-            word(mut v, "at", "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}", st)
+            draw_position(mut v, "Ln ${line + 1}, Col ${d.buf.nth_in_line(d.sel.caret) + 1}")
+            if d.cursors() > 1 { word(mut v, "cursors", "${thousands(d.cursors())} cursors", type_of(12.0, REGULAR, DIM)) }
             let many = d.buf.slice(d.sel.from(), std.num.min(d.sel.to(), d.sel.from() + 100_000))
-            if !many.is_empty() { word(mut v, "many", "${count(many)} chosen", st) }
+            // Of a long choice it says so where there is room for it beside a long line number.
+            if !many.is_empty() && (many.len() < 10_000 || s.mid_w() > 340.0) { word(mut v, "many", "${count(many)} chosen", st) }
             draw_counted(mut v, look, s.tabs[s.at])
             v.space()
             draw_marked(mut v, s.tabs[s.at])
             if d.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            // Who wants to see the speed in a narrow window sees it instead of these.
-            if s.speed_words().is_empty() || s.mid_w() >= 480.0 {
+            // A small window, or one that is drawn larger, has room for the first things only.
+            if s.mid_w() > 340.0 + (if many.is_empty() && d.cursors() == 1 { 0.0f32 } else { 120.0 }) + (if s.speed_words().is_empty() { 0.0f32 } else { 140.0 }) {
                 word(mut v, "indent", if d.indent.tabs { "Tabs" } else { "Spaces: ${d.indent.width}" }, st)
                 word(mut v, "ends", if d.crlf { "CRLF" } else { "LF" }, st)
             }

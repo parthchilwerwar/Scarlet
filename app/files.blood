@@ -33,7 +33,7 @@ pub struct Naming { pub dir: str, pub was: str = "", pub folder: bool = false, p
 
 /// A tab of the last time, until its file has been read.
 @derive(Copy, Eq, Show)
-pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None }
+pub struct Place { pub from: Option<u64> = .None, pub caret: u64 = 0, pub top: f64 = 0.0, pub point: Option<text.Point> = .None, pub line: Option<LineCol> = .None }
 
 pub enum FilesMsg {
     /// Asks the system for a folder.
@@ -237,6 +237,7 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
             if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.choose(i, from, place.caret) }
         }
         if place.point is .Some(p) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_point(i, p) } }
+        if place.line is .Some(x) { if s.tabs[i].page is .Waiting { s.tabs[i].place = place } else { s.to_line(i, x) } }
         return
     }
     s.next_id += 1
@@ -317,6 +318,10 @@ priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
 priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
     if s.then.is_none() { return }
     for t in s.tabs { if t.saving || t.is_unsaved() { return } }
+    if s.is_sweeping() {
+        s.tell(if s.then is .Some(.Quit) { "Scarlet closes when the replacement is done" } else { "The folder opens when the replacement is done" }, "Otherwise some files would be changed and others not. You can stop it.")
+        return
+    }
     match std.mem.take(mut s.then) {
         .Some(.Quit) => s.ending = true
         .Some(.Open(path)) => {
@@ -403,6 +408,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.naming = .None
             s.names = []
             s.pick = .None
+            s.sweep_for()
             s.chat_for()
             s.git_for()
             s.serve_for()
@@ -532,6 +538,11 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .NotShared { path } => s.shared_back(path, "", false)
         .Fetched { path, text: x } => if !s.heard_queue(path, x) { s.heard_talk(path, x) }
         .Peeked { .. } | .Brought { .. } => {}
+        .Rewritten { no, all } => {
+            s.heard_sweep(no, all)
+            // Somebody wanted to leave while it went on. What was written since is asked about.
+            if !s.is_sweeping() && s.ask.is_none() { if std.mem.take(mut s.then) is .Some(x) { s.leave(x, mut c) } }
+        }
     }
 }
 
@@ -543,6 +554,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].page = .Text
             if s.tabs[i].place.from is .Some(from) { s.choose(i, from, s.tabs[i].place.caret) }
             if s.tabs[i].place.point is .Some(p) { s.to_point(i, p) }
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
         }
@@ -551,6 +563,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].doc.locked = true
             s.tabs[i].page = .Large(len)
             s.tabs[i].known = .Some(stamp)
+            if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
         }
         .Binary { len, stamp } => {
             s.tabs[i].page = .Binary(len)
@@ -653,7 +666,7 @@ pub fn State.kept(s: State, places: bool) -> str {
     for t in s.tabs {
         // A name with a line break in it would make two lines.
         if t.path.is_empty() || t.path.contains("\n") || t.fate is .New { continue }
-        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top.to_u64()) }
+        let (caret, top) = if !places { (0u64, 0u64) } else if t.page is .Waiting { (t.place.caret, t.place.top.to_u64()) } else { (t.doc.sel.caret, t.top_in_lines().to_u64()) }
         out.push("tab\t$caret\t$top\t${t.path}\n")
     }
     out

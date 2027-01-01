@@ -62,33 +62,37 @@ fn remark_id() -> ui.Id { ui.key("window").child("remark").child("panel").child(
 
 // Places
 
-/// The row of the picture of a place, counted with the lines that would come.
+/// The first row of the picture of a place, counted with the lines that would come, and with long lines that go on in the next row.
 pub fn Tab.row_of(t: Tab, x: Remark) -> u64 {
-    let line = t.doc.buf.line_of(std.num.min(x.from, t.doc.buf.len()))
-    let before: u64 = 0
-    for i in 0..t.blocks.len() {
-        let k = t.hunks[i]
-        if x.row is .Some(r) { if t.blocks[i].from == x.from { return k.line + before + r } }
-        if k.line > line { break }
-        before += k.rows
+    if x.row is .Some(r) {
+        let before: u64 = 0
+        for i in 0..t.blocks.len() {
+            if t.blocks[i].from == x.from {
+                let at = r
+                if t.doc.wraps() { at = for k in 0..t.folds[i].len() { if t.folds[i][k].0 == r { break k } } else { 0 } }
+                return t.doc.rows_to(t.hunks[i].line) + before + at
+            }
+            before += t.hunks[i].rows
+        }
     }
-    line + before
+    let line = t.doc.buf.line_of(std.num.min(x.from, t.doc.buf.len()))
+    t.doc.rows_to(line) + t.rows_before(line)
 }
 /// The place of a row of the picture.
-priv fn Tab.place_at(t: Tab, n: u64) -> (u64, Option<u64>) {
+fn Tab.place_at(t: Tab, n: u64) -> (u64, Option<u64>) {
     let before: u64 = 0
-    for i in 0..t.blocks.len() {
+    for i in 0..t.hunks.len() {
         let k = t.hunks[i]
-        if n < k.line + before { break }
-        if n < k.line + before + k.rows { return (t.blocks[i].from, .Some(n - k.line - before)) }
+        let at = t.doc.rows_to(k.line) + before
+        if n < at { break }
+        if n < at + k.rows {
+            // A line that the last commit had is none of these: the one behind it.
+            if i >= t.blocks.len() { return (t.doc.buf.line_start(std.num.min(k.line, t.doc.buf.lines() - 1)), .None) }
+            return (t.blocks[i].from, .Some(if t.doc.wraps() { t.folds[i][n - at].0 } else { n - at }))
+        }
         before += k.rows
     }
-    (t.doc.buf.line_start(std.num.min(n - before, t.doc.buf.lines() - 1)), .None)
-}
-priv fn Tab.rows_all(t: Tab) -> u64 {
-    let n = t.doc.buf.lines()
-    for b in t.blocks { n += b.come() }
-    n
+    (t.doc.buf.line_start(t.doc.line_at_row(n - before).0), .None)
 }
 priv fn come_line(b: text.Block, r: u64) -> str {
     let all = b.text.split("\n")
@@ -106,7 +110,7 @@ priv fn Tab.look_up(t: Tab, x: Remark) -> (str, LineIs, u64) {
         if x.row is .Some(r) { if t.blocks[i].from == x.from { return (come_line(t.blocks[i], r), .Comes, k.first + more - less + r + 1) } }
         if k.first > line { break }
         if line < k.line { return (b.line(line).trim_end().clone(), .Goes, line + 1) }
-        more += k.rows
+        more += t.blocks[i].come()
         less += k.line - k.first
     }
     (b.line(line).trim_end().clone(), .Stays, line + more - less + 1)
@@ -412,9 +416,15 @@ fn State.on_remark(mut s: State, move m: RemarkMsg, mut c: ui.Cmds<Msg>) {
         .Step(way) => if s.has_tab() { if std.mem.take(mut s.tabs[s.at].saying) is .Some(x) {
             let t = s.tabs[s.at]
             if !x.loose {
-                let n = t.row_of(x)
-                let to = if way is .Ahead { std.num.min(n + 1, t.rows_all() - 1) } else if n > 0 { n - 1 } else { 0 }
-                let (from, row) = t.place_at(to)
+                // Over the other rows of a long line.
+                let (to, all) = (t.row_of(x), t.doc.rows_all() + t.rows_before(std.u64.MAX))
+                let (from, row) = (x.from, x.row)
+                while from == x.from && row == x.row && (if way is .Ahead { to + 1 < all } else { to > 0 }) {
+                    to = if way is .Ahead { to + 1 } else { to - 1 }
+                    let (f, r) = t.place_at(to)
+                    from = f
+                    row = r
+                }
                 x.from = from
                 x.row = row
             }
@@ -489,10 +499,10 @@ fn State.changed_row(s: State, y: f32) -> Option<u64> {
     let at = y.to_f64() + t.top - CODE_TOP.to_f64()
     if at < 0.0 { return .None }
     let n = (at / CODE_ROW.to_f64()).to_u64()
-    if n >= t.rows_all() { return .None }
+    if n >= t.doc.rows_all() + t.rows_before(std.u64.MAX) { return .None }
     let (from, row) = t.place_at(n)
     let x = Remark { from, row }
-    if t.look_up(x).1 is .Stays { .None } else { .Some(n) }
+    if t.look_up(x).1 is .Stays { .None } else { .Some(t.row_of(x)) }
 }
 /// Left of the number of a changed line.
 fn State.is_beside(s: State, x: f32, y: f32) -> bool { s.has_tab() && x < s.tabs[s.at].gutter() - 18.0 && s.changed_row(y).is_some() }

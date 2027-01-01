@@ -66,6 +66,8 @@ pub enum Job {
     Bring { no: u64, rel: str, dir: str, key: str }
     Thin { dir: str, end: str, own: str, names: Vec<str> }
     Fetch { path: str }
+    /// Other words in some files of the open folder.
+    Rewrite { no: u64, all: Vec<Rewrite> }
 }
 
 pub enum News {
@@ -95,6 +97,7 @@ pub enum News {
     Shared { path: str, text: str }
     NotShared { path: str }
     Fetched { path: str, text: str }
+    Rewritten { no: u64, all: Vec<Rewritten> }
     /// Something happened in these places; empty when nobody knows where. From the watcher.
     /// Of these, `gone` are not there any more.
     Touched { no: u64, rels: Vec<str>, gone: Vec<str> = [] }
@@ -199,6 +202,11 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             []
         }
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
+        .Rewrite { no, all } => {
+            let out: Vec<Rewritten> = []
+            for r in all { out.push(if no == d.no { rewrite(d.root, r) } else { .Left { rel: r.rel.clone(), why: "Another folder was opened." } }) }
+            [News.Rewritten { no, all: out }]
+        }
     }
 }
 
@@ -419,7 +427,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     }
     try {
         if dir_of(to) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
-        std.sys.Fs.write_atomic(to, text)?
+        write_over(to, std.bytes.of_str(text))?
         .Saved { tab, point, stamp: stamp_of(text) }
     } catch { std.sys.IoError { kind, .. } => .NotSaved { tab, why: why(kind) } }
 }

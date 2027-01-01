@@ -34,12 +34,13 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
     for nth in 0..t.hunks.len() {
         let k = t.hunks[nth]
         if past && k.to > k.line {
-            let (a, z) = (std.f32.max(t.y_of(k.line), 0.0), std.f32.min(t.y_of(k.to - 1) + CODE_ROW, h))
+            let (a, z) = (std.f32.max(t.y_of(k.line), 0.0), std.f32.min(t.foot_of(k.to - 1), h))
             if z > a { box(mut v, 0.0, a, w, z - a, ink(lines, BAND_ADDED)) }
         }
-        let gone = k.line - k.first
+        // Counted in rows, for long lines may have several.
+        let gone = t.doc.rows_to(k.line) - t.doc.rows_to(k.first)
         let top = t.y_of(k.first)
-        let mid = row_y(t, k.line + before)
+        let mid = row_y(t, t.doc.rows_to(k.line) + before)
         before += k.rows
         if mid + k.rows.to_f32() * CODE_ROW <= 0.0 || (if gone > 0 { top } else { mid }) >= h { continue }
         if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, BAND_GONE)) }
@@ -49,6 +50,10 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
         let lexer = t.colours.before(t.doc.buf, k.first)
         // A very long one is told in one colour: reading all of it for every picture would take too long.
         let plain = k.rows > 600
+        if t.doc.wraps() {
+            fold_rows(t, nth, if past { t.marks[nth].gone } else { t.blocks[nth].text }, mid, h, mut lexer, plain, mut out)
+            continue
+        }
         let ls = (if past { t.marks[nth].gone } else { t.blocks[nth].text }).split("\n")
         let spans: Vec<syntax.Span> = []
         for i in 0..k.rows {
@@ -66,6 +71,10 @@ fn row_y(t: Tab, row: u64) -> f32 { (CODE_TOP.to_f64() + row.to_f64() * CODE_ROW
 
 /// The minus and plus beside the lines.
 fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
+    if t.doc.wraps() {
+        draw_fold_signs(mut v, t, h)
+        return
+    }
     let x = t.gutter() - 15.0
     let before: u64 = 0
     for k in t.hunks {
@@ -93,9 +102,9 @@ fn draw_hunk_deeds(mut v: ui.View<Msg>, look: Look, t: Tab, w: f32, h: f32) {
     let before: u64 = 0
     for nth in 0..t.hunks.len() {
         let k = t.hunks[nth]
-        let from = if k.line > k.first { t.y_of(k.first) } else { row_y(t, k.line + before) }
+        let from = if k.line > k.first { t.y_of(k.first) } else { row_y(t, t.doc.rows_to(k.line) + before) }
         before += k.rows
-        let tall = (k.line - k.first + k.rows).to_f32() * CODE_ROW
+        let tall = (t.doc.rows_to(k.line) - t.doc.rows_to(k.first) + k.rows).to_f32() * CODE_ROW
         if from + tall <= 4.0 || from >= h { continue }
         // It stays in sight as long as the change is.
         let y = std.f32.min(std.f32.max(from, 2.0), from + tall - 22.0)
@@ -226,7 +235,7 @@ fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
     let (first, last) = if q.span is .Some((a, z)) { (t.doc.buf.line_of(a), t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) } else { (t.line_at(0.0), t.line_at(0.0)) }
     // Over the lines, or under them where there is no room.
     let over = t.y_of(first) - h - 6.0
-    let y = std.f32.clamp(if over >= 4.0 { over } else { t.y_of(last) + CODE_ROW + 6.0 }, 4.0, std.f32.max(s.code_h() - h - 8.0, 4.0))
+    let y = std.f32.clamp(if over >= 4.0 { over } else { t.foot_of(last) + 6.0 }, 4.0, std.f32.max(s.code_h() - h - 8.0, 4.0))
     float(mut v, "quick", std.f32.round(s.width_of(.Files) + std.f32.min(t.gutter(), s.mid_w() - w - 16.0)), TABS_H + std.f32.round(y), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
             field(mut v, look, "q", "What shall change in these lines?", q.words, .Some(.Spark), { mut v =>
@@ -256,6 +265,6 @@ fn draw_quick_lines(mut v: ui.View<Msg>, t: Tab, h: f32) {
     let .Some(q) = t.quick else { return }
     let .Some((a, z)) = q.span else { return }
     let top = std.f32.max(t.y_of(t.doc.buf.line_of(a)), 0.0)
-    let foot = std.f32.min(t.y_of(t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) + CODE_ROW, h)
+    let foot = std.f32.min(t.foot_of(t.doc.buf.line_of(std.num.max(z, a + 1) - 1)), h)
     if foot > top { box(mut v, t.gutter() - 5.0, top, 2.0, foot - top, ink(BLOOD)) }
 }

@@ -8,6 +8,10 @@ pub enum Move { Left, Right, WordLeft, WordRight, Up, Down, PageUp(u64), PageDow
 /// Moves the caret; with `keep` what was chosen grows or shrinks with it.
 pub fn Doc.go(mut d: Doc, m: Move, keep: bool) {
     d.settle()
+    if !d.more.is_empty() {
+        d.steer { mut d => d.go(m, keep) }
+        return
+    }
     let s = d.sel
     // Without Shift, left and right first let go of what is chosen, at that end of it.
     if !keep && !s.is_empty() && m is .Left | .Right {
@@ -36,15 +40,22 @@ pub fn Doc.go(mut d: Doc, m: Move, keep: bool) {
     }
 }
 
-/// Puts the caret at `at`; with `keep` everything from where the choice began to there is chosen.
+/// Puts the caret at `at`; with `keep` everything from where the choice began to there is chosen. Other cursors go.
 pub fn Doc.place(mut d: Doc, at: u64, keep: bool) {
+    d.alone()
     let x = d.buf.snap(at)
     d.sel = Sel { anchor: if keep { d.sel.anchor } else { x }, caret: x }
     d.goal = .None
     d.settle()
 }
 
+priv fn Doc.alone(mut d: Doc) {
+    if !d.more.is_empty() { d.more.clear() }
+    d.whole = false
+}
+
 pub fn Doc.select(mut d: Doc, s: Sel) {
+    d.alone()
     d.sel = Sel { anchor: d.buf.snap(s.anchor), caret: d.buf.snap(s.caret) }
     d.goal = .None
     d.settle()
@@ -52,12 +63,36 @@ pub fn Doc.select(mut d: Doc, s: Sel) {
 pub fn Doc.select_all(mut d: Doc) { d.select(Sel { anchor: 0, caret: d.buf.len() }) }
 
 priv fn Doc.climb(mut d: Doc, by: u64, down: bool, keep: bool) {
+    if d.wraps() {
+        d.climb_rows(by, down, keep)
+        return
+    }
     let line = d.buf.line_of(d.sel.caret)
     let goal = d.goal ?? d.column_of(d.sel.caret)
     let last = d.buf.lines() - 1
     // Past the first line lies its start, past the last its end.
     let to = if !down && line == 0 { 0 } else if down && line == last { d.buf.len() } else {
         d.at_column(if down { std.num.min(line + by, last) } else if line > by { line - by } else { 0 }, goal)
+    }
+    d.place(to, keep)
+    d.goal = .Some(goal)
+}
+
+/// The same where lines go on in the next row: from row to row.
+priv fn Doc.climb_rows(mut d: Doc, by: u64, down: bool, keep: bool) {
+    let line = d.buf.line_of(d.sel.caret)
+    let goal = d.goal ?? d.row_column(d.sel.caret)
+    let _ = d.count_line(line)
+    let (nth, last) = (d.row_at(d.sel.caret).0, d.buf.lines() - 1)
+    let more = d.rows_in(line) - 1 - nth
+    let to = if !down && line == 0 && nth == 0 { 0 } else if down && line == last && more == 0 { d.buf.len() } else if if down { by <= more } else { by <= nth } {
+        d.at_row_column(line, if down { nth + by } else { nth - by }, goal)
+    } else if by == 1 {
+        d.at_row_column(if down { line + 1 } else { line - 1 }, if down { 0 } else { std.u64.MAX }, goal)
+    } else {
+        let row = d.rows_to(line) + nth
+        let (l, n) = d.line_at_row(if down { row + by } else if row > by { row - by } else { 0 })
+        d.at_row_column(l, n, goal)
     }
     d.place(to, keep)
     d.goal = .Some(goal)
@@ -89,16 +124,6 @@ pub fn Buffer.right_of(b: Buffer, at: u64) -> u64 {
     if at >= end { return b.line_start(line + 1) }
     let s = b.slice(at, b.snap(std.num.min(end, at + NEAR)))
     at + std.text.next_grapheme(s, 0)
-}
-
-/// `at`, or the start of the character it is inside of.
-pub fn Buffer.whole(b: Buffer, at: u64) -> u64 {
-    let x = b.snap(at)
-    let end = b.line_end(b.line_of(x))
-    if x > end { return end }
-    if x == end || x == 0 { return x }
-    let l = b.left_of(x)
-    if b.right_of(l) > x { l } else { x }
 }
 
 // Words

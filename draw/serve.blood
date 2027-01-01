@@ -27,6 +27,10 @@ fn draw_faults(mut v: ui.View<Msg>, t: Tab, first: u64, end: u64, w: f32) -> Vec
             let (start, stop) = (b.line_start(n), b.line_end(n))
             let l = b.line(n)
             let (p, q) = (std.num.max(x.from, start) - start, std.num.min(std.num.min(x.to, stop) - std.num.min(start, stop), l.len()))
+            if t.doc.wraps() {
+                if q > p || n == b.line_of(x.from) { underline(mut v, t, n, std.num.min(p, l.len()), q, ink(tint(x.grave)), t.y_of(end)) }
+                continue
+            }
             let left = std.f32.max(t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))), t.gutter() - 4.0)
             // One about nothing, as a missing sign at the end of a line, gets the width of a letter.
             let right = std.f32.min(std.f32.max(t.x_of(t.doc.widths.column_in(l, q)), t.x_of(t.doc.widths.column_in(l, std.num.min(p, l.len()))) + CELL * 0.8), w)
@@ -44,12 +48,13 @@ fn draw_faults(mut v: ui.View<Msg>, t: Tab, first: u64, end: u64, w: f32) -> Vec
     }
     for (n, i) in told {
         let x = t.faults[i].1
-        let left = t.x_of(t.doc.column_of(b.line_end(n))) + CELL * 3.0
+        let stop = t.spot_of(b.line_end(n))
+        let left = stop.x + CELL * 3.0
         if left > w - 60.0 || left < t.gutter() { continue }
-        out.push(Spotted { nth: n, grave: x.grave, x: left, y: t.y_of(n) + 3.0 })
+        out.push(Spotted { nth: n, grave: x.grave, x: left, y: stop.y + 3.0 })
         let words = x.words.split("\n")[0].clone()
         if words.len() > 300 { words = words[0..words.floor_char_boundary(300)].clone() }
-        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + 21.0, y: t.y_of(n), w: std.f32.max(w - left - 21.0 - BAR_W, 1.0), h: CODE_ROW }, color: ink(tint(x.grave), 0.75), font: ui.Font.sized(12.5, REGULAR) })
+        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + 21.0, y: stop.y, w: std.f32.max(w - left - 21.0 - BAR_W, 1.0), h: CODE_ROW }, color: ink(tint(x.grave), 0.75), font: ui.Font.sized(12.5, REGULAR) })
     }
     out
 }
@@ -156,7 +161,8 @@ priv fn kind_of(n: u64) -> (str, u32) {
 }
 
 fn draw_offers(mut v: ui.View<Msg>, s: State, t: Tab, l: Offered) {
-    let row = t.y_of(t.doc.buf.line_of(l.start))
+    let begun = t.spot_of(l.start)
+    let row = begun.y
     if row < 0.0 - CODE_ROW * 0.5 || row > s.code_h() { return }
     let n = std.num.min(l.rows.len(), OFFER_ROWS)
     // As wide as the longest needs, about: what they are may be cut.
@@ -164,7 +170,7 @@ fn draw_offers(mut v: ui.View<Msg>, s: State, t: Tab, l: Offered) {
     for i in l.rows { long = std.num.max(long, l.all[i].label.len() + (if l.all[i].more.is_empty() { 0 } else { std.num.min(l.all[i].more.len(), 30) + 3 })) }
     let w = std.f32.min(std.f32.clamp(long.to_f32() * 7.8 + 64.0, 220.0, OFFER_W), s.mid_w() - 24.0)
     let h = n.to_f32() * OFFER_ROW + 10.0
-    let x = std.f32.clamp(t.x_of(t.doc.column_of(l.start)) - 38.0, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
+    let x = std.f32.clamp(begun.x - 38.0, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
     let y = if row + CODE_ROW + 4.0 + h <= s.code_h() || row < h { row + CODE_ROW + 4.0 } else { row - h - 4.0 }
     float(mut v, "offers", std.f32.round(s.width_of(.Files) + x), std.f32.round(TABS_H + y), w, h) { v =>
         let first = std.num.min((l.top / OFFER_ROW).to_u64(), l.rows.len())
@@ -206,7 +212,8 @@ const CARD_IN: f32 = 12.0
 priv fn on_card(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 { height_of(mut v, look, p, room) - (if p.kind is .Code(_) { CODE_HEAD + 6.0 } else { 0.0 }) }
 
 fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Card) {
-    let row = t.y_of(t.doc.buf.line_of(x.from))
+    let begun = t.spot_of(x.from)
+    let row = begun.y
     if row < 0.0 - CODE_ROW * 0.5 || row > s.code_h() { return }
     let room = std.f32.min(CARD_W, s.mid_w() - 32.0) - CARD_IN * 2.0
     // What is wrong comes first, and set in for its sign.
@@ -228,7 +235,7 @@ fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Card) {
     let inner = all - 7.0 + 18.0
     let h = std.f32.min(inner, CARD_H)
     let w = std.f32.min(broad, room) + CARD_IN * 2.0
-    let left = std.f32.clamp(t.x_of(t.doc.column_of(x.from)) - CARD_IN, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
+    let left = std.f32.clamp(begun.x - CARD_IN, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
     // Over the line, so that what is written next can be seen; under it where there is no room.
     let y = if row - h - 3.0 >= 2.0 { row - h - 3.0 } else { row + CODE_ROW + 3.0 }
     let top = std.f32.min(x.top, inner - h)

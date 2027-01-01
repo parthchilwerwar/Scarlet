@@ -1,0 +1,406 @@
+/// The basics of every editor, with real keys: going to a line, replacing, several cursors, the size of everything, long lines.
+namespace scarlet
+
+/// A letter at a time, as fingers do it.
+fn Rig.types(mut r: Rig, words: str) { for c in words.chars() {
+    let one: str = ""
+    std.text.push_char(mut one, c)
+    r.turn(.Commit { text: one })
+} }
+priv fn counted(n: u64) -> str {
+    let out: str = ""
+    for i in 1..n + 1 { out.push("line $i\n") }
+    out
+}
+
+// Going to a line
+
+test "Ctrl+G goes to a line while it is written, Enter stays there, Escape goes back" {
+    let r = rig_of(counted(500))
+    r.hit(.Right)
+    r.turn(.Wheel { x: 500.0, y: 300.0, dy: 440.0 })
+    let was = (r.sel(), r.s.tabs[0].top)
+    r.ctrl('g')
+    assert r.s.line_box().is_some() && !r.s.typing
+    r.types("32")
+    assert r.sel() == text.Sel.at(r.s.tabs[0].doc.buf.line_start(31))
+    r.types("0:3")
+    assert r.sel() == text.Sel.at(r.s.tabs[0].doc.buf.line_start(319) + 2)
+    let y = r.s.tabs[0].y_of(319)
+    assert y > 0.0 && y < r.s.code_h()
+    r.hit(.Escape)
+    assert r.s.line_box().is_none() && r.s.typing && (r.sel(), r.s.tabs[0].top) == was
+    r.ctrl('g')
+    r.types("7")
+    r.hit(.Enter)
+    assert r.s.line_box().is_none() && r.s.typing
+    r.types("x")
+    assert r.s.tabs[0].doc.buf.line(6) == "xline 7"
+}
+
+test "a line past the end is the last one, and what is no line changes nothing" {
+    let r = rig_of("one\ntwo\nthree")
+    r.hit(.Down)
+    r.ctrl('g')
+    r.types("99999999999999999999999999")
+    assert r.sel() == text.Sel.at(8)
+    r.types("x")
+    assert r.sel() == text.Sel.at(4)
+    // It waits for something that it understands.
+    r.hit(.Enter)
+    assert r.s.line_box().is_some() && r.words() == "one\ntwo\nthree"
+    r.hit(.Escape)
+    assert r.s.line_box().is_none() && r.sel() == text.Sel.at(4)
+    r.ctrl('g')
+    r.types("0:99")
+    assert r.sel() == text.Sel.at(3)
+    // A press in the text goes on from there.
+    r.press(r.s.width_of(.Files) + 56.0 + CELL * 2.2, TABS_H + CODE_TOP + 4.0)
+    assert r.s.line_box().is_none() && r.sel() == text.Sel.at(2) && r.s.typing
+    // Nothing is open: nothing to go to.
+    let none = rig(State {})
+    none.ctrl('g')
+    assert none.s.basics.line.is_none()
+}
+
+test "a name with a line behind it" {
+    assert name_and_line("main.rs") == ("main.rs", .None) && name_and_line("") == ("", .None)
+    assert name_and_line("main.rs:12") == ("main.rs", .Some(LineCol { line: 12 }))
+    assert name_and_line(" src/main.rs:12:5: ") == ("src/main.rs", .Some(LineCol { line: 12, col: 5 }))
+    assert name_and_line("v2:120") == ("v2", .Some(LineCol { line: 120 })) && name_and_line(":7") == ("", .Some(LineCol { line: 7 }))
+    assert name_and_line("v2") == ("v2", .None) && name_and_line("2024") == ("2024", .None)
+    assert name_and_line("a:b") == ("a:b", .None)
+    // While it is written.
+    assert name_and_line("main.rs:") == ("main.rs:", .None) && name_and_line("main.rs:12:").1 == .Some(LineCol { line: 12 })
+}
+
+test "Ctrl+P goes to a line of the file, open or not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for n in ["/p/a.rs", "/p/b.rs"] { std.sys.Fs.write(n, std.bytes.of_str("one\n\ttwo é three\nend\n"))? }
+        let k = Desk { r: rig(State {}), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.does(.Row("a.rs"))
+        k.r.s.names = ["a.rs", "b.rs"]
+        k.r.ctrl('p')
+        k.r.types("b.rs:2:8")
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.tab().name == "b.rs" && k.tab().doc.buf.slice(0, k.tab().doc.sel.caret) == "one\n\ttwo é "
+        // The open one, by its name or without.
+        k.r.ctrl('p')
+        k.r.types("b:3")
+        k.r.hit(.Enter)
+        assert k.r.s.tabs.len() == 2 && k.tab().doc.buf.line_of(k.tab().doc.sel.caret) == 2
+        k.r.ctrl('p')
+        k.r.types(":1:2")
+        k.r.hit(.Enter)
+        assert k.tab().name == "b.rs" && k.tab().doc.sel == text.Sel.at(1)
+    }
+}
+
+// Replacing in the file
+
+test "a long choice in Hindi is cut at a character for finding, not through one" {
+    let hindi: str = ""
+    for _ in 0u64..80 { hindi.push("न") }
+    let r = rig_of(hindi)
+    r.ctrl('a')
+    r.ctrl('f')
+    let assert .Some(f) = r.s.find
+    assert f.query.text.len() == 201
+    r.hit(.Escape)
+    r.ctrl('a')
+    r.s.root = "/p"
+    r.ctrl_shift('f')
+    let assert .Some(p) = r.s.pick
+    assert p.text.len() == 201
+}
+
+test "Enter in the lower row replaces one after the other, and the new words aren't looked through again" {
+    let r = rig_of("cat Cat
+concat
+cat")
+    r.ctrl('h')
+    r.types("cat")
+    let assert .Some(f) = r.s.find
+    assert f.swap && f.hits.len() == 4 && r.sel() == text.Sel { anchor: 0, caret: 3 }
+    // The words to find are there now, so it goes on with the other half.
+    r.ctrl('h')
+    r.types("catcat")
+    assert r.words() == "cat Cat
+concat
+cat"
+    r.hit(.Enter)
+    assert r.words() == "catcat Cat
+concat
+cat" && r.sel() == text.Sel { anchor: 7, caret: 10 }
+    r.hit(.Enter)
+    assert r.words() == "catcat catcat
+concat
+cat" && r.sel().from() == 17
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .FindWord, mut c)
+    r.hit(.Enter)
+    r.hit(.Enter)
+    assert r.words() == "catcat catcat
+concat
+catcat"
+    // Each of them is a step of its own.
+    r.hit(.Escape)
+    assert r.s.find.is_none() && r.s.typing
+    r.ctrl('z')
+    assert r.words() == "catcat catcat
+concat
+cat"
+    r.ctrl('z')
+    assert r.words() == "catcat Cat
+concat
+cat"
+}
+
+test "all of them at once are one step, as large and small and as whole words as they were looked for" {
+    let words = "cat Cat\nconcat\ncat"
+    for (case, word, want) in [(false, false, "dog dog\ncondog\ndog"), (true, false, "dog Cat\ncondog\ndog"), (false, true, "dog dog\nconcat\ndog"), (true, true, "dog Cat\nconcat\ndog")] {
+        let r = rig_of(words)
+        r.hit(.End, CTRL)
+        r.ctrl('h')
+        r.types("cat")
+        let c = ui.Cmds.new<Msg>()
+        if case { on(mut r.s, .FindCase, mut c) }
+        if word { on(mut r.s, .FindWord, mut c) }
+        r.ctrl('h')
+        r.types("dog")
+        r.hit(.Enter, CTRL)
+        assert r.words() == want
+        r.hit(.Escape)
+        r.ctrl('z')
+        assert r.words() == words
+        r.ctrl('y')
+        assert r.words() == want
+    }
+}
+
+test "replacing all keeps what is in sight where it is, and the caret at its word" {
+    let r = rig_of(counted(3000))
+    r.ctrl('g')
+    r.types("2000")
+    r.hit(.Enter)
+    r.hit(.End)
+    let (top, y) = (r.s.tabs[0].top, r.s.tabs[0].y_of(1999))
+    r.ctrl('h')
+    r.types("line")
+    // Looking for it went on from the caret, and that is where it stays.
+    let line = r.s.tabs[0].doc.buf.line_of(r.sel().caret)
+    let was = r.s.tabs[0].top
+    r.ctrl('h')
+    r.types("a longer row")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    assert r.s.tabs[0].doc.buf.line(2999) == "a longer row 3000" && r.s.tabs[0].doc.buf.line_of(r.sel().caret) == line
+    assert r.s.tabs[0].top == was && (top > 0.0) && y > 0.0
+    let assert .Some(f) = r.s.find
+    assert told_of(r.s, f) == ("3,000 replaced", true)
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    let assert .Some(f) = r.s.find
+    assert told_of(r.s, f).0 == "Nothing to change"
+}
+
+test "what can only be read isn't replaced, and it is said" {
+    let r = rig_of("cat")
+    r.s.tabs[0].doc.locked = true
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.hit(.Enter)
+    assert r.words() == "cat" && r.s.note.is_some()
+    r.s.note = .None
+    r.hit(.Enter, CTRL)
+    assert r.words() == "cat" && r.s.note.is_some()
+}
+
+test "proposals beside what is replaced move along, the others are dropped and it is said" {
+    let r = rig_of("one cat\ntwo\nthree cat\nfour\n")
+    let b = r.s.tabs[0].doc.buf
+    r.s.tabs[0].put_blocks([text.Block { from: b.line_start(1), to: b.line_start(2), text: "TWO\n" }, text.Block { from: b.line_start(2), to: b.line_start(3), text: "THREE\n" }])
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.types("horse")
+    r.hit(.Enter, CTRL)
+    let t = r.s.tabs[0]
+    assert t.blocks.len() == 1 && t.proposed() == "one horse\nTWO\nthree horse\nfour\n"
+    let assert .Some(n) = r.s.note
+    assert n.what == "A proposed change was dropped"
+}
+
+test "replacing all in random texts gives what replacing in a plain string gives, and undo the first text" (seed: u64, mut t: std.Tape) {
+    let words: str = ""
+    for _ in 0..t.pick(200) { words.push(["ab", "a", "b", "é", "\n", " ", "aa"][t.pick(7)]) }
+    let (i, k) = (t.pick(5), t.pick(5))
+    let (find, with) = (["a", "ab", "aa", "é", "b a"][i].clone(), ["", "a", "aba", "é\u{301}", "नमस्ते"][k].clone())
+    let r = rig_of(words)
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.SwapOpen), mut c)
+    on(mut r.s, .FindCase, mut c)
+    on(mut r.s, .FindText(find.clone()), mut c)
+    on(mut r.s, .Basic(.SwapText(with.clone())), mut c)
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    assert r.words() == words.replace(find, with)
+    on(mut r.s, .Undo, mut c)
+    assert r.words() == words
+}
+
+test "what is found doesn't hide behind the bar that finds" {
+    let r = rig_of(counted(500).replace("line 300\n", "here\n").replace("line 280\n", "here\n"))
+    r.hit(.End, CTRL)
+    r.ctrl('h')
+    r.types("here")
+    for _ in 0u64..4 {
+        r.hit(.Enter, ui.Mods { shift: true })
+        let y = r.s.tabs[0].y_of(r.s.tabs[0].doc.buf.line_of(r.sel().caret))
+        assert y >= r.s.find_h() && y + CODE_ROW <= r.s.code_h()
+    }
+}
+
+// Several cursors
+
+priv const ALT: ui.Mods = ui.Mods { opt: true }
+/// Presses where line `line` and column `col` are.
+priv fn Rig.press_at(mut r: Rig, line: u64, col: u64, mods: ui.Mods = ui.Mods {}) {
+    let t = r.s.tabs[r.s.at]
+    let (x, y) = (t.gutter() + col.to_f32() * CELL + 1.0, t.y_of(line) + 6.0)
+    if mods == (ui.Mods {}) {
+        r.press(r.s.width_of(.Files) + x, TABS_H + y)
+        return
+    }
+    // The toolkit's made-up pointer has no keys held, so what the text makes of such a press is asked directly.
+    for kind in [ui.InputKind.Down { button: .Left, clicks: 1 }, .Up { button: .Left }] {
+        let e = ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods, time_ns: 0 }
+        if code_input(e, r.s.hold.is_some(), false) is .Send(m) {
+            let c = ui.Cmds.new<Msg>()
+            on(mut r.s, m.clone(), mut c)
+        }
+    }
+    r.show()
+}
+
+test "Ctrl+D, Ctrl+Shift+L and Alt with a press make cursors, all of them write, and Escape leaves one" {
+    let r = rig_of("cat = 1\nwrite(cat)\nconcat\ncat")
+    r.ctrl('d')
+    r.ctrl('d')
+    assert r.s.tabs[0].doc.cursors() == 2 && r.sel() == text.Sel { anchor: 14, caret: 17 }
+    r.types("dog")
+    assert r.words() == "dog = 1\nwrite(dog)\nconcat\ncat"
+    r.hit(.Left, ui.Mods { cmd: true, shift: true })
+    r.hit(.Backspace)
+    assert r.words() == " = 1\nwrite()\nconcat\ncat"
+    r.ctrl('z')
+    r.ctrl('z')
+    r.ctrl('z')
+    assert r.words() == "cat = 1\nwrite(cat)\nconcat\ncat" && r.s.tabs[0].doc.cursors() == 2
+    r.hit(.Escape)
+    assert r.s.tabs[0].doc.cursors() == 1 && r.sel() == text.Sel { anchor: 14, caret: 17 } && r.s.typing
+    r.ctrl_shift('l')
+    assert r.s.tabs[0].doc.cursors() == 4
+    r.press_at(3, 0)
+    assert r.s.tabs[0].doc.cursors() == 1 && r.sel() == text.Sel.at(26)
+    r.press_at(1, 3, ALT)
+    r.press_at(0, 2, ui.Mods { opt: true, cmd: true })
+    r.types("-")
+    assert r.words() == "ca-t = 1\nwri-te(cat)\nconcat\n-cat"
+    // A press on one takes it away again.
+    r.press_at(0, 3, ALT)
+    r.types("+")
+    assert r.words() == "ca-t = 1\nwri-+te(cat)\nconcat\n-+cat"
+}
+
+test "Ctrl+Alt+Down and Up add a line each, and what is copied from several goes back to several" {
+    let r = rig_of("one\ntwo\nthree\n")
+    r.hit(.Down, ui.Mods { cmd: true, opt: true })
+    r.hit(.Down, ui.Mods { cmd: true, shift: true })
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel.at(4), text.Sel.at(8)]
+    r.hit(.End, SHIFT)
+    r.ctrl('c')
+    assert r.clip == "one\ntwo\nthree"
+    r.hit(.End)
+    r.types("=")
+    r.ctrl('v')
+    assert r.words() == "one=one\ntwo=two\nthree=three\n"
+    // As many lines as cursors from another program: one each. Otherwise everybody gets everything.
+    r.clip = "1\r\n2\r\n3\r\n"
+    r.ctrl('v')
+    assert r.words() == "one=one1\ntwo=two2\nthree=three3\n"
+    r.clip = "x\ny"
+    r.ctrl('v')
+    assert r.words() == "one=one1x\ny\ntwo=two2x\ny\nthree=three3x\ny\n"
+}
+
+test "all that the bar found can be chosen, as it looked for it" {
+    let r = rig_of("Cat cat\nconcat")
+    r.ctrl('f')
+    r.types("cat")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.AllSame), mut c)
+    assert r.s.tabs[0].doc.cursors() == 3
+    on(mut r.s, .Backspace(.Char), mut c)
+    assert r.words() == " \ncon"
+}
+
+test "going to a line, finding and a press each leave one cursor" {
+    let r = rig_of("a\na\na\n")
+    r.ctrl('d')
+    r.ctrl_shift('l')
+    assert r.s.tabs[0].doc.cursors() == 3
+    r.ctrl('g')
+    r.types("2")
+    assert r.s.tabs[0].doc.cursors() == 1
+    r.hit(.Enter)
+    r.ctrl_shift('l')
+    r.ctrl('f')
+    r.hit(.Enter)
+    assert r.s.tabs[0].doc.cursors() == 1
+}
+
+test "what is offered is written at every cursor where its beginning stands" {
+    let d = text.Doc.new("pri\n  pri\nx\n")
+    d.place(3, false)
+    d.add_cursor(text.Sel.at(11))
+    d.add_cursor(text.Sel.at(9))
+    d.put_alike(text.Edit { from: 6, to: 9, text: "println" })
+    assert d.text() == "println\n  println\nx\n" && d.cursors() == 3
+}
+
+priv fn Rig.pulls(mut r: Rig, line: u64, col: u64, clicks: u32) {
+    let t = r.s.tabs[r.s.at]
+    let (x, y) = (t.gutter() + col.to_f32() * CELL + 1.0, t.y_of(line) + 6.0)
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.PressMore { x, y, clicks }), mut c)
+    // As long as the button is down the clock asks where the pointer is.
+    on(mut r.s, .PullOn, mut c)
+    on(mut r.s, .Release, mut c)
+}
+test "a cursor that is pressed away leaves the others alone, and a word that is added stays whole" {
+    let r = rig_of("one\ntwo\nthree counters\n")
+    r.pulls(2, 1, 1)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel.at(9)]
+    r.pulls(2, 1, 1)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0)]
+    r.pulls(2, 9, 1)
+    r.pulls(2, 9, 2)
+    assert r.s.tabs[0].doc.all_chosen() == [text.Sel.at(0), text.Sel { anchor: 14, caret: 22 }]
+}
+
+test "replacing one place leaves what other cursors have alone" {
+    let r = rig_of("cat and dog\ncat")
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.types("cow")
+    assert r.sel() == text.Sel { anchor: 0, caret: 3 }
+    r.s.tabs[0].doc.add_cursor(text.Sel { anchor: 8, caret: 11 })
+    r.s.tabs[0].doc.add_cursor(text.Sel { anchor: 0, caret: 3 })
+    assert r.s.tabs[0].doc.cursors() == 2
+    r.hit(.Enter)
+    assert r.words() == "cow and dog\ncat"
+}

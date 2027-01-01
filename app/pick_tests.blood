@@ -200,3 +200,22 @@ test "Enter never opens what was found for the words before" {
     answer(mut r, r.s.seek_no, ["src/scan.rs", "src/main.rs"], false)
     assert r.s.pick.is_none() && r.s.tabs[r.s.at].name == "scan.rs"
 }
+
+test "the keys that open the picker work in it, too: once more goes on, another one changes what it is for" {
+    let r = rig_of("cat")
+    r.s.root = "/p"
+    r.s.names = ["a.rs", "b.rs", "c.rs"]
+    r.ctrl('p')
+    r.ctrl('p')
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Files && p.at == 1
+    r.ctrl_shift('p')
+    r.types("sav")
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Commands && p.text == "sav"
+    r.ctrl_shift('f')
+    r.types("x")
+    r.ctrl_shift('h')
+    let assert .Some(p) = r.s.pick
+    assert p.kind is .Words && p.swap && p.text == "x"
+}

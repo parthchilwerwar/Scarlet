@@ -1,0 +1,53 @@
+namespace scarlet
+
+test "Ctrl with plus, minus and zero change the size, which is kept, and stop at the ends" {
+    let r = rig_of("one")
+    r.ctrl('=')
+    assert r.s.zoom() == 110 && r.s.settings.prefs.zoom == 110
+    r.hit(ch('+'), ui.Mods { cmd: true, shift: true })
+    assert r.s.zoom() == 120
+    for _ in 0u64..9 { r.ctrl('+') }
+    assert r.s.zoom() == 160
+    r.ctrl('0')
+    assert r.s.zoom() == 100
+    for _ in 0u64..9 { r.ctrl('-') }
+    assert r.s.zoom() == 75
+    // What was written into the file by hand counts as near as it can be.
+    r.s.settings.prefs = Prefs { zoom: 900 }
+    assert r.s.zoom() == 160
+    r.ctrl('-')
+    assert r.s.zoom() == 145
+    // Also while something else has the keyboard.
+    r.hit(ch('p'), ui.Mods { cmd: true, shift: true })
+    r.ctrl('0')
+    assert r.s.zoom() == 100 && r.s.pick.is_some()
+}
+
+test "a notch of the wheel with Ctrl is one step, and a touchpad needs as far" {
+    let s = State { folder: "made-up" }
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, .Basic(.ZoomWheel(-40.0)), mut c)
+    assert s.zoom() == 110
+    for _ in 0u64..5 { on(mut s, .Basic(.ZoomWheel(4.0)), mut c) }
+    assert s.zoom() == 110
+    on(mut s, .Basic(.ZoomWheel(4.0)), mut c)
+    assert s.zoom() == 100
+}
+
+test "where both panels don't fit, one gives way, the other can be had, and both are back with the room" {
+    let s = State { folder: "made-up" }
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, .Resized { w: 562.0, h: 375.0, scale: 1.0, focused: true }, mut c)
+    assert !s.files.shown && s.agent.shown && s.mid_w() >= 280.0
+    on(mut s, .Toggle(.Files), mut c)
+    assert s.files.shown && !s.agent.shown && s.mid_w() >= MID_MIN
+    on(mut s, .Toggle(.Agent), mut c)
+    assert !s.files.shown && s.agent.shown
+    on(mut s, .Resized { w: 900.0, h: 600.0, scale: 1.0, focused: true }, mut c)
+    assert s.files.shown && s.agent.shown
+    // A panel that the person closed stays closed.
+    on(mut s, .Toggle(.Files), mut c)
+    on(mut s, .Resized { w: 562.0, h: 375.0, scale: 1.0, focused: true }, mut c)
+    on(mut s, .Resized { w: 900.0, h: 600.0, scale: 1.0, focused: true }, mut c)
+    assert !s.files.shown && s.agent.shown
+}

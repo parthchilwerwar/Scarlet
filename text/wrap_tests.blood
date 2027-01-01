@@ -1,0 +1,184 @@
+/// Lines that go on in the next row: against breaking them sign by sign, and against counting everything anew after each edit.
+namespace scarlet.text
+
+/// Where the rows of `s` begin after the first, found as simply as it can be.
+priv fn plain_cuts(w: Widths, s: str, cols: u64) -> Vec<u64> {
+    let signs: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let n = std.text.next_grapheme(s, i)
+        signs.push((i, n))
+        i = n
+    }
+    let lead: u64 = 0
+    while lead < s.len() && (s.byte(lead) == ' ' || s.byte(lead) == '\t') { lead += 1 }
+    let hang = std.num.min(w.column_in(s, lead).to_u64(), cols / 2)
+    let out: Vec<u64> = []
+    let row: u64 = 0
+    loop {
+        let from = if out.is_empty() { 0.0f32 } else { hang.to_f32() }
+        // How many signs fit.
+        let (x, k) = (from, row)
+        while k < signs.len() {
+            let one = w.of(s[signs[k].0..signs[k].1], x)
+            if x + one > cols.to_f32() && k > row { break }
+            x += one
+            k += 1
+        }
+        if k == signs.len() { return out }
+        if s.byte(signs[k].0) == ' ' && s.byte(signs[k].0 - 1) != ' ' {
+            if k + 1 == signs.len() { return out }
+            row = k + 1
+        } else {
+            let j = k
+            while j > row && !s[signs[j - 1].0..signs[j - 1].1].ends_with(" ") { j -= 1 }
+            let wide = if j > row { w.column_in(s[signs[row].0..signs[j - 1].1], std.u64.MAX, from) - from } else { 0.0 }
+            let early = out.is_empty() && j > 0 && signs[j - 1].1 <= lead
+            row = if j > row && !early && wide * 2.0 > cols.to_f32() - from { j } else { k }
+        }
+        out.push(signs[row].0)
+    }
+}
+priv fn signs_of(mut t: std.Tape, n: u64, ends: bool) -> str {
+    let out: str = ""
+    for _ in 0..n {
+        let k = t.pick(if ends { 13 } else { 12 })
+        out.push(["a", "b", "word", " ", " ", "é", "न", "longerword", "  ", "\t", "👍", "(x, y) ", "\n"][k])
+    }
+    out
+}
+priv fn cuts_in(d: Doc, line: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in d.rows_of(line, 1, std.u64.MAX) { out.push(p.from) }
+    out
+}
+
+test "rows break where breaking sign by sign breaks them" (seed: u64, mut t: std.Tape) {
+    let w = Widths {}
+    w.learn("न", 1.5)
+    for _ in 0u64..40 {
+        let s = signs_of(mut t, t.pick(40), false)
+        let cols = 3 + t.pick(25)
+        let cuts: Vec<u64> = []
+        for (_, p) in folded(w, s, cols) { if p.from > 0 { cuts.push(p.from) } }
+        assert cuts == plain_cuts(w, s, cols)
+    }
+}
+
+/// What is kept about rows agrees with itself, and with a text that was counted anew.
+priv fn is_right(d: Doc) {
+    let n = d.buf.lines()
+    assert d.wrap.rows.len() == n
+    let (sum, guessed) = (0u64, 0u64)
+    for l in 0..n {
+        assert d.rows_to(l) == sum
+        assert d.line_at_row(sum) == (l, 0)
+        assert d.line_at_row(sum + d.rows_in(l) - 1) == (l, d.rows_in(l) - 1)
+        sum += d.rows_in(l)
+        if d.wrap.rows[l] & GUESS != 0 { guessed += 1 } else { assert d.rows_in(l) == d.cut_up(l).len() + 1 }
+        assert cuts_in(d, l) == d.cut_up(l)
+    }
+    assert d.rows_all() == sum && d.wrap.guessed == guessed
+    assert d.line_at_row(sum + 5).0 == n - 1
+}
+priv fn some_edit(mut d: Doc, mut t: std.Tape) {
+    let n = d.buf.len()
+    match t.pick(9) {
+        0 | 1 | 2 => {
+            d.place(t.pick(n + 1), false)
+            d.type_text(signs_of(mut t, 1 + t.pick(3), true))
+        }
+        3 => {
+            d.place(t.pick(n + 1), false)
+            d.place(std.num.min(d.sel.caret + t.pick(60), n), true)
+            d.insert(signs_of(mut t, t.pick(6), true), .Other)
+        }
+        4 => { let _ = d.undo_once() }
+        5 => { let _ = d.redo_once() }
+        6 => {
+            for _ in 0u64..3 { d.add_cursor(Sel.at(d.buf.whole(t.pick(n + 1)))) }
+            d.insert(signs_of(mut t, 2, true), .Other)
+        }
+        7 => d.backspace(.Word)
+        _ => d.newline()
+    }
+}
+
+test "after any edits the rows are those of the text counted anew" (seed: u64, mut t: std.Tape) {
+    let d = Doc.new(signs_of(mut t, 90, true))
+    d.wrap_at(4 + t.pick(30))
+    let _ = d.count_on(t.pick(2000))
+    for _ in 0u64..24 {
+        some_edit(mut d, mut t)
+        match t.pick(6) {
+            0 => { let _ = d.count_on(t.pick(200)) }
+            1 => { let _ = d.count_line(t.pick(d.buf.lines())) }
+            2 => if t.pick(4) == 0 {
+                // Only a width that wasn't thought before makes them be counted again.
+                let (was, now) = (d.widths.of("é", 0.0), if t.pick(2) == 0 { 1.0f32 } else { 2.0 })
+                d.widths.learn("é", now)
+                assert d.heed_widths() == (was != now)
+            }
+            _ => {}
+        }
+        is_right(d)
+    }
+    assert d.count_on(std.u64.MAX)
+    is_right(d)
+}
+
+test "in a very long line only the rows at an edit are worked out, and all of them are right" (seed: u64, mut t: std.Tape) {
+    let long = signs_of(mut t, 500, false)
+    let d = Doc.new("first\n  $long\nlast $long")
+    d.wrap_at(10 + t.pick(40))
+    d.wrap.far = 300
+    d.guess_all()
+    assert d.count_on(std.u64.MAX) && d.wrap.long.len() == 2
+    assert d.count_on(std.u64.MAX) && d.wrap.long.len() == 2
+    for _ in 0u64..12 {
+        some_edit(mut d, mut t)
+        let _ = d.count_on(std.u64.MAX)
+        for l in 0..d.buf.lines() { assert cuts_in(d, l) == d.cut_up(l) && d.rows_in(l) == d.cut_up(l).len() + 1 }
+        assert d.rows_to(d.buf.lines()) == d.rows_all()
+    }
+}
+
+test "up and down go from row to row, and back to the column they began in" (seed: u64, mut t: std.Tape) {
+    let d = Doc.new(signs_of(mut t, 120, true))
+    d.wrap_at(4 + t.pick(20))
+    let _ = d.count_on(std.u64.MAX)
+    for _ in 0u64..30 {
+        let at = d.buf.whole(t.pick(d.buf.len() + 1))
+        d.place(at, false)
+        let (nth, p) = d.row_at(d.sel.caret)
+        let row = d.rows_to(d.buf.line_of(d.sel.caret)) + nth
+        let col = d.row_column(d.sel.caret)
+        assert col >= p.col && (col <= d.wrap_cols().to_f32() + 1.0 || p.to - p.from < 30)
+        d.go(.Down, false)
+        if row + 1 == d.rows_all() {
+            assert d.sel.caret == d.buf.len()
+            continue
+        }
+        assert d.rows_to(d.buf.line_of(d.sel.caret)) + d.row_at(d.sel.caret).0 == row + 1
+        d.go(.Up, false)
+        assert d.rows_to(d.buf.line_of(d.sel.caret)) + d.row_at(d.sel.caret).0 == row
+        assert (d.row_column(d.sel.caret) - col).abs() < 0.01
+        let by = 1 + t.pick(9)
+        d.go(.PageDown(by), false)
+        assert d.sel.caret == d.buf.len() || d.rows_to(d.buf.line_of(d.sel.caret)) + d.row_at(d.sel.caret).0 == std.num.min(row + by, d.rows_all() - 1)
+    }
+}
+
+test "a long text that becomes a shorter one is counted on from its start" {
+    let long: str = ""
+    for i in 0u64..3000 { long.push("line $i\n") }
+    let d = Doc.new(long)
+    d.wrap_at(20)
+    assert d.count_on(std.u64.MAX)
+    d.select_all()
+    let short: str = ""
+    for i in 0u64..900 { short.push("the line $i is longer than twenty letters\n") }
+    d.paste(short)
+    // Not all of the new ones are counted at once. Of the first ten the row ends right behind "longer".
+    assert d.wrap.guessed > 0 && d.count_on(std.u64.MAX) && d.rows_all() == 901 + 900 * 2 - 10
+}

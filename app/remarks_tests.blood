@@ -266,3 +266,32 @@ test "a remark with an @ in it, as decorators have, goes out at once like any ot
         assert k.r.s.chat.busy && k.wrote().ends_with("Leave @lib/cache.py and @b.rs alone") && k.open_ones() == ""
     }
 }
+
+test "with long lines that go on in the next row a remark is at its line, and the keys go line by line" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        put("/p/long.rs", "first\n${"word ".repeat(80)}\nthird\nfourth\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["long.rs"] }))
+        k.does(.Row("long.rs"))
+        k.tells(.Basic(.Wrap))
+        k.r.show()
+        k.r.s.chat.without = "long.rs"
+        let _ = k.takes([read("long.rs"), edit("long.rs", "third\n", "${"new ".repeat(80)}\nnewer\n")])
+        k.r.show()
+        let i = k.r.s.at
+        k.r.s.tabs[i].doc.place(0, false)
+        k.remark(.Here)
+        let out: str = ""
+        for _ in 0..7 {
+            let assert .Some(x) = k.r.s.tabs[i].saying
+            let (from, row) = k.r.s.tabs[i].place_at(k.r.s.tabs[i].row_of(x))
+            assert from == x.from && row == x.row
+            out.push("${x.line}:${if x.quote.len() > 6 { x.quote[0..6].clone() } else { x.quote.clone() }}|")
+            k.remark(.Step(.Ahead))
+        }
+        assert out == "1:first|2:word w|3:third|3:new ne|4:newer|5:fourth|6:|"
+        for _ in 0..9 { k.remark(.Step(.Back)) }
+        let assert .Some(x) = k.r.s.tabs[i].saying
+        assert x.line == 1 && x.quote == "first"
+    }
+}
