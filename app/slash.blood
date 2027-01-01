@@ -232,6 +232,15 @@ fn State.slash_commands(s: State) -> Vec<Command> {
         out.push(Command { name: "Find the cause of a bug", msg: .Slash(.Begin("debug")) })
     }
     out.push(Command { name: if s.settings.prefs.conceal { "Show all of a reply" } else { "Show only what matters of a reply" }, msg: s.with_conceal(!s.conceals()) })
+    // The buttons below a reply, for who has no mouse.
+    if s.agent.shown && !s.chat.busy && s.chat.talk.said.len() > 0 {
+        let i = s.chat.talk.said.len() - 1
+        let x = s.chat.talk.said[i]
+        if !x.mine {
+            if x.end is (.Stopped | .Failed(_)) && !(x.end is .Failed(.Full | .Enough)) { out.push(Command { name: "Retry", msg: .Chat(.Retry) }) }
+            if !x.text.is_empty() { out.push(Command { name: "Copy the last reply", msg: .Chat(.CopyReply(i)) }) }
+        }
+    }
     for d in s.deeds.all {
         out.push(Command { name: "Use /${d.name}", msg: .Slash(.Begin(d.name.clone())) })
         out.push(Command { name: "Edit /${d.name}", msg: .Slash(.Edit(d.name.clone())) })

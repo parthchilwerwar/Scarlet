@@ -176,3 +176,29 @@ test "in the box for a key Ctrl+A chooses all of it, and the next key takes its 
     r.hit(.Backspace)
     assert r.w.a11y.speak(key_id()).contains("empty")
 }
+priv fn lists(scene: str, name: str) -> bool { commands(pretend(scene)).any({ c => c.name == name }) }
+test "what the buttons below a reply do is in the list of commands, too" {
+    assert lists("trouble", "Retry") && !lists("chat", "Retry")
+    assert lists("chat", "Copy the last reply") && !lists("bare", "Copy the last reply")
+}
+test "the models for an agent can be listed from the keyboard" {
+    let r = rig(pretend("form"))
+    r.turn(.Focus { id: model_id() })
+    r.hit(.Down)
+    assert r.s.menu.is_some()
+}
+test "words that a search begins with are all chosen: the next key takes their place" {
+    for bar in [true, false] {
+        let id = if bar { find_id() } else { pick_id() }
+        let r = rig(pretend("chat"))
+        r.s.tabs[r.s.at].doc.select(text.Sel { anchor: 0, caret: 2 })
+        let first = r.s.tabs[r.s.at].doc.buf.slice(0, 2)
+        r.show()
+        if bar { r.ctrl('f') } else { r.hit(ch('f'), ui.Mods { cmd: true, shift: true }) }
+        assert r.w.a11y.speak(id).contains(first)
+        r.turn(.Commit { text: "li" })
+        r.turn(.Commit { text: "st" })
+        let now: str = if r.s.find is .Some(f) { f.query.text.clone() } else if r.s.pick is .Some(p) { p.text.clone() } else { "nothing" }
+        assert now == "list"
+    }
+}
