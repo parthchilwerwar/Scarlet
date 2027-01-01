@@ -259,6 +259,14 @@ fn State.search(mut s: State) {
     s.find = .Some(f)
 }
 
+/// Whether exactly this is chosen because the bar found it.
+fn State.is_hit(s: State, h: text.Hit) -> bool {
+    let .Some(f) = s.find else { return false }
+    if text.has_hit(f.hits, h) { return true }
+    // Of very many only the first are kept.
+    f.hits.len() >= HITS_MOST && h.from >= f.hits[f.hits.len() - 1].to && s.tabs[s.at].doc.buf.find_all(f.query, 1, h.from, h.from + 1) == [h]
+}
+
 /// The bar that finds.
 priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     if !s.has_tab() { return }
@@ -289,9 +297,9 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 fn State.find_next(mut s: State, past: bool, back: bool) {
     let .Some(f) = s.find else { return }
     let sel = s.tabs[s.at].doc.sel
-    let at = text.hit_from(f.hits, if past && !sel.is_empty() { sel.to() } else { sel.from() }, back)
-    if at is .Some(i) {
-        let h = f.hits[i]
+    let at = if past && !sel.is_empty() { sel.to() } else { sel.from() }
+    let next = if f.hits.len() < HITS_MOST { text.hit_from(f.hits, at, back).map({ move i => f.hits[i] }) } else { s.tabs[s.at].doc.buf.hit_near(f.query, f.hits, at, back) }
+    if next is .Some(h) {
         s.tabs[s.at].doc.select(text.Sel { anchor: h.from, caret: h.to })
         s.reveal()
         s.wake()
