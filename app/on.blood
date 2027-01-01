@@ -58,6 +58,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     s.tend_servers()
     s.fit_shell()
     s.tend_card()
+    s.tend_room()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -120,6 +121,9 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             } else if s.settings.open {
                 s.leave_settings(mut c)
                 return
+            } else if s.room.open {
+                s.on_room(.Close, mut c)
+                return
             } else if s.guest.typing.is_some() { s.guest.typing = .None } else if s.crew.form.is_some() {
                 s.leave_form(mut c)
                 return
@@ -155,7 +159,7 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.key.is_some() { c.focus(key_id()) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.key.is_some() { c.focus(key_id()) } else if s.room.open { c.focus(room_row_id(s.room.first)) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat.

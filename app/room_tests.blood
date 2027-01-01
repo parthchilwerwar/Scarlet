@@ -71,3 +71,133 @@ test "a text that was cut without a word is told, once" {
         assert k.r.s.note.is_none()
     }
 }
+
+fn Desk.room(mut k: Desk, move m: RoomMsg) needs { std.sys.Fs } {
+    k.tells(.Room(m))
+    k.settle()
+}
+/// What the page shows, one line for each row.
+priv fn Desk.rows(k: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in k.r.s.room.rows { out.push("${x.name}${if x.gone { " -" } else { "" }}${if x.pin { " *" } else { "" }}") }
+    out
+}
+/// The question that waits to be asked, as the thread that asks gets it.
+priv fn Desk.sent_shares(mut k: Desk) -> Vec<agent.Share> {
+    for a in std.mem.replace(mut k.r.s.chat.asks, []) { if a is .Say { talk, model, hands, by, lore, bounds, .. } { return agent.shares_of(talk, hands, by, lore, bounds, agent.of_whom(k.r.s.in_use(), model)) } }
+    []
+}
+/// A talk in which the agent read two files, and is done.
+priv fn looked_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    put("/p/b.rs", "bee bee bee\n".repeat(900))?
+    k.asks("Look at it")
+    let (no, _) = k.question()
+    k.hear(.Steps { no, steps: [agent.Step { id: "1", name: "read_file", args: "{\"path\":\"b.rs\"}" }, agent.Step { id: "2", name: "search", args: "{\"words\":\"two\"}" }] })
+    k.looks()
+    let (no, _) = k.question()
+    k.hear(.Words { no, text: "Done." })
+    k.hear(.Done { no, end: .Whole })
+    k
+}
+
+test "the page shows what the next question sends, to the letter" {
+    provide { std.sys.MemFs } {
+        let k = looked_desk()?
+        k.type_in("And now?")
+        k.r.s.serve.trusted = ["/p"]
+        k.r.s.lore.words = "Four spaces."
+        k.room(.Open)
+        // The largest first.
+        assert k.rows()[0] == "Read b.rs" && k.rows().contains("a.rs") && k.rows().contains("What the project says about itself") && k.rows().contains("Scarlet's rules") && k.rows().contains("12 tools and how to use them")
+        for i in 1..k.r.s.room.rows.len() { assert k.r.s.room.rows[i - 1].tokens >= k.r.s.room.rows[i].tokens }
+        let sum: u64 = 0
+        for (_, n) in k.r.s.room.sums { sum += n }
+        assert sum + 20 > k.r.s.room.all && sum < k.r.s.room.all + 20
+        let (t, h) = k.r.s.going_out()
+        let before = k.r.s.shares_in(t, h)
+        k.r.hit(.Escape)
+        assert !k.r.s.room.open && k.r.w.focused() == ask_id()
+        k.r.hit(.Enter)
+        k.settle()
+        assert k.sent_shares() == before
+        // While the agent works it is the talk as it stands.
+        k.room(.Open)
+        assert k.rows()[0] == "Read b.rs" && k.r.s.room.rows.len() > 8
+    }
+}
+
+test "a file or a result is looked at, taken out and put back, with the keyboard too" {
+    provide { std.sys.MemFs } {
+        let k = looked_desk()?
+        k.r.s.chat.talk.said[1].used = agent.Used { into: 9000, out: 100 }
+        k.room(.Open)
+        assert k.r.w.focused() == room_row_id(0)
+        k.r.hit(.Enter)
+        assert k.sheet().contains("bee\nbee bee") && k.r.s.room.open
+        k.r.hit(.Escape)
+        assert k.r.s.sheet.is_none() && k.r.s.room.open && k.r.w.focused() == room_row_id(0)
+        // Out of it: nothing of the file goes, and the page says so. What the service counted holds no longer.
+        k.r.hit(.Delete)
+        assert k.rows()[k.rows().len() - 1] == "Read b.rs -" && k.r.s.chat.talk.said[1].used == agent.Used {} && !agent.sent_words(k.r.s.to_send(), .Open).contains("bee\nbee bee")
+        assert k.r.s.chat.talk.said[1].steps[0].result.contains("bee\nbee bee")
+        // It is in the kept file like that.
+        k.settle()
+        let id = k.r.s.chat.talk.id.clone()
+        let assert .Some(x) = agent.talk_in(id, on_disk("${k.r.s.chat.dir}/$id.jsonl"))
+        assert x.said[1].steps[0].gone && x.said[1].steps[0].result.contains("bee\nbee bee")
+        // It can still be read, and comes back to stay.
+        let spot = agent.Spot.Step { said: 1, nth: 0 }
+        k.room(.Look(.Results, "Read b.rs", spot))
+        assert k.sheet().contains("bee\nbee bee")
+        k.r.hit(.Escape)
+        k.room(.Back(spot))
+        assert k.rows()[0] == "Read b.rs *" && !k.r.s.chat.talk.said[1].steps[0].gone
+        k.room(.To(0))
+        k.r.hit(ch('p'))
+        assert k.rows()[0] == "Read b.rs"
+        k.r.hit(ch('p'))
+        assert k.rows()[0] == "Read b.rs *"
+        // The file of the person's own message, and the one that would go with the next.
+        k.room(.Out(.Extra { said: 0, nth: 0 }))
+        k.room(.Out(.Extra { said: k.r.s.chat.talk.said.len(), nth: 0 }))
+        assert k.r.s.chat.talk.said[0].extras[0].gone && k.r.s.chat.without == "a.rs" && !agent.sent_words(k.r.s.to_send(), .Open).contains("one\ntwo")
+        // Down to the last row and no further.
+        for _ in 0..20 { k.r.hit(.Down) }
+        assert k.r.w.focused() == room_row_id(k.r.s.room.rows.len() - 1)
+        for _ in 0..20 { k.r.hit(.Up) }
+        assert k.r.w.focused() == room_row_id(0)
+    }
+}
+
+test "what is pinned stays when the room gets narrow" {
+    provide { std.sys.MemFs } {
+        let k = looked_desk()?
+        k.room(.Pin(.Step { said: 1, nth: 0 }))
+        k.room(.Close)
+        k.r.s.chat.service.room = 8000
+        k.asks("And?")
+        let (no, t) = k.question()
+        assert no > 0 && t.said[1].steps[0].sent().contains("bee\nbee bee") && !t.said[1].steps[0].gone
+        k.hear(.Done { no, end: .Whole })
+        k.room(.Pin(.Step { said: 1, nth: 0 }))
+        k.r.s.chat.service.room = 4000
+        k.asks("And?")
+        let (_, t) = k.question()
+        assert t.said[1].steps[0].most > 0 && t.said[1].steps[0].sent().len() < 9000 && k.r.s.chat.talk.said[1].steps[0].result.contains("bee\nbee bee")
+    }
+}
+
+test "the page says what is not known" {
+    provide { std.sys.MemFs } {
+        let k = looked_desk()?
+        k.room(.Open)
+        let (big, why) = k.r.s.room_words()
+        assert big.starts_with("About ") && !big.contains(" of ") && why.contains("Nobody says how much m can read") && why.contains("16k")
+        k.r.s.chat.size = sized(k, 32_768)
+        k.room(.To(0))
+        let (big, why) = k.r.s.room_words()
+        assert big.contains(" of 32k tokens") && why == "m can read 32k tokens at once. Ollama says so."
+        assert k.r.w.a11y.speak(k.r.w.focused()).starts_with("Read b.rs, button, Results of tools, about ")
+    }
+}

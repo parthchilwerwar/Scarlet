@@ -68,18 +68,37 @@ pub struct Turn {
     pub thoughts: Thoughts = Thoughts {}
 }
 /// The messages as they go out. Two from the same side in a row are one.
-pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "", b: Bounds = Bounds {}) -> Vec<Turn> {
+pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "", b: Bounds = Bounds {}) -> Vec<Turn> { laid_out(t, h, by, lore, b, false).0 }
+/// The turns, and with `list` what their words are made of: put one behind the other, these are the words of the turns.
+fn laid_out(t: Talk, h: Hands, by: Option<Persona>, lore: str, b: Bounds, list: bool) -> (Vec<Turn>, Vec<Share>) {
+    let parts: Vec<Share> = []
     let out: Vec<Turn> = [Turn { who: "system", words: rules(h, by, lore, b) }]
+    if list {
+        parts.push(Share { kind: .Rules, name: "Scarlet's rules", words: rules(h, .None, "", b) })
+        if !lore.is_empty() { parts.push(Share { kind: .Project, name: "What the project says about itself", words: "\n\n$lore" }) }
+        if by is .Some(p) { parts.push(Share { kind: .Rules, name: "What you told ${p.name}", words: orders_of(p) }) }
+    }
     let sent: Vec<Extra> = []
     let names: std.Map<str, bool> = std.Map.new()
     let n: u64 = 0
-    for i in 0..t.said.len() {
+    let before = t.before()
+    if !before.is_empty() {
+        let words: str = ""
+        for p in before { words.push(p.words) }
+        out.push(Turn { who: "user", words })
+        if list { for p in before { parts.push(p.clone()) } }
+    }
+    for i in t.begins()..t.said.len() {
         let x = t.said[i]
         let words: str = ""
-        for e in x.extras {
+        let mine: Vec<Share> = []
+        for k in 0..x.extras.len() {
+            let e = x.extras[k]
             // The same text twice is a waste.
             let again = !e.gone && sent.any({ x => x.name == e.name && x.from == e.from && x.to == e.to && x.text == e.text })
-            words.push(e.sent(again))
+            let w = e.sent(again)
+            words.push(w)
+            if list { mine.push(Share { kind: if e.is_command() { .Talk } else { .Files }, name: e.label(), words: w, spot: .Extra { said: i, nth: k }, gone: e.gone, pin: e.pin }) }
             if !again && !e.gone { sent.push(e.clone()) }
         }
         words.push(x.text)
@@ -103,11 +122,17 @@ pub fn turns(t: Talk, h: Hands, by: Option<Persona> = .None, lore: str = "", b: 
         }
         if out[last].who == who && out[last].steps.is_empty() && steps.is_empty() {
             out[last].words.push("\n\n$words")
+            if list { parts.push(Share { kind: .Talk, name: "", words: "\n\n" }) }
             out[last].thoughts = Thoughts {}
         } else { out.push(Turn { who, words, steps: steps.clone(), thoughts: x.thoughts.clone() }) }
+        if list {
+            if !x.text.is_empty() { mine.push(Share { kind: .Talk, name: if x.mine { "What you wrote" } else { "What the agent wrote" }, words: x.text.clone() }) }
+            for p in mine { parts.push(p.clone()) }
+            for k in 0..steps.len() { parts.push(Share { kind: .Results, name: steps[k].heading(), words: steps[k].sent(), spot: .Step { said: i, nth: k }, gone: steps[k].gone, pin: steps[k].pin }) }
+        }
         for s in steps { out.push(Turn { who: "tool", words: s.sent(), to: s.id.clone(), bad: s.refused || !s.done }) }
     }
-    out
+    (out, parts)
 }
 /// A number for the tag around somebody else's words, which these words don't hold: so they can't end it, however long somebody
 /// tried. The same words always get the same one.

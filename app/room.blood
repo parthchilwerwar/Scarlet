@@ -4,20 +4,201 @@ namespace scarlet
 pub struct Room {
     /// The page is open.
     pub open: bool = false
+    /// Everything that the next question sends, the largest first, and then what was taken out.
+    pub rows: Vec<RoomRow> = []
+    /// The same by kind, in tokens.
+    pub sums: Vec<(agent.Sort, u64)> = []
+    /// So many tokens in all, and whether the service counted most of them.
+    pub all: u64 = 0
+    pub counted: bool = false
+    /// The first row in sight.
+    pub first: u64 = 0
+    /// What the rows were made of.
+    priv mark: u64 = 0
 }
+@derive(Eq, Show)
+pub struct RoomRow { pub sort: agent.Sort, pub name: str, pub tokens: u64, pub spot: agent.Spot = .Nowhere, pub gone: bool = false, pub pin: bool = false }
 
 pub enum RoomMsg {
     Open
     Close
+    /// The keyboard goes to a row, or the list moves on by so many.
+    To(u64)
+    Further(i64)
+    /// The words of a row. Out of the talk, back into it, and pinned or not.
+    Look(agent.Sort, str, agent.Spot)
+    Out(agent.Spot)
+    Back(agent.Spot)
+    Pin(agent.Spot)
     /// The talk is made shorter; the words say what has to stay in it.
     Compact(str)
 }
 
-fn State.on_room(mut s: State, move m: RoomMsg, mut _c: ui.Cmds<Msg>) {
+const ROOM_W: f32 = 660.0
+const ROOM_ROW: f32 = 34.0
+const ROOM_ROWS: u64 = 10
+/// What stands above the list, and below it.
+const ROOM_TOP: f32 = 158.0
+const ROOM_FOOT: f32 = 52.0
+/// So many rows are seen at once.
+fn State.room_fit(s: State) -> u64 {
+    let most = std.num.min(std.num.max(s.room.rows.len(), 4), ROOM_ROWS)
+    std.num.min(std.num.max(((s.h - 40.0 - ROOM_TOP - ROOM_FOOT) / ROOM_ROW).to_u64(), 2), most)
+}
+fn State.room_h(s: State) -> f32 { s.room_fit().to_f32() * ROOM_ROW + ROOM_TOP + ROOM_FOOT }
+fn room_row_id(i: u64) -> ui.Id { ui.key("window").child("room").child("panel").child("in").child("list").child("r$i").child("s") }
+
+fn State.on_room(mut s: State, move m: RoomMsg, mut c: ui.Cmds<Msg>) {
     match move m {
-        .Open => s.room.open = true
-        .Close => s.room.open = false
+        .Open => {
+            if s.ask.is_some() || s.key.is_some() || s.crew.form.is_some() { return }
+            // A guest keeps its memory to itself. What goes to it can be read.
+            if s.has_guest() {
+                on(mut s, .Chat(.Show), mut c)
+                return
+            }
+            s.menu = .None
+            s.pick = .None
+            s.chat.hint = .None
+            s.hush()
+            s.room.open = true
+            s.room.first = 0
+            s.room.mark = 0
+            s.tend_room()
+            c.focus(room_row_id(0))
+        }
+        .Close => {
+            s.room.open = false
+            s.room.rows = []
+            s.go_home(mut c)
+        }
+        .To(i) => if i < s.room.rows.len() {
+            let fit = s.room_fit()
+            if i < s.room.first { s.room.first = i } else if i >= s.room.first + fit { s.room.first = i + 1 - fit }
+            c.focus(room_row_id(i))
+        }
+        .Further(by) => {
+            let most = s.room.rows.len() - std.num.min(s.room_fit(), s.room.rows.len())
+            s.room.first = std.num.min(std.num.max(s.room.first.to_i64() + by, 0).to_u64(), most)
+        }
+        .Look(sort, name, spot) => {
+            let words: str = ""
+            let (t, h) = s.going_out()
+            for x in s.shares_in(t, h) { if x.kind == sort && x.name == name && x.spot == spot { words.push("${if words.is_empty() { "" } else { "\n\n" }}${x.words.trim()}") } }
+            // What was taken out can still be read.
+            if spot is .Step { said, nth } { if said < s.chat.talk.said.len() { if s.chat.talk.said[said].steps[nth].gone { words = s.chat.talk.said[said].steps[nth].result.clone() } } }
+            if spot is .Extra { said, nth } { if said < s.chat.talk.said.len() { if s.chat.talk.said[said].extras[nth].gone { words = s.chat.talk.said[said].extras[nth].text.clone() } } }
+            s.read_words(name, words)
+        }
+        .Out(spot) => if !s.drop_unsent(spot) { s.change_spot(spot, true, false) }
+        // Otherwise it would be the first to go when room is needed again.
+        .Back(spot) => s.change_spot(spot, false, true)
+        .Pin(spot) => s.change_spot(spot, false, !s.is_pinned(spot))
         .Compact(_) => {}
+    }
+}
+priv fn State.is_pinned(s: State, at: agent.Spot) -> bool {
+    let all = s.chat.talk.said
+    match at {
+        .Extra { said, nth } => if said < all.len() { if nth < all[said].extras.len() { return all[said].extras[nth].pin } }
+        .Step { said, nth } => if said < all.len() { if nth < all[said].steps.len() { return all[said].steps[nth].pin } }
+        .Nowhere => {}
+    }
+    false
+}
+/// What belongs to the message that is being written isn't in the talk yet.
+priv fn State.drop_unsent(mut s: State, at: agent.Spot) -> bool {
+    let .Extra { said, nth } = at else { return false }
+    if s.chat.busy || said != s.chat.talk.said.len() { return false }
+    let here = s.to_send()
+    let n = here.said[here.said.len() - 1].extras.len() - s.chat.chips.len()
+    if nth < n { match s.here_file() { .Whole(rel) | .Lines(rel, _, _) => s.chat.without = rel, _ => {} } } else if nth - n < s.chat.chips.len() { let _ = s.chat.chips.remove(nth - n) ?? return true }
+    true
+}
+/// What the service counted holds only for what was there when it counted, and what a model thought only behind the very same words.
+priv fn State.change_spot(mut s: State, at: agent.Spot, gone: bool, pin: bool) {
+    let n = s.chat.talk.said.len()
+    match at {
+        .Extra { said, nth } => if said < n { if nth < s.chat.talk.said[said].extras.len() {
+            let moved = s.chat.talk.said[said].extras[nth].gone != gone
+            s.chat.talk.said[said].extras[nth].gone = gone
+            s.chat.talk.said[said].extras[nth].pin = pin
+            if moved { s.chat.talk.recount(said) }
+        } }
+        .Step { said, nth } => if said < n { if nth < s.chat.talk.said[said].steps.len() {
+            let moved = s.chat.talk.said[said].steps[nth].gone != gone
+            s.chat.talk.said[said].steps[nth].gone = gone
+            s.chat.talk.said[said].steps[nth].pin = pin
+            if moved { s.chat.talk.recount(said) }
+        } }
+        .Nowhere => return
+    }
+    s.keep_talk()
+}
+
+/// What the next question sends of the talk, as it would go out, and what stands before it.
+fn State.going_out(s: State) -> (agent.Talk, agent.Hands) {
+    let t = s.to_send()
+    let h = s.hands(if s.chat.busy { t.used() } else { 0 })
+    let _ = t.make_room(agent.room_for(s.in_use()), s.around(h))
+    (t, h)
+}
+fn State.shares_in(s: State, t: agent.Talk, h: agent.Hands) -> Vec<agent.Share> { agent.shares_of(t, h, s.who(), s.lore_now(), s.bounds(), agent.of_whom(s.in_use(), s.model())) }
+/// Keeps the page right while the talk goes on. That is work with a long one, so it is done when something came or went, and not
+/// for every word of a reply.
+fn State.tend_room(mut s: State) {
+    if !s.room.open { return }
+    let ch = s.chat
+    let (steps, marks) = (0u64, 0u64)
+    for x in ch.talk.said {
+        for e in x.steps {
+            steps += 1
+            marks += (if e.done { 1u64 } else { 0 }) + (if e.gone { 3u64 } else { 0 }) + (if e.pin { 7u64 } else { 0 })
+        }
+        for e in x.extras { marks += (if e.gone { 11u64 } else { 0 }) + (if e.pin { 13u64 } else { 0 }) }
+    }
+    let here = match s.here_file() { .Whole(rel) => "$rel ${s.tabs[s.at].doc.rev()}", .Lines(rel, a, z) => "$rel $a $z ${s.tabs[s.at].doc.rev()}", _ => "" }
+    let now = std.hash.wyhash(std.bytes.of_str("${ch.talk.id} ${ch.talk.said.len()} ${ch.talk.briefs.len()} $steps $marks ${ch.busy} ${ch.chips.len()} ${ch.words.buf.len()} $here ${ch.service.url} ${s.model()} ${ch.size.room} ${s.bounds()} ${s.lore.words.len()} ${s.plans()}"), 1)
+    if now == s.room.mark { return }
+    s.room.mark = now
+    s.weigh_room()
+}
+priv fn State.weigh_room(mut s: State) {
+    let (t, h) = s.going_out()
+    let all = s.shares_in(t, h)
+    let rows: Vec<RoomRow> = []
+    let (bytes, blank) = (0u64, 0u64)
+    for x in all {
+        if x.name.is_empty() { blank += x.words.len() } else if x.spot is .Nowhere {
+            let at = for i in 0..rows.len() { if rows[i].sort == x.kind && rows[i].name == x.name && rows[i].spot is .Nowhere { break i } } else { rows.len() }
+            if at == rows.len() { rows.push(RoomRow { sort: x.kind, name: x.name.clone(), tokens: 0 }) }
+            rows[at].tokens += x.words.len()
+        } else { rows.push(RoomRow { sort: x.kind, name: x.name.clone(), tokens: x.words.len(), spot: x.spot, gone: x.gone, pin: x.pin }) }
+        bytes += x.words.len()
+    }
+    // The parts are estimated from their length, and together they are as much as the whole is known to be.
+    let sum = std.num.max(t.tokens(s.around(h)), 1)
+    for i in 0..rows.len() { rows[i].tokens = (rows[i].tokens.to_f64() * sum.to_f64() / std.num.max(bytes - blank, 1).to_f64() + 0.5).to_u64() }
+    let sums: Vec<(agent.Sort, u64)> = []
+    for k in agent.SORTS {
+        let n: u64 = 0
+        for r in rows { if r.sort == k { n += r.tokens } }
+        if n > 0 { sums.push((k, n)) }
+    }
+    rows.sort_by_key { x => (x.gone, std.u64.MAX - x.tokens) }
+    s.room.rows = rows
+    s.room.sums = sums
+    s.room.all = sum
+    s.room.counted = t.said.any({ x => x.used.into > 0 })
+    s.room.first = std.num.min(s.room.first, s.room.rows.len() - std.num.min(s.room_fit(), s.room.rows.len()))
+}
+/// How much there is room for, in words, and how sure that is.
+fn State.room_words(s: State) -> (str, str) {
+    let (known, guess) = (s.in_use().room, agent.room_for(s.in_use()))
+    let name = if s.model().is_empty() { "the model" } else { s.model() }
+    let who = match s.size_known().by { .Ollama => "Ollama says so.", .LlamaCpp => "llama.cpp says so.", .LmStudio => "LM Studio says so.", _ => "" }
+    if known == 0 { ("About ${short(s.room.all)} tokens", "Nobody says how much $name can read, so Scarlet is careful and takes it for ${short(guess)}. You can set the number with the service.") } else {
+        ("${if s.room.counted { "" } else { "About " }}${short(s.room.all)} of ${short(known)} tokens", "$name can read ${short(known)} tokens at once. $who".trim().clone())
     }
 }
 

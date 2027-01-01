@@ -99,6 +99,8 @@ pub struct Talk {
     pub guest: str = ""
     pub session: str = ""
     pub said: Vec<Said> = []
+    /// What goes out instead of its beginning; the last one counts, and those before it are for going back.
+    pub briefs: Vec<Brief> = []
 }
 
 /// How many steps the last question has taken.
@@ -180,7 +182,7 @@ pub fn Trouble.can_retry(t: Trouble) -> bool { !(t is .Full | .Enough | .NoKey |
 // Kept in the app's folder: a line about the talk, then one for each message
 
 @derive(std.Json)
-struct Head { scarlet: u64, title: str, who: u64 = 0, guest: str = "", session: str = "" }
+struct Head { scarlet: u64, title: str, who: u64 = 0, guest: str = "", session: str = "", briefs: Vec<Brief> = [] }
 /// What is read of a line; `Said.row` writes it.
 @derive(std.Json)
 struct Row { mine: bool, text: str, extras: Vec<Extra>, end: str, steps: Vec<Step> = [], thoughts: Thoughts = Thoughts {}, used: Used = Used {}, cost: u64 = 0 }
@@ -190,7 +192,7 @@ pub struct Rows { priv lines: Vec<str> = [], priv marks: Vec<u64> = [] }
 pub fn Rows.new() -> Rows { Rows {} }
 pub fn Rows.follow(mut r: Rows, t: Talk) {
     if r.lines.is_empty() { r.lines.push("") }
-    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who, guest: t.guest.clone(), session: t.session.clone() })
+    r.lines[0] = std.json.encode(Head { scarlet: 1, title: t.title.clone(), who: t.who, guest: t.guest.clone(), session: t.session.clone(), briefs: t.briefs.clone() })
     r.marks.truncate(t.said.len())
     r.lines.truncate(t.said.len() + 1)
     for i in 0..t.said.len() {
@@ -247,7 +249,7 @@ pub fn title_in(line: str) -> Option<str> { head_in(line).map({ move h => h.titl
 pub fn talk_in(id: str, kept: str) -> Option<Talk> {
     let rows = kept.split("\n")
     let h = head_in(rows[0])?
-    let out = Talk { id: id.clone(), title: h.title, who: h.who, guest: h.guest, session: h.session }
+    let out = Talk { id: id.clone(), title: h.title, who: h.who, guest: h.guest, session: h.session, briefs: h.briefs }
     for i in 1..rows.len() {
         if std.Result.ok(try std.json.decode<Row>(rows[i])) is .Some(r) {
             let end = match r.end { "stopped" => End.Stopped, "cut" => End.Failed(if r.text.is_empty() { .Missed } else { .Cut }), "full" => End.Failed(.Full), _ => End.Whole }

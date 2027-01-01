@@ -1,4 +1,126 @@
 /// The page about what fills the model's room.
 namespace scarlet
 
-fn draw_room(mut _v: ui.View<Msg>, _look: Look, _s: State) {}
+/// Scarlet's own words are grey; what belongs to the person and the project has a colour. Red is for what is active, as everywhere.
+fn sort_ink(k: agent.Sort) -> u32 {
+    match k { .Rules => 0x8b7f81, .Tools => 0x5f5558, .Project => 0x9085e9, .Files => 0xc98500, .Results => 0x3987e5, .Talk => 0x199e70 }
+}
+
+fn draw_room(mut v: ui.View<Msg>, look: Look, s: State) {
+    if !s.room.open { return }
+    let r = s.room
+    let on_top = s.sheet.is_none() && s.ask.is_none() && s.menu.is_none() && s.pick.is_none()
+    behind(mut v, 0.6, "under-room", on_top)
+    let (w, h) = (std.f32.min(ROOM_W, s.w - 40.0), s.room_h())
+    let room = w - 48.0
+    float(mut v, "room", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 10.0, right: 24.0, bottom: 0.0 } }) { v =>
+            v.row("head", ui.Box { h: px(40.0), gap: 8.0, align: .Center }) { v =>
+                title(mut v, "t", "What the model reads", .Fill, FORM_PT)
+                icon(mut v, look, "x", .Close, "Close", .Room(.Close))
+            }
+            let (big, why) = s.room_words()
+            let price = s.in_use().price
+            v.row("sum", ui.Box { h: px(24.0), align: .Center }) { v =>
+                line(mut v, "n", big, .Fill, type_of(15.0, HALF, TEXT))
+                if price.into > 0 { word(mut v, "m", "${money(price.of(agent.Used { into: r.all }))} at most for each question", type_of(12.5, REGULAR, DIM)) }
+            }
+            line(mut v, "why", why, .Fill, type_of(12.5, REGULAR, FAINT))
+            gap(mut v, "g", 10.0)
+            draw_room_bar(mut v, s, room)
+            gap(mut v, "g2", 8.0)
+            v.row("key", ui.Box { h: px(20.0), gap: 14.0, align: .Center }) { v =>
+                for i in 0..r.sums.len() {
+                    let (k, n) = r.sums[i]
+                    v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
+                        dot(mut v, sort_ink(k))
+                        word(mut v, "t", "${k.name()} ${short(n)}", type_of(12.0, REGULAR, DIM))
+                    }
+                }
+            }
+            gap(mut v, "g3", 8.0)
+            divider(mut v, "l")
+            let fit = s.room_fit()
+            let end = std.num.min(r.first + fit, r.rows.len())
+            v.col("list", ui.Box { h: px(fit.to_f32() * ROOM_ROW + 6.0), pad: ui.Insets.xy(0.0, 3.0) }) { v => for i in r.first..end { draw_room_row(mut v, look, s, r.rows[i], i, room) } }
+            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Room(.Further(if dy > 0.0 { 1 } else { -1 }))) } else { .Pass } }
+            divider(mut v, "l2")
+            v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
+                if r.rows.len() > fit {
+                    word(mut v, "part", "${r.first + 1} to $end of ${r.rows.len()}", type_of(12.0, REGULAR, FAINT))
+                    icon(mut v, look, "up", .ChevronUp, "Further up", .Room(.Further(-1)), 24.0, 12.0)
+                    icon(mut v, look, "down", .ChevronDown, "Further down", .Room(.Further(1)), 24.0, 12.0)
+                }
+                v.space()
+                pill(mut v, look, "all", "Read all of it", .Chat(.Show))
+            }
+        }
+        v.describe_dialog()
+    }
+}
+/// Numbers stand one under the other.
+priv fn at_the_end(mut v: ui.View<Msg>, key: str, words: str, w: f32, st: ui.Style) { v.row(key, ui.Box { w: px(w), justify: .End, align: .Center }) { v => word(mut v, "t", words, st) } }
+priv fn dot(mut v: ui.View<Msg>, rgb: u32) { v.rect("dot", ui.Box { w: px(8.0), h: px(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(rgb)) }) }) }
+
+/// As wide as the room is, and filled as far as it is full.
+priv fn draw_room_bar(mut v: ui.View<Msg>, s: State, w: f32) {
+    let r = s.room
+    let most = std.num.max(agent.room_for(s.in_use()), r.all)
+    v.row("bar", ui.Box { w: px(w), h: px(10.0), gap: 2.0, style: v.style(ui.Style { radius: 5.0, bg: .Some(white(0.1)), clip_children: true }) }) { v =>
+        for i in 0..r.sums.len() {
+            let (k, n) = r.sums[i]
+            v.rect("b$i", ui.Box { w: px(std.f32.max(n.to_f32() / most.to_f32() * w - 2.0, 1.0)), h: px(10.0), style: v.style(ui.Style { bg: .Some(ink(sort_ink(k))) }) })
+        }
+    }
+    let words: Vec<str> = []
+    for (k, n) in r.sums { words.push("${k.name()} ${n * 100 / most}%") }
+    v.describe_image("${r.all * 100 / most}% full. ${std.text.join(words, ", ")}")
+}
+
+priv fn draw_room_row(mut v: ui.View<Msg>, look: Look, s: State, x: RoomRow, i: u64, w: f32) {
+    let price = s.in_use().price
+    let movable = !(x.spot is .Nowhere)
+    v.row("r$i", ui.Box { h: px(ROOM_ROW), gap: 2.0, align: .Center }) { v =>
+        v.row("s", ui.Box { h: px(ROOM_ROW - 2.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, false) }) { v =>
+            v.on_click(.Room(.Look(x.sort, x.name.clone(), x.spot)))
+            dot(mut v, if x.gone { 0x3a3235 } else { sort_ink(x.sort) })
+            line(mut v, "n", x.name, .Fill, type_of(13.0, REGULAR, if x.gone { FAINT } else { TEXT }))
+            if x.gone { word(mut v, "g", "Not sent", type_of(12.0, REGULAR, FAINT)) } else {
+                if price.into > 0 { at_the_end(mut v, "m", money(price.of(agent.Used { into: x.tokens })), 84.0, type_of(12.0, REGULAR, FAINT)) }
+                at_the_end(mut v, "k", "~${short(x.tokens)}", 52.0, type_of(12.5, MEDIUM, DIM))
+            }
+        }
+        v.on_key(.Down, ui.Mods {}, .Room(.To(std.num.min(i + 1, s.room.rows.len() - 1))))
+        v.on_key(.Up, ui.Mods {}, .Room(.To(if i > 0 { i - 1 } else { 0 })))
+        if movable {
+            v.on_key(.Delete, ui.Mods {}, .Room(if x.gone { .Back(x.spot) } else { .Out(x.spot) }))
+            v.on_key(.Backspace, ui.Mods {}, .Room(if x.gone { .Back(x.spot) } else { .Out(x.spot) }))
+            v.on_key(ch('p'), ui.Mods {}, .Room(if x.gone { .Back(x.spot) } else { .Pin(x.spot) }))
+        }
+        v.describe_label(x.name)
+        v.describe(0u8, "${x.sort.name()}, ${if x.gone { "not sent" } else { "about ${x.tokens} tokens" }}${if x.pin { ", pinned" } else { "" }}")
+        if movable && x.gone {
+            v.spacer("p", px(28.0), px(28.0))
+            icon(mut v, look, "o", .Undo, "Send ${x.name} again", .Room(.Back(x.spot)), 28.0, 14.0)
+        } else if movable {
+            if is_unsent(s, x.spot) { v.spacer("p", px(28.0), px(28.0)) } else { icon(mut v, look, "p", .Pin, if x.pin { "${x.name} stays. Let it go when room is needed" } else { "Keep ${x.name}, also when room is needed" }, .Room(.Pin(x.spot)), 28.0, 14.0, x.pin) }
+            icon(mut v, look, "o", .Close, "Don't send ${x.name}", .Room(.Out(x.spot)), 28.0, 12.0)
+        } else { v.spacer("o", px(58.0), px(28.0)) }
+    }
+}
+/// It goes with the message that is being written.
+priv fn is_unsent(s: State, at: agent.Spot) -> bool { if at is .Extra { said, .. } { !s.chat.busy && said == s.chat.talk.said.len() } else { false } }
+
+/// How full the model is, as a little bar before the words that say it. Gives the room that it takes.
+fn draw_fullness(mut v: ui.View<Msg>, s: State) -> f32 {
+    let most = s.in_use().room
+    if most == 0 || s.chat.talk.said.is_empty() { return 0.0 }
+    let (_, now) = s.outgoing()
+    let part = std.f32.min(now.to_f32() / most.to_f32(), 1.0)
+    v.row("full", ui.Box { w: px(24.0), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(white(0.14)), clip_children: true }) }) { v =>
+        v.decorative()
+        v.rect("b", ui.Box { w: px(std.f32.max(24.0 * part, 2.0)), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(ink(if part > 0.8 { AMBER } else { DIM })) }) })
+    }
+    v.spacer("fg", px(8.0), px(4.0))
+    32.0
+}

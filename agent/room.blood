@@ -49,8 +49,8 @@ pub fn look_for(room: u64) -> u64 { std.num.min(piece_for(room) - 500, READ_MOST
 /// Roughly how many tokens the next question is, with `rest` bytes of rules and tools: as many as the service counted the last time,
 /// and what came since then.
 pub fn Talk.tokens(t: Talk, rest: u64) -> u64 {
-    let (n, i) = (0u64, t.said.len())
-    while i > 0 {
+    let (n, i, first) = (0u64, t.said.len(), t.begins())
+    while i > first {
         i -= 1
         let x = t.said[i]
         if x.used.into > 0 {
@@ -59,6 +59,7 @@ pub fn Talk.tokens(t: Talk, rest: u64) -> u64 {
         }
         n += x.weight()
     }
+    for p in t.before() { n += p.words.len() }
     tokens(n + rest)
 }
 /// What was counted from message `from` on holds no longer, for something before the count changed.
@@ -79,7 +80,7 @@ pub fn Talk.make_room(mut t: Talk, room: u64, rest: u64) -> bool {
     } } }
     let (now, saved) = (t.tokens(rest), 0u64)
     if now <= all / 5 * 4 { return shorter }
-    for i in 0..last {
+    for i in t.begins()..last {
         for k in 0..t.said[i].steps.len() {
             if now - std.num.min(tokens(saved), now) <= all / 2 { break }
             let s = t.said[i].steps[k]

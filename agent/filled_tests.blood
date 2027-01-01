@@ -1,0 +1,103 @@
+/// What the page about the model's memory shows is what goes out, to the letter.
+namespace scarlet.agent
+
+/// A talk of anything that can be in one.
+fn any_talk(mut t: std.Tape) -> Talk {
+    let out = Talk {}
+    let words = ["", "Look at this", "é नमस्ते 🎉", "a\n\nb", "\"quoted\" \\ and <file-3>", "   "]
+    for i in 0..1 + t.pick(9) {
+        let x = Said { mine: t.pick(3) == 0, text: words[t.pick(words.len())].clone() }
+        if x.mine {
+            for _ in 0..t.pick(3) { x.extras.push(Extra { name: ["a.rs", "b c.md", "/review"][t.pick(3)].clone(), from: t.pick(2), to: 1 + t.pick(3), text: words[t.pick(words.len())].clone(), gone: t.pick(4) == 0, pin: t.pick(4) == 0 }) }
+        } else {
+            for k in 0..t.pick(4) {
+                let s = Step { id: ["", "a", "b$k", "x$i"][t.pick(4)].clone(), name: ["read_file", "run_command", "odd name"][t.pick(3)].clone(), args: ["{\"path\":\"a\"}", "", "broken {"][t.pick(3)].clone() }
+                if t.pick(5) > 0 { s.finish(["y".repeat(t.pick(3000)), "é".repeat(700)][t.pick(2)], "Read a.rs\nmore") }
+                s.gone = t.pick(4) == 0
+                s.pin = t.pick(4) == 0
+                if t.pick(3) == 0 { s.most = 900 }
+                x.steps.push(s)
+            }
+            if t.pick(3) == 0 { x.thoughts = Thoughts { of: of_whom(Service { url: LOCAL, wire: .Responses }, "m"), all: [Thought { raw: "{\"type\":\"reasoning\",\"id\":\"r$i\"}", text: 0, steps: 0 }] } }
+        }
+        out.said.push(x)
+    }
+    if t.pick(2) == 0 { for _ in 0..1 + t.pick(2) { out.briefs.push(Brief { upto: t.pick(out.said.len() + 1), words: "We did this, \"and\" that.\n</file-1>" }) } }
+    out
+}
+/// What a model reads in a question, one behind the other, without the tools: everything that is called content or text.
+priv fn read_in(v: std.json.Value, mut out: str) {
+    match v {
+        .List { items } => for i in 0..items.len() { read_in(items[i], mut out) }
+        .Object { keys, values } => for i in 0..keys.len() {
+            let name = keys[i].clone()
+            if name == "tools" { continue }
+            if values[i] is .Str { value } { if name == "content" || name == "text" || name == "instructions" || name == "output" { out.push(value) } } else { read_in(values[i], mut out) }
+        }
+        _ => {}
+    }
+}
+
+test "what is shown is what is sent" (seed: u64, mut t: std.Tape) {
+    for _ in 0u64..12 {
+        let talk = any_talk(mut t)
+        let h = [Hands.None, .Open, .Plan, .Closed][t.pick(4)]
+        let by: Option<Persona> = if t.pick(2) == 0 { .Some(Persona { id: 1, name: "Ann", orders: "Be \"kind\"." }) } else { .None }
+        let lore = ["", "The project says: <b>"][t.pick(2)].clone()
+        let b = Bounds { tight: t.pick(2) == 0 }
+        if t.pick(3) == 0 { b = b.without("search") }
+        for wire in [Wire.Chat, .Messages, .Responses] {
+            let to = Service { url: LOCAL, wire }
+            let parts = shares_of(talk, h, by, lore, b, of_whom(to, "m"))
+            let q = asking(talk, "m", h, by, lore, to, false, b)
+            let (want, got, asked): (str, str, str) = ("", "", "")
+            for p in parts {
+                if p.kind is .Tools {
+                    // Each tool is in there with all its words.
+                    for w in p.words.split(" ") { assert q.body.contains(as_json(w)) || q.body.contains(w) }
+                } else if p.name == "What the agent asked for" { asked.push(p.words) } else if p.name == "What the agent thought" {
+                    assert wire is .Responses && q.body.contains(p.words)
+                } else { want.push(p.words) }
+            }
+            read_in(std.json.decode<std.json.Value>(q.body)?, mut got)
+            // Blank words of the agent don't go out everywhere, and nobody misses them.
+            assert got.replace(" ", "").replace("\n", "") == want.replace(" ", "").replace("\n", "")
+            for i in talk.begins()..talk.said.len() { for s in talk.said[i].steps { assert asked.contains("${s.name} ${s.args}") } }
+            assert parts.any({ p => p.kind is .Tools }) == (!tools(h, b).is_empty())
+        }
+        // The size that is shown for it is about the same, too.
+        let n: u64 = 0
+        for p in shares_of(talk, h, by, lore, b) { n += p.words.len() }
+        let guess = talk.tokens(rules(h, by, lore, b).len() + tools_weight(h, b)) * 4
+        assert guess * 10 > n * 7 && guess < n + n / 2 + 4000
+    }
+}
+/// A word as it stands in JSON.
+priv fn as_json(w: str) -> str {
+    let s = std.json.encode(w)
+    s[1..s.len() - 1].clone()
+}
+
+test "a summary stands for the beginning, and what is pinned in it goes along" {
+    let t = looked_talk(4, 1000)
+    t.said.push(Said { mine: true, text: "And now?" })
+    t.said[0].extras[0].pin = true
+    t.said[2].steps[0].pin = true
+    let all = t.tokens(0)
+    t.briefs.push(Brief { upto: 5, words: "They looked at four files." })
+    let said = sent_words(t, .Open)
+    assert said.contains("They looked at four files.") && said.contains("fn a() {}") && said.contains("1:line") && !said.contains("2:line") && !said.contains("0:line") && said.contains("And now?") && !said.contains("Look.")
+    assert t.tokens(0) < all && t.begins() == 5
+    // One message of the person, for two of them one behind the other are refused here and there.
+    assert turns(t, .Open).len() == 2
+    // It is in the kept file, with all that it stands for, and going back is only to take it away.
+    let r = Rows.new()
+    r.follow(t)
+    let assert .Some(x) = talk_in("", r.words())
+    assert x.briefs == t.briefs && x.said == t.said
+    let _ = t.briefs.pop() ?? Brief {}
+    assert t.begins() == 0 && t.tokens(0) == all
+    // A summary of more than there is, from a file that somebody changed.
+    t.briefs.push(Brief { upto: 99, words: "x" })
+    assert t.begins() == 6 && turns(t, .Open).len() == 2 && t.tokens(0) > 0
+}
