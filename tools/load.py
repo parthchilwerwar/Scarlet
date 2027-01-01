@@ -72,6 +72,9 @@ def files_in(root):
 def try_one(a, root, n):
     name = os.path.basename(os.path.abspath(root))
     dice, files, before = random.Random(f"{a.seed}{name}"), files_in(root), state_of(root)
+    folders = {}
+    for f in files: folders.setdefault(f.split("/")[0] if "/" in f else "", []).append(f)
+    names = sorted(folders)
     screen, home = Screen(n), tempfile.mkdtemp(prefix="scarlet-home-")
     env = dict(screen.env, HOME=home, XDG_STATE_HOME=f"{home}/state")
     log = open(f"{a.out}/{name}.log", "wb")
@@ -110,9 +113,12 @@ def try_one(a, root, n):
         """One deed, by chance."""
         k = dice.choices(["open", "scroll", "type", "find", "search", "tab", "close", "panel", "size", "command", "click", "jump"], [20, 14, 12, 8, 8, 8, 6, 3, 3, 4, 8, 8])[0]
         if k == "open":
-            f = dice.choice(files)
+            # A folder first: otherwise one with thousands of files hides all others.
+            f = dice.choice(folders[dice.choice(names)])
             short = "".join(c for c in os.path.basename(f) if 32 < ord(c) < 127)[:24] or "a"
             screen.keys("key", "ctrl+p"); screen.keys("type", "--delay", "4", short); time.sleep(0.15); screen.keys("key", "Return")
+            # A link, or a name with letters that no keyboard has, may not be in the list.
+            if os.path.islink(os.path.join(root, f)) or not f.isascii(): time.sleep(0.2); screen.keys("key", "Escape")
             return f"open {f}"
         if k == "scroll":
             screen.keys("mousemove", 640, 400, "click", "--repeat", dice.randint(3, 40), "--delay", 3, dice.choice([4, 5, 5]))
