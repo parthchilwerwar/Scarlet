@@ -230,8 +230,10 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 
 fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
     let w = std.f32.min(520.0, s.mid_w() - 32.0)
-    let told = q.no != 0 || q.trouble.is_some()
-    let h: f32 = if told { 78.0 } else { 46.0 }
+    // As high as the words are that say what went wrong: nowhere else can they be read.
+    let wrong = if q.trouble is .Some((what, why)) { "$what. $why" } else { "" }
+    let wrong_h = if wrong.is_empty() { 0.0f32 } else { rows_of(mut v, wrong, w - 70.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0 + 15.0 }
+    let h: f32 = if wrong_h > 0.0 { 46.0 + wrong_h } else if q.no != 0 { 78.0 } else { 46.0 }
     let (first, last) = if q.span is .Some((a, z)) { (t.doc.buf.line_of(a), t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) } else { (t.line_at(0.0), t.line_at(0.0)) }
     // Over the lines, or under them where there is no room.
     let over = t.y_of(first) - h - 6.0
@@ -246,15 +248,15 @@ fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
                     icon(mut v, look, "x", .Close, "Close", .Quick(.Close), 26.0, 13.0)
                 }
             }) { move x => .Quick(.Text(x)) }
-            if told {
+            if !wrong.is_empty() {
+                v.row("told", ui.Box { h: px(wrong_h), gap: 6.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 0.0 } }) { v =>
+                    sign(mut v, look, "i", .Warning, 16.0, 14.0, AMBER)
+                    lines(mut v, "t", wrong, type_of(12.5, REGULAR, DIM))
+                }
+            } else if q.no != 0 {
                 v.row("told", ui.Box { h: px(32.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
-                    if q.trouble is .Some((what, why)) {
-                        sign(mut v, look, "i", .Warning, 16.0, 14.0, AMBER)
-                        line(mut v, "t", "$what. $why", .Fill, type_of(12.5, REGULAR, DIM))
-                    } else {
-                        let n = text.lines_in(agent.code_in(q.reply).trim_end())
-                        line(mut v, "t", if q.reply.contains("```") && n > 0 { "Writing, ${agent.count_of(n, "line")} so far" } else { "Waiting for ${if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model }}" }, .Fill, type_of(12.5, REGULAR, DIM))
-                    }
+                    let n = text.lines_in(agent.code_in(q.reply).trim_end())
+                    line(mut v, "t", if q.reply.contains("```") && n > 0 { "Writing, ${agent.count_of(n, "line")} so far" } else { "Waiting for ${if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model }}" }, .Fill, type_of(12.5, REGULAR, DIM))
                 }
             }
         }

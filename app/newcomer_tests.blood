@@ -1,0 +1,139 @@
+/// What somebody meets who starts Scarlet for the first time: nothing is silent, cut off or drawn on top of something else.
+namespace scarlet
+
+/// The words that are painted and not laid out, in which box, and how far down in it.
+priv fn painted(r: Rig) -> Vec<(u32, str, f32)> {
+    let out: Vec<(u32, str, f32)> = []
+    let d = r.w.slab.v.decl
+    for t in d.paint_texts {
+        let (from, n) = (t.byte_off.to_u64(), t.byte_len.to_u64())
+        out.push((t.node, std.bytes.to_str(d.bytes[from..from + n]) ?? "", t.y))
+    }
+    out
+}
+
+test "code that is half out of sight doesn't stand under its own head" {
+    let s = pretend("chat")
+    s.h = 420.0
+    let r = rig(s)
+    let met = 0u64
+    for _ in 0u64..60 {
+        r.tell(.Chat(.Roll { dy: -5.0, most: 300.0 }))
+        for (box_, head, y) in painted(r) { if head == "rust" {
+            met += 1
+            for (b, words, at) in painted(r) { if b == box_ && words != "rust" && std.f32.abs(at - y) < 12.0 && y < 20.0 { assert "$words at $at, the head at $y" == "" } }
+        } }
+    }
+    assert met > 10
+}
+priv fn Rig.tell(mut r: Rig, move m: Msg) {
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, m, mut c)
+    r.show()
+}
+
+/// What doesn't have its whole width because its row is too full, and what stands on each other.
+priv fn squeezed(r: Rig) -> str {
+    let all = r.w.a11y.update.nodes
+    for a in all {
+        let says = r.w.a11y.speak(a.id)
+        if says == "group" { continue }
+        if r.w.rect_of(a.id) is .Some(x) { if r.w.rect_of(a.parent) is .Some(p) { if x.w > 0.0 && x.x + x.w > p.x + p.w + 0.5 { return "$says: ${x.w} wide at ${x.x}, in ${p.w} at ${p.x}" } } }
+    }
+    ""
+}
+test "whatever stands in the status bar has its room" {
+    // The letters of the tests are wider than the real ones, so the narrowest window that there is isn't asked here.
+    for w in [940.0f32, 1060.0, 1280.0] { for branch in ["main", "feature/a-very-long-name-for-a-branch-that-somebody-made"] { for more in 0u64..6 {
+        let s = pretend("git")
+        s.w = w
+        s.h = 600.0
+        s.settings.prefs.speed = more > 2
+        s.speed.keys = [4_000_000]
+        s.speed.memory = 120_000_000
+        if s.git.now is .Some(was) {
+            let r = was.clone()
+            r.branch = branch.clone()
+            if more % 2 == 1 { r.halfway = .Some(.Rebase { at: 12, of: 120 }) }
+            s.git.now = .Some(r)
+        }
+        if s.server_here() is .Some(k) { s.serve.all[k].stand = if more < 2 { .Again(2) } else if more < 4 { .Reading(project.Can {}) } else { .Broken("") } }
+        let c = ui.Cmds.new<Msg>()
+        if more > 3 {
+            s.tabs[0].doc.select(text.Sel { anchor: 0, caret: 2 })
+            for _ in 0u64..3 { on(mut s, .Basic(.NextSame), mut c) }
+        }
+        let x = squeezed(rig(s))
+        if !x.is_empty() { assert "$w $branch $more: $x" == "" }
+    } } }
+}
+test "with several cursors all that they have chosen is counted" {
+    assert voiced("cursors").contains("3 cursors, text") && voiced("cursors").contains("15 chosen, text")
+}
+
+test "the line under the box never loses how full the model is" {
+    for (name, last) in [("paid", "% full, text"), ("busy", "% full, text")] {
+        let r = rig(pretend(name))
+        let found = false
+        for a in r.w.a11y.update.nodes {
+            let says = r.w.a11y.speak(a.id)
+            if says.starts_with("To ") && says.contains(": ") && says.ends_with(last) {
+                found = true
+                // A letter of the tests is 6.9 points wide here, and there are 300 at most.
+                assert says.len() - ", text".len() <= 42
+            }
+        }
+        if !found { assert name == "" }
+    }
+}
+/// What went wrong is never cut off: neither in the box over the code nor in a note.
+test "words about trouble have as many lines as they need" {
+    for w in [900.0f32, 1280.0] {
+        let s = pretend("quicker")
+        s.w = w
+        let r = rig(s)
+        assert squeezed(r) == ""
+        let told = r.w.rect_of(ui.key("window").child("quick").child("panel").child("in").child("told").child("t"))
+        assert told.is_some()
+        if told is .Some(x) { assert x.h > 30.0 }
+    }
+}
+test "without a folder the keys for files say what is missing" {
+    for i in 0u64..5 {
+        let r = rig(State {})
+        r.tell(match i { 0 => .Pick(.Open(.Files)), 1 => .Pick(.Open(.Words)), 2 => .Basic(.Sweep(.Open)), 3 => .Files(.New { dir: "", folder: false }), _ => .Files(.New { dir: "", folder: true }) })
+        assert r.s.note.is_some() && r.s.pick.is_none() && r.s.naming.is_none()
+        if r.s.note is .Some(n) { assert n.what == "Open a folder first" }
+        // Escape takes it away, once there is nothing else that it could close.
+        r.tell(.Pick(.Open(.Commands)))
+        r.tell(.Close)
+        assert r.s.note.is_some()
+        r.tell(.Close)
+        assert r.s.note.is_none()
+    }
+}
+test "the box for a name is seen, whatever the left panel showed" {
+    for hidden in [true, false] {
+        for m in 0u64..2 {
+            let r = rig(pretend("git"))
+            r.s.root = "/made-up"
+            r.s.git.shown = true
+            r.s.files.shown = !hidden
+            r.tell(if m == 0 { .Files(.New { dir: "src", folder: false }) } else { .Files(.Rename("src/main.rs")) })
+            assert r.w.rect_of(naming_id()).is_some()
+        }
+    }
+}
+test "what fills the memory is listed in one row, each with its room" {
+    let s = pretend("room")
+    s.w = 900.0
+    assert squeezed(rig(s)) == ""
+}
+test "the head of a note goes on in the next row" {
+    let s = State { w: 900.0, h: 600.0 }
+    s.tell("There is no window to choose with", "Start Scarlet with the folder's path: scarlet FOLDER")
+    let r = rig(s)
+    let head = r.w.rect_of(ui.key("window").child("note").child("panel").child("in").child("t").child("a"))
+    assert head.is_some()
+    if head is .Some(x) { assert x.h > 30.0 }
+}
