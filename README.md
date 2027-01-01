@@ -11,7 +11,7 @@
   <a href="#features">Features</a> ·
   <a href="#install">Install</a> ·
   <a href="#bring-your-own-ai">Your own AI</a> ·
-  <a href="#claude-code-inside-scarlet">Claude Code inside</a> ·
+  <a href="#your-favourite-agent-works-here-too">Other agents</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#how-it-is-built">How it is built</a> ·
   <a href="#size-and-speed">Size and speed</a> ·
@@ -19,7 +19,7 @@
 </p>
 
 > [!NOTE]
-> **Scarlet is at an early stage.** This is version 1.5, and it grows together with Blood, the young, pre-alpha language it is written in.
+> **This is Scarlet 2.0, an early beta.** It grows together with Blood, the young, pre-alpha language it is written in.
 > Ideas and feedback are very welcome in the [issues](https://github.com/parthchilwerwar/Scarlet/issues).
 
 ## Why Scarlet
@@ -27,6 +27,8 @@
 **A code editor and an agent in one.** The agent reads your project, makes a plan, writes the changes, runs the tests and repairs what fails.
 
 **You stay in charge.** Every change shows up in your code, line by line, and every command is shown letter for letter. You press **Accept** or **Run**.
+
+**You see what the agent knows.** What fills the model's memory, what a question costs, what really happened in a task: all of it is one key away.
 
 **Any model you like.** Claude, GPT, Gemini, DeepSeek, Mistral, Grok, hundreds more through OpenRouter, or a free one on your own computer.
 
@@ -37,11 +39,38 @@
 ### An agent that finishes the job
 
 Give it a task. It reads the project, proposes edits, new files, renames and deletions, and asks to run your tests. When something fails, it
-reads the errors and tries again. Accept or reject its changes one by one, by file, or all together.
+reads the errors and tries again. Accept or reject its changes one by one, by file, or all together. After your yes it goes on by itself.
 
 ![The agent asks to run the tests, with the command in full](docs/run.png)
 
-"Always run this here" remembers exactly that command for exactly that project, and the settings page takes it back.
+- **Mention a file** with `@` and it goes along. The mention stays in your sentence, in colour.
+- **Keep writing while it works.** Your next message waits in line, and you can still change it.
+- **Comment on a line** of a proposed change and send your remarks back together.
+- **Risky changes come first** in the review: deletions, large edits, and changes that no test has seen.
+- **Find the cause first.** `/debug` looks for the reason of a bug before it repairs anything.
+
+### Proof, not promises
+
+When a task ends, Scarlet itself writes down what happened, and not the model: which files changed, which commands ran, which tests passed, and which did **not run**.
+
+![The proof card after a task](docs/proof.png)
+
+And when something went wrong, **`/rewind`** takes your files, the chat or both back to before a change of Scarlet's agent.
+
+### The model's memory, in the open
+
+**`/context`** shows what fills the room that the model has: rules, files, results, chat. Take something out, or pin what must stay.
+
+![What fills the model's memory](docs/context.png)
+
+- **`/compact`** makes a long chat shorter. Say what has to stay, read and change the summary before it counts, and undo it if you like.
+- **A limit for the cost.** Set one for each task, and Scarlet stops there and asks you.
+- **Small models at home** get shorter rules, smaller pieces and a map of your project, so that they get further.
+
+### Tools under your control
+
+Each tool of the agent can **ask**, **always** run or be **off**, for each project. A command is allowed in exactly the words you have seen, or not at all.
+Your own commands are small text files: `/tidy` can do two or three things at once, and **conceal** hides everything but what matters.
 
 ### A team that builds itself
 
@@ -54,39 +83,39 @@ Up to four work at the same time. They look and report; one agent writes.
 - **Check:** a second agent with fresh eyes looks for real bugs in the changes, in a file, or in everything since your last commit. A finding counts only if the line it quotes is really in your code. It can be a different model, even from another service.
 - **Your own agents:** say in one sentence what an agent should do, press "Write it for me", and keep it.
 
-### Claude Code inside Scarlet
+### Your favourite agent works here, too
 
-Have [Claude Code](https://claude.com/product/claude-code) on your computer? Choose it in the agent menu, and it works in Scarlet's panel. Its questions
-are cards, and its changes show up in your code before you say yes.
+Claude Code, Codex, Gemini CLI, GitHub Copilot, goose, Grok Build and OpenCode: the ones on your computer stand side by side on the start panel, in the order of the alphabet.
+Choose one and it works in Scarlet. Its questions are cards, and its changes show up in your code before you say yes.
 
-![Claude Code asks for a change, shown in the open file](docs/claude-code.png)
+![An agent from your computer asks for a change, shown in the open file](docs/guest.png)
 
-It answers through its own login, or through a service from your settings page that speaks Claude's format. Codex, Gemini CLI, GitHub Copilot, OpenCode,
-Cursor CLI and goose are in the same menu when they are installed, and any other program that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com) can join.
+It answers through its own login. Any other program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) can join.
 
-Projects that are ready for Claude Code are ready for Scarlet's own agent, too. After your yes it follows `CLAUDE.md`, `AGENTS.md` and `.claude/rules`,
+Projects that are ready for other agents are ready for Scarlet's own, too. After your yes it follows `CLAUDE.md`, `AGENTS.md` and `.claude/rules`,
 uses the project's skills and agents, and offers its commands after `/`.
+
+### A fast editor at heart
+
+- Files with a million lines open in an instant
+- Go to any file, line or function, run any command by name
+- Find and replace, in the file and in the whole project
+- Several cursors, zoom, and long lines that go on in the next row
+- Errors, completion, go to definition, all uses, rename everywhere and formatting for Rust, Python, TypeScript, JavaScript, Go, C and C++, through language servers
+- Old files in old encodings open, and stay in theirs when you save
+- A keyboard shortcut for almost everything, and a meter that shows how quick it really is on your computer
+
+### Git and terminals inside the window
+
+See what changed since the last commit, in the list and in the file. Stage, let the agent write the message, commit, switch branches, pull and push. Real terminals open below the code.
+
+![Staged and changed files beside the code](docs/git.png)
 
 ### One page for all settings
 
 Press **Ctrl+,**. Choose a service, paste your key, pick a model, press **Test**. The chat then shows what each question costs.
 
 ![The settings page with three services](docs/settings.png)
-
-### Git and terminals inside the window
-
-See what changed since the last commit, in the list and in the file. Stage, write a message, commit. Real terminals open below the code.
-
-![Staged and changed files beside the code](docs/git.png)
-
-### A fast editor at heart
-
-- Files with a million lines open in an instant
-- Go to any file, run any command by name, search the whole project
-- Errors, completion, go to definition and formatting for Rust, Python, TypeScript and JavaScript, through language servers
-- Undo by words, find in the file, colours for the usual languages
-- A keyboard shortcut for almost everything
 
 ## Install
 
@@ -132,7 +161,7 @@ Open the settings with **Ctrl+,** and choose a service:
 
 **Test** asks the service one small question and says in plain words what came of it. Set up several and change between them in the panel.
 
-### Claude Code and other guests
+### Agents from your computer
 
 Claude Code and Codex need [Node.js](https://nodejs.org) and one small part that lets them work in an editor. Scarlet shows the command that gets it and puts it into the terminal for you.
 A guest is your own program and follows its own rules, which the panel says at the start. Choose a service from your settings for it, and it gets the key of that service, as do the commands it runs.
@@ -151,9 +180,10 @@ A guest is your own program and follows its own rules, which the panel says at t
 
 | Keys | What they do |
 |---|---|
-| Ctrl+P | Go to a file |
-| Ctrl+Shift+F | Search the whole project |
-| Ctrl+L | Ask the agent; `@` adds a file, `/` a command |
+| Ctrl+P | Go to a file; `@` a name in this file, `#` in the project |
+| Ctrl+Shift+F, Ctrl+Shift+H | Search the whole project, replace in it |
+| Ctrl+D | The same word once more, with a cursor of its own |
+| Ctrl+L | Ask the agent; `@` names a file, `/` a command |
 | Shift+Tab | Plan first, in the message box |
 | Ctrl+, | Settings |
 | Ctrl+K | Ask for a change to the selected lines |
@@ -172,15 +202,25 @@ A guest is your own program and follows its own rules, which the panel says at t
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | Ctrl+B, Ctrl+Alt+B | Show or hide the files, the agent |
 | Ctrl+F, F3, Shift+F3 | Find in the file, next, previous |
+| Ctrl+H | Replace in the file |
+| Ctrl+G | Go to a line |
+| Ctrl+Shift+L | All the same words, each with a cursor |
+| Ctrl+Alt+Up, Ctrl+Alt+Down, or Alt and a click | One more cursor |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Larger, smaller, the usual size |
+| Ctrl+Alt+Z | Long lines go on in the next row, or not |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+/ | Turn lines into a comment and back |
 | Ctrl+Space | Completion |
 | F12, or Ctrl and a click | Go to definition |
+| Shift+F12 | All uses |
+| F2 | Rename everywhere |
+| Ctrl+Shift+O | Go to a name in the file |
 | Ctrl+Alt+H, or rest the pointer | What this is |
 | F8, Shift+F8 | Next and previous problem |
 | Ctrl+Alt+F | Format the file |
 | Ctrl+Shift+`` ` `` | New terminal |
 | Ctrl+Alt+G | Changes since the last commit, in the file |
+| Ctrl+Shift+B | Switch the branch, or make one |
 | Tab, arrows, Enter, Escape | Move through menus and questions |
 
 </details>
@@ -194,12 +234,14 @@ Scarlet works with the ones you already have, and finds them by itself:
 | Rust | `rustup component add rust-analyzer` |
 | TypeScript, JavaScript | `npm install -g typescript` (version 7 or later) |
 | Python | `npm install -g pyright`, and `pip install ruff` for formatting |
+| Go | `go install golang.org/x/tools/gopls@latest` |
+| C, C++ | `sudo apt install clangd`, or on Windows `winget install -e --id LLVM.clangd` |
 
 A language server can run code from the folder it works in, so the first start in each folder is your decision: Scarlet asks you.
 
 ## How it is built
 
-Scarlet is one native program, about 35,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
+Scarlet is one native program, about 57,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
 Windows and Vulkan on Linux.
 
 | Part | Built with |
@@ -209,7 +251,7 @@ Windows and Vulkan on Linux.
 | Colours for code, differences, search by name | Blood's `syntax`, `diff` and `fuzzy` |
 | Git, terminals, watching files | Blood's `git`, `pty`, `ui.terminal` and `watch` |
 | Replies in Markdown, language servers, guests | Blood's `md` and `jsonrpc` |
-| Folder window and key store on Windows | Two small C files that call Windows itself |
+| Folder window, key store and notices on Windows | A few small C files that call Windows itself |
 
 The code is in layers, and each may only use the ones above it:
 
@@ -266,7 +308,7 @@ Scarlet 1.5 beside Zed and VS Code on the same Windows computer, with the same f
 Bold is the best of a row, twice where two are level. This was a computer from GitHub that draws with its processor. Zed is made for a graphics card, so
 expect it to be quicker on a PC that has one. On Linux, Scarlet starts in 0.24 s, Zed in 0.46 s and VS Code in 2.01 s.
 
-Cursor asks for an account before it opens a file, so only its first page was measured: 4.3 s to get there, 1,417 MB of memory, 781 MB on disk.
+Grok Build, formerly Cursor, asks for an account before it opens a file, so only its first page was measured: 4.3 s to get there, 1,417 MB of memory, 781 MB on disk.
 
 The four have different goals: the others offer extensions, a debugger and work on other computers, Scarlet is about being small and quick.
 [All numbers, how they were measured, and how to repeat it](docs/compare.md).
