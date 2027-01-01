@@ -4,6 +4,8 @@ namespace scarlet
 pub struct Basics {
     /// The box that goes to a line, while it is open.
     pub line: Option<LineBox> = .None
+    /// What comes in the place of what is found.
+    pub with: str = ""
 }
 
 /// What is written in the box for a line, and where the text stood before: Escape goes back there.
@@ -19,9 +21,17 @@ pub enum BasicMsg {
     LineText(str)
     LineTake
     Close
+    /// The row that replaces, under the bar that finds: shown or not, written in, and done: here, or everywhere in the file.
+    SwapOpen
+    SwapTurn
+    SwapText(str)
+    SwapOne
+    SwapAll
 }
 
 fn line_box_id() -> ui.Id { ui.key("window").child("to-line").child("panel").child("in").child("q").child("f") }
+
+fn swap_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("swap").child("q").child("f") }
 
 fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -52,6 +62,16 @@ fn State.on_basic(mut s: State, move m: BasicMsg, mut c: ui.Cmds<Msg>) {
             s.basics.line = .None
             c.focus(code_id())
         }
+        .SwapOpen => if s.has_tab() {
+            on(mut s, .FindOpen, mut c)
+            s.show_swap(true)
+            // With something to find already there, what is missing is the other half.
+            if s.find is .Some(f) { if !f.query.text.is_empty() { c.focus(swap_id()) } }
+        }
+        .SwapTurn => if s.find is .Some(f) { s.show_swap(!f.swap) }
+        .SwapText(words) => s.basics.with = words
+        .SwapOne => s.swap_one()
+        .SwapAll => s.swap_all()
     }
 }
 
@@ -106,4 +126,83 @@ pub fn name_and_line(words: str) -> (str, Option<LineCol>) {
 fn State.to_line(mut s: State, i: u64, x: LineCol) {
     let at = s.tabs[i].doc.buf.nth_of_line(std.num.min(x.line, s.tabs[i].doc.buf.lines()) - 1, x.col - 1)
     s.choose(i, at, at)
+}
+
+// Replacing in the file
+
+/// A row of the bar that finds.
+const FIND_ROW: f32 = 44.0
+/// How much of the code's upper end that bar covers; 0 without one.
+fn State.find_h(s: State) -> f32 { if s.find is .Some(f) { if f.swap { FIND_ROW * 2.0 } else { FIND_ROW + 6.0 } } else { 0.0 } }
+
+priv fn State.show_swap(mut s: State, yes: bool) {
+    let .Some(f) = std.mem.take(mut s.find) else { return }
+    f.swap = yes
+    s.find = .Some(f)
+}
+/// Whether the text of the open tab can be changed. Says so when it can't.
+priv fn State.can_swap(mut s: State) -> bool {
+    if !s.has_tab() || s.find.is_none() { return false }
+    let t = s.tabs[s.at]
+    if t.page is .Text && !t.doc.locked { return true }
+    s.tell("Nothing was replaced in ${t.name}", "It can only be read here.")
+    false
+}
+
+/// What is chosen is replaced, if it is one of the places that were found, and the next one is chosen. Otherwise only that.
+priv fn State.swap_one(mut s: State) {
+    if !s.can_swap() { return }
+    let .Some(f) = s.find else { return }
+    let sel = s.tabs[s.at].doc.sel
+    let hit = text.Hit { from: sel.from(), to: sel.to() }
+    if !text.has_hit(f.hits, hit) {
+        s.find_next(false, false)
+        return
+    }
+    let with = s.basics.with.clone()
+    s.tabs[s.at].doc.insert(with)
+    // On from behind the new words: they aren't looked through again.
+    s.tabs[s.at].follow()
+    s.search()
+    s.find_next(true, false)
+    s.reveal()
+    s.wake()
+}
+
+/// Every place in the file, as one step that Ctrl+Z takes back.
+priv fn State.swap_all(mut s: State) {
+    if !s.can_swap() { return }
+    let .Some(f) = std.mem.take(mut s.find) else { return }
+    let edits: Vec<text.Edit> = []
+    let d = s.tabs[s.at].doc
+    for h in d.buf.find_all(f.query, std.u64.MAX) { if d.buf.slice(h.from, h.to) != s.basics.with { edits.push(text.Edit { from: h.from, to: h.to, text: s.basics.with.clone() }) } }
+    let n = edits.len()
+    s.tabs[s.at].edit_in_place(edits)
+    f.told = .Some((s.tabs[s.at].doc.rev(), if n == 0 { "Nothing to change" } else { "${thousands(n)} replaced" }))
+    s.find = .Some(f)
+    s.search()
+    s.wake()
+}
+
+/// Changes the text while what is in sight stays where it is, and so does what is chosen.
+fn Tab.edit_in_place(mut t: Tab, edits: Vec<text.Edit>) {
+    if edits.is_empty() { return }
+    t.follow()
+    let line = t.line_at(0.0)
+    let (at, y) = (t.doc.buf.line_start(line), t.y_of(line))
+    let sel = t.doc.sel
+    t.doc.apply(t.doc.rev(), edits, text.Sel { anchor: text.moved(sel.anchor, edits), caret: text.moved(sel.caret, edits) }, .Other) ?? {}
+    t.follow()
+    if t.top > 0.0 { t.top += (t.y_of(t.doc.buf.line_of(text.moved(at, edits))) - y).to_f64() }
+}
+
+/// A number that people can read: 12,345.
+pub fn thousands(n: u64) -> str {
+    let all = "$n"
+    let out: str = ""
+    for i in 0..all.len() {
+        if i > 0 && (all.len() - i) % 3 == 0 { out.push(",") }
+        out.push(all[i..i + 1])
+    }
+    out
 }

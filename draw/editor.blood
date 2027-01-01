@@ -201,30 +201,53 @@ priv fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> 
     }
 }
 
-const FIND_W: f32 = 400.0
+const FIND_W: f32 = 420.0
 
-/// The bar that finds, over the top right corner of the code.
+/// The bar that finds, over the top right corner of the code, and under it the row that replaces.
 fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
     let mid = s.mid_w()
     let w = std.f32.min(FIND_W, mid - 24.0)
-    float(mut v, "find", s.width_of(.Files) + mid - w - 16.0, TABS_H + 6.0, w, 44.0) { v =>
-        v.row("in", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
-            field(mut v, look, "q", "Find", f.query.text, .Some(.Search), { mut v =>
-                v.on_key(.Enter, ui.Mods {}, .FindGo(.Ahead))
-                v.on_key(.Enter, ui.Mods { shift: true }, .FindGo(.Back))
-                v.on_key(.Escape, ui.Mods {}, .Close)
-            }) { move t => .FindText(t) }
-            let sel = if s.has_tab() { s.tabs[s.at].doc.sel } else { text.Sel {} }
-            let nth = for i in 0..f.hits.len() { if f.hits[i].from == sel.from() && f.hits[i].to == sel.to() { break i + 1 } } else { 0u64 }
-            let told = if f.query.text.is_empty() { "" } else if f.hits.is_empty() { "No results" } else if nth > 0 { "$nth of ${f.hits.len()}" } else { "${f.hits.len()}" }
-            if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if f.hits.is_empty() { AMBER } else { DIM })) }
-            letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
-            letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
-            icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
-            icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
-            icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
+    float(mut v, "find", s.width_of(.Files) + mid - w - 16.0, TABS_H + 6.0, w, if f.swap { FIND_ROW * 2.0 - 6.0 } else { FIND_ROW }) { v =>
+        v.col("in", ui.Box { h: .Fill }) { v =>
+            v.row("seek", ui.Box { h: px(FIND_ROW), gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+                // A narrow bar has no room for it: then Ctrl+H does it.
+                if w > 360.0 { icon(mut v, look, "more", if f.swap { .ChevronDown } else { .ChevronRight }, if f.swap { "Hide the replacement" } else { "Replace" }, .Basic(.SwapTurn), 22.0, 13.0) }
+                field(mut v, look, "q", "Find", f.query.text, .Some(.Search), { mut v =>
+                    v.on_key(.Enter, ui.Mods {}, .FindGo(.Ahead))
+                    v.on_key(.Enter, ui.Mods { shift: true }, .FindGo(.Back))
+                    v.on_key(.Escape, ui.Mods {}, .Close)
+                }) { move t => .FindText(t) }
+                let (told, good) = told_of(s, f)
+                if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if good { DIM } else { AMBER })) }
+                letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
+                letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
+                icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
+                icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
+                icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
+            }
+            if f.swap {
+                v.row("swap", ui.Box { h: px(FIND_ROW - 10.0), gap: 6.0, align: .Center, pad: ui.Insets { left: if w > 360.0 { 30.0 } else { 6.0 }, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
+                    field(mut v, look, "q", "Replace with", s.basics.with, .None, { mut v =>
+                        v.on_key(.Enter, ui.Mods {}, .Basic(.SwapOne))
+                        v.on_key(.Enter, ui.Mods { cmd: true }, .Basic(.SwapAll))
+                        v.on_key(.Escape, ui.Mods {}, .Close)
+                    }) { move t => .Basic(.SwapText(t)) }
+                    tiny(mut v, "one", "Replace", "Replace this one and go to the next (Enter)", .Basic(.SwapOne))
+                    tiny(mut v, "all", "All", "Replace all in this file (Ctrl+Enter)", .Basic(.SwapAll))
+                }
+            }
         }
     }
+}
+/// What the bar says about what was found, and whether that is good.
+priv fn told_of(s: State, f: Find) -> (str, bool) {
+    if f.query.text.is_empty() { return ("", true) }
+    if f.told is .Some((rev, words)) { if s.has_tab() { if rev == s.tabs[s.at].doc.rev() { return (words.clone(), true) } } }
+    if f.hits.is_empty() { return ("No results", false) }
+    let sel = if s.has_tab() { s.tabs[s.at].doc.sel } else { text.Sel {} }
+    let all = "${thousands(f.hits.len())}${if f.hits.len() >= HITS_MOST { "+" } else { "" }}"
+    let nth = for i in 0..f.hits.len() { if f.hits[i].from == sel.from() && f.hits[i].to == sel.to() { break i + 1 } } else { 0u64 }
+    (if nth > 0 { "${thousands(nth)} of $all" } else { all }, true)
 }
 
 /// A switch that is a letter or two.

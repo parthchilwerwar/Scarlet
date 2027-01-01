@@ -4,7 +4,7 @@ namespace scarlet
 /// Where the keyboard goes.
 pub fn code_id() -> ui.Id { ui.key("window").child("all").child("mid").child("code").child("keys") }
 fn naming_id() -> ui.Id { ui.key("window").child("all").child("files").child("naming").child("q").child("f") }
-fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("q").child("f") }
+fn find_id() -> ui.Id { ui.key("window").child("find").child("panel").child("in").child("seek").child("q").child("f") }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     // What is pasted while the box for the key is open goes there and nowhere else. Other fields on the page of settings paste by themselves.
@@ -213,7 +213,7 @@ priv fn settle_tab(mut t: Tab, w: f32, h: f32) -> bool {
 const MEASURED: u64 = 20_000
 const HITS_MOST: u64 = 20_000
 /// Looks the words up again.
-priv fn State.search(mut s: State) {
+fn State.search(mut s: State) {
     let .Some(f) = std.mem.take(mut s.find) else { return }
     if s.has_tab() {
         f.hits = s.tabs[s.at].doc.buf.find_all(f.query, HITS_MOST)
@@ -227,17 +227,17 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     if !s.has_tab() { return }
     let sel = s.tabs[s.at].doc.sel
     if m is .FindOpen {
-        let q = if s.find is .Some(f) { f.query.clone() } else { text.Query { text: "" } }
+        let (q, swap) = if s.find is .Some(f) { (f.query.clone(), f.swap) } else { (text.Query { text: "" }, false) }
         // What is chosen, if it is a word or a few, is what is looked for.
         let chosen = s.tabs[s.at].doc.buf.slice(sel.from(), std.num.min(sel.to(), sel.from() + 200))
         if !chosen.is_empty() && !chosen.contains("\n") { q.text = chosen }
-        s.find = .Some(Find { query: q })
+        s.find = .Some(Find { query: q, swap })
         s.search()
         c.focus(find_id())
         return
     }
     let .Some(f) = std.mem.take(mut s.find) else { return }
-    let from = sel.from()
+    if !(m is .FindGo(_)) { f.told = .None }
     match m {
         .FindText(t) => f.query.text = t.clone()
         .FindCase => f.query.case = !f.query.case
@@ -246,9 +246,13 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     }
     s.find = .Some(f)
     if !(m is .FindGo(_)) { s.search() }
+    s.find_next(m is .FindGo(.Ahead), m is .FindGo(.Back))
+}
+/// Chooses the place where the words stand that comes next, or the one at the caret; `back` for the one before.
+fn State.find_next(mut s: State, past: bool, back: bool) {
     let .Some(f) = s.find else { return }
-    let back = m is .FindGo(.Back)
-    let at = text.hit_from(f.hits, if m is .FindGo(.Ahead) && !sel.is_empty() { sel.to() } else { from }, back)
+    let sel = s.tabs[s.at].doc.sel
+    let at = text.hit_from(f.hits, if past && !sel.is_empty() { sel.to() } else { sel.from() }, back)
     if at is .Some(i) {
         let h = f.hits[i]
         s.tabs[s.at].doc.select(text.Sel { anchor: h.from, caret: h.to })
@@ -271,7 +275,7 @@ pub fn State.reveal(mut s: State) {
     // Far away it comes to the middle.
     if y < 0.0 - h || y > h * 2.0 {
         s.tabs[i].top += (y - h * 0.4).to_f64()
-    } else if y < edge { s.tabs[i].top += (y - edge).to_f64() } else if y + CODE_ROW > h - edge { s.tabs[i].top += (y + CODE_ROW - h + edge).to_f64() }
+    } else if y < edge + s.find_h() { s.tabs[i].top += (y - edge - s.find_h()).to_f64() } else if y + CODE_ROW > h - edge { s.tabs[i].top += (y + CODE_ROW - h + edge).to_f64() }
     s.tabs[i].widest = std.num.max(s.tabs[i].widest, col.ceil().to_u64())
     let x = s.tabs[i].x_of(col)
     let left = s.tabs[i].gutter() + CELL

@@ -98,3 +98,167 @@ test "Ctrl+P goes to a line of the file, open or not" {
         assert k.tab().name == "b.rs" && k.tab().doc.sel == text.Sel.at(1)
     }
 }
+
+// Replacing in the file
+
+test "a long choice in Hindi is cut at a character for finding, not through one" {
+    let hindi: str = ""
+    for _ in 0u64..80 { hindi.push("न") }
+    let r = rig_of(hindi)
+    r.ctrl('a')
+    r.ctrl('f')
+    let assert .Some(f) = r.s.find
+    assert f.query.text.len() == 201
+    r.hit(.Escape)
+    r.ctrl('a')
+    r.s.root = "/p"
+    r.ctrl_shift('f')
+    let assert .Some(p) = r.s.pick
+    assert p.text.len() == 201
+}
+
+test "Enter in the lower row replaces one after the other, and the new words aren't looked through again" {
+    let r = rig_of("cat Cat
+concat
+cat")
+    r.ctrl('h')
+    r.types("cat")
+    let assert .Some(f) = r.s.find
+    assert f.swap && f.hits.len() == 4 && r.sel() == text.Sel { anchor: 0, caret: 3 }
+    // The words to find are there now, so it goes on with the other half.
+    r.ctrl('h')
+    r.types("catcat")
+    assert r.words() == "cat Cat
+concat
+cat"
+    r.hit(.Enter)
+    assert r.words() == "catcat Cat
+concat
+cat" && r.sel() == text.Sel { anchor: 7, caret: 10 }
+    r.hit(.Enter)
+    assert r.words() == "catcat catcat
+concat
+cat" && r.sel().from() == 17
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .FindWord, mut c)
+    r.hit(.Enter)
+    r.hit(.Enter)
+    assert r.words() == "catcat catcat
+concat
+catcat"
+    // Each of them is a step of its own.
+    r.hit(.Escape)
+    assert r.s.find.is_none() && r.s.typing
+    r.ctrl('z')
+    assert r.words() == "catcat catcat
+concat
+cat"
+    r.ctrl('z')
+    assert r.words() == "catcat Cat
+concat
+cat"
+}
+
+test "all of them at once are one step, as large and small and as whole words as they were looked for" {
+    let words = "cat Cat\nconcat\ncat"
+    for (case, word, want) in [(false, false, "dog dog\ncondog\ndog"), (true, false, "dog Cat\ncondog\ndog"), (false, true, "dog dog\nconcat\ndog"), (true, true, "dog Cat\nconcat\ndog")] {
+        let r = rig_of(words)
+        r.hit(.End, CTRL)
+        r.ctrl('h')
+        r.types("cat")
+        let c = ui.Cmds.new<Msg>()
+        if case { on(mut r.s, .FindCase, mut c) }
+        if word { on(mut r.s, .FindWord, mut c) }
+        r.ctrl('h')
+        r.types("dog")
+        r.hit(.Enter, CTRL)
+        assert r.words() == want
+        r.hit(.Escape)
+        r.ctrl('z')
+        assert r.words() == words
+        r.ctrl('y')
+        assert r.words() == want
+    }
+}
+
+test "replacing all keeps what is in sight where it is, and the caret at its word" {
+    let r = rig_of(counted(3000))
+    r.ctrl('g')
+    r.types("2000")
+    r.hit(.Enter)
+    r.hit(.End)
+    let (top, y) = (r.s.tabs[0].top, r.s.tabs[0].y_of(1999))
+    r.ctrl('h')
+    r.types("line")
+    // Looking for it went on from the caret, and that is where it stays.
+    let line = r.s.tabs[0].doc.buf.line_of(r.sel().caret)
+    let was = r.s.tabs[0].top
+    r.ctrl('h')
+    r.types("a longer row")
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    assert r.s.tabs[0].doc.buf.line(2999) == "a longer row 3000" && r.s.tabs[0].doc.buf.line_of(r.sel().caret) == line
+    assert r.s.tabs[0].top == was && (top > 0.0) && y > 0.0
+    let assert .Some(f) = r.s.find
+    assert told_of(r.s, f) == ("3,000 replaced", true)
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    let assert .Some(f) = r.s.find
+    assert told_of(r.s, f).0 == "Nothing to change"
+}
+
+test "what can only be read isn't replaced, and it is said" {
+    let r = rig_of("cat")
+    r.s.tabs[0].doc.locked = true
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.hit(.Enter)
+    assert r.words() == "cat" && r.s.note.is_some()
+    r.s.note = .None
+    r.hit(.Enter, CTRL)
+    assert r.words() == "cat" && r.s.note.is_some()
+}
+
+test "proposals beside what is replaced move along, the others are dropped and it is said" {
+    let r = rig_of("one cat\ntwo\nthree cat\nfour\n")
+    let b = r.s.tabs[0].doc.buf
+    r.s.tabs[0].put_blocks([text.Block { from: b.line_start(1), to: b.line_start(2), text: "TWO\n" }, text.Block { from: b.line_start(2), to: b.line_start(3), text: "THREE\n" }])
+    r.ctrl('h')
+    r.types("cat")
+    r.ctrl('h')
+    r.types("horse")
+    r.hit(.Enter, CTRL)
+    let t = r.s.tabs[0]
+    assert t.blocks.len() == 1 && t.proposed() == "one horse\nTWO\nthree horse\nfour\n"
+    let assert .Some(n) = r.s.note
+    assert n.what == "A proposed change was dropped"
+}
+
+test "replacing all in random texts gives what replacing in a plain string gives, and undo the first text" (seed: u64, mut t: std.Tape) {
+    let words: str = ""
+    for _ in 0..t.pick(200) { words.push(["ab", "a", "b", "é", "\n", " ", "aa"][t.pick(7)]) }
+    let (i, k) = (t.pick(5), t.pick(5))
+    let (find, with) = (["a", "ab", "aa", "é", "b a"][i].clone(), ["", "a", "aba", "é\u{301}", "नमस्ते"][k].clone())
+    let r = rig_of(words)
+    let c = ui.Cmds.new<Msg>()
+    on(mut r.s, .Basic(.SwapOpen), mut c)
+    on(mut r.s, .FindCase, mut c)
+    on(mut r.s, .FindText(find.clone()), mut c)
+    on(mut r.s, .Basic(.SwapText(with.clone())), mut c)
+    on(mut r.s, .Basic(.SwapAll), mut c)
+    assert r.words() == words.replace(find, with)
+    on(mut r.s, .Undo, mut c)
+    assert r.words() == words
+}
+
+test "what is found doesn't hide behind the bar that finds" {
+    let r = rig_of(counted(500).replace("line 300\n", "here\n").replace("line 280\n", "here\n"))
+    r.hit(.End, CTRL)
+    r.ctrl('h')
+    r.types("here")
+    for _ in 0u64..4 {
+        r.hit(.Enter, ui.Mods { shift: true })
+        let y = r.s.tabs[0].y_of(r.s.tabs[0].doc.buf.line_of(r.sel().caret))
+        assert y >= r.s.find_h() && y + CODE_ROW <= r.s.code_h()
+    }
+}
