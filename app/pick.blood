@@ -32,6 +32,10 @@ pub struct Picker {
     pub full: bool = false
     /// What is shown belongs to the words before; it goes when the first new results or the end come.
     pub old: bool = false
+    /// The names of the files are still being read for the first time.
+    pub reading: bool = false
+    /// Enter was pressed before there was anything to take: the first one is taken as soon as it comes.
+    pub wants: bool = false
 }
 
 pub enum PickMsg {
@@ -211,7 +215,8 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             s.pick = .Some(p)
             // Files may have come and gone. Until the new list is here the last one does.
             if kind is .Files { s.ask_for(.Names { no: s.no, root: s.root.clone() }) }
-            s.ranked()
+            let none = kind is .Files && s.names.is_empty()
+            s.change_pick { mut p => p.reading = none }
             c.focus(pick_id())
         }
         .Text(t) => s.change_pick { mut p => p.text = t.clone() }
@@ -228,9 +233,12 @@ fn State.on_pick(mut s: State, move m: PickMsg, mut c: ui.Cmds<Msg>) {
             let most = std.f32.max((p.items.len() - std.num.min(p.items.len(), PICK_ROWS)).to_f32() * PICK_ROW, 0.0)
             s.roll_pick(std.f32.clamp(p.top + dy, 0.0, most))
         }
-        .Take => if s.pick is .Some(p) { s.take(p.at, mut c) }
+        .Take => s.take_chosen(mut c)
         .TakeAt(i) => s.take(i, mut c)
-        .Heard(a) => s.heard_answer(move a)
+        .Heard(a) => {
+            s.heard_answer(move a)
+            if s.pick is .Some(p) { if p.wants && !p.old && !p.reading && (!p.items.is_empty() || !p.busy) { s.take_chosen(mut c) } }
+        }
     }
 }
 
@@ -239,8 +247,17 @@ priv fn State.change_pick(mut s: State, how: |mut Picker| -> ()) {
     how(mut p)
     p.at = 0
     p.top = 0.0
+    p.wants = false
     s.pick = .Some(p)
     s.ranked()
+}
+/// Somebody who types fast presses Enter before the list is there. Then it waits for that, and never takes what belongs to the words before.
+priv fn State.take_chosen(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(p) = std.mem.take(mut s.pick) else { return }
+    p.wants = p.reading || p.old || (p.busy && p.items.is_empty())
+    let (at, waits) = (p.at, p.wants)
+    s.pick = .Some(p)
+    if !waits { s.take(at, mut c) }
 }
 priv fn State.roll_pick(mut s: State, top: f32) {
     let .Some(p) = std.mem.take(mut s.pick) else { return }
@@ -309,6 +326,7 @@ priv fn State.heard_answer(mut s: State, move a: project.Answer) {
                 let .Some(p) = std.mem.take(mut s.pick) else { return }
                 p.at = std.num.min(at, std.num.max(p.items.len(), 1) - 1)
                 p.top = top
+                p.reading = false
                 s.pick = .Some(p)
             } }
         }
