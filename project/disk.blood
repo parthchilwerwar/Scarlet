@@ -23,7 +23,8 @@ pub enum Content {
     Failed(str)
 }
 
-/// Where a file is, besides what it holds. `led`: where the way to it leads when every link is followed. `hidden`: Git leaves it out.
+/// Where a file is, besides what it holds. `led`: where the way to it leads when every link is followed. `hidden`: Git leaves it out,
+/// under this name or where it really is.
 @derive(Eq, Show)
 pub struct Whereabouts { pub led: str = "", pub hidden: bool = false }
 
@@ -43,6 +44,8 @@ pub enum Job {
     /// `led`: a part of the text was proposed for the file there, and goes to no other place.
     Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8 }
     /// What an open file is now, after something happened to it from outside.
+    /// Whether Git leaves out the file of a tab now, which leads to `led`.
+    Judge { tab: u64, path: str, led: str }
     Look { tab: u64, path: str, known: Option<Stamp>, wish: Option<Coding> = .None }
     Make { no: u64, rel: str, dir: bool }
     /// With `shown` it was proposed, and is about a file only. Without, the person does it by themselves in the tree.
@@ -86,6 +89,7 @@ pub enum News {
     /// The file is no longer what it was: nothing was written.
     Clash { tab: u64, content: Content }
     NotSaved { tab: u64, why: str }
+    Judged { tab: u64, hidden: bool }
     /// It differs from what was known.
     Changed { tab: u64, content: Content }
     Made { no: u64, rel: str, dir: bool }
@@ -119,7 +123,13 @@ pub struct Disk {
 }
 
 /// What Git leaves out. The rules of a folder are read when it is listed.
-pub struct Ignores { priv core: watch.Core, priv dirs: Vec<(str, u32)> = [], priv known: std.Map<str, bool> = std.Map.new() }
+pub struct Ignores {
+    priv core: watch.Core
+    priv dirs: Vec<(str, u32)> = []
+    priv known: std.Map<str, bool> = std.Map.new()
+    /// Rules from outside the open folder, each with the way from where they count to it, as in `app/src/`.
+    priv outer: Vec<(str, watch.Core)> = []
+}
 
 pub fn Ignores.new() -> Ignores { Ignores { core: watch.Core.new(watch.Config { ignore: [".git"], coalesce_ms: 50, gitignore: true }) } }
 
@@ -128,6 +138,7 @@ pub fn Ignores.learn(mut g: Ignores, root: str, rel: str) needs { std.sys.Fs } {
     if g.known.contains_str(rel) { return }
     g.known.insert(rel.clone(), true)
     let dir = join(root, rel)
+    if rel.is_empty() { g.outer = outer_rules(root) }
     if !rel.is_empty() && !(std.sys.Fs.exists(join(dir, ".gitignore")) ?? false) { return }
     let id = g.core.alloc_root_id()
     g.core.add_root_ignore(id, dir)
@@ -140,8 +151,42 @@ pub fn Ignores.hides(g: Ignores, rel: str, dir: bool) -> bool {
         let part = if d.is_empty() { rel } else { rel[d.len() + 1..] }
         if g.core.is_ignored_ancestors(id, part, dir) { return true }
     }
+    for (way, c) in g.outer {
+        // The open folder itself may be left out, but the person opened it: only what is in it is asked about.
+        for i in 0..rel.len() { if rel.byte(i) == '/' && c.is_ignored(1, "$way${rel[0..i]}", true) { return true } }
+        if c.is_ignored(1, "$way$rel", dir) { return true }
+    }
     false
 }
+
+/// The rules of the repository that don't lie in the folder `root`: those of the folders around it, when it is only a part of the
+/// repository, and those in `info/exclude`, which are for this copy alone.
+priv fn outer_rules(root: str) -> Vec<(str, watch.Core)> needs { std.sys.Fs } {
+    let out: Vec<(str, watch.Core)> = []
+    let .Some(r) = (try git.discover(root)).ok() else { return out }
+    let lines: Vec<str> = []
+    let own = std.Result.ok(try std.sys.Fs.read_regular_bounded(in_dir(in_dir(r.common_dir, "info"), "exclude"), RULES_MOST))
+    if own is .Some(b) { for l in std.text.from_utf8_lossy(b.view_of()).split("\n") { if !l.trim().is_empty() && !l.starts_with("#") { lines.push(l.clone()) } } }
+    if !lines.is_empty() {
+        let c = watch.Core.new(watch.Config { ignore: lines, coalesce_ms: 50, gitignore: false })
+        let id = c.alloc_root_id()
+        c.add_root_ignore(id, r.root)
+        out.push((r.prefix.clone(), c))
+    }
+    let (at, way) = (r.root.clone(), r.prefix.clone())
+    while (try way.find("/")).ok() is .Some(i) {
+        if std.sys.Fs.exists(in_dir(at, ".gitignore")) ?? false {
+            let c = watch.Core.new(watch.Config { ignore: [], coalesce_ms: 50, gitignore: true })
+            let id = c.alloc_root_id()
+            c.add_root_ignore(id, at)
+            out.push((way.clone(), c))
+        }
+        at = in_dir(at, way[0..i].clone())
+        way = way[i + 1..].clone()
+    }
+    out
+}
+priv const RULES_MOST: u64 = 1_000_000
 
 /// A place in the folder `root`, as the system writes it.
 pub fn join(root: str, rel: str) -> str {
@@ -161,7 +206,11 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
                 std.sys.IoError { .. } => [News.Listed { no, rel, entries: [] }]
             }
         }
-        .Read { tab, path, wish } => [News.Read { tab, at: Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }, content: content_of(path, wish) }]
+        .Read { tab, path, wish } => {
+            let led = led_to(path)
+            [News.Read { tab, at: Whereabouts { hidden: d.hides(path, led), led }, content: content_of(path, wish) }]
+        }
+        .Judge { tab, path, led } => [News.Judged { tab, hidden: d.hides(path, led) }]
         .Save { tab, path, text, known, anyway, point, led, coding } => [save(tab, path, text, known, anyway, point, led, coding)]
         .Look { tab, path, known, wish } => {
             let c = content_of(path, wish)
@@ -230,6 +279,8 @@ priv fn Disk.take(d: Disk, no: u64, rel: str) -> News needs { std.sys.Fs } {
     News.Taken { no, content: if stands is .File | .Hidden { content_of(join(d.root, rel)) } else { .Gone }, rel: rel.clone(), stands }
 }
 
+/// Whether Git leaves out the file, or the one that a link leads to.
+priv fn Disk.hides(mut d: Disk, path: str, led: str) -> bool needs { std.sys.Fs } { d.is_hidden(path) || (!led.is_empty() && led != path && d.is_hidden(led)) }
 /// Whether Git leaves the file out, itself or with a folder around it.
 priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
     let .Some(rel) = rel_of(d.root, path) else { return false }
@@ -248,7 +299,8 @@ priv fn Disk.is_hidden(mut d: Disk, path: str) -> bool needs { std.sys.Fs } {
 pub fn whereabouts(root: str, rel: str) -> Whereabouts needs { std.sys.Fs } {
     let d = Disk { root: root.clone() }
     let path = join(root, rel)
-    Whereabouts { led: led_to(path), hidden: d.is_hidden(path) }
+    let led = led_to(path)
+    Whereabouts { hidden: d.hides(path, led), led }
 }
 /// Where the way leads when every link is followed; "" when that can't be told. What isn't there yet has a place, too.
 priv fn led_to(path: str) -> str needs { std.sys.Fs } { std.Result.ok(try std.sys.Fs.resolve(path)) ?? "" }

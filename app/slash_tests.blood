@@ -196,6 +196,26 @@ test "a command of the person's own does its steps one after the other, and each
     }
 }
 
+test "a command of the person's own doesn't send an open file that Git leaves out, nor one behind a link" {
+    for name in ["mine.txt", "notes.md"] { provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        put("/home/me/key", "hunter3\n")?
+        put("/p/.gitignore", "mine.txt\n")?
+        put("/p/mine.txt", "hunter2\n")?
+        std.sys.Fs.symlink("/home/me/key", "/p/notes.md")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: [".gitignore", "mine.txt"] }))
+        k.r.s.names.push(name.clone())
+        k.does(.Row(name.clone()))
+        assert k.text().starts_with("hunter")
+        k.does(.Row("a.rs"))
+        k.keeps("look", "Look at @$name now.")
+        k.keys('l')
+        k.writes_this("/look")
+        assert k.question().0 == 0 && k.note().contains(name)
+    } }
+}
+
 test "a command of the person's own can begin a new chat and go on there" {
     provide { std.sys.MemFs } {
         let k = slash_desk()?
