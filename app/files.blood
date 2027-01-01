@@ -146,7 +146,8 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         }
         .PullTab(x) => if s.held_tab is .Some(id) {
             let .Some(i) = s.tab_of(id) else { return }
-            let to = s.strip().at(x, s.tabs.len())
+            let p = s.strip()
+            let to = if x < 0.0 { p.first - std.num.min(p.first, 1) } else { p.at(x, s.tabs.len()) }
             if to == i { return }
             let t = s.tabs.remove(i) ?? return
             s.tabs.insert(to, move t) ?? {}
@@ -743,8 +744,9 @@ pub fn State.strip(s: State) -> Strip {
     let fit = std.num.max(((room + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64(), 1)
     let shown = std.num.min(n, fit)
     let w = std.f32.min((room + TAB_GAP) / std.num.max(shown, 1).to_f32() - TAB_GAP, TAB_MOST)
-    // The open one is always among them.
-    let first = if s.at < shown { 0 } else { s.at + 1 - shown }
+    // The open one is always among them, and otherwise they stay where they are: what was pressed is still under the pointer then.
+    let least = if s.at < shown { 0u64 } else { std.num.min(s.at + 1 - shown, n - shown) }
+    let first = std.num.clamp(s.strip_from, least, std.num.max(std.num.min(s.at, n - shown), least))
     Strip { first, shown, w: std.f32.floor(w) }
 }
 /// The place of the tab under `x` in the strip.

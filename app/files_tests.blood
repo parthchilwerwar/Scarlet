@@ -387,6 +387,19 @@ test "tabs: Ctrl+Tab, pulling one along, and one that is far to the right" {
         k.settle()
         let p = k.r.s.strip()
         assert k.r.s.at >= p.first && k.r.s.at < p.first + p.shown
+        // In a full strip a tab stays under the pointer that takes it, and goes where it is pulled.
+        k.r.show()
+        let w = p.w + TAB_GAP
+        let id = k.r.s.tabs[p.first + 1].id
+        k.r.turn(.Down { x: x + w, y: 20.0 })
+        assert k.r.s.at == p.first + 1 && k.r.s.strip() == p
+        k.r.turn(.Move { x: x + w * 2.2, y: 20.0 })
+        assert k.r.s.tabs[p.first + 2].id == id && k.r.s.strip() == p
+        // Past the left end, the strip goes on.
+        k.r.turn(.Move { x: 5.0, y: 20.0 })
+        k.r.turn(.Move { x: 4.0, y: 20.0 })
+        k.r.turn(.Up { x: 4.0, y: 20.0 })
+        assert k.r.s.tabs[p.first - 2].id == id && k.r.s.strip().first == p.first - 2
     }
 }
 
