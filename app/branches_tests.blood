@@ -102,6 +102,17 @@ test "another branch is chosen from the list, and what is open changes with it" 
     }
 }
 
+test "of branches that fit, the newest comes first" {
+    let g = GitDesk { k: Desk { r: rig(State {}), d: project.Disk {} }, eye: project.Eye.new(), dir: "", env: [] }
+    for (name, far) in [("main", false), ("origin/release-0.25", true), ("fix-release", false), ("origin/release-0.9", true), ("release", false), ("origin/rest-of-lease", true)] { g.k.r.s.git.branches.push(project.Branch { name: name.clone(), far }) }
+    g.k.r.s.pick = .Some(Picker { kind: .Branches, text: "rel" })
+    g.k.r.s.rank_branches()
+    assert g.branches().starts_with("origin/release-0.25* origin/release-0.9 release fix-release origin/rest-of-lease +rel")
+    g.k.r.s.pick = .Some(Picker { kind: .Branches, text: "Release" })
+    g.k.r.s.rank_branches()
+    assert g.branches().starts_with("release* origin/release-0.25 origin/release-0.9 fix-release")
+}
+
 test "pulling, pushing and fetching from the window" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>

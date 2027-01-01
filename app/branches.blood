@@ -174,13 +174,23 @@ fn State.rank_branches(mut s: State) {
             if p.items.len() > 1 { if p.items[0] is .Branch(i) { if s.git.branches[i].here { p.at = 1 } } }
         } else {
             let m = fuzzy.Matcher.new(.Smart)
-            for x in m.rank_lines(words, names, 0, .Fuzzy) { p.items.push(.Branch(x.index)) }
+            let found = m.rank_lines(words, names, 0, .Fuzzy)
+            // The newest first as long as the words stand in the name as they are: of ten releases it is hardly the oldest that is meant.
+            let low = words.lower()
+            for group in 0u64..3 { for i in 0..names.len() { if near_name(s.git.branches[i], low) == group { p.items.push(.Branch(i)) } } }
+            for x in found { if near_name(s.git.branches[x.index], low) == 3 { p.items.push(.Branch(x.index)) } }
             let new = as_branch(words)
             let there = s.git.branches.any({ b => b.name == new || (b.far && project.own_name(b.name) == new) })
             if !p.busy && !there && project.may_be_branch(new) { p.items.push(.Make(new)) }
         }
     }
     s.pick = .Some(p)
+}
+/// 0: it is called just so, 1: it begins like that, 2: it has the words in it, 3: only their letters.
+priv fn near_name(b: project.Branch, low: str) -> u64 {
+    let name = b.name.lower()
+    let own = if b.far { project.own_name(name) } else { name.clone() }
+    if own == low || name == low { 0 } else if own.starts_with(low) || name.starts_with(low) { 1 } else if name.contains(low) { 2 } else { 3 }
 }
 fn State.take_branch(mut s: State, b: project.Branch, mut c: ui.Cmds<Msg>) {
     s.go_home(mut c)
