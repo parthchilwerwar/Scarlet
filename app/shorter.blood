@@ -330,13 +330,16 @@ priv fn State.size_shorter(mut s: State) {
     let .Some(b) = std.mem.take(mut s.room.brief) else { return }
     let t = s.chat.talk.clone()
     let rest = s.around(s.hands(0))
-    let was = t.tokens(rest)
-    if b.old { let _ = t.briefs.pop() ?? agent.Brief {} }
-    if b.old { was = t.tokens(rest) }
-    t.briefs.push(agent.Brief { upto: std.num.min(b.upto, t.said.len()), words: b.draft.text() })
+    if b.old {
+        let _ = t.briefs.pop() ?? agent.Brief {}
+        t.recount(0)
+    }
+    b.was = t.tokens(rest)
     t.recount(0)
-    b.was = was
-    b.now = t.tokens(rest)
+    let guess = t.tokens(rest)
+    t.briefs.push(agent.Brief { upto: std.num.min(b.upto, t.said.len()), words: b.draft.text() })
+    // The service counted the talk, and the summary can only be guessed: by as much as the guess about the talk was wrong.
+    b.now = t.tokens(rest) * b.was / std.num.max(guess, 1)
     s.room.brief = .Some(b)
 }
 /// The keyboard goes to a summary that is there now.

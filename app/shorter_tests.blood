@@ -72,6 +72,23 @@ test "a summary is written, read, changed and taken, and taking it can be undone
     }
 }
 
+test "how much shorter it gets is the same part, whether the service counted the chat or it is guessed" {
+    let sizes: Vec<(u64, u64)> = []
+    for counted in [0u64, 4_000, 90_000] { provide { std.sys.MemFs } {
+        let k = long_desk()?
+        k.room(.Compact(""))
+        let (no, n) = (k.r.s.wanted(), k.r.s.chat.talk.said.len())
+        k.r.s.chat.talk.said[n - 1].used = agent.Used { into: counted }
+        k.hear(.Words { no, text: "## Goal\nSort by size." })
+        k.tells(.Chat(.Heard(.Done { no, end: .Whole })))
+        let assert .Some(b) = k.r.s.room.brief
+        assert counted == 0 || b.was == counted
+        sizes.push((b.was, b.now))
+    } }
+    let part = sizes[0].1 * 100 / sizes[0].0
+    for (was, now) in sizes { assert now < was && now * 100 / was <= part + 1 && now * 100 / was + 1 >= part }
+}
+
 test "a summary that isn't wanted, or doesn't come, changes nothing" {
     provide { std.sys.MemFs } {
         let k = long_desk()?
