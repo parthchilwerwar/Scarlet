@@ -117,6 +117,11 @@ pub fn commands(s: State) -> Vec<Command> {
     if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", part: p.name.clone(), msg: .Crew(.Edit(p.id)) }) } }
     if s.can_sweep_back() { if s.basics.sweep is .Some(w) { out.push(Command { name: if w.undoes { "Replace in the project again" } else { "Take back the replacement in the project" }, msg: .Basic(.Sweep(.Back)) }) } }
     out.push(Command { name: if s.settings.prefs.wrap { "Long lines stay in one row" } else { "Long lines go on in the next row" }, msg: .Basic(.Wrap) })
+    if s.shows_sight() && !s.beside() { if s.tabs[s.at].sight is .Some(x) {
+        if x.can_open() { out.push(Command { name: if x.stand is .Broke(_) { "Read it once more" } else if x.bytes { "Show what it is" } else { "Show its bytes" }, msg: .Sight(.Bytes) }) }
+        if sight.may_open(x.kind, s.tabs[s.at].name) { out.push(Command { name: "Open in its own program", msg: .Sight(.Outside { place: false }) }) }
+        out.push(Command { name: "Show it in its folder", msg: .Sight(.Outside { place: true }) })
+    } }
     if s.other_look() is .Some(on) { out.push(Command { name: if on { "Show only the text" } else { "Show what it looks like" }, msg: .Sight(.Turn) }) }
     for (name, way) in [("Make everything larger", ZoomStep.Larger), ("Make everything smaller", ZoomStep.Smaller), ("Everything in its usual size", ZoomStep.Same)] { out.push(Command { name: name.clone(), msg: .Basic(.Zoom(way)) }) }
     let (changed, _, _) = s.changes()

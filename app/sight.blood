@@ -159,6 +159,9 @@ pub fn Sight.new(kind: sight.Kind, len: u64) -> Sight {
     Sight { kind, len, bytes, stand: if kind.is_unread() { .Broke("Pictures of this kind can't be shown here, so here are its bytes.") } else if bytes || kind.view() is .Prose { .Ready } else { .Waiting } }
 }
 
+/// There is a reader for it here.
+pub fn Sight.can_open(x: Sight) -> bool { !(x.kind.view() is .Bytes | .Prose) && !x.kind.is_unread() }
+
 /// There are several of the same in it, as in an icon.
 pub fn Sight.parts_to_choose(x: Sight) -> bool { if x.info is .Some(o) { o.choice && o.parts.len() > 1 } else { false } }
 /// How it is shown right now.
@@ -522,7 +525,12 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
             x.still = !x.still
             x.due = s.clock
         }
-        .Bytes => x.bytes = !x.bytes || x.kind.view() is .Bytes || x.stand is .Broke(_)
+        // After its reader ended it is read once more.
+        .Bytes => if x.stand is .Broke(_) && x.can_open() {
+            x.no = 0
+            x.stand = .Waiting
+            x.bytes = false
+        } else { x.bytes = !x.bytes || x.kind.view() is .Bytes || x.stand is .Broke(_) }
         .All => if bytes && x.len > 0 {
             x.hex.mark = 0
             x.hex.caret = x.len - 1
