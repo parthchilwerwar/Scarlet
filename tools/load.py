@@ -46,6 +46,8 @@ class Screen:
         for _ in range(100):
             if run("xdotool", "getdisplaygeometry", env=self.env).returncode == 0: break
             time.sleep(0.05)
+        # How soon a held key comes again, and how often in a second. Without xset it is what the screen has by itself.
+        self.again = (0.15, 100) if shutil.which("xset") and run("xset", "r", "rate", 150, 100, env=self.env).returncode == 0 else (0.66, 25)
         f = open(f"{self.dir}/Xvfb_screen0", "rb")
         size = os.fstat(f.fileno()).st_size
         self.data = mmap.mmap(f.fileno(), size, prot=mmap.PROT_READ)
@@ -244,6 +246,13 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
         return worst
 
     def word(self, n=12): return self.dice.choice(WORDS[:n])
+    def undo(self, n):
+        """Takes back what was done, with the key held. A key pressed anew each time may go on past a change from the disk and bring back the text of another
+        branch: that is meant, but then the files are not what they were, and nobody can tell that from a mistake."""
+        if os.environ.get("LOAD_TAPS"): self.screen.key(*["ctrl+z"] * n, delay=3)
+        else:
+            s = self.screen
+            s.keys("keydown", "ctrl", "keydown", "z"); time.sleep(s.again[0] + (n + 2) / s.again[1]); s.keys("keyup", "z", "keyup", "ctrl")
     def some_file(self):
         """A folder first: otherwise one with thousands of files hides all others."""
         return self.dice.choice(self.folders[self.dice.choice(self.names)])
@@ -295,7 +304,7 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
         elif k == "jump": s.key(*d.choice([["ctrl+End"], ["ctrl+Home"], ["Next", "Next", "Next"], ["ctrl+End", "ctrl+Home", "ctrl+End"]]))
         elif k == "type":
             w = self.word()
-            self.to_code(); s.type(w, 3); s.key(*["ctrl+z"] * (len(w) + 2), delay=3)
+            self.to_code(); s.type(w, 3); self.undo(len(w) + 2)
         elif k == "cursors":
             how = d.choice(["next", "all", "below", "click"])
             self.to_code()
@@ -303,11 +312,11 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
             elif how == "all": s.key("ctrl+d", "ctrl+shift+l")
             elif how == "below": s.key(*[d.choice(["ctrl+alt+Down", "ctrl+alt+Up"])] * d.randint(2, 30))
             else: s.keys("keydown", "alt", *[x for _ in range(5) for x in ("mousemove", d.randint(330, 700), d.randint(100, 500), "click", 1)], "keyup", "alt")
-            w = self.word(); s.type(w, 3); s.key("End", "BackSpace", *["ctrl+z"] * (len(w) + 4), "Escape", delay=3)
+            w = self.word(); s.type(w, 3); s.key("End", "BackSpace", delay=3); self.undo(len(w) + 4); s.key("Escape")
             return f"cursors {how}"
         elif k == "swap":
             # Ctrl+H again goes to the second field; with something chosen the first one would.
-            self.to_code(); s.key("ctrl+h"); s.key("ctrl+a"); s.type(self.word()); s.key("ctrl+h"); time.sleep(0.05); s.key("ctrl+a"); s.type("something-else"); s.key("ctrl+Return"); s.key("Escape"); self.to_code(); s.key("ctrl+z", "ctrl+z")
+            self.to_code(); s.key("ctrl+h"); s.key("ctrl+a"); s.type(self.word()); s.key("ctrl+h"); time.sleep(0.05); s.key("ctrl+a"); s.type("something-else"); s.key("ctrl+Return"); s.key("Escape"); self.to_code(); self.undo(2)
         elif k == "line": s.key("ctrl+g"); s.type(d.choice(["1", "40", "900:7", "70000", "99999999"])); s.key(d.choice(["Return", "Escape"]))
         elif k == "wrap": s.key("ctrl+alt+z")
         elif k == "zoom": s.key(*d.choice([["ctrl+plus"], ["ctrl+minus"], ["ctrl+0"], ["ctrl+plus", "ctrl+plus", "ctrl+minus"]])); time.sleep(0.05); s.key("ctrl+0") if d.random() < 0.7 else None
