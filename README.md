@@ -309,7 +309,7 @@ Scarlet 2.0 beside Zed and VS Code on the same Windows computer, with the same f
 | From a key to its letter, 1.3 million lines | 57 ms | 1,307 ms | **34 ms** |
 
 Bold is the best of a row, twice where two are level. This was a computer from GitHub that draws with its processor. Zed is made for a graphics card, so
-expect it to be quicker on a PC that has one. On Linux, Scarlet 1.5 started in 0.24 s, Zed in 0.46 s and VS Code in 2.01 s.
+expect it to be quicker on a PC that has one. On Linux, Scarlet starts in 0.18 s, Zed in 0.37 s and VS Code in 1.60 s.
 
 Grok Build, formerly Cursor, asks for an account before it opens a file, so only its first page was measured: 3.7 s to get there, 1,433 MB of memory, 781 MB on disk.
 

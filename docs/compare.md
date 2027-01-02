@@ -1,6 +1,6 @@
 # Scarlet beside Zed, VS Code and Grok Build (formerly Cursor)
 
-Start, opening files, typing, memory and size: on Windows measured on 2 January 2027 with Scarlet 2.0, on Linux on 30 December 2026 with Scarlet 1.5.
+Measured on 2 January 2027 with Scarlet 2.0: start, opening files, typing, memory and size, on Windows and on Linux.
 
 We make Scarlet, so read this as what it is: a comparison by one of the four. Everything that is needed to repeat it is here and in `tools/`.
 
@@ -50,26 +50,26 @@ Every single time: [`compare-windows.json`](compare-windows.json). The log and t
 
 ## On Linux
 
-On a computer in the cloud with a pretend screen, also without a graphics card. The same warning about Zed holds here. The computer: Intel Xeon at 2.80 GHz,
+On a computer in the cloud with a pretend screen, also without a graphics card. The same warning about Zed holds here. The computer: Intel Xeon at 2.30 GHz,
 four processors, 16 GB, Ubuntu 24.04. The middle of seven rounds, in brackets the lowest and the highest, bold as above.
 
 | | Scarlet | Zed | VS Code | VS Code without AI and extensions |
 |---|---|---|---|---|
-| Version | 1.5 | 1.33.0 | 1.151.1 | 1.151.1 |
-| Start, until the text of the file is on the screen | **236 ms** (213 to 294) | 461 ms (417 to 561) | 2,005 ms (1,800 to 2,156) | 1,522 ms (1,375 to 1,591) |
-| The same, when the system has to read the program from the disk | **295 ms** (266 to 335) | 685 ms (573 to 873) | 2,189 ms (1,888 to 2,304) | 1,699 ms (1,484 to 1,973) |
-| Open a file of 150,000 lines (5.4 MB) | **38 ms** (33 to 48) | 71 ms (56 to 86) | 490 ms (368 to 550) | 442 ms (279 to 465) |
-| Open a file of 1,300,000 lines (49 MB) | **132 ms** (124 to 148) | 235 ms (210 to 270) | 1,124 ms (1,056 to 1,235) | 1,067 ms (921 to 1,243) |
-| Typing in the small file: middle, and 95 of 100 keys within | 19 ms, 25 ms | 21 ms, 29 ms | **12 ms**, 20 ms | **11 ms**, 19 ms |
-| Typing in the largest: middle, and 95 of 100 keys within | 17 ms, 22 ms | 1,302 ms, 1,664 ms | **11 ms**, 17 ms | **10 ms**, 15 ms |
-| Memory with one small file open | **163 MB** | 298 MB | 1,306 MB | 1,215 MB |
-| Memory with all three files open | **234 MB** | 2,374 MB | 1,314 MB | 1,261 MB |
+| Version | 2.0 | 1.33.0 | 1.151.1 | 1.151.1 |
+| Start, until the text of the file is on the screen | **178 ms** (163 to 184) | 366 ms (332 to 386) | 1,603 ms (1,356 to 1,688) | 1,259 ms (1,148 to 1,324) |
+| The same, when the system has to read the program from the disk | **205 ms** (188 to 216) | 715 ms (663 to 790) | 2,044 ms (1,840 to 2,228) | 1,698 ms (1,636 to 1,843) |
+| Open a file of 150,000 lines (5.4 MB) | **29 ms** (27 to 37) | 76 ms (63 to 82) | 405 ms (314 to 460) | 407 ms (354 to 440) |
+| Open a file of 1,300,000 lines (49 MB) | **131 ms** (123 to 142) | 254 ms (233 to 273) | 1,083 ms (948 to 1,169) | 1,060 ms (901 to 1,130) |
+| Typing in the small file: middle, and 95 of 100 keys within | 13 ms, 16 ms | 19 ms, 27 ms | **11 ms**, 18 ms | **10 ms**, 17 ms |
+| Typing in the largest: middle, and 95 of 100 keys within | 12 ms, 15 ms | 1,404 ms, 1,630 ms | **10 ms**, 14 ms | **9 ms**, 16 ms |
+| Memory with one small file open | **162 MB** | 283 MB | 1,291 MB | 1,207 MB |
+| Memory with all three files open | **216 MB** | 2,364 MB | 1,473 MB | 1,263 MB |
 | Processes | 1 | 2 | 11 | 11 |
-| Processor used while nothing happens, in parts of one processor | 6 % | 5 % | 2 % | **1 %** |
+| Processor used while nothing happens, in parts of one processor | 4 % | 5 % | 2 % | **1 %** |
 | Size on disk | **18.5 MB**, of which 9.3 MB are a library for drawing that Windows has itself | 259 MB | 1,000 MB | 1,000 MB |
 
-**Grok Build** (formerly Cursor) 3.36.19 is at the page that asks for an account after 3,894 ms (3,210 to 4,406). It takes 1,706 MB (1,505 to 1,726) there in 14 processes, and 762 MB on the disk.
-The rest was not measured: it needs an account.
+**Grok Build** (formerly Cursor) 3.36.19 was measured here on 30 December 2026, on a computer at 2.80 GHz, and not again: it is at the page that asks for an account after 3,894 ms (3,210 to 4,406).
+It takes 1,706 MB (1,505 to 1,726) there in 14 processes, and 762 MB on the disk. The rest was not measured: it needs an account.
 
 Every single time: [`compare-linux.json`](compare-linux.json).
 
