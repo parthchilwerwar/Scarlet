@@ -396,7 +396,9 @@ test "words with letters that have a small and a large form are found as if each
     let signs = ["a", "A", "é", "É", "k", "\u{212a}", "s", "\u{17f}", "\u{130}", "\u{df}", " ", "ж", "Ж", "漢", "b", "b", "c"]
     let (s, q): (str, str) = ("", "")
     for _ in 0u64..t.pick(200) { s.push(if t.pick(3) == 0 { signs[t.pick(signs.len())] } else { signs[t.pick(2)] }) }
-    for _ in 0u64..t.pick(4) + 1 { q.push(signs[t.pick(signs.len())]) }
+    // With one that has two forms at least: where only plain letters have them the fast way is taken, and there the sign for Kelvin is no k.
+    for i in 0u64..t.pick(4) + 1 { q.push(if i == 0 { ["é", "É", "ж", "Ж"][t.pick(4)] } else { signs[t.pick(signs.len())] }) }
+    if t.pick(2) == 0 { q = "${signs[t.pick(signs.len())]}$q" }
     let want: Vec<std.text.Char> = []
     for c in q.chars() { want.push(std.text.fold_char(c)) }
     for word in [false, true] {
@@ -412,7 +414,6 @@ test "words with letters that have a small and a large form are found as if each
                 i = k
             } else { i += std.text.decode_char(s, i).len }
         }
-        // Where only plain letters have two forms the fast way is taken, and the sign for Kelvin is no k.
-        if q.contains("é") || q.contains("É") || q.contains("ж") || q.contains("Ж") { assert (q.clone(), s.clone(), Buffer.new(s).find_all(Query { text: q.clone(), word }, 9999)) == (q.clone(), s.clone(), plain.clone()) }
+        assert (q.clone(), s.clone(), Buffer.new(s).find_all(Query { text: q.clone(), word }, 9999)) == (q.clone(), s.clone(), plain.clone())
     }
 }
