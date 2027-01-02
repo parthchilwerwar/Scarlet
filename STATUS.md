@@ -74,8 +74,31 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 - The workflow has two jobs side by side: check, lint and tests; and build, pack and try. The first takes about six minutes, the second about four.
 - `tools/try-windows.ps1` puts its pictures into the log too (`jpg:NAME:...`, base64), for whoever can read the log but can't fetch files.
 
+## The Mac
+Done on GitHub's computers (macOS 15.8, M1, a screen of 1024x768 at 1x), **not yet on a Mac of a person**: RUNLINK. SIZES
+- **What is different there**: `app/mac.blood` (keys, their signs, the menus at the top of the screen), `mac.blood` with `native/mac.m` (window, menus, the folder's window, what the
+  Finder opens, PATH, memory), `native/keys_mac.m` (Keychain), `native/kin_mac.c` (what a command started). `State.mac` is set in `main.blood` only, so tests have the keys
+  of Windows everywhere and try those of a Mac with `s.mac = true`.
+- **PATH**: started from the Finder a program knows four folders. So the person's shell is asked once (`-ilc`, 3 s at most), the answer is kept in `path` beside `last`, and asked
+  anew in the background at each start. The usual places (`MAC_PLACES`) come behind it.
+- **Names**: a Mac takes "ü" and "u" with two dots for the same name, and "Work" and "work" too. `project.OwnIgnores` gives every name in the first way, as Git does, and `as_named` opens a
+  folder under the name that the disk has. Before that a file that nobody had touched was new to Git, and Ctrl+P didn't find it.
+- **Saving** writes a new file that takes the old one's place. `MacFiles` gives it the Finder's colours and remarks, the rights (ACL) and the day it was made.
+- **The app**: `tools/mac-app.sh` makes `Scarlet.app` and a disk image, signed without an account ("ad hoc"). Gatekeeper then asks once for "Open Anyway". With an Apple
+  Developer account (99 dollars a year) the app would be signed with a Developer ID and checked by Apple (`notarytool`, `stapler`), and it would open at once. Then `designated`
+  goes out of the script, and the workflow needs the certificate as a secret: that is for the person to decide.
+- **A decision that can be turned back**: the signature says that the identifier `io.github.parthchilwerwar.scarlet` alone decides who Scarlet is. So a new version isn't asked for the
+  password of the Keychain and keeps the microphone. But a program that somebody signs with the same identifier could read the keys without a question, as any program of the
+  person can on Windows and Linux. Without that line in `tools/mac-app.sh` macOS asks after each new version.
+- **Speech**: macOS asks in the name of Scarlet, with our sentence. The listening program was made on GitHub's Mac (`voice.yml`, its text in the log) and comes from the commit that stands in
+  `app/ear.blood`: that commit has to stay in the history, so join this part with a merge.
+- **Trying it**: `tools/try-mac.sh` presses keys and the mouse through the system (`tools/mac-hand.c`), finds buttons as a screen reader does, and puts its pictures into the log
+  (`tools/mac-pictures.sh`). Some of it changes the account, so those parts only run where `CI` is set.
+- Left: the toolkit's own lines in the menus (Undo, Cut, Quit Scarlet) are English in every language. There is no build for Macs with Intel. A program of Apple's that leaves its parents twice within
+  40 ms (`native/kin_mac.c` looks so often) goes on after the command that started it. Git from Apple's tools for developers only counts when these are there.
+
 ## Next
-1. A person tries 2.0 on a PC with Windows. Then, with the person's yes: `main`, a release, the website.
+1. A person tries 2.0 on a PC with Windows, and on a Mac: a sharp screen, two screens, Hindi and Chinese by the system's keyboard, a spoken sentence. Then, with the person's yes: `main`, a release, the website.
 2. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No service on the internet has been asked yet.
 3. Claude Code and OpenCode with the person's own login, on Windows.
 4. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
@@ -512,8 +535,15 @@ From 2.0:
 - `/compact` only shows a summary that is there already; `.Anew` writes it again. Both are tasks of their own for the limit.
 - What `run_slash` does can call `on` again, and that tends the queue: make the queue rest before, not after.
 
+- **A Mac.** A call of something that only macOS has (`MacWindow`, `MacSystem`, `MacKeys`) has to stand directly behind `std.os.target() is .MacOs`, in the same function, and with that first in
+  an `&&`. Blood leaves it out elsewhere only then. Behind a function such as `is_mac()` it refuses the program on Linux and Windows, and `blood check` doesn't say so: only `blood build` and `blood test` do.
+- The toolkit's `cmd` is ⌘ on a Mac and Ctrl elsewhere, and its `ctrl` is ⌃. `v.key` with `cmd` needs nothing more; what reads events itself (`v.on_input`) passes them through `from_mac` first.
+- On a Mac `set_ui_scale` leaves the window as large as it is; on Windows and Linux it grows with it (`zoom_window`).
+- After a full screen the strip has to be laid out again when the system is done: `native/mac.m` sends a tick for it.
+- `sha256sum` of macOS knows no `--status`, its `/tmp` is a link to `/private/tmp`, its bash is 3.2, there is no `timeout`, `setsid` or `/proc`, and `ls` sorts names in another order.
+
 ## Not tested
-- **Pictures, Markdown and bytes**: photos from a real phone (only the eight directions made here), a real screen reader, the Mac.
+- **Pictures, Markdown and bytes**: photos from a real phone (only the eight directions made here), a real screen reader.
 - Speech with a real microphone and a real Windows computer of a person: what the system asks for, and whether a virus scanner dislikes the small unsigned program that is fetched. Here sound files played through a pretend microphone, in the real window on Linux.
 - On Windows: saving over a file that another program holds.
 - Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, colour emoji (नमस्ते was seen joined, 👋 in one colour),
@@ -525,7 +555,8 @@ From 2.0:
 - Whether a real model starts helpers at the right moments, how good its plans are, how many real bugs the checker finds.
 - Claude Code with a real login. Codex, Gemini CLI, Copilot, OpenCode, Cursor CLI and goose were never started.
 - A real keyring on Linux: a script played `secret-tool`.
-- The Mac: nothing at all. Keys aren't kept there.
+- On a Mac: a sharp screen (GitHub's has none; `--shot` at double size was looked at there, and letters and signs are sharp), a second screen, a spoken word through a real microphone (it has one that
+  hears nothing), Chinese by the system's keyboard, a real screen reader (VoiceOver), a Mac with Intel, and Gatekeeper's question after a download.
 - curl before 8.2 with a long chat.
 - Terminals and Git on Windows: ending what a shell started, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.

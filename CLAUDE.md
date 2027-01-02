@@ -17,7 +17,7 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
   window under `Xvfb` and drive it with `xdotool`.
 - `STATUS.md` is up to date: done, next, traps, release size. Commit.
 - The author of every commit is `parthchilwerwar <80417759+parthchilwerwar@users.noreply.github.com>` (`git commit --author`), without a co-author line.
-- Report what you did not test. Windows is never "working" until it ran on Windows.
+- Report what you did not test. Windows is never "working" until it ran on Windows, and a Mac not until it ran on a Mac.
 
 ## Fixed decisions
 - Blood is pinned to 0.0.26. Do not upgrade unless asked; releases break code.
@@ -101,6 +101,13 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 - Scarlet itself is MIT (`LICENSE`), copyright parthchilwerwar.
 - Bloodify is MIT; Geist and Instrument Serif are under the Open Font License. Keep `licenses/` and ship it with the app.
 - The Zed crates we look at are GPL-3.0. Learn from how they are organised. Do not copy or translate their code.
+
+## The Mac
+- In the code every key has the name that it has on Windows and Linux. Which one it is on a Mac (⌘ where Ctrl stands elsewhere, ⌃ for the terminal), and
+  how it is written there, is decided in `app/mac.blood` and nowhere else. Tests do the same by `s.mac = true`.
+- What calls macOS stands in `mac.blood` and `native/*.m`, without packages from outside. Each such call stands directly behind `std.os.target() is .MacOs`.
+- Names of files go by one way to write a letter with its marks (`text/one_way.blood`), for a Mac takes both ways for the same file.
+- `.github/workflows/macos.yml` is the only Mac there is: it runs all tests and `tools/try-mac.sh`. Nobody is told to switch off Gatekeeper.
 
 ## Already proven here
 - `main.blood` draws coloured code with `View.paint_text`, and takes keys with `View.on_input` on a `button_box`.

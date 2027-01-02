@@ -392,6 +392,11 @@ test "a file that is saved keeps what else a Mac knows about it" {
             assert was.starts_with("red\n9") && was.ends_with("\n1\n")
             project.write_over(f, std.bytes.of_str("two"))?
             assert std.sys.Fs.read_text(f)? == "two" && sh_says(f, how)? == was
+            // One that is locked in the Finder stays as it is, and nothing is left beside it.
+            let _ = sh_says(f, "chflags uchg \"$$1\"")?
+            assert (try project.write_over(f, std.bytes.of_str("three"))).ok().is_none()
+            assert std.sys.Fs.read_text(f)? == "two" && std.sys.Fs.list(d)?.len() == 1
+            let _ = sh_says(f, "chflags nouchg \"$$1\"")?
         }?
     } }
 }

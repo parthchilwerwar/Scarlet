@@ -295,7 +295,7 @@ close() {
 }
 # A service with a key, which goes into the Keychain and nowhere else. It is made up here for this once.
 keys_() {
-  local port=18766 key kept="$APPDATA"; key="sk-try-$(uuidgen | tr -d -)"
+  local port=18766 key kept="$APPDATA" first=$pid; key="sk-try-$(uuidgen | tr -d -)"
   local name="Scarlet:127.0.0.1:$port"
   kept_() { security find-generic-password -s Scarlet -a "$name" > /dev/null 2>&1; }
   export APPDATA="$at/app-keys"
@@ -326,7 +326,7 @@ keys_() {
   echo "files with the address: $(grep -rlF "127.0.0.1:$port" "$APPDATA" | tr '\n' ' ')"
   is "the key is in no file of the app or the project" no grep -rqFf "$at/key" "$APPDATA" "$two" "$pictures"
   security delete-generic-password -s Scarlet -a "$name" > /dev/null 2>&1
-  export APPDATA="$kept"
+  export APPDATA="$kept"; pid=$first
 }
 # Nothing is set and nothing runs: opened by a file, as with two clicks in the Finder. Then what it keeps lies where it does for everybody.
 cold() {
@@ -478,7 +478,9 @@ sights() {
     open_file torn.png; look sight-torn; is "half a picture does no harm" runs "$pid"
     open_file tool; look sight-bytes; is "a program is shown as bytes, and isn't started" no pgrep -x tool
     open_file notes.md; keys "press cmd+shift+v" "sleep 1500"; look sight-markdown
-    is "⌘⇧V: a Markdown text has its look beside it" says "A title"
+    is "⌘⇧V: a Markdown text is seen as what it looks like" says "Preview of notes.md"
+    keys "press cmd+b" "press cmd+opt+b" "sleep 800"; look sight-markdown-beside
+    is "with room enough it stands beside the text" says "Preview of notes.md"; keys "press cmd+b" "press cmd+opt+b" "sleep 500"
     open_file green.png; command_ "Show it in its folder" 2500; look sight-in-finder
     is "the Finder shows where it lies" [ "$(osascript -e 'tell application "Finder" to get name of front window')" = "looks at things" ]
     osascript -e 'tell application "Finder" to close front window' -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
