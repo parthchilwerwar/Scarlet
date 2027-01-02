@@ -344,6 +344,38 @@ test "finding" (seed: u64, mut t: std.Tape) {
     assert Buffer.new(s).find_all(Query { text: "aba", case: true }, 9999) == want
 }
 
+test "the name before the caret is found without reading the whole line" (seed: u64, mut t: std.Tape) {
+    let signs = ["a", "é", "e\u{301}", "_", "$", "7", " ", ".", "🇮🇳", "漢", "\u{301}"]
+    let s: str = "x.\n"
+    for _ in 0u64..t.pick(3) + 1 {
+        // A long name now and then, so that looking back goes more than one step.
+        for _ in 0u64..t.pick(40) { s.push(signs[t.pick(signs.len())]) }
+        for _ in 0u64..t.pick(900) { s.push(signs[t.pick(6)]) }
+    }
+    let b = Buffer.new(s)
+    let from = b.line_start(1)
+    let line = b.line(1)
+    let (i, begin) = (0u64, 0u64)
+    while i < line.len() {
+        assert b.word_begin(from + i) == from + begin
+        let n = after(line, i)
+        let c = std.text.decode_char(line, i).c
+        if !(c == '_' || c == '$' || std.text.is_alphanumeric(c)) { begin = n }
+        i = n
+    }
+}
+
+test "a key at the end of a very long line copies little" {
+    let b = Buffer.new("{\"a\": 1}, ".repeat(100_000))
+    let was = std.perf.heap_bytes()
+    assert b.word_begin(b.len()) == b.len()
+    assert std.perf.heap_bytes() - was < 10_000
+    // And what is wanted whole gets its room once.
+    was = std.perf.heap_bytes()
+    assert b.slice(1, b.len()).len() == 999_999
+    assert std.perf.heap_bytes() - was < 1_100_000
+}
+
 test "the indentation of a file is found" {
     assert Doc.new("a:\n  b:\n    c\n  d").indent == Indent { width: 2 }
     assert Doc.new("a\n\tb\n\t\tc").indent.tabs

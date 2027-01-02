@@ -88,6 +88,26 @@ test "a program can't write the clipboard, nor read it" {
     assert r.clip == "mine" && r.row(0) == "done" && r.sent().is_empty()
 }
 
+test "the tabs of many terminals never lie over each other, and the chosen one is always there" (seed: u64, mut t: std.Tape) {
+    assert tabs_that_fit([100.0, 100.0], [60.0, 60.0], 200.0, 44.0, 0) == (true, 0, 2) && tabs_that_fit([100.0, 100.0], [60.0, 60.0], 199.0, 44.0, 0) == (false, 0, 2)
+    let nine: Vec<f32> = []
+    for _ in 0u64..9 { nine.push(60.0) }
+    assert tabs_that_fit(nine, nine, 300.0, 44.0, 0) == (false, 0, 4) && tabs_that_fit(nine, nine, 300.0, 44.0, 8) == (false, 5, 9) && tabs_that_fit(nine, nine, 10.0, 44.0, 3) == (false, 3, 4)
+    for _ in 0u64..100 {
+        let (names, short): (Vec<f32>, Vec<f32>) = ([], [])
+        for _ in 0..1 + t.pick(20) {
+            short.push(20.0 + t.pick(60).to_f32())
+            names.push(short[short.len() - 1] + t.pick(90).to_f32())
+        }
+        let (room, at) = (t.pick(1200).to_f32(), t.pick(names.len()))
+        let (named, from, to) = tabs_that_fit(names, short, room, 44.0, at)
+        assert from <= at && at < to && to <= names.len()
+        let all: f32 = if to - from < names.len() { 44.0 } else { 0.0 }
+        for i in from..to { all += if named { names[i] } else { short[i] } }
+        assert all <= room || to - from == 1
+    }
+}
+
 test "several terminals, each with its own words; one that was left goes, one that failed says so" {
     let r = shell_rig()
     r.ctrl_shift('`')

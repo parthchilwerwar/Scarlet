@@ -121,3 +121,53 @@ test "what asks for a yes shows everything, folded talk or not" {
         assert shown[0] == shown[1] && shown[1].contains("echo line 11")
     }
 }
+
+/// Some pictures with the same `look`, as the window makes them; how many parts were laid out for them.
+priv fn Desk.pictures(mut k: Desk, look: Look, n: u64) -> u64 {
+    let before = look.flows.all.with { mut all => all.laid }
+    for _ in 0..n {
+        k.r.w.invalidate()
+        let _ = k.r.w.step_with(k.r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    }
+    look.flows.all.with { mut all => all.laid } - before
+}
+
+test "what stands in the talk is laid out once, though its words or its signs are as wide as a guess" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("How is it put together?")
+        let words = "```\n├── src\n│   └── café.rs\n```\n\n"
+        for i in 0..3_000 { words.push("word$i ") }
+        k.reads_it(words)
+        let look = Look.new()
+        defer look.close()
+        // As long as words are new, each picture asks for some of them.
+        let _ = k.pictures(look, 40)
+        let more = k.pictures(look, 10)
+        assert more == 0
+    }
+}
+
+test "a reply that grows for long doesn't make the talk over it be laid out again" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Much, please")
+        let words = ""
+        for i in 0..300 { words.push("A line of its own, $i.\n\n") }
+        k.reads_it(words)
+        let look = Look.new()
+        defer look.close()
+        let _ = k.pictures(look, 20)
+        // Each piece that comes is a part of its own.
+        k.asks("And now slowly")
+        let laid: u64 = 0
+        for i in 0..4_500 {
+            let c = ui.Cmds.new<Msg>()
+            on(mut k.r.s, .Chat(.Heard(.Words { no: k.r.s.chat.no, text: "x" })), mut c)
+            laid += k.pictures(look, 1)
+        }
+        // That part, once or a few times in each picture; not the 300 over it again and again.
+        assert laid < 4_500 * 5 + 300
+        assert look.flows.all.with { mut all => all.list.len() } < 5_000
+    }
+}

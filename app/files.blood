@@ -690,7 +690,9 @@ fn State.touched(mut s: State, rels: Vec<str>) {
         s.look_at("")
         s.look_for_lore()
     }
+    let all: std.Set<str> = std.Set.new()
     for rel in rels {
+        all.insert(rel.clone())
         if project.name_of(rel) == ".gitignore" {
             // What is left out may be anywhere below.
             s.jobs.push(project.Job.Forget { no: s.no })
@@ -700,7 +702,13 @@ fn State.touched(mut s: State, rels: Vec<str>) {
         s.lore_touched(rel)
         let dir = project.folder_of(rel)
         if open.contains(dir) && !dirs.contains(dir) { dirs.push(dir) }
-        s.look_at(rel)
+    }
+    // Another branch changes tens of thousands of files at once: each tab is looked at once, and not for each of them.
+    for t in s.tabs {
+        if t.path.is_empty() || t.page is .Waiting { continue }
+        let .Some(x) = project.rel_of(s.root, t.path) else { continue }
+        while !x.is_empty() && !all.contains(x) { x = project.folder_of(x) }
+        if all.contains(x) { s.jobs.push(t.look()) }
     }
     for d in dirs { s.jobs.push(project.Job.List { no: s.no, rel: d.clone() }) }
 }
@@ -711,15 +719,16 @@ priv fn State.judge(mut s: State, i: u64) { if !s.tabs[i].path.is_empty() && !(s
 fn State.look_at(mut s: State, rel: str) {
     for t in s.tabs {
         if t.path.is_empty() || t.page is .Waiting { continue }
-        if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) {
-            // Of a file that changed already, whether it is still what was seen then.
-            let seen: Option<project.Stamp> = match t.clash {
-                .Some(.Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. }) => .Some(stamp)
-                _ => t.known
-            }
-            s.jobs.push(project.Job.Look { tab: t.id, path: t.path.clone(), known: seen, wish: t.reads() })
-        }
+        if rel.is_empty() || (project.rel_of(s.root, t.path).map({ move x => project.is_within(x, rel) }) ?? false) { s.jobs.push(t.look()) }
     }
+}
+priv fn Tab.look(t: Tab) -> project.Job {
+    // Of a file that changed already, whether it is still what was seen then.
+    let seen: Option<project.Stamp> = match t.clash {
+        .Some(.Text { stamp, .. } | .Large { stamp, .. } | .Binary { stamp, .. }) => .Some(stamp)
+        _ => t.known
+    }
+    .Look { tab: t.id, path: t.path.clone(), known: seen, wish: t.reads() }
 }
 
 // From one start to the next

@@ -6,11 +6,19 @@ namespace scarlet
 struct Bit { x: f32, y: f32, w: f32, h: f32, text: str, font: ui.Font, rgb: u32, under: bool = false, gone: bool = false }
 /// A part, laid out: how high it is, the grounds under its words, and the words. The toolkit only guesses how wide words are when
 /// it sees them for the first time, `per` point for each letter, and draws again when it knows. A part with a guess in it is `rough`.
-struct Flow { room: f32 = 0.0, h: f32 = 0.0, grounds: Vec<(ui.Rect, f32)> = [], bits: Vec<Bit> = [], per: f32 = 0.0, rough: bool = false }
+struct Flow { room: f32 = 0.0, h: f32 = 0.0, grounds: Vec<(ui.Rect, f32)> = [], bits: Vec<Bit> = [], per: f32 = 0.0, rough: bool = false, turn: u64 = 0, seen: u64 = 0, know: Know = Know {} }
+/// How wide words are, as far as that is known. The toolkit keeps 1024 widths only and measures 256 in one go, so a long talk would
+/// push out its own words for ever. By a number for the font and the word: the width, when it was asked for last, and how often.
+priv struct Know { wide: Map<u64, (f32, u64, u64)> = Map.new(), turn: u64 = 0, open: u64 = 0 }
+/// More words than this needn't be asked for in one go, the toolkit wouldn't take them.
+priv const ASKS: u64 = 200
+/// A word that is still as wide as the guess after so many times simply is that wide, as all of the code font is. Every fourth time the toolkit measures nothing.
+priv const SURE: u64 = 4
+priv const KEPT: u64 = 4000
 
 /// What was laid out, by the number of its part.
 linear struct Flows { priv all: std.sync.Mutex<LaidOut> }
-priv struct LaidOut { at: Map<u64, u64> = Map.new(), list: Vec<Flow> = [], probe: f32 = 0.0, per: f32 = 0.0 }
+priv struct LaidOut { at: Map<u64, u64> = Map.new(), list: Vec<Flow> = [], probe: f32 = 0.0, per: f32 = 0.0, laid: u64 = 0, most: u64 = KEPT, know: Know = Know {} }
 fn Flows.new() -> Flows { Flows { all: std.sync.Mutex.new(LaidOut {}) } }
 fn Flows.close(move x: Flows) {
     let Flows { all } = move x
@@ -26,28 +34,58 @@ const CODE_SAY_ROW: f32 = 19.0
 /// The strip over a block of code that has its language and the button.
 const CODE_HEAD: f32 = 30.0
 
-/// Forgets everything when letters are no longer as wide as they were: in the first frames the fonts aren't there yet.
+/// Before each picture. Forgets everything when letters are no longer as wide as they were: in the first frames the fonts aren't there yet.
 fn Flows.check(x: Flows, mut v: ui.View<Msg>) {
     let now = v.measure_text("Measure 0", ui.Font.sized(SAY, REGULAR)) + v.measure_text("Measure 0", ui.Font.sized(SAY, HALF)) + v.measure_text("Measure 0", ui.Font.sized(CODE_SAY, MONO))
-    x.all.with { mut all => if all.probe != now {
+    x.all.with { mut all =>
+        // While a reply grows its last part is a new one every time. What the last picture still showed stays.
+        if all.list.len() > all.most {
+            let (at, list): (Map<u64, u64>, Vec<Flow>) = (Map.new(), [])
+            for (id, i) in all.at.entries() { if all.list[i].seen == all.know.turn {
+                at.insert(id, list.len())
+                list.push(std.mem.replace(mut all.list[i], Flow {}))
+            } }
+            all.most = std.num.max(KEPT, list.len() * 2)
+            all.at = at
+            all.list = list
+        }
+        if all.know.wide.len() > 50_000 { all.know.wide = Map.new() }
+        all.know.turn += 1
+        all.know.open = 0
+        if all.probe == now { return }
         // Words of more than 4096 bytes are always guessed: that tells how wide a guess is.
         let long: str = ""
         for _ in 0..500 { long.push("0123456789") }
-        all = LaidOut { probe: now, per: v.measure_text(long, ui.Font.sized(13.0, REGULAR)) / 5000.0 }
-    } }
+        all = LaidOut { probe: now, per: v.measure_text(long, ui.Font.sized(13.0, REGULAR)) / 5000.0, laid: all.laid, know: Know { turn: all.know.turn } }
+    }
 }
 /// How wide words are, and whether that was a guess.
 priv fn gauge(mut v: ui.View<Msg>, mut f: Flow, words: str, font: ui.Font, pt: f32) -> f32 {
     // Longer than any line.
     if words.len() > 400 { return 4000.0 }
-    let w = v.measure_text(words, font)
-    let (n, plain) = (0u64, true)
+    let (n, plain, key) = (0u64, true, (font.face.to_u64() << 32) ^ pt.to_bits().to_u64())
     for b in std.bytes.of_str(words) {
         if b < 128 || b >= 192 { n += 1 }
         if b >= 128 { plain = false }
+        key = (key ^ b.to_u64()).wrapping_mul(1099511628211)
     }
+    let (_, last, times) = match f.know.wide.get_cloned(key) {
+        .Some((w, _, times)) if times >= SURE => return w
+        .Some(x) => x
+        .None => (0.0f32, 0u64, 0u64)
+    }
+    let w = v.measure_text(words, font)
     // The letters of the code font happen to be as wide as the guess.
-    if !(plain && font.face == MONO) && (w - f.per * (pt / 13.0) * n.to_f32()).abs() < 0.001 { f.rough = true }
+    if plain && font.face == MONO { return w }
+    if (w - f.per * (pt / 13.0) * n.to_f32()).abs() >= 0.001 {
+        f.know.wide.insert(key, (w, f.know.turn, SURE))
+        return w
+    }
+    f.rough = true
+    if last != f.know.turn && f.know.open < ASKS {
+        if times < 2 { f.know.open += 1 }
+        f.know.wide.insert(key, (w, f.know.turn, times + 1))
+    }
     w
 }
 
@@ -63,14 +101,17 @@ fn Flows.breadth(x: Flows, id: u64) -> f32 {
 fn height_of(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 {
     look.flows.all.with { mut all =>
         let had = all.at.get_cloned(p.id)
-        if had is .Some(i) { if all.list[i].room == room && !all.list[i].rough { return all.list[i].h } }
-        // While a reply grows its last part is a new one every time.
-        if all.list.len() > 4000 {
-            all = LaidOut { probe: all.probe, per: all.per }
-            had = .None
+        let turn = all.know.turn
+        if had is .Some(i) {
+            all.list[i].seen = turn
+            // With guesses in it once in each picture, as long as that can bring something new.
+            if all.list[i].room == room && (!all.list[i].rough || all.list[i].turn == turn || all.know.open >= ASKS) { return all.list[i].h }
         }
-        let f = lay_out(mut v, p, room, all.per)
+        let f = lay_out(mut v, p, room, all.per, mut all.know)
         f.room = room
+        f.turn = turn
+        f.seen = turn
+        all.laid += 1
         let h = f.h
         if had is .Some(i) { all.list[i] = f } else {
             all.at.insert(p.id, all.list.len())
@@ -93,8 +134,8 @@ fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32, 
     } }
 }
 
-priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32) -> Flow {
-    let f = Flow { per }
+priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32, mut know: Know) -> Flow {
+    let f = Flow { per, know: std.mem.replace(mut know, Know {}) }
     let left = p.depth.to_f32() * 18.0
     match p.kind {
         .Rule => {
@@ -124,6 +165,7 @@ priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32) -> Flow
         f.bits.insert(0, Bit { x: std.f32.max(left - w - 6.0, 0.0), y: 0.0, w, h: SAY_ROW, text: p.mark.clone(), font, rgb: DIM }) ?? {}
     }
     if p.quote { f.grounds.push((ui.Rect { x: std.f32.max(left - 14.0, 0.0), y: 0.0, w: 2.0, h: f.h }, 0.35)) }
+    know = std.mem.replace(mut f.know, Know {})
     f
 }
 

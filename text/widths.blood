@@ -47,8 +47,15 @@ pub fn Widths.unknown(w: Widths, s: str, mut out: Vec<str>) {
 
 /// The column of byte `at` of the line `s`, which begins in column `start`.
 pub fn Widths.column_in(w: Widths, s: str, at: u64, start: f32 = 0.0) -> f32 {
+    let b: [u8] = s
     let (i, col) = (0u64, start)
     while i < s.len() && i < at {
+        // Plain letters go fast: a line can be a whole file long.
+        if b[i] < 128 && b[i] != '\t' && (i + 1 == s.len() || b[i + 1] < 128) {
+            i += 1
+            col += 1.0
+            continue
+        }
         let n = after(s, i)
         col += w.of(s[i..n], col)
         i = n
@@ -58,8 +65,15 @@ pub fn Widths.column_in(w: Widths, s: str, at: u64, start: f32 = 0.0) -> f32 {
 
 /// The byte of the line `s`, which begins in column `start`, that lies nearest to column `col`. That may lie between two.
 pub fn Widths.byte_at(w: Widths, s: str, col: f32, start: f32 = 0.0) -> u64 {
+    let b: [u8] = s
     let (i, c) = (0u64, start)
     while i < s.len() {
+        if b[i] < 128 && b[i] != '\t' && (i + 1 == s.len() || b[i + 1] < 128) {
+            if c + 0.5 > col { return i }
+            i += 1
+            c += 1.0
+            continue
+        }
         let n = after(s, i)
         let wide = w.of(s[i..n], c)
         if c + wide * 0.5 > col { return i }
@@ -84,9 +98,10 @@ pub fn Doc.at_column(d: Doc, line: u64, col: f32) -> u64 { d.buf.line_start(line
 pub fn Buffer.nth_in_line(b: Buffer, at: u64) -> u64 {
     let line = b.line_of(at)
     let s = b.slice(b.line_start(line), at)
+    let x: [u8] = s
     let (i, n) = (0u64, 0u64)
     while i < s.len() {
-        i = after(s, i)
+        i = if x[i] < 128 && (i + 1 == s.len() || x[i + 1] < 128) { i + 1 } else { after(s, i) }
         n += 1
     }
     n

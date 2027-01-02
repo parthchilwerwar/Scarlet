@@ -44,6 +44,23 @@ pub enum ShellMsg {
     Heard(ShellNews)
 }
 
+/// Which of the terminals' tabs there is room for, and whether with their names or only with their numbers. `names` and `short`: how wide each of them is;
+/// `more`: what it takes to say how many aren't seen. The chosen one always is.
+pub fn tabs_that_fit(names: Vec<f32>, short: Vec<f32>, room: f32, more: f32, at: u64) -> (bool, u64, u64) {
+    if names.fold(0.0f32, { n, w => n + w }) <= room { return (true, 0, names.len()) }
+    if short.fold(0.0f32, { n, w => n + w }) <= room { return (false, 0, short.len()) }
+    let (from, to, left) = (at, at + 1, room - more - short[at])
+    loop {
+        if to < short.len() && short[to] <= left {
+            left -= short[to]
+            to += 1
+        } else if from > 0 && short[from - 1] <= left {
+            from -= 1
+            left -= short[from]
+        } else { return (false, from, to) }
+    }
+}
+
 pub struct Shell {
     pub id: u64
     pub name: str

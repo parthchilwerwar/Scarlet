@@ -404,3 +404,34 @@ test "replacing one place leaves what other cursors have alone" {
     r.hit(.Enter)
     assert r.words() == "cow and dog\ncat"
 }
+
+test "thousands of hits and cursors in a line as long as a file don't hold up the window" {
+    let r = rig_of("{\"a\": 1}, ".repeat(60_000))
+    let since = std.perf.now_ns()
+    r.ctrl('f')
+    r.types("a")
+    let assert .Some(f) = r.s.find
+    assert f.hits.len() == HITS_MOST
+    r.hit(.Escape)
+    // All of them at once, and what is typed goes to each.
+    r.ctrl_shift('l')
+    r.turn(.Commit { text: "b" })
+    assert r.s.tabs[0].doc.cursors() > 1 && r.words().starts_with("{\"b\": 1}, {\"b\": 1}, ")
+    // Before only what is in sight was drawn, each picture took most of a minute.
+    assert std.perf.now_ns() - since < 20_000_000_000
+}
+
+test "in a wide table the grounds of what is found stand where the letters are" {
+    let line = "${"नमस्ते,\tx,漢字,".repeat(80)}here"
+    let r = rig_of("$line\n$line\n")
+    for left in [0.0f32, 300.0, 2_000.0, 99_999.0] {
+        r.s.tabs[0].left = left
+        let (near, part, col) = r.s.tabs[0].in_sight(line, 600.0)
+        assert line[near..].starts_with(part) && (col - r.s.tabs[0].doc.widths.column_in(line, near)).abs() < 0.01
+        // Everything between the edges is in it.
+        for i in 0..line.len() { if line.is_char_boundary(i) {
+            let x = r.s.tabs[0].doc.widths.column_in(line, i) * CELL - left
+            if x > 0.0 && x < 600.0 { assert i >= near && i <= near + part.len() }
+        } }
+    }
+}

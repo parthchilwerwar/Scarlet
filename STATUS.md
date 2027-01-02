@@ -396,6 +396,11 @@ From 2.0:
 - Any layer over `std.sys.Fs` turns off `watch`: give it `SystemFs` around it. The person's own ignore file is reached through such a layer (`project/everywhere.blood`).
 - Git overwrites ignored files unless told `--no-overwrite-ignore`. A `Survey` (many files asked about at once) is for one question only and never kept.
 - A repository is found with `repository(root)`, never with `git.discover`: on Windows one that leads to another computer would tell that one who is logged in.
+- What a line costs must not grow with its length: a file can be one line of 900 KB. Draw and look at what is in sight of it only (`text/moves.blood`, `draw/editor.blood`).
+- The toolkit keeps 1024 widths of words and measures 256 new ones for a picture. A text with more different ones is laid out again and again: keep its rows (`draw/flow.blood`).
+- Thousands of files change at once when a branch does. Anything that is done "for each changed file and each tab" stops the window.
+- What is kept about a chat is read late. Until `back_to.read` nothing of it may be written or thrown away.
+- `xdotool` under about 3 ms a letter loses keys while the window is busy (the toolkit holds 256 events). `tools/load.py` needs root for its layer over the project, else it leaves out what writes.
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

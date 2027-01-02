@@ -231,6 +231,22 @@ test "a file changed on the disk is read again when nothing was typed" {
     }
 }
 
+test "many files that change at once look at each open file once" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.does(.Row("src"))
+        k.does(.Row("src/c.rs"))
+        let rels: Vec<str> = ["src", "src/c.rs"]
+        for i in 0u64..2000 { rels.push("src/f$i.rs") }
+        k.r.s.jobs = []
+        k.say(.Got(.Touched { no: k.r.s.no, rels }))
+        let looks: Vec<str> = []
+        for j in k.r.s.jobs { if j is .Look { path, .. } { looks.push(path.clone()) } }
+        assert looks == ["/p/src/c.rs"]
+    }
+}
+
 test "a file changed on the disk and here asks which" {
     provide { std.sys.MemFs } {
         let k = desk()?
