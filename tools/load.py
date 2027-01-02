@@ -395,7 +395,8 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
             # As many tabs may be open as files were opened, and the talk holds what was read.
             for _ in range(self.opened + 40): s.key("ctrl+w", "Escape", delay=10)
             if self.ai: s.key("ctrl+l", "ctrl+a", "BackSpace"); s.type("/new"); s.key("Return", "Escape")
-            time.sleep(6)
+            # Free memory goes back to the system every 20 seconds at most.
+            time.sleep(25)
             out["memory"]["all closed"], u = memory(p.pid), used(p.pid)
             time.sleep(5)
             out["work at rest"] = f"{(used(p.pid) - u) / 5 * 100:.1f} % of a core"
