@@ -3,7 +3,7 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder window keys close cold finder names documents large sights keyboards speech"}
+parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder window keys close cold nap finder names documents large sights keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
@@ -280,6 +280,24 @@ folder() {
   open -a "$app" "$one"; sleep 2.5; look from-finder
   is "a folder that the Finder gives us is opened" until_ 5 has "$APPDATA/Scarlet/last" "/first folder"
 }
+# A Mac puts programs to sleep that nobody sees ("App Nap"). The agent has to go on as fast as before.
+nap() {
+  local kept="$APPDATA" how steps='["run_command", {"command": "sleep 40", "seconds": 90, "why": "To wait"}]' i began; export APPDATA="$at/app-nap"
+  for i in $(seq 40); do steps="$steps], [[\"list_files\", {}]"; done
+  if start nap "$two" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=steps; then
+    for how in seen hidden; do
+      command_ "New chat" 800; printf %s "{\"steps\": [[$steps]]}" | pbcopy
+      keys "press cmd+l" "press cmd+v" "sleep 500" "press enter" "sleep 2500"; command_ "Run" 500
+      [ "$how" = hidden ] && keys "press cmd+h"
+      is "the command runs" until_ 5 pgrep -f "^sleep 40"; until_ 60 no pgrep -f "^sleep 40"; sudo taskinfo "$pid" 2> /dev/null | grep -i "suppress\|nap\|role\|latency" | head -5; lsappinfo info -only ApplicationWouldBeTerminatedByTALKey,LSApplicationInStoppedStateKey,ApplicationType "$(lsappinfo find pid="$pid")" 2> /dev/null
+      began=$(python3 -c 'import time; print(int(time.time() * 1000))')
+      if until_ 90 talk_has '==='; then echo "40 steps, $how: $(($(python3 -c 'import time; print(int(time.time() * 1000))') - began)) ms"; else say 1 "40 steps, $how"; talk | tail -c 600; fi
+      [ "$how" = hidden ] && { /usr/bin/open "$app"; sleep 1.5; }; look "nap-$how"
+    done
+    quit nap
+  fi
+  export APPDATA="$kept"
+}
 # The second one has a sign and a window of its own, and the first one goes on.
 window() {
   open_first || return
@@ -375,7 +393,7 @@ finder() {
   export APPDATA="$at/app-finder"
   # Through a link, which a language server has to get along with.
   ln -s "$one" "$at/linked"
-  if start finder "$at/linked" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
+  if start finder "$at/linked" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=steps; then
     echo "PATH as it is kept: $(cat "$APPDATA/Scarlet/path")"
     keys "press cmd+j" "sleep 3000" "type (ps -o command= -p \$\$; which only-mine only-later git node tsc rust-analyzer; only-mine) > by-zsh.txt 2>&1" "press enter" "sleep 1000"; look zsh; cat "$one/by-zsh.txt"
     is "the terminal is zsh, as a login shell" has "$one/by-zsh.txt" "zsh -l"
@@ -390,7 +408,8 @@ finder() {
     is "⌘ and a click go to the definition" until_ 5 has "$one/src/hey.ts" "function Zgreet"
     printf %s "$typescript" > "$one/src/hey.ts"
     # What a command of the agent finds.
-    keys "press cmd+l" "type Write a note" "press enter" "sleep 4000"; command_ "save and run" 3000
+    keys "press cmd+l" 'type {"steps": [[["run_command", {"command": "which only-mine node tsc; echo $SHELL", "why": "To see them"}]]]}' "press enter" "sleep 3000"; command_ "Run" 3000; look finder-ran
+    is "and so do the agent's commands" talk_has "/opt/homebrew/bin/node\\n/opt/homebrew/bin/tsc\\n"
     quit finder
     is "what was started is gone with it" no pgrep -f "tsc.*--lsp"
   fi
