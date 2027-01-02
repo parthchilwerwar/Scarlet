@@ -347,7 +347,10 @@ priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
         return
     }
     match std.mem.take(mut s.then) {
-        .Some(.Quit) => s.ending = true
+        .Some(.Quit) => {
+            s.begun_ends()
+            s.ending = true
+        }
         .Some(.Open(path)) => {
             s.asked_no += 1
             s.folder_due = true
@@ -427,6 +430,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             if no != s.asked_no { return }
             s.folder_due = false
             s.no = no
+            s.begun_leaves(root)
             s.root = root
             s.folder = project.title_of(s.root)
             s.tree = project.Tree {}
@@ -437,6 +441,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.pick = .None
             s.sweep_for()
             s.chat_for()
+            s.begun_for()
             s.git_for()
             s.serve_for()
             s.lore_for()
@@ -458,6 +463,8 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             for (path, place) in back { s.open_file(path, mut c, place) }
             if !back.is_empty() && s.tabs.len() > at { s.show(at, mut c) }
             if !file.is_empty() { s.open_file(file, mut c) }
+            // One that is there from the last time lies over the editor.
+            if s.crew.form.is_some() || s.settings.open { s.go_home(mut c) }
         }
         .NotOpened { no, path, why } => if no == s.asked_no {
             s.folder_due = false
@@ -579,7 +586,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
         .Heads { dir, heads } => if !s.heard_crew(dir, heads) { s.heard_heads(dir, heads) }
         .Shared { path, text: x } => s.shared_back(path, x, true)
         .NotShared { path } => s.shared_back(path, "", false)
-        .Fetched { path, text: x } => if !s.heard_queue(path, x) { s.heard_talk(path, x) }
+        .Fetched { path, text: x } => if !s.heard_queue(path, x) && !s.heard_begun(path, x) { s.heard_talk(path, x) }
         .Peeked { .. } | .Brought { .. } => {}
         .Rewritten { no, all } => {
             s.heard_sweep(no, all)
@@ -607,6 +614,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
             if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
             s.tabs[i].known = .Some(stamp)
             s.tabs[i].base = .Some(stamp)
+            s.remarks_home(i)
         }
         .Large { text, len, stamp, coding } => {
             s.tabs[i].take(text)

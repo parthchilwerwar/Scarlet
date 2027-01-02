@@ -224,3 +224,148 @@ test "what was written while changes waited goes right after the last yes, and t
         assert k.in_line() == "" && !k.r.s.has_decided()
     }
 }
+
+test "what was changed in a waiting message stays when another one is changed next" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        let _ = k.question()
+        k.sends("Two")
+        k.sends("Three")
+        k.sends("Four")
+        k.type_in("half a th")
+        k.presses("Change: Two")
+        k.type_in(" and more")
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        k.presses("Change: Three")
+        assert k.in_line() == "Two and more|Three|Four" && k.r.s.chat.words.text() == "Three" && k.r.s.chat.chips.len() == 1
+        assert k.r.s.queue.all[0].chips.any({ x => x.pasted })
+        // One that can't be done is not taken: the person hears why and changes it.
+        k.r.ctrl('a')
+        k.type_in("/nonsense")
+        k.presses("Change: Four")
+        assert k.r.s.chat.words.text() == "/nonsense" && (k.r.s.note is .Some(n) && n.what == "There is no command /nonsense") && k.in_line() == "Two and more|Three|Four"
+        // And a command stays one.
+        k.r.ctrl('a')
+        k.type_in("/compact the names")
+        k.presses("Change: Four")
+        assert k.in_line() == "Two and more|/compact the names|Four" && k.r.s.queue.all[1].does == "compact" && k.r.s.queue.all[1].args == "the names"
+        // Nothing but the same, or nothing at all, changes nothing.
+        k.r.ctrl('a')
+        k.r.hit(.Backspace)
+        k.presses("Change: Two and more")
+        k.r.hit(.Escape)
+        assert k.in_line() == "Two and more|/compact the names|Four" && k.r.s.chat.words.text() == "half a th"
+        // In another folder there is no box to ask in: it goes back as it is.
+        k.queue(.EditLast)
+        k.type_in(", and five")
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.in_line() == "" && k.r.s.chat.words.text() == "half a th"
+        k.does(.Open("/p"))
+        assert k.in_line() == "Two and more|/compact the names|Four, and five" && k.r.s.queue.all[1].does == "compact" && k.r.s.queue.all[0].chips.any({ x => x.pasted })
+    }
+}
+
+test "what waits while no folder is open comes along into the one that is opened, and rests there" {
+    provide { std.sys.MemFs } {
+        for shelf in ["/home/app", ""] {
+            let k = Desk { r: rig(State { shelf: shelf.clone() }), d: project.Disk {} }
+            k.r.s.chat.service.model = "m"
+            k.r.s.queue_for()
+            k.settle()
+            std.sys.Fs.make_dir_all("/p")?
+            put("/p/a.rs", "one\n")?
+            k.asks("One")
+            let _ = k.question()
+            k.sends("Two")
+            k.sends("Three")
+            k.type_in("half a th")
+            k.does(.Open("/p"))
+            assert k.in_line() == "Two|Three" && k.r.s.queue_rests() && k.sent_as() == "" && k.r.s.chat.words.text() == "half a th"
+            if shelf.is_empty() { continue }
+            // They are of this folder now, and of no other.
+            assert on_disk("/home/app/waiting") == "" && on_disk("${k.r.s.chat.dir}/waiting").contains("Three")
+            std.sys.Fs.make_dir_all("/q")?
+            k.does(.Open("/q"))
+            assert k.in_line() == ""
+            k.does(.Open("/p"))
+            k.queue(.Next)
+            assert k.in_line() == "Three" && k.sent_as().starts_with("Two [")
+        }
+    }
+}
+
+test "Retry wakes what waited for that reply, and nothing that rested before" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        k.sends("Of another chat")
+        k.tells(.Chat(.New))
+        k.r.ctrl('a')
+        k.sends("Two")
+        k.sends("Three")
+        assert k.in_line() == "Three|Of another chat"
+        let _ = k.question()
+        k.hear(.Done { no: k.r.s.chat.no, end: .Failed(.NoServer) })
+        assert k.in_line() == "Three|Of another chat" && k.r.s.queue_rests()
+        k.tells(.Chat(.Retry))
+        k.settle()
+        assert k.sent_as() == "Two [a.rs]"
+        k.replies(k.r.s.chat.no)
+        assert k.sent_as() == "Three [a.rs]" && k.in_line() == "Of another chat"
+        k.replies(k.r.s.chat.no)
+        assert k.sent_as() == "" && k.in_line() == "Of another chat" && k.r.s.queue_rests()
+        // What rests since the last reply but one isn't meant either.
+        k.sends("Four")
+        k.sends("Five")
+        k.r.hit(.Escape)
+        k.sends("Six")
+        k.r.hit(.Escape)
+        k.tells(.Chat(.Retry))
+        while k.question().0 != 0 {}
+        k.replies(k.r.s.chat.no)
+        assert k.sent_as() == "" && k.in_line() == "Five|Of another chat"
+    }
+}
+
+test "what stands in the box unsent is there again at the next start, and only there" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.keys('l')
+        k.type_in("Look at @b.rs and then")
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        k.does(.Leave)
+        assert k.r.s.ending && k.r.s.ask.is_none()
+        k.settle()
+        let again = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        again.r.s.chat.service.model = "m"
+        again.does(.Open("/p"))
+        again.r.s.names = ["a.rs", "b.rs"]
+        again.r.s.names_changed()
+        again.settle()
+        assert again.r.s.chat.words.text() == "Look at @b.rs and then" && again.in_line() == "" && again.r.s.chat.chips.len() == 2
+        again.keys('l')
+        again.type_in(" go")
+        again.r.hit(.Enter)
+        again.settle()
+        let (_, t) = again.question()
+        assert t.said[0].text == "Look at @b.rs and then go" && sent_names(t).contains("b.rs") && t.said[0].extras.any({ e => e.text.len() == 5000 })
+        // Sent, it doesn't come back, even when the program ends without a word.
+        let third = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        third.does(.Open("/p"))
+        assert third.r.s.chat.words.text() == "" && third.in_line() == ""
+        // Something else is being written by then: it waits in line.
+        again.type_in("Later")
+        again.does(.Leave)
+        again.settle()
+        let fourth = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        fourth.r.s.chat.service.model = "m"
+        fourth.keys('l')
+        fourth.type_in("Now")
+        fourth.does(.Open("/p"))
+        assert fourth.r.s.chat.words.text() == "Now" && fourth.in_line() == "Later" && fourth.r.s.queue_rests()
+    }
+}

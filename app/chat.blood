@@ -299,7 +299,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
         .Send => s.send(mut c)
         .Stop => if s.chat.busy {
             s.stop()
-            s.rest_queue()
+            s.rest_queue(true)
         }
         .Retry => {
             let n = s.chat.talk.said.len()
@@ -321,7 +321,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             s.chat.parts.truncate(n)
             s.chat.top = .None
             // What waited for this reply goes after it.
-            s.wake_queue()
+            s.wake_halted()
             s.question()
         }
         .New => {
@@ -556,6 +556,7 @@ fn State.empty_box(mut s: State) {
     s.tend_mentions()
     s.composing = ""
     if s.note is .Some(n) { if n.what == WAITS { s.note = .None } }
+    s.box_sent()
 }
 /// A message goes out.
 fn State.post(mut s: State, move x: agent.Said) {
@@ -585,6 +586,7 @@ fn State.post(mut s: State, move x: agent.Said) {
 fn State.question(mut s: State, look: bool = true) {
     s.chat.no += 1
     s.chat.busy = true
+    s.halt_over()
     s.chat.thinks = false
     s.chat.waits = 0
     s.chat.reads = agent.Pace {}
@@ -613,7 +615,7 @@ fn State.stop(mut s: State) {
     s.hush_guest()
 }
 fn State.end_reply(mut s: State, move how: agent.End) {
-    if !(how is .Whole) { s.rest_queue() }
+    if !(how is .Whole) { s.rest_queue(true) }
     s.chat.busy = false
     s.chat.thinks = false
     s.settle_parts()
@@ -838,10 +840,11 @@ fn State.put_talk(mut s: State, move t: agent.Talk) {
 /// Another folder was opened: its own talks belong to it.
 fn State.chat_for(mut s: State) {
     s.stop()
-    s.edit_done()
+    s.leave_queue()
     s.leave_check()
     s.put_talk(agent.Talk { who: s.chat.talk.who, guest: s.chat.talk.guest.clone() })
-    s.chat.chips = []
+    // What was written goes along, with what was pasted beside it. The files are of the folder before.
+    s.chat.chips.retain { x => x.pasted }
     s.chat.hint = .None
     s.chat.named = Names {}
     s.tend_mentions()
