@@ -20,6 +20,10 @@ pub struct Branch { pub name: str, pub here: bool = false, pub far: bool = false
 const BRANCHES_MOST: u64 = 20_000
 /// So long may Git work on something that needs a server, or on other files. A hook can take its time.
 const GIT_LIMIT_NS: u64 = 600_000_000_000
+/// Once the window is closed nobody waits for it: a hook may be silent for so long, and then it ends with Git. The hooks of a commit stand
+/// before it, and what they check may take its time.
+const GIT_REST_NS: u64 = 5_000_000_000
+const COMMIT_REST_NS: u64 = 60_000_000_000
 /// What went out with the program may go on printing for so long.
 const GIT_LEFT_NS: u64 = 150_000_000
 
@@ -143,8 +147,9 @@ pub fn Deed.can_stop(d: Deed) -> bool { d is .Fetch(_) | .Push { .. } | .Pull }
 pub fn Deed.turns_files(d: Deed) -> bool { d is .Switch { .. } | .Pull }
 
 /// Runs the installed Git as in a terminal, but nobody is there who could be asked: it has none. Hooks and the person's helpers for passwords work as
-/// always, and what they leave running goes on. Answers what was printed; what went wrong, when it did.
-fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// always, and what they leave running goes on. Answers what was printed; what went wrong, when it did. `stop` ends it at once. `gone` says
+/// that the window is closed: what changes something here is ended then, too, but never while Git itself is at it.
+fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool, gone: () -> bool, rest: u64 = GIT_REST_NS) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let tools = tools_here(["git"], env)
     tools.roots = .Some([root.clone()])
     let .Some(program) = tools.place("git") else { return .Err("Is Git installed? It wasn't found.") }
@@ -162,7 +167,16 @@ fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool) -> s
     let since = std.time.Timer.start()
     let out = std.bytes.Bytes.new()
     let left: Option<std.sys.Exit> = .None
+    // Since when nothing was heard of it, and Git's marks were not there.
+    let still: Option<std.time.Timer> = .None
     loop {
+        if gone() {
+            if still.is_none() || git_works(root) { still = .Some(std.time.Timer.start()) }
+            if still is .Some(t) { if t.elapsed_ns() > rest {
+                child.abort()
+                return .Err(STOPPED)
+            } }
+        }
         if stop() || since.elapsed_ns() > GIT_LIMIT_NS {
             child.abort()
             return .Err(if since.elapsed_ns() > GIT_LIMIT_NS { "It took longer than ten minutes and was ended." } else { STOPPED })
@@ -175,6 +189,7 @@ fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool) -> s
             }
             std.sys.IoError { .. } => 0
         }
+        if n > 0 { still = .None }
         if out.len() > 400_000 { out.consume(out.len() - 200_000) }
         // Something that goes on behind it, as what keeps passwords for a while, may still hold what it prints to.
         if left.is_some() && n == 0 { break }
@@ -189,6 +204,15 @@ fn run_git_long(root: str, args: Vec<str>, env: Vec<str>, stop: () -> bool) -> s
     if left == .Some(.Code { code: 0 }) { .Ok(said) } else { .Err(brief(said)) }
 }
 pub const STOPPED: str = "Stopped."
+/// Whether Git itself changes something at this moment: for as long its marks lie there, and whoever ends it leaves them behind, and half of the files.
+priv fn git_works(root: str) -> bool needs { std.sys.Fs } {
+    let r = repository(root) ?? return false
+    let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? "HEAD"
+    for x in [in_dir(r.git_dir, "index.lock"), in_dir(r.git_dir, "HEAD.lock"), in_dir(r.common_dir, "packed-refs.lock"), in_dir(r.common_dir, "config.lock"), in_dir(r.common_dir, "refs/heads/$branch.lock")] {
+        if (try std.sys.Fs.lstat(x)).is_ok() { return true }
+    }
+    false
+}
 const NOT_FOR_GIT: [str; 6] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_TERMINAL_PROMPT", "LANGUAGE"]
 
 /// What Git prints, without its advice for terminals, without a password that is in an address, and not longer than somebody reads. The end says most.
@@ -218,8 +242,8 @@ priv fn without_password(l: str) -> str {
     out
 }
 
-/// Does what concerns branches and servers. `Ok` says what came of it, if there is something to say.
-pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// Does what concerns branches and servers. `Ok` says what came of it, if there is something to say. `stop` and `gone`: see `run_git_long`.
+pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool, gone: () -> bool, rest: u64 = GIT_REST_NS) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let r = repository(root) ?? return .Err("There is no repository here any more.")
     if in_a_bare_one(root, r) { return .Err(BARE) }
     let branch = ((try git.refs.head_branch(r)).ok() ?? .None) ?? ""
@@ -234,16 +258,16 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
             }
             let to = if far { own_name(name) } else { name.clone() }
             // Git takes what is left out of it for worthless and writes over it, as over an `.env` with keys that the other branch has, too.
-            match run_git_long(root, if far { ["switch", "--no-guess", "--no-overwrite-ignore", "--track", name.clone()] } else { ["switch", "--no-guess", "--no-overwrite-ignore", name.clone()] }, env, stop) {
+            match run_git_long(root, if far { ["switch", "--no-guess", "--no-overwrite-ignore", "--track", name.clone()] } else { ["switch", "--no-guess", "--no-overwrite-ignore", name.clone()] }, env, { => false }, gone, rest) {
                 .Ok(_) => .Ok("")
                 .Err(why) => if ((try git.refs.head_branch(r)).ok() ?? .None) == .Some(to) { .Ok("It is done, but a hook said: $why") } else { .Err(in_the_way(why)) }
             }
         }
-        .Make(name) => match run_git_long(root, ["switch", "--create", name.clone()], env, stop) {
+        .Make(name) => match run_git_long(root, ["switch", "--create", name.clone()], env, { => false }, gone, rest) {
             .Ok(_) => .Ok("")
             .Err(why) => .Err(why.clone())
         }
-        .Fetch(remote) => match run_git_long(root, ["fetch", "--", remote.clone()], env, stop) {
+        .Fetch(remote) => match run_git_long(root, ["fetch", "--", remote.clone()], env, stop, { => false }) {
             .Ok(_) => {
                 let t = ties_of(root, branch, env)
                 if t.full.is_empty() { return .Ok("All branches of $remote are as they are there.") }
@@ -260,7 +284,7 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
             // Where it is pulled from is set only when nothing is set. Who pulls from one server and pushes to another wants to go on so.
             if t.full.is_empty() || apart(root, "refs/heads/$name", t.full, env).is_none() { args.push("--set-upstream") }
             for x in ["--", remote.clone(), "refs/heads/$name:refs/heads/$name"] { args.push(x.clone()) }
-            match run_git_long(root, args, env, stop) {
+            match run_git_long(root, args, env, stop, { => false }) {
                 .Ok(_) => .Ok("$name is on $remote.")
                 .Err(why) => .Err(if why.contains("[rejected]") && (why.contains("fetch first") || why.contains("non-fast-forward")) { "$remote/$name has commits that aren't here. Nothing was pushed. ${if t.full == "refs/remotes/$remote/$name" { "Pull them first." } else { "To get them, in a terminal: git pull $remote $name." }}" } else { no_entry(why) })
             }
@@ -269,11 +293,11 @@ pub fn act_far(root: str, deed: Deed, env: Vec<str>, stop: () -> bool) -> std.Re
             if branch.is_empty() { return .Err("No branch is open.") }
             let t = ties_of(root, branch, env)
             if t.full.is_empty() { return .Err("$branch goes with no branch on a server. Push it first.") }
-            if t.remote != "." { if run_git_long(root, ["fetch", "--", t.remote.clone()], env, stop) is .Err(why) { return .Err(no_entry(why)) } }
+            if t.remote != "." { if run_git_long(root, ["fetch", "--", t.remote.clone()], env, stop, { => false }) is .Err(why) { return .Err(no_entry(why)) } }
             let .Some((ahead, behind)) = apart(root, "refs/heads/$branch", t.full, env) else { return .Err("${t.short} isn't there any more.") }
             if behind == 0 { return .Ok("There is nothing new on ${t.short}.") }
             if ahead > 0 { return .Err("Both sides went on: ${commits(ahead)} only here, ${commits(behind)} only on ${t.short}. To put them together is a decision: in a terminal, git merge ${t.short} or git rebase ${t.short}.") }
-            match run_git_long(root, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", t.full.clone()], env, { => false }) {
+            match run_git_long(root, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", t.full.clone()], env, { => false }, gone, rest) {
                 .Ok(_) => .Ok("${commits(behind)} came from ${t.short}.")
                 .Err(why) => .Err(in_the_way(why))
             }

@@ -303,7 +303,7 @@ fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project
             continue
         } }
         let told = false
-        for n in eye.answer(a, env) {
+        for n in eye.answer(a, env, { => asks.is_closed() }) {
             told = true
             let _ = news.try_send(n.clone())
         }
@@ -323,7 +323,7 @@ fn git_far_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<pro
             if !deed.can_stop() { return false }
             if asks.try_recv() is .Ok(x) { next = .Some(x) }
             next.is_some() || asks.is_closed()
-        }) {
+        }, { => asks.is_closed() }) {
             .Ok(said) => ("", said.clone())
             .Err(why) => (why.clone(), "")
         }

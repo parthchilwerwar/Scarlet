@@ -22,7 +22,7 @@ priv fn Pair.commits(p: Pair, at: str, rel: str, words: str) needs { std.sys.Fs,
 }
 priv fn Pair.does(p: Pair, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { p.does_in("a", deed) }
 priv fn Pair.does_in(p: Pair, at: str, deed: Deed) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    match act_far("${p.dir}/$at", deed, p.env, { => false }) {
+    match act_far("${p.dir}/$at", deed, p.env, { => false }, { => false }) {
         .Ok(x) => "ok: $x"
         .Err(x) => "no: $x"
     }
@@ -305,26 +305,72 @@ test "hooks run and their words are told, something that hangs is stopped, and n
         std.r#test.with_temp_dir("branches") { dir =>
             let p = pair(dir)?
             p.commits("a", "two.txt", "two")?
-            std.sys.Fs.make_dir_all("$dir/a/.git/hooks")?
-            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\necho \"the tests: $${SECRET:-none}, $(tty)\"\nexit 1\n")?
-            p.git("a", ["config", "core.hooksPath", ".git/hooks"])
-            let c = std.sys.command("chmod")
-            c.args = ["+x", "$dir/a/.git/hooks/pre-push"]
-            std.sys.Process.run(c)?
+            p.hook("pre-push", "echo \"the tests: $${SECRET:-none}, $(tty)\"\nexit 1")?
             let push = Deed.Push { remote: "origin", name: "main" }
             let why = p.does(push)
             assert why.starts_with("no: the tests: none, not a tty")
-            // It waits for ever. Everything that it started ends with it.
-            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\necho $$$$ > \"$dir/pid\"\nsleep 1000\n")?
+            // It waits for ever. Everything that it started ends with it. Until it runs a slow computer may need a while.
+            p.hook("pre-push", "echo $$$$ > \"$dir/new\"\nmv \"$dir/new\" \"$dir/pid\"\nsleep 1000")?
             let t = std.time.Timer.start()
-            let got = act_far(p.a(), push, p.env, { => t.elapsed_ms() > 400 })
-            assert got == .Err(STOPPED) && t.elapsed_ms() < 5_000
+            let got = act_far(p.a(), push, p.env, { => (std.sys.Fs.exists("$dir/pid") ?? false) || t.elapsed_ms() > 60_000 }, { => false })
+            assert got == .Err(STOPPED)
             let hook = "/proc/${std.text.trim(std.sys.Fs.read_text("$dir/pid")?)}/cmdline"
+            t = std.time.Timer.start()
             while (std.sys.Fs.read_text(hook) ?? "") != "" { assert t.elapsed_ms() < 5_000 }
-            // What goes on behind it isn't waited for.
-            p.puts("a/.git/hooks/pre-push", "#!/bin/sh\nsleep 60 &\nexit 0\n")?
+            // What goes on behind it isn't waited for. It stands in another folder, for on Windows nobody can delete one in which a program stands.
+            p.hook("pre-push", "cd /\nsleep 60 &\nexit 0")?
             t = std.time.Timer.start()
             assert p.does(push) == "ok: main is on origin." && t.elapsed_ms() < 20_000
+        }?
+    }
+}
+
+/// A hook of the repository `a`, for `sh`, and no other one. Each stands in a folder of its own: on Windows one that is just ending may still be held.
+priv fn Pair.hook(p: Pair, name: str, words: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let at = ".git/$name-${words.len()}"
+    p.git("a", ["config", "core.hooksPath", at.clone()])
+    std.sys.Fs.make_dir_all("${p.dir}/a/$at")?
+    p.puts("a/$at/$name", "#!/bin/sh\n$words\n")?
+    let c = std.sys.command("chmod")
+    c.args = ["+x", "${p.dir}/a/$at/$name"]
+    let _ = std.sys.Process.run(c)?
+}
+/// Git's marks that somebody left behind, and what isn't as it was committed.
+priv fn Pair.left_over(p: Pair) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out = p.git("a", ["status", "--porcelain"])
+    for e in std.sys.Fs.list("${p.dir}/a/.git")? { if e.name.ends_with(".lock") { out.push(" ${e.name}") } }
+    out
+}
+
+test "once the window is closed a hook that hangs ends with Git, and what Git does itself is brought to its end" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("branches") { dir =>
+            let p = pair(dir)?
+            let rest: u64 = 2_000_000_000
+            p.git("a", ["switch", "-q", "-c", "side"])
+            p.commits("a", "slow.txt", "slow")?
+            p.git("a", ["switch", "-q", "main"])
+            // All of it is done but the hook.
+            p.hook("post-checkout", "sleep 1000")?
+            let t = std.time.Timer.start()
+            let _ = act_far(p.a(), .Switch { name: "side", far: false }, p.env, { => false }, { => true }, rest)
+            assert t.elapsed_ms() < 20_000 && p.git("a", ["branch", "--show-current"]) == "side" && p.left_over()? == ""
+            // A program that Git asks for the words of a file takes longer: half of a switch would be worse than to wait for it.
+            p.hook("post-checkout", "exit 0")?
+            p.git("a", ["switch", "-q", "main"])
+            p.git("a", ["config", "filter.slow.smudge", "sleep 3; cat"])
+            p.puts("a/.git/info/attributes", "slow.txt filter=slow\n")?
+            assert act_far(p.a(), .Switch { name: "side", far: false }, p.env, { => false }, { => true }, rest) == .Ok("")
+            assert p.git("a", ["branch", "--show-current"]) == "side" && p.left_over()? == "" && std.sys.Fs.read_text("$dir/a/slow.txt")? == "slow"
+            // A commit isn't made when its hook hangs, and all stays as it was. One that says what it does is left the time for it.
+            p.puts("a/new.txt", "new")?
+            p.git("a", ["add", "new.txt"])
+            p.hook("pre-commit", "sleep 1000")?
+            t = std.time.Timer.start()
+            assert act_near(p.a(), .Commit("x"), p.env, { => true }, rest) == STOPPED && t.elapsed_ms() < 20_000
+            assert p.left_over()? == "A  new.txt" && p.git("a", ["log", "-1", "--format=%s"]) == "slow"
+            p.hook("pre-commit", "for i in 1 2 3 4 5; do echo test $$i; sleep 0.6; done")?
+            assert act_near(p.a(), .Commit("x"), p.env, { => true }, rest) == "" && p.left_over()? == "" && p.git("a", ["log", "-1", "--format=%s"]) == "x"
         }?
     }
 }
@@ -389,7 +435,7 @@ test "a program that a repository names for finding changes is not run, also whe
             p.git("a", ["config", "core.fsmonitor", "touch ${slashed(dir)}/ran"])
             assert !std.sys.Fs.exists("$dir/ran")?
             let e = Eye.new()
-            let all = e.answer(.Look { no: 1, root: p.a(), sure: true }, p.env)
+            let all = e.answer(.Look { no: 1, root: p.a(), sure: true }, p.env, { => false })
             assert all.len() == 1 && !std.sys.Fs.exists("$dir/ran")?
         }?
     }
