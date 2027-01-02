@@ -280,12 +280,13 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     let sel = s.tabs[s.at].doc.sel
     if m is .FindOpen {
         let (q, swap) = if s.find is .Some(f) { (f.query.clone(), f.swap) } else { (text.Query { text: "" }, false) }
-        // What is chosen, if it is a word or a few, is what is looked for. But not what the bar chose: of "self" it may have found only "se".
+        // What is chosen, if it is a word or a few, is what is looked for. But only once, or the words that were
+        // typed since would be gone, and not what the bar chose itself: of "self" it may have found only "se".
         let chose: Option<text.Sel> = if s.find is .Some(f) { f.chose } else { .None }
         let chosen = s.tabs[s.at].doc.buf.slice(sel.from(), std.num.min(sel.to(), sel.from() + 200))
         if !chosen.is_empty() && !chosen.contains("\n") && chose != .Some(sel) { q.text = chosen }
         let held = chosen_words(q.text)
-        s.find = .Some(Find { query: q, held, swap, chose })
+        s.find = .Some(Find { query: q, held, swap, chose: .Some(sel) })
         s.search()
         c.focus(find_id())
         return
