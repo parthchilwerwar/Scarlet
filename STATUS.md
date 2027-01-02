@@ -105,7 +105,7 @@ Known and left as it is:
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
-| The same, built for size | 6.34 MB | 0.36 MB |
+| The same with speech, built for size | **6.34 MB; on Windows 6.74 MB** (9.13 before), all files of the zip 7.48 MB (9.88) | 0.49 MB |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
@@ -127,6 +127,7 @@ Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 
 - Our own part of a frame is as before: scrolling 0.70 ms (0.68), typing 0.66 (0.66), jumping 0.76 (0.75), typing while a reply comes in 1.87 (2.08). Start and one picture take
   577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), a WebP
   picture 35 ms (13). Measure new decoders with these options: `z` slows such loops most.
+- On Windows, run 53283612032 on GitHub against 53277748274: 932 of 932 tests, 73 of 73 steps in the real window, 131 MB of memory in the last window.
 - Packages that only the build needs cost nothing: `http` and TLS, which `ui.terminal` brings, are not in the program at all.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
