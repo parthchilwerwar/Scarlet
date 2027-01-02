@@ -41,8 +41,8 @@ pub enum Job {
     /// `wish`: how the person wants its letters to be read. What can't be read so is read as it looks.
     Read { tab: u64, path: str, wish: Option<Coding> = .None }
     /// Writes `text`, if the file still is what it was: `known`. None: there was none. `anyway` writes over whatever there is.
-    /// `led`: a part of the text was proposed for the file there, and goes to no other place.
-    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8, wish: Option<Coding> = .None }
+    /// `led`: a part of the text was proposed for the file there, and goes to no other place. `mode`: as in `Removed`, for a file that isn't there.
+    Save { tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str> = .None, coding: Coding = .Utf8, wish: Option<Coding> = .None, mode: u32 = 0 }
     /// Whether Git leaves out the file of a tab now, which leads to `led`.
     Judge { tab: u64, path: str, led: str }
     /// What an open file is now, after something happened to it from outside.
@@ -68,7 +68,7 @@ pub enum Job {
     Pages { dir: str }
     /// For the way back: what files hold now, and what is kept in `dir` under these names. A file that comes back. And what isn't needed goes.
     Peek { no: u64, rels: Vec<str>, dir: str, keys: Vec<str> }
-    Bring { no: u64, rel: str, dir: str, key: str }
+    Bring { no: u64, rel: str, dir: str, key: str, mode: u32 = 0 }
     Thin { dir: str, end: str, own: str, names: Vec<str> }
     Fetch { path: str }
     /// Other words in some files of the open folder.
@@ -95,7 +95,8 @@ pub enum News {
     Made { no: u64, rel: str, dir: bool }
     /// `led`: where the way to the new place leads.
     Renamed { no: u64, from: str, to: str, led: str }
-    Removed { no: u64, rel: str }
+    /// `mode`: who could read, write and run the file; 0 where nobody knows.
+    Removed { no: u64, rel: str, mode: u32 = 0 }
     /// `rel` is what it was about, if that was a file or a folder of the open one.
     NotDone { what: str, why: str, rel: str = "" }
     Taken { no: u64, rel: str, content: Content, stands: Standing }
@@ -216,7 +217,7 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             [News.Read { tab, at: Whereabouts { hidden: d.hides(path, led), led }, content: content_of(path, wish) }]
         }
         .Judge { tab, path, led } => [News.Judged { tab, hidden: d.hides(path, led) }]
-        .Save { tab, path, text, known, anyway, point, led, coding, wish } => [save(tab, path, text, known, anyway, point, led, coding, wish)]
+        .Save { tab, path, text, known, anyway, point, led, coding, wish, mode } => [save(tab, path, text, known, anyway, point, led, coding, wish, mode)]
         .Look { tab, path, known, wish } => {
             let c = content_of(path, wish)
             let same = match c {
@@ -258,7 +259,7 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
         .Heads { dir, most } => [News.Heads { heads: heads_in(dir, most), dir }]
         .Pages { dir } => [News.Pages { pages: pages_in(dir), dir }]
         .Peek { no, rels, dir, keys } => if no != d.no { [] } else { [d.peek(no, rels, dir, keys)] }
-        .Bring { no, rel, dir, key } => try { d.bring(no, rel, dir, key)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} didn't come back", why: why(kind), rel }] }
+        .Bring { no, rel, dir, key, mode } => try { d.bring(no, rel, dir, key, mode)? } catch { std.sys.IoError { kind, .. } => [News.NotDone { what: "${name_of(rel)} didn't come back", why: why(kind), rel }] }
         .Thin { dir, end, own, names } => {
             thin(dir, end, own, names)
             []
@@ -531,7 +532,7 @@ priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.
 
 /// Saves by writing a new file beside the old one and swapping it in. When the file is not what it was, nothing is written, and what is there is read
 /// in the way of `wish`.
-priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>, coding: Coding, wish: Option<Coding>) -> News needs { std.sys.Fs } {
+priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool, point: u64, led: Option<str>, coding: Coding, wish: Option<Coding>, mode: u32) -> News needs { std.sys.Fs } {
     let bytes = match coding.write(text) {
         .Ok(b) => b
         .Err(at) => return .Unfit { tab, at }
@@ -554,7 +555,7 @@ priv fn save(tab: u64, path: str, text: str, known: Option<Stamp>, anyway: bool,
     }
     try {
         if dir_of(to) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
-        write_over(to, bytes)?
+        write_over(to, bytes, mode)?
         .Saved { tab, point, stamp: stamp_of(bytes) }
     } catch { std.sys.IoError { kind, .. } => .NotSaved { tab, why: why(kind) } }
 }
@@ -604,6 +605,7 @@ priv fn Disk.rename(mut d: Disk, no: u64, from: str, to: str, shown: Option<Show
 priv fn Disk.remove(mut d: Disk, no: u64, rel: str, shown: Option<Shown>, keep: str) -> Vec<News> needs { std.sys.Fs } fails { std.sys.IoError } {
     if no != d.no || rel.is_empty() { return [] }
     let path = join(d.root, rel)
+    let mode: u32 = 0
     if shown is .Some(x) {
         // Somebody was faster, and it is as it should be.
         if (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
@@ -613,11 +615,13 @@ priv fn Disk.remove(mut d: Disk, no: u64, rel: str, shown: Option<Shown>, keep: 
         }
         if differs(path, x)? is .Some(why) { return [News.NotDone { what: "${name_of(rel)} was not deleted", why, rel: rel.clone() }] }
         keep_bytes(path, keep)
+        // What comes back for a link is a file with what it led to.
+        mode = mode_of(led_to(path))
         // Never a folder, even if one takes its place this very moment.
         std.sys.Fs.remove(path)?
     // A link goes, not what it points to.
     } else if std.sys.Fs.lstat(path)?.kind is .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
-    [News.Removed { no, rel: rel.clone() }, News.Listed { no, rel: folder_of(rel), entries: d.list(folder_of(rel))? }]
+    [News.Removed { no, rel: rel.clone(), mode }, News.Listed { no, rel: folder_of(rel), entries: d.list(folder_of(rel))? }]
 }
 
 priv const TAKEN: str = "There already is something with that name."

@@ -488,3 +488,48 @@ test "going back before a summary takes it out, and the way forward brings it ba
         assert k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.talk.briefs.len() == 2 && k.r.s.chat.talk.briefs[1] == agent.Brief { upto: 4, words: "It sorts, with a flag." }
     }
 }
+
+/// Who may read, write and run each of them; 0 when it isn't there.
+priv fn modes(dir: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for name in ["run.sh", ".env", "old.sh", "plain.txt"] { out.push("$name ${if (try std.sys.Fs.stat(project.in_dir(dir, name))).ok() is .Some(st) { st.mode.to_u32() & 0o777 } else { 0u32 }} ") }
+    out
+}
+test "what comes back can be run as before, and what was private stays private" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("back") { dir =>
+            let p = project.in_dir(dir, "p")
+            std.sys.Fs.make_dir_all(p)?
+            let all = [("run.sh", 0o755u32), (".env", 0o600u32), ("old.sh", 0o700u32), ("plain.txt", 0o644u32)]
+            for (name, mode) in all {
+                std.sys.Fs.write(project.in_dir(p, name), std.bytes.of_str("$name\n"))?
+                let fd = std.sys.Fs.open(project.in_dir(p, name), .Read)?
+                let _ = try std.sys.set_file_mode(fd, mode)
+                std.sys.Fs.close_quiet(move fd)
+            }
+            let before = modes(p)
+            let s = State { shelf: project.in_dir(dir, "app"), now: 1_700_000_000_000 }
+            s.chat.service.model = "m"
+            let k = Desk { r: rig(move s), d: project.Disk {} }
+            k.does(.Open(p.clone()))
+            k.r.s.names = ["run.sh", ".env", "old.sh", "plain.txt"]
+            k.r.s.team.asks = []
+            k.r.s.chat.chips.push(Chip { extra: agent.Extra { name: ".env", text: ".env\n" } })
+            k.round("Change it", [read("old.sh"), edit("old.sh", "old", "new")])
+            k.round("Tidy up", [del_file("run.sh"), del_file(".env"), del_file("old.sh"), del_file("plain.txt")])
+            assert modes(p) == "run.sh 0 .env 0 old.sh 0 plain.txt 0 "
+            // One of them comes back as it is kept, one from what only this window knows, and one as it was before two changes.
+            k.back_at("Change it")
+            k.goes(.Do(.Files))
+            assert modes(p) == before && std.sys.Fs.read_text(project.in_dir(p, "old.sh"))? == "old.sh\n"
+            // Forward and back once more.
+            k.back_at("You went back")
+            k.goes(.Do(.Files))
+            assert modes(p) == "run.sh 0 .env 0 old.sh 0 plain.txt 0 "
+            k.back_at("You went back")
+            k.goes(.Do(.Files))
+            assert modes(p) == before
+        }?
+    }
+}

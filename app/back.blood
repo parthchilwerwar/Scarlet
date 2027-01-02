@@ -17,6 +17,8 @@ pub struct Turned {
     pub loose: bool = false
     /// It may hold secrets, so nothing of it is written anywhere.
     pub mute: bool = false
+    /// Who could read, write and run the file that went; 0 where nobody knows.
+    pub mode: u32 = 0
 }
 @derive(Eq, Show, std.Json)
 pub struct Leg {
@@ -50,6 +52,8 @@ pub struct Taking {
     pub loose: bool = false
     /// What the person wrote into the same lines since. That goes only when they say so.
     pub lost: Vec<str> = []
+    /// Who may read, write and run it, when it comes back.
+    pub mode: u32 = 0
     /// Why nothing can be done about it.
     pub trouble: str = ""
     pub pick: bool = false
@@ -443,12 +447,25 @@ fn State.back_hears(mut s: State, n: project.News) {
             let _ = s.landed_back(rel)
             s.look_at(rel)
         }
-        .Removed { rel, .. } => { let _ = s.landed_back(rel) }
+        .Removed { rel, mode, .. } => if s.landed_back(rel) && mode != 0 { s.went_with(rel, mode) }
         .Renamed { no, from, to, .. } => if !s.landed_back(from) && no == s.no {
             s.follow_name(from, to)
             if s.back_to.open { s.peek_back() }
         }
         _ => {}
+    }
+}
+
+/// The file is gone now, and this is who could read, write and run it.
+priv fn State.went_with(mut s: State, rel: str, mode: u32) {
+    let n = s.back_to.legs.len()
+    while n > 0 {
+        n -= 1
+        for k in 0..s.back_to.legs[n].files.len() { if s.back_to.legs[n].files[k].rel == rel && s.back_to.legs[n].files[k].act == "went" {
+            s.back_to.legs[n].files[k].mode = mode
+            s.back_to.changed = true
+            return
+        } }
     }
 }
 
@@ -573,6 +590,7 @@ priv fn State.undo_turn(s: State, mut w: Walk, f: Turned) {
             w.text = s.text_kept(f.was)
             w.raw = f.was.clone()
             w.t.loose = f.loose
+            w.t.mode = f.mode
             if f.was.is_empty() || !s.back_to.texts.any({ x => x.0 == f.was }) { w.t.trouble = NO_COPY }
         }
         "came" => {
@@ -747,16 +765,17 @@ priv fn State.take_back(mut s: State, t: Taking, mut leg: Leg) {
     } }
     mute = mute || spot.hidden
     let .Some(now) = t.now else {
-        let whole: bool = t.then.is_none() || (!t.loose && !mute && !s.back_dir().is_empty())
-        leg.files.push(Turned { rel: t.to.clone(), act: "came", now: if whole { t.raw.clone() } else { s.hold_text(t.then ?? "", mute) }, mute })
         // A text that something older was taken out of isn't the one that is kept.
-        if whole && (t.then.is_none() || project.key_of(t.then ?? "") == t.raw) {
+        let whole: bool = t.then.is_none() || (!t.loose && !mute && !s.back_dir().is_empty() && project.key_of(t.then ?? "") == t.raw)
+        leg.files.push(Turned { rel: t.to.clone(), act: "came", now: if whole { t.raw.clone() } else { s.hold_text(t.then ?? "", mute) }, mute })
+        if whole {
             s.back_to.going.push(t.to.clone())
-            s.jobs.push(.Bring { no: s.no, rel: t.to.clone(), dir: s.back_dir(), key: t.raw.clone() })
+            s.jobs.push(.Bring { no: s.no, rel: t.to.clone(), dir: s.back_dir(), key: t.raw.clone(), mode: t.mode })
             return
         }
         let i = s.tab_beside(project.join(s.root, t.to), project.Whereabouts { led: project.join(s.root, t.to), hidden: spot.hidden })
         s.tabs[i].page = .Text
+        s.tabs[i].mode = t.mode
         s.tabs[i].doc.become(t.then ?? "")
         s.tabs[i].doc.mark_unsaved()
         if !t.loose { s.save(i, false) }
