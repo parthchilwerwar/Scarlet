@@ -177,12 +177,16 @@ test "of much that is staged only so much is sent, and it is said" {
             // Neither a very long file nor a whole tree is read.
             g.puts("long.json", "[1, 2, 3]\n".repeat(80_000))?
             std.sys.Fs.make_dir_all("$d/tree")?
-            for i in 0..1_005 { g.puts("tree/n$i.txt", "leaf $i\n")? }
+            // All of them say the same: Git then keeps one thing and not a thousand, which takes half a minute on a busy computer with Windows.
+            for i in 0..1_005 { g.puts("tree/n$i.txt", "leaf\n")? }
             g.git(["add", "."])
             g.looks()
             g.k.tells(.Git(.Message("")))
             g.k.tells(.Git(.Title(.Write)))
+            let begun = std.time.Timer.start()
             let (all, more) = g.written("More")
+            // 40 ms when this was written.
+            assert begun.elapsed_ms() < 10_000
             assert all.len() < 70_000 && all.contains("long.json\\n(new: not text, or very long)") && all.contains("And 21 more files are staged.")
             g.hears(more)
             assert g.k.r.s.git.title.told.starts_with("From 1021 files, ")
