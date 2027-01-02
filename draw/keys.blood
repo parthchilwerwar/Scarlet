@@ -41,7 +41,7 @@ fn draw_dots(mut v: ui.View<Msg>, look: Look, k: KeyBox, hint: str, w: f32, on: 
         for i in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 14.0 + i.to_f32() * 10.0, y: 15.0, w: 6.0, h: 6.0 }, fill: look.ink(TEXT), radius: 3.0 }) }
         if lit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 13.0 + n.to_f32() * 10.0, y: 9.0, w: 2.0, h: 18.0 }, fill: look.ink(BRIGHT) }) }
         unseen(mut v, look, "keys", if n == 0 { "Key, hidden, empty" } else { "Key, hidden, ${k.words.len()} characters${if k.all { ", all chosen" } else { "" }}" }, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
-        v.on_input { move e => send(e) }
+        v.on_input { move e => send(if look.mac { from_mac(e) } else { e }) }
     }
 }
 priv fn key_input(e: ui.InputEvent) -> ui.Reply<Msg> {
@@ -54,6 +54,7 @@ priv fn key_input(e: ui.InputEvent) -> ui.Reply<Msg> {
             .Enter => .Send(.Key(.Save))
             .Backspace => .Send(.Key(if word { .Clear } else { .Back }))
             .Delete => .Send(.Key(.Clear))
+            .Hotkey { .. } if key == TO_START => .Send(.Key(.Clear))
             .Insert if e.mods.shift => .Send(.Paste)
             .Char { ch } if word && ch == 118 => .Send(.Paste)
             .Char { ch } if word && ch == 97 => .Send(.Key(.All))

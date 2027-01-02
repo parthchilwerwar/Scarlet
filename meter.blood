@@ -30,16 +30,21 @@ fn keep_little() needs { LinuxMemory } {
 }
 /// What lies free between small pieces is given back too: 40 MB after a long talk. It takes up to 2 ms, and a window that shows nothing new
 /// doesn't do it.
-fn give_back() needs { LinuxMemory } { if std.os.target() is .Linux { let _ = LinuxMemory.malloc_trim(0) } }
+fn give_back() needs { LinuxMemory, MacSystem } {
+    if std.os.target() is .Linux { let _ = LinuxMemory.malloc_trim(0) }
+    if on_mac_os() { MacSystem.give_back() }
+}
 /// So much time lies between two times. Waiting for a rest wouldn't do: in 25 minutes of work none came.
 const GIVE_BACK_NS: u64 = 20_000_000_000
 
 /// The toolkit's switch for ClearType, which the programs in the terminals needn't see.
 const LETTERS: str = "BLOOD_UI_CLEARTYPE"
 
-/// The memory that only Scarlet uses, in bytes: on Windows what the Task Manager calls Memory, on Linux what isn't read from a file.
+/// The memory that only Scarlet uses, in bytes: on Windows what the Task Manager calls Memory, on Linux what isn't read from a file, on a Mac what the
+/// Activity Monitor calls Memory.
 /// 0 when nobody knows.
-fn memory_now() -> u64 needs { WinMeter, std.sys.Fs } {
+fn memory_now() -> u64 needs { WinMeter, MacSystem, std.sys.Fs } {
+    if on_mac_os() { return MacSystem.memory() }
     if std.os.target() is .Windows { return WinMeter.memory() }
     if std.os.target() is .Linux { memory_in(std.sys.Fs.read_text("/proc/self/status") ?? "") } else { 0 }
 }

@@ -1,0 +1,132 @@
+/// What a Mac does in its own way, and the toolkit doesn't: see `native/mac.m`, `native/keys_mac.m` and `native/kin_mac.c`. Everywhere else
+/// nothing of it is called.
+namespace scarlet
+
+/// What only the thread of the window may call.
+@target(os: "macos")
+extern service MacWindow {
+    fn start() = "scarlet_mac_start"
+    fn window(host: u64, strip: f64) = "scarlet_mac_window"
+    fn lights() -> f64 = "scarlet_mac_lights"
+    fn drag(twice: i32) = "scarlet_mac_drag"
+    fn bar(lines: [u8], f1: i64) = "scarlet_mac_bar"
+    fn folder(from: [u8], mut out: [u8], mut len: u64) -> i32 = "scarlet_mac_folder"
+    fn opened(mut out: [u8]) -> u64 = "scarlet_mac_opened"
+}
+/// What any thread may call. Of the three for kin only one may have a command at a time: `run_on`.
+@target(os: "macos")
+shareable extern service MacSystem {
+    fn jump() = "scarlet_mac_jump"
+    fn memory() -> u64 = "scarlet_mac_memory"
+    fn give_back() = "scarlet_mac_give_back"
+    fn surroundings(path: [u8]) = "scarlet_mac_surroundings"
+    fn shell(mut out: [u8]) -> u64 = "scarlet_mac_shell"
+    fn kin_begin(pid: u32) = "scarlet_kin_begin"
+    fn kin_look() = "scarlet_kin_look"
+    fn kin_end(mark: [u8]) -> u32 = "scarlet_kin_end"
+}
+
+fn on_mac_os() -> bool { std.os.target() is .MacOs }
+
+/// What was opened with Scarlet in the Finder, or dropped on its sign in the Dock, one after the other.
+fn opened_with() -> Option<str> needs { MacWindow } {
+    if !on_mac_os() { return .None }
+    let room = std.bytes.Bytes.zeroed(PATH_MOST)
+    let n = MacWindow.opened(mut room.slice_mut(0, PATH_MOST))
+    if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(room.view_of()[0..n])) }
+}
+
+// Where programs are. Started from the Finder, a program is told of four folders of the system and nothing else. What the person
+// has added stands in the files of their shell, so the shell is asked, once, and its answer is kept for the next start.
+
+/// Where programs lie that people install, if their shell says nothing. `~` is the person's own folder.
+const MAC_PLACES: [str; 11] = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.local/bin", "~/.cargo/bin", "~/go/bin", "~/.bun/bin", "~/.deno/bin", "~/.volta/bin", "~/.npm-global/bin", "/opt/local/bin"]
+/// How long the first start waits for the shell, and how long the shell may take at all.
+const MAC_SHELL_WAIT_MS: u64 = 3_000
+const MAC_SHELL_MOST_MS: u64 = 15_000
+/// Around what the shell shall say, for the files of some print more.
+const MAC_MARK: str = "--scarlet--"
+
+/// Before there is a second thread: every program that Scarlet starts is looked for in these folders, and is told of them.
+fn mac_surroundings() needs { MacSystem, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !on_mac_os() { return }
+    let was = std.sys.Env.var("PATH") ?? ""
+    let home = home_dir()
+    let said = ""
+    if !from_a_shell() {
+        said = std.sys.Fs.read_text(mac_path_file()) ?? ""
+        if said.trim().is_empty() {
+            said = ask_shell(mac_shell(), home, agent.env_without_key(), MAC_SHELL_WAIT_MS, { => true }) ?? ""
+            keep_mac_path(mac_path_file(), said)
+        }
+    }
+    let places: Vec<str> = []
+    for f in ["/etc/paths"] { for l in (std.sys.Fs.read_text(f) ?? "").split("\n") { places.push(l.clone()) } }
+    for e in std.sys.Fs.list("/etc/paths.d") ?? [] { for l in (std.sys.Fs.read_text("/etc/paths.d/${e.name}") ?? "").split("\n") { places.push(l.clone()) } }
+    for p in MAC_PLACES { places.push(p.clone()) }
+    let there: Vec<str> = []
+    for p in places {
+        let full: str = if p.starts_with("~/") { "$home${p[1..]}" } else { p.clone() }
+        if std.sys.Fs.exists(full) ?? false { there.push(full) }
+    }
+    MacSystem.surroundings(std.bytes.of_str(mac_path(said, was, there)))
+}
+/// Whether whoever started us is a shell, and has told us all it knows.
+priv fn from_a_shell() -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty("SHLVL").is_some() }
+priv fn mac_path_file() -> str needs { std.sys.Env } { project.in_dir(project.dir_of(kept_path()) ?? ".", "path") }
+priv fn keep_mac_path(file: str, said: str) needs { std.sys.Fs } {
+    if said.is_empty() { return }
+    project.keep_private(project.dir_of(file) ?? ".")
+    let _ = try std.sys.Fs.write_atomic(file, said)
+}
+
+/// One PATH out of what the shell said, what we were started with, and where programs usually are. Only folders that are named in full, and each once:
+/// `.` in it would be the folder of a project.
+fn mac_path(said: str, was: str, usual: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for part in [said.clone(), was.clone()] { for p in part.split(":") { if p.trim().starts_with("/") && !out.contains(p.trim()) { out.push(p.trim().clone()) } } }
+    for p in usual { if p.starts_with("/") && !out.contains(p) { out.push(p.clone()) } }
+    std.text.join(out, ":")
+}
+/// What stands between the marks.
+fn between_marks(said: str) -> Option<str> {
+    let parts = said.split(MAC_MARK)
+    if parts.len() < 3 || parts[1].trim().is_empty() { .None } else { .Some(parts[1].trim().clone()) }
+}
+
+/// The shell that the person has chosen.
+fn mac_shell() -> str needs { MacSystem, std.sys.Env } {
+    if std.sys.Env.var_non_empty("SHELL") is .Some(x) { return x }
+    let room = std.bytes.Bytes.zeroed(1000)
+    let n = MacSystem.shell(mut room.slice_mut(0, 1000))
+    if n == 0 { "/bin/zsh" } else { std.text.from_utf8_lossy(room.view_of()[0..n]) }
+}
+/// Asks it where programs are, as a terminal would start it. Nobody is there for a question of its own, and it ends after `most` or when `wanted`
+/// says no. `env`: without our key.
+priv fn ask_shell(shell: str, home: str, env: Vec<str>, most: u64, wanted: () -> bool) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(shell)
+    c.args = ["-ilc", "/bin/echo '$MAC_MARK'; /usr/bin/printenv PATH; /bin/echo '$MAC_MARK'"]
+    c.cwd = home.clone()
+    c.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Some(child) = std.Result.ok(try std.sys.spawn_io(c, how)) else { return .None }
+    let since = std.time.Timer.start()
+    let out = std.bytes.Bytes.new()
+    while since.elapsed_ms() < most && wanted() && between_marks(std.text.from_utf8_lossy(out.view_of())).is_none() {
+        let n = try { child.read_stdout_within(mut out, 50_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        if n == 0 { break }
+    }
+    child.abort()
+    between_marks(std.text.from_utf8_lossy(out.view_of()))
+}
+/// What is asked again after a start from the Finder: which shell, and where its answer is kept.
+struct AskAgain { shell: str, file: str }
+fn ask_again(real: bool) -> Option<AskAgain> needs { MacSystem, std.sys.Env } { if real && on_mac_os() && !from_a_shell() { .Some(AskAgain { shell: mac_shell(), file: mac_path_file() }) } else { .None } }
+/// On a thread of its own: what was added since the last time is there the next time.
+fn mac_path_again(a: Option<AskAgain>, home: str, env: Vec<str>, stop: std.sync.Channel<Notice>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(x) = a else { return }
+    if ask_shell(x.shell, home, env, MAC_SHELL_MOST_MS, { => !stop.is_closed() }) is .Some(said) { keep_mac_path(x.file, said) }
+}

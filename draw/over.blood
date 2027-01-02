@@ -32,7 +32,7 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             out
         }
         .Shell => [
-            Choice { label: "Copy", msg: .Shell(.Copy), sign: .Some(.Copy), keys: "Ctrl+Shift+C" }, Choice { label: "Paste", msg: .Shell(.Paste), keys: "Ctrl+Shift+V" }
+            Choice { label: "Copy", msg: .Shell(.Copy), sign: .Some(.Copy), keys: if s.mac { "Ctrl+C" } else { "Ctrl+Shift+C" } }, Choice { label: "Paste", msg: .Shell(.Paste), keys: if s.mac { "Ctrl+V" } else { "Ctrl+Shift+V" } }
             Choice { label: "Find", msg: .Shell(.Find), sign: .Some(.Search), keys: "Ctrl+F" }
             Choice { label: "Clear", msg: .Shell(.Clear), line: true }, Choice { label: "End this terminal", msg: .Shell(.EndHere), sign: .Some(.Close), grave: true }
         ]
@@ -146,7 +146,7 @@ fn draw_page(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         // Who types already isn't made to wait.
         .Waiting => v.stack("code", ui.Box { h: .Fill }) { v =>
             unseen(mut v, look, "keys", look.about("Code editor, {}", t.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
-            v.on_input { move e => code_input(e, false, false) }
+            v.on_input { move e => code_input(if look.mac { from_mac(e) } else { e }, false, false) }
         }
         .Binary(len) => empty(mut v, look, "code", s.mid_w(), .Info, look.said("This is not a text file"), look.filled("{} is {} of something else, so it is not shown here.", [t.name.clone(), size_of(len)]), { _v => }, false, AS_IS)
         .Failed(why) => empty(mut v, look, "code", s.mid_w(), .Warning, look.about("{} can't be shown", t.name), look.said(why), { _v => }, false, AS_IS)

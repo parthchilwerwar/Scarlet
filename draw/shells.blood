@@ -44,7 +44,7 @@ fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
             unseen(mut v, look, "keys", look.about("Terminal {}", x.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
             // Only somebody who holds a button, or a program that asked for it, wants to know every move.
             let follows = !(x.pane.drag is .None) || !(x.pane.term.modes().mouse_tracking is .None)
-            v.on_input { move e => shell_input(e, follows) }
+            v.on_input { move e => shell_input(e, follows, s.mac) }
         }
     }
 }
@@ -64,8 +64,13 @@ const PILL: u32 = 0x141112
 
 /// Most keys are the program's. Those with Ctrl+Shift or Ctrl+Alt are the window's, but for copying and pasting, and so are
 /// Ctrl+Tab and the one that hides the terminals.
-priv fn shell_input(e: ui.InputEvent, follows: bool) -> ui.Reply<Msg> {
+priv fn shell_input(e: ui.InputEvent, follows: bool, mac: bool) -> ui.Reply<Msg> {
     match e.kind {
+        // On a Mac all with ⌘ are the window's but these, which `State.mac_shell` knows, and ⌃ is the program's as always.
+        .Key { key, repeat } if mac => {
+            let own = key == ch('c') || key == ch('v') || key == ch('f') || key == ch('k') || key is .Up | .Down | .Left | .Right | .Backspace
+            if if e.mods.cmd { !own || e.mods.shift || e.mods.opt } else { e.mods.ctrl && (e.mods.shift || key is .Tab || key == ch('`')) } { .Pass } else { .Send(.Shell(.Key { key, mods: e.mods, repeat })) }
+        }
         .Key { key, repeat } => {
             if e.mods.cmd {
                 let own = key == ch('c') || key == ch('v') || key is .Up | .Down

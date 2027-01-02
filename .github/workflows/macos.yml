@@ -65,16 +65,19 @@ jobs:
           sips -g pixelWidth -g pixelHeight shot.png
           bash tools/mac-pictures.sh shot.png
 
-      - name: What this computer allows
+      - name: Pack
+        run: bash tools/mac-app.sh scarlet | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Drive the real window
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 4
-        run: |
-          launchctl managername; stat -f '%Su' /dev/console; id -un
-          system_profiler SPDisplaysDataType | head -40
-          screencapture -x screen.png; echo "screencapture: $?"; bash tools/mac-pictures.sh screen.png
-          osascript -e 'tell application "System Events" to get name of every process whose visible is true'; echo "osascript: $?"
-          osascript -e 'tell application "System Events" to keystroke "a"'; echo "keystroke: $?"
-          python3 -c 'import Quartz; print("Quartz from Python")'
-          for p in git node npm python3 rust-analyzer typescript-language-server tsc gopls pyright claude; do echo "$p: $(command -v $p)"; done
-          echo "$PATH"; cat /etc/paths; ls /etc/paths.d; echo "$SHELL"; locale
+        timeout-minutes: 15
+        env:
+          PICTURES_IN_LOG: "1"
+        run: bash tools/try-mac.sh dist/Scarlet.app tried
+
+      - name: The app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scarlet-mac-arm64
+          path: dist/*.dmg
+          if-no-files-found: error

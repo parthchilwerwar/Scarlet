@@ -91,6 +91,7 @@ priv fn watch_folder(no: u64, root: str, inbox: std.sync.Channel<(u64, str)>, ne
 /// Where the folder and the tabs are kept from one start to the next.
 fn kept_path() -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("APPDATA") is .Some(d) { return project.join(d, "Scarlet/last") }
+    if std.os.target() is .MacOs { return project.join(std.sys.Env.var_non_empty("HOME") ?? ".", "Library/Application Support/Scarlet/last") }
     if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { return project.join(d, "scarlet/last") }
     project.join(std.sys.Env.var_non_empty("HOME") ?? ".", ".local/state/scarlet/last")
 }
@@ -172,8 +173,11 @@ fn shells_here(env: Vec<str>) -> Vec<(str, Vec<str>)> needs { std.sys.Env, std.s
         out.push((std.sys.shell_command("").program.clone(), []))
         return out
     }
-    if std.sys.Env.var_non_empty("SHELL") is .Some(x) { out.push((x, [])) }
-    out.push(("/bin/bash", []))
+    // On a Mac a terminal's shell reads the files of whoever logs in, where most of them have their PATH.
+    let login: Vec<str> = if std.os.target() is .MacOs { ["-l"] } else { [] }
+    if std.sys.Env.var_non_empty("SHELL") is .Some(x) { out.push((x, login.clone())) }
+    if std.os.target() is .MacOs { out.push(("/bin/zsh", login.clone())) }
+    out.push(("/bin/bash", login))
     out.push(("/bin/sh", []))
     out
 }

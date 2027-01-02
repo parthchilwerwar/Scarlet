@@ -4,13 +4,16 @@ namespace scarlet
 /// Where the fonts are: beside the program, wherever that was started from; else in the project folder, for `blood run`.
 fn fonts_dir() -> str needs { std.sys.Fs, std.sys.Process } {
     let me = std.sys.Process.self_path() ?? ""
-    let beside = project.in_dir(project.dir_of(me) ?? ".", "fonts")
+    let beside = project.in_dir(beside_us(me), "fonts")
     if std.sys.Fs.exists(beside) ?? false { beside } else { "fonts" }
 }
+/// The folder of the program, and in an app of a Mac the one for what belongs to it.
+fn beside_us(me: str) -> str { if me.ends_with(".app/Contents/MacOS/Scarlet") { "${me[0..me.len() - 13]}Resources" } else { project.dir_of(me) ?? "." } }
 
 /// The languages that came with the program, beside it. Only there: the folder that it is started from may be somebody's project.
 priv fn words_beside() -> str needs { std.sys.Process } {
-    if project.dir_of(std.sys.Process.self_path() ?? "") is .Some(d) { project.in_dir(d, "words") } else { "" }
+    let me = std.sys.Process.self_path() ?? ""
+    if project.dir_of(me).is_some() { project.in_dir(beside_us(me), "words") } else { "" }
 }
 
 /// Before the window opens, so that already its first picture has them.
@@ -33,6 +36,8 @@ const PATIENCE_NS: u64 = 40_000_000
 /// 100,000 lines and says how long its frames took.
 struct Start { shot: str = "", w: f32 = 1280.0, h: f32 = 800.0, scene: str = "start", speed: bool = false, path: str = "" }
 
+/// Whether it is for somebody who works with it, and no picture or measurement.
+fn Start.is_real(s: Start) -> bool { s.shot.is_empty() && !s.speed }
 fn start_of(args: Vec<str>) -> Start {
     let out = Start {}
     if args.len() >= 2 && args[0] == "--shot" {
@@ -70,8 +75,21 @@ fn told(what: str, took: Vec<u64>) -> str {
 }
 
 priv fn the_window(how: Start, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN) }, capacity: 1024 })
+    sh.window_with(ui.app.MAIN, "Scarlet", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: how.w, h: how.h }, min: .Some(WINDOW_MIN), tabbed: true }, capacity: 1024 })
     sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale, focused: i.focused } }
+}
+
+/// What belongs to a window on a Mac: the strip that it is pulled by, room for its three round buttons, and the bar at the top of the screen,
+/// which is made anew when its words change. `bar` is the one that is there.
+fn State.dress(mut s: State, window: u64, mut bar: str) needs { MacWindow } {
+    if window == 0 { return }
+    let k = s.zoom().to_f32() / 100.0
+    MacWindow.window(window, (TABS_H * k).to_f64())
+    s.lights = MacWindow.lights().to_f32() / k
+    let want = s.mac_bar()
+    if want == bar { return }
+    bar = want
+    MacWindow.bar(std.bytes.of_str(bar), ui.engine.HOST_KEY_F1.to_i64())
 }
 
 /// How large the window is in points of 100 percent, when it has `w` by `h` at `zoom`. Points are whole, so a small difference is none.
@@ -138,7 +156,7 @@ priv fn from_env() -> FromEnv needs { std.sys.Env } {
 }
 priv fn try_recv<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> { std.Result.ok(ch.try_recv()) }
 
-fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
+fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, MacKeys, MacWindow, MacSystem, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, pty.PtySys, std.tasks.Tasks } {
     keep_little()
     let jobs: std.sync.Channel<project.Job> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
@@ -214,6 +232,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     if std.sys.Env.var_non_empty(LETTERS).is_none() { hide.push(LETTERS.clone()) }
     plain_letters()
     let (shells, home) = (shells_here(env), home_dir())
+    let again = ask_again(how.is_real())
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
     let out: u8 = 0
@@ -230,6 +249,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         let host = fork { provide { Vault(tools.share(), env.clone()) } { guest_on(guest_asks, guest_news, door, env, home, window) } }
         let ear = fork { provide { agent.CurlParcels(env.clone(), tools.share()) } { ear_on(ear_asks, ear_news, env, window) } }
         let teller = fork { notice_on(notices, tools, env) }
+        let finder = fork { mac_path_again(again, home, env, notices) }
         let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
         let keeper = fork { git_on(git_asks, git_news, env, window) }
         let carrier = fork { git_far_on(far_asks, git_news, env, window) }
@@ -268,6 +288,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         let _ = speaker.join()
         let _ = ear.join()
         let _ = teller.join()
+        let _ = finder.join()
         let _ = runner.join()
         let _ = keeper.join()
         let _ = carrier.join()
@@ -287,9 +308,10 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    let real = how.shot.is_empty() && !how.speed
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, MacWindow, MacSystem, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let real = how.is_real()
     let shot = !how.shot.is_empty()
+    if real && on_mac_os() { MacWindow.start() }
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
     set_type(mut r, fonts_dir())
@@ -299,7 +321,9 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let place = kept_path()
     let kept: str = ""
     let opening: str = ""
+    let bar = ""
     if real {
+        s.mac = on_mac_os()
         s.shelf = project.dir_of(place) ?? ""
         project.keep_private(s.shelf)
         for f in [Shared.Trusted, .Commands, .Guests, .Tools] { let _ = s.heard_shared(f.path(s.shelf), std.sys.Fs.read_text(f.path(s.shelf)) ?? "") }
@@ -363,6 +387,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                     look.heed(s)
                     look.want_light()
                 }
+                if s.mac { s.dress(r.window_handle(ui.app.MAIN), mut bar) }
                 let _ = r.with_window(ui.app.MAIN) { mut w => let _ = look.fill(mut w) }
                 since = .Some(std.time.Timer.start())
             }
@@ -410,6 +435,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 the_window(how, mut sh)
                 if s.beats_on() { sh.at("blink", s.beat_due, .Blink) }
                 if real { sh.on_close(.Files(.Leave)) }
+                // ⌘Q asks the program and not its window.
+                if s.mac { sh.on_quit(.Files(.Leave)) }
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.serve.rest != 0 { sh.at("rest", s.serve.rest, .Serve(.Rested)) }
                 if s.card is .Some(k) { if k.due != 0 { sh.at("card", k.due, .Card(.Ready(k.n))) } }
@@ -453,6 +480,11 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             let none = ui.Cmds.new<Msg>()
             grant(mut s, r.window_handle(ui.app.MAIN), mut none)
             r.invalidate(ui.app.MAIN)
+        }
+        if s.mac {
+            s.dress(r.window_handle(ui.app.MAIN), mut bar)
+            if std.mem.take(mut s.carry) is .Some(twice) { MacWindow.drag(if twice { 1 } else { 0 }) }
+            while opened_with() is .Some(path) { let _ = r.send(mut s, ui.app.MAIN, .Files(.Open(path))) { mut s, move m, mut c => on(mut s, move m, mut c) } }
         }
         if real {
             let eyes = if s.focused { s.no } else { 0 }
@@ -609,10 +641,12 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, MacKeys, MacWindow, MacSystem, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
+        let how = start_of(std.os.args())
+        if how.is_real() { mac_surroundings() }
         // Who reads files of a project has to know, too, what the person leaves out of all of them.
         let ignores = std.sync.Shared.new_mutex(("", ""))
         defer std.sync.Shared.release_mutex(move ignores)
-        provide { project.OwnIgnores(agent.env_without_key(), ignores.share()) } { run(start_of(std.os.args())) }
+        provide { project.OwnIgnores(agent.env_without_key(), ignores.share()) } { run(how) }
     }
 }

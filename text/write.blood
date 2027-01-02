@@ -104,9 +104,9 @@ pub fn Doc.unit(d: Doc) -> str {
     out
 }
 
-/// How much one press takes away.
+/// How much one press takes away. `Line`: all that is left of the line on that side, and after that the line's end.
 @derive(Copy, Eq, Show)
-pub enum Reach { Char, Word }
+pub enum Reach { Char, Word, Line }
 
 pub fn Doc.backspace(mut d: Doc, r: Reach = .Char) {
     if !d.more.is_empty() {
@@ -122,6 +122,12 @@ pub fn Doc.backspace(mut d: Doc, r: Reach = .Char) {
     if at == 0 { return }
     if r is .Word {
         d.make(d.buf.word_left(at), at, "", Sel.at(d.buf.word_left(at)), .Other)
+        return
+    }
+    if r is .Line {
+        let start = d.buf.line_start(d.buf.line_of(at))
+        let from = if start < at { start } else { d.buf.left_of(at) }
+        d.make(from, at, "", Sel.at(from), .Other)
         return
     }
     let b = d.last_byte(at)
@@ -155,8 +161,9 @@ pub fn Doc.delete(mut d: Doc, r: Reach = .Char) {
         return
     }
     let at = s.caret
-    let to = if r is .Word { d.buf.word_right(at) } else { d.buf.right_of(at) }
-    if to > at { d.make(at, to, "", Sel.at(at), if r is .Word { .Other } else { .Erasing }) }
+    let end = d.buf.line_end(d.buf.line_of(at))
+    let to = if r is .Word { d.buf.word_right(at) } else if r is .Line && end > at { end } else { d.buf.right_of(at) }
+    if to > at { d.make(at, to, "", Sel.at(at), if r is .Char { .Erasing } else { .Other }) }
 }
 
 /// The lines that are chosen, by the main cursor. One that is only touched at its very start doesn't count.

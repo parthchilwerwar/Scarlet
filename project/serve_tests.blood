@@ -443,7 +443,8 @@ test "real programs: what they print, what they get, and how they end" {
     provide { std.sys.Host } {
         provide { Programs(["PATH=/usr/bin:/bin", "SEEN=yes"], "/") } {
             let (last, got, _) = shelled("echo \"$$PWD $$SEEN $${HOME:-none}\"; echo 'Error: oops' >&2; exit 3", 1000, [])
-            assert got == "/tmp yes none\n" && last == "Error: oops"
+            // On a Mac /tmp is a link, and a shell says where it really is.
+            assert got == "${std.sys.Fs.resolve("/tmp") ?? "/tmp"} yes none\n" && last == "Error: oops"
             // TypeScript 6 complains where it should speak with us.
             assert shelled("echo \"error TS5023: Unknown compiler option '--lsp'.\"; exit 1", 1000, []).0.contains("too old")
             // One that takes nothing doesn't hold us up, however much there is to say.

@@ -96,7 +96,11 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         // Beside a changed line a remark can be written.
         let rim = if t.blocks.is_empty() { 0.0 } else { left - 18.0 }
         let over = s.remarks.over.is_some()
-        v.on_input { move e => if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else { code_input(e, held, served) } }
+        let mac = s.mac
+        v.on_input { move e0 =>
+            let e = if mac { from_mac(e0) } else { e0 }
+            if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else { code_input(e, held, served) }
+        }
         draw_spotted(mut v, look, signs)
         draw_hunk_deeds(mut v, look, t, w, h)
         draw_remarks_in(mut v, look, s, t, w, h)
@@ -204,6 +208,8 @@ fn code_input(e: ui.InputEvent, held: bool, served: bool) -> ui.Reply<Msg> {
             .Enter => .Send(if word { .Lines(if keep { .Above } else { .Below }) } else { .Newline })
             .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
             .Delete => .Send(.Delete(if word { .Word } else { .Char }))
+            .Hotkey { .. } if key == TO_START => .Send(.Backspace(.Line))
+            .Hotkey { .. } if key == TO_END => .Send(.Delete(.Line))
             .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
             .Right => .Send(.Go(if word { .WordRight } else { .Right }, keep))
             .Up => .Send(.Go(.Up, keep))

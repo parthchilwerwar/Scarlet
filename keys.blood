@@ -1,6 +1,6 @@
 /// Where the keys for the agent's services are kept: in the Credential Manager of Windows, and on Linux in the keyring of the
-/// desktop, which is reached with the program `secret-tool`. A Mac has a program for its keychain too, but that one wants the key
-/// on its command line, where every program can read it.
+/// desktop, which is reached with the program `secret-tool`. On a Mac it is the Keychain, which is asked directly: the program that
+/// macOS has for it wants the key on its command line, where every program can read it.
 namespace scarlet
 
 /// Windows allows these calls from any thread, and each of ours has its own memory.
@@ -9,6 +9,14 @@ shareable extern service WinKeys {
     fn read_key(name: [u8], mut out: [u8], mut len: u64) -> i32 = "scarlet_key_read"
     fn write_key(name: [u8], key: [u8]) -> i32 = "scarlet_key_write"
     fn delete_key(name: [u8]) -> i32 = "scarlet_key_delete"
+}
+
+/// So does macOS.
+@target(os: "macos")
+shareable extern service MacKeys {
+    fn read_key(name: [u8], mut out: [u8], mut len: u64) -> i32 = "scarlet_mac_key_read"
+    fn write_key(name: [u8], key: [u8]) -> i32 = "scarlet_mac_key_write"
+    fn delete_key(name: [u8]) -> i32 = "scarlet_mac_key_delete"
 }
 
 priv fn key_failure(n: i32) -> agent.SafeError { if n == 1 { .NotThere } else if n == 2 { .Refused } else { .Failed } }
@@ -41,16 +49,16 @@ priv fn keyring(tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, what: str
 }
 
 /// `tools` knows where the program for the keyring is, and `env` is what it gets to see: `env_without_key`.
-layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env: Vec<str>): agent.Safe needs { WinKeys, std.sys.Process, std.sys.Fs } {
+layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env: Vec<str>): agent.Safe needs { WinKeys, MacKeys, std.sys.Process, std.sys.Fs } {
     fn get(name: str) -> Vec<u8> fails { agent.SafeError } {
-        if !(std.os.target() is .Windows) {
+        if !(std.os.target() is .Windows | .MacOs) {
             let out = keyring(tools, "lookup", name, [], env)?
             if out.is_empty() { fail .NotThere }
             return out
         }
         let room = std.bytes.Bytes.zeroed(KEY_MOST)
         let n = 0u64
-        let r = WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n)
+        let r = if on_mac_os() { MacKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) } else { WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) }
         let out = if r == 0 && n <= KEY_MOST { room.view_of()[0..n].to_vec() } else { [] }
         for i in 0..KEY_MOST { room.set(i, 0) }
         if r != 0 { fail key_failure(r) }
@@ -58,19 +66,19 @@ layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env
     }
     fn put(name: str, secret: [u8]) fails { agent.SafeError } {
         if secret.is_empty() || secret.len() > KEY_MOST { fail .Refused }
-        if !(std.os.target() is .Windows) {
+        if !(std.os.target() is .Windows | .MacOs) {
             let _ = keyring(tools, "store", name, secret, env)?
             return
         }
-        let r = WinKeys.write_key(name, secret)
+        let r = if on_mac_os() { MacKeys.write_key(name, secret) } else { WinKeys.write_key(name, secret) }
         if r != 0 { fail key_failure(r) }
     }
     fn forget(name: str) fails { agent.SafeError } {
-        if !(std.os.target() is .Windows) {
+        if !(std.os.target() is .Windows | .MacOs) {
             let _ = keyring(tools, "clear", name, [], env)?
             return
         }
-        let r = WinKeys.delete_key(name)
+        let r = if on_mac_os() { MacKeys.delete_key(name) } else { WinKeys.delete_key(name) }
         if r != 0 { fail key_failure(r) }
     }
 }

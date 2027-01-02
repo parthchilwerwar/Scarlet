@@ -54,6 +54,8 @@ pub linear struct Look {
     tongue: project.Tongue = project.Tongue.english()
     heard: u64 = 0
     told: std.sync.Mutex<Told>
+    /// The keys in our words are those of a Mac.
+    mac: bool = false
 }
 pub fn Look.new() -> Look { Look { signs: Signs.new(), flows: Flows.new(), spot: std.sync.Mutex.new(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }), told: std.sync.Mutex.new(Told {}) } }
 pub fn Look.close(move l: Look) {
@@ -77,6 +79,7 @@ priv const TOLD_MOST: u64 = 1_000
 
 /// Before a frame: the colours and the language of the state, when they are others than last time.
 pub fn Look.heed(mut l: Look, s: State) {
+    l.mac = s.mac
     let hues = s.hues()
     if hues != l.dye.hues {
         l.dye = Dye.new(hues)
@@ -88,8 +91,11 @@ pub fn Look.heed(mut l: Look, s: State) {
     l.foreign = !l.tongue.id.is_empty()
     l.told.with { mut t => t = Told {} }
 }
+/// Our words may come to the screen as others than they stand here.
+fn Look.turns(l: Look) -> bool { l.foreign || l.mac }
 /// These words of ours as they are read.
-fn Look.said(l: Look, words: str) -> str {
+fn Look.said(l: Look, words: str) -> str { if l.mac { with_mac_keys(l.in_tongue(words)) } else { l.in_tongue(words) } }
+priv fn Look.in_tongue(l: Look, words: str) -> str {
     if !l.foreign || words.is_empty() { return words.clone() }
     if l.tongue.exactly(words) is .Some(x) { return x }
     if words.len() > project.SAID_MOST { return words.clone() }
@@ -105,9 +111,9 @@ fn Look.said(l: Look, words: str) -> str {
     }
 }
 /// A sentence of ours about something of theirs: "Delete {}?" with a name in it. Whatever stands in there, it can't make another sentence of this.
-fn Look.filled(l: Look, ours: str, holes: [str]) -> str { if l.foreign { project.unmarked(l.said(project.with_marks(ours)), holes) } else { project.with_holes(ours, holes) } }
+fn Look.filled(l: Look, ours: str, holes: [str]) -> str { if l.turns() { project.unmarked(l.said(project.with_marks(ours)), holes) } else { project.with_holes(ours, holes) } }
 /// The same with a sentence that is finished already and has these words of theirs in it.
-fn Look.said_of(l: Look, words: str, theirs: [str]) -> str { if l.foreign && !project.has_mark(words) { project.unmarked(l.said(project.marked(words, theirs)), theirs) } else { words.clone() } }
+fn Look.said_of(l: Look, words: str, theirs: [str]) -> str { if l.turns() && !project.has_mark(words) { project.unmarked(l.said(project.marked(words, theirs)), theirs) } else { words.clone() } }
 /// Both with one word of theirs only.
 fn Look.about(l: Look, ours: str, it: str) -> str { l.filled(ours, [it.clone()]) }
 fn Look.said_with(l: Look, words: str, it: str) -> str { l.said_of(words, [it.clone()]) }
@@ -122,15 +128,15 @@ fn Look.each(l: Look, words: [str]) -> str {
 }
 /// The same for what we put together with " · " between its parts: each of them is looked up by itself.
 fn Look.dotted(l: Look, words: str, theirs: [str]) -> str {
-    if !l.foreign || project.has_mark(words) { return words.clone() }
+    if !l.turns() || project.has_mark(words) { return words.clone() }
     let out: Vec<str> = []
     for x in project.marked(words, theirs).split(" · ") { out.push(l.said(x)) }
     project.unmarked(std.text.join(out, " · "), theirs)
 }
 /// The words of a box just closed that screen readers say, where they aren't those in it.
-fn called_out(mut v: ui.View<Msg>, look: Look, words: str, as_is: bool = false) { if look.foreign && !as_is { v.describe_label(look.said(words)) } else { v.describe_label(words) } }
+fn called_out(mut v: ui.View<Msg>, look: Look, words: str, as_is: bool = false) { if look.turns() && !as_is { v.describe_label(look.said(words)) } else { v.describe_label(words) } }
 /// The same for what they say after those.
-fn also(mut v: ui.View<Msg>, look: Look, flags: u8, words: str, as_is: bool = false) { if look.foreign && !as_is { v.describe(flags, look.said(words)) } else { v.describe(flags, words) } }
+fn also(mut v: ui.View<Msg>, look: Look, flags: u8, words: str, as_is: bool = false) { if look.turns() && !as_is { v.describe(flags, look.said(words)) } else { v.describe(flags, words) } }
 /// The nearest length that is a whole number of pixels.
 fn Look.snap(l: Look, x: f32) -> f32 { std.f32.round(x * l.k) / l.k }
 
@@ -139,7 +145,7 @@ fn in_field(x: f32, h: f32, size: f32) -> ui.Insets { ui.Insets.xy(x, std.f32.ro
 
 /// Text on one line, cut with an ellipsis where it doesn't fit.
 fn line(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: ui.Sizing, st: ui.Style, as_is: bool = false) {
-    if look.foreign && !as_is {
+    if look.turns() && !as_is {
         line(mut v, look, key, look.said(words), w, st, AS_IS)
         return
     }
@@ -148,14 +154,14 @@ fn line(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: ui.Sizing, st:
 
 /// The same, as wide as its words. (Text that hugs its measured width can break in two for a fraction of a point.)
 fn word(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) {
-    if look.foreign && !as_is {
+    if look.turns() && !as_is {
         word(mut v, look, key, look.said(words), st, AS_IS)
         return
     }
     line(mut v, look, key, words, px(wide(mut v, look, words, st, AS_IS)), st, AS_IS)
 }
 fn wide(mut v: ui.View<Msg>, look: Look, words: str, st: ui.Style, as_is: bool = false) -> f32 {
-    if look.foreign && !as_is { return wide(mut v, look, look.said(words), st, AS_IS) }
+    if look.turns() && !as_is { return wide(mut v, look, look.said(words), st, AS_IS) }
     std.f32.ceil(v.measure_text(words, st.font)) + 2.0
 }
 
@@ -168,7 +174,7 @@ const START_PT: f32 = 28.0
 fn title(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: ui.Sizing, size: f32 = PANEL_PT, as_is: bool = false) { line(mut v, look, key, words, w, look.type_of(size, TITLES, TEXT), as_is) }
 
 /// Several lines of text.
-fn lines(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) { if look.foreign && !as_is { v.text_box(key, look.said(words), .Fill, .Hug, v.style(st)) } else { v.text_box(key, words, .Fill, .Hug, v.style(st)) } }
+fn lines(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) { if look.turns() && !as_is { v.text_box(key, look.said(words), .Fill, .Hug, v.style(st)) } else { v.text_box(key, words, .Fill, .Hug, v.style(st)) } }
 
 /// Several lines, each in the middle of `room`. (The toolkit puts broken lines at the left, whatever the font says.)
 fn centered(mut v: ui.View<Msg>, look: Look, key: str, words: str, room: f32, st: ui.Style, as_is: bool = false) {
@@ -192,7 +198,7 @@ fn sign(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, box: f32, size: f
 
 /// The words of a button that shows none, for screen readers.
 fn unseen(mut v: ui.View<Msg>, look: Look, key: str, label: str, st: ui.Style, move msg: Msg, as_is: bool = false) {
-    if look.foreign && !as_is {
+    if look.turns() && !as_is {
         unseen(mut v, look, key, look.said(label), st, msg, AS_IS)
         return
     }

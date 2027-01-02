@@ -9,7 +9,7 @@ priv fn shell_rig() -> Rig {
     r
 }
 /// What was sent to the shells since the last time, as text; other wishes in brackets.
-priv fn Rig.sent(mut r: Rig) -> str {
+fn Rig.sent(mut r: Rig) -> str {
     let out = ""
     for a in std.mem.replace(mut r.s.shells.asks, []) {
         match a {
@@ -21,7 +21,7 @@ priv fn Rig.sent(mut r: Rig) -> str {
     }
     out
 }
-priv fn Rig.prints(mut r: Rig, id: u64, words: str) {
+fn Rig.prints(mut r: Rig, id: u64, words: str) {
     let c = ui.Cmds.new<Msg>()
     on(mut r.s, .Shell(.Heard(.Out { id, bytes: std.bytes.of_str(words) })), mut c)
     r.s.show_shells()
@@ -187,9 +187,7 @@ test "a real shell runs in the folder, sees no key, and ends with the window, an
         let pids = all.split(" pids ")
         let ws = pids[pids.len() - 1].split(" ")
         assert ws.len() >= 2 && ws[0].len() > 1
-        // The one that the shell started is swept up by the system, a moment later. This ends as soon as both are gone.
-        let c = std.sys.command("timeout")
-        c.args = ["10", "sh", "-c", "while [ -e /proc/$$1 ] || [ -e /proc/$$2 ]; do sleep 0.02; done", "wait", ws[0].clone(), ws[1].clone()]
-        assert (try std.sys.Process.run(c)).ok().is_some()
+        // The one that the shell started is swept up by the system, a moment later.
+        assert is_dead(ws[0]) && is_dead(ws[1])
     }
 }

@@ -1,0 +1,192 @@
+/// The keys of a Mac. Everywhere else in the program a key has the name that it has on Windows and Linux, "Ctrl+P", and only here it is
+/// decided which one that is on a Mac, and how it is written there: ⌘P.
+///
+/// Almost all keep their letter, and ⌘ stands where Ctrl was. The toolkit does that by itself: what it calls `cmd` is ⌘ on a Mac and Ctrl
+/// elsewhere, and its `ctrl` is ⌃. Those in `OTHER_KEYS` are others, because a Mac or its programs use that one for something else.
+namespace scarlet
+
+/// What it is called everywhere, and the one on a Mac. There "Ctrl" is ⌃, "Alt" ⌥ and "Cmd" ⌘.
+const OTHER_KEYS: [(str, str); 14] = [
+    // ⌘H hides the program, ⌥⌘H all others, and then ⌥⌘F is what replaces in most programs.
+    ("Ctrl+H", "Alt+Cmd+F")
+    ("Ctrl+Alt+H", "Ctrl+Shift+H")
+    ("Ctrl+Alt+F", "Ctrl+Shift+F")
+    // ⌘G goes to what is found next.
+    ("F3", "Cmd+G")
+    ("Shift+F3", "Shift+Cmd+G")
+    ("Ctrl+G", "Ctrl+G")
+    ("Ctrl+Shift+G", "Ctrl+Shift+G")
+    // These with ⌘ are the system's: another window, another program, looking for something on this computer.
+    ("Ctrl+`", "Ctrl+`")
+    ("Ctrl+Shift+`", "Ctrl+Shift+`")
+    ("Ctrl+Tab", "Ctrl+Tab")
+    ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab")
+    ("Ctrl+Space", "Ctrl+Space")
+    ("Ctrl+Shift+Space", "Ctrl+Shift+Space")
+    ("Ctrl+Y", "Shift+Cmd+Z")
+]
+
+/// What moves and erases in a text on a Mac, and what does the same elsewhere. Shift may come to each that moves, and chooses.
+priv const HAND_KEYS: [(str, str); 19] = [
+    ("Cmd+Left", "Home"), ("Cmd+Right", "End"), ("Cmd+Up", "Ctrl+Home"), ("Cmd+Down", "Ctrl+End"), ("Alt+Left", "Ctrl+Left"), ("Alt+Right", "Ctrl+Right")
+    ("Alt+Backspace", "Ctrl+Backspace"), ("Alt+Delete", "Ctrl+Delete"), ("Ctrl+A", "Home"), ("Ctrl+E", "End"), ("Ctrl+F", "Right"), ("Ctrl+B", "Left"), ("Ctrl+N", "Down")
+    ("Ctrl+P", "Up"), ("Ctrl+V", "PageDown"), ("Ctrl+D", "Delete"), ("Ctrl+H", "Backspace"), ("Ctrl+Backspace", "Backspace"), ("Ctrl+Delete", "Delete")
+]
+/// ⌘⌫ and ⌃K, which no other system has: they erase up to the beginning of the line, and to its end.
+const TO_START: ui.KeyIn = .Hotkey { id: 1 }
+const TO_END: ui.KeyIn = .Hotkey { id: 2 }
+
+priv const KEY_SIGNS: [(str, ui.KeyIn, str); 14] = [
+    ("Tab", .Tab, "⇥"), ("Enter", .Enter, "↩"), ("Escape", .Escape, "⎋"), ("Backspace", .Backspace, "⌫"), ("Delete", .Delete, "⌦"), ("Space", .Space, "Space")
+    ("Home", .Home, "↖"), ("End", .End, "↘"), ("PageUp", .PageUp, "⇞"), ("PageDown", .PageDown, "⇟"), ("Left", .Left, "←"), ("Right", .Right, "→"), ("Up", .Up, "↑"), ("Down", .Down, "↓")
+]
+
+/// "Ctrl+Alt+Up" as the toolkit knows it: at the beginning of `t`, with how many bytes that are. On a Mac (`mac`) Ctrl is another one.
+fn chord_at(t: str, mac: bool = false) -> Option<(ui.KeyIn, ui.Mods, u64)> {
+    let m = ui.Mods {}
+    let i = 0u64
+    loop {
+        let rest = t[i..]
+        if rest.starts_with("Ctrl+") {
+            if mac { m.ctrl = true } else { m.cmd = true }
+            i += 5
+        } else if rest.starts_with("Cmd+") {
+            m.cmd = true
+            i += 4
+        } else if rest.starts_with("Alt+") {
+            m.opt = true
+            i += 4
+        } else if rest.starts_with("Shift+") {
+            m.shift = true
+            i += 6
+        } else { break }
+    }
+    let rest = t[i..]
+    for (name, key, _) in KEY_SIGNS { if rest.starts_with(name) { return .Some((key, m, i + name.len())) } }
+    if rest.starts_with("Plus") { return .Some((ch('+'), m, i + 4)) }
+    if rest.starts_with("Minus") { return .Some((ch('-'), m, i + 5)) }
+    if rest.len() > 1 && rest.byte(0) == 'F' && rest.byte(1) >= '1' && rest.byte(1) <= '9' {
+        let (n, k) = ((rest.byte(1) - '0'), 2u64)
+        if rest.len() > 2 && rest.byte(2) >= '0' && rest.byte(2) <= '9' {
+            n = n * 10 + (rest.byte(2) - '0')
+            k = 3
+        }
+        return .Some((.F { n }, m, i + k))
+    }
+    if rest.is_empty() || rest.byte(0) <= ' ' || rest.byte(0) >= 127 || rest.byte(0) == '{' { return .None }
+    let c = rest.byte(0)
+    .Some((.Char { ch: (if c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u32() }, m, i + 1))
+}
+/// The whole of `t`, which is one.
+priv fn chord(t: str, mac: bool) -> (ui.KeyIn, ui.Mods) { if chord_at(t, mac) is .Some((key, m, _)) { (key, m) } else { (.Hotkey { id: 0 }, ui.Mods {}) } }
+
+/// The key that does on a Mac what this one does elsewhere.
+fn on_mac(key: ui.KeyIn, mods: ui.Mods) -> (ui.KeyIn, ui.Mods) {
+    for (ours, its) in OTHER_KEYS { if chord(ours, false) == (key, mods) { return chord(its, true) } }
+    (key, mods)
+}
+
+/// How a Mac writes a key, in the order that its menus have.
+fn signs_of(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let out = "${if mods.ctrl { "⌃" } else { "" }}${if mods.opt { "⌥" } else { "" }}${if mods.shift { "⇧" } else { "" }}${if mods.cmd { "⌘" } else { "" }}"
+    for (_, k, sign) in KEY_SIGNS { if k == key { return "$out$sign" } }
+    match key {
+        .F { n } => "${out}F$n"
+        .Char { ch: c } => "$out${std.text.from_utf8_lossy([(if c >= 97 && c <= 122 { c - 32 } else { c }).to_u8()])}"
+        _ => out
+    }
+}
+
+/// Words of ours with the keys in them as a Mac has and writes them: "Write a remark (⌥⌘M)". A key that stands alone counts too: "F3".
+fn with_mac_keys(words: str) -> str {
+    for (ours, _) in OTHER_KEYS { if words == ours { return mac_sign(words) } }
+    if !(words.contains("Ctrl+") || words.contains("Alt+") || words.contains("Shift+")) { return words.clone() }
+    let out = ""
+    let (i, from) = (0u64, 0u64)
+    while i < words.len() {
+        let first = i == 0 || !(std.text.is_ascii_alpha(words.byte(i - 1)) || words.byte(i - 1) == '+')
+        if first && (words[i..].starts_with("Ctrl+") || words[i..].starts_with("Alt+") || words[i..].starts_with("Shift+")) { if chord_at(words[i..]) is .Some((_, _, n)) {
+            out.push(words[from..i])
+            out.push(mac_sign(words[i..i + n]))
+            i += n
+            from = i
+            continue
+        } }
+        i = text.after(words, i)
+    }
+    out.push(words[from..])
+    out.clone()
+}
+priv fn mac_sign(ours: str) -> str {
+    let (key, mods) = chord(ours, false)
+    let (k, m) = on_mac(key, mods)
+    signs_of(k, m)
+}
+
+/// What is pressed in a text of ours on a Mac, as the same is pressed elsewhere. Of ⌃ only the keys above do something, and with ⌥ a letter is typed.
+fn from_mac(e: ui.InputEvent) -> ui.InputEvent {
+    let (kind, mods) = match e.kind {
+        .Key { key, repeat } => {
+            let (k, m) = by_hand(key, e.mods)
+            (ui.InputKind.Key { key: k, repeat }, m)
+        }
+        .Text { .. } | .Composing { .. } => (e.kind.clone(), ui.Mods {})
+        // ⌃ with the wheel makes the whole screen larger, if the person wants that. It isn't for us.
+        _ => (e.kind.clone(), ui.Mods { ctrl: false, ..e.mods })
+    }
+    ui.InputEvent { kind, mods, ..e.clone() }
+}
+priv fn by_hand(key: ui.KeyIn, mods: ui.Mods) -> (ui.KeyIn, ui.Mods) {
+    for (ours, its) in OTHER_KEYS { if chord(its, true) == (key, mods) && !(key is .Char { .. }) { return chord(ours, false) } }
+    let bare = ui.Mods { shift: false, ..mods }
+    for (its, ours) in HAND_KEYS { if chord(its, true) == (key, bare) {
+        let (k, m) = chord(ours, false)
+        return (k, if mods.shift { ui.Mods { shift: true, ..m } } else { m })
+    } }
+    if (key, mods) == (ui.KeyIn.Backspace, ui.Mods { cmd: true }) { return (TO_START, mods) }
+    if (key, mods) == (ch('k'), ui.Mods { ctrl: true }) { return (TO_END, mods) }
+    if mods.ctrl { (.Hotkey { id: 0 }, mods) } else { (key, mods) }
+}
+
+/// The three round buttons stand over the files, or over the tabs when those are hidden.
+pub fn State.lights_here(s: State) -> f32 { if s.files.shown { 0.0 } else { std.f32.max(s.lights - 2.0, 0.0) } }
+
+// The bar at the top of the screen
+
+/// Its menus: in which one a line stands, what it is called, and which of our commands it is. All of these have a key, and a line does what its key does.
+priv const BAR: [(str, str, str); 38] = [
+    ("Scarlet", "Settings", "Settings")
+    ("File", "New file", "New file"), ("File", "Open folder", "Open folder"), ("File", "", ""), ("File", "Save", "Save"), ("File", "Save all", "Save all"), ("File", "", ""), ("File", "Close tab", "Close tab")
+    ("Edit", "Find in file", "Find in file"), ("Edit", "Next", "Next"), ("Edit", "Previous", "Previous"), ("Edit", "Replace in file", "Replace in file"), ("Edit", "", "")
+    ("Edit", "Search in project", "Search in project"), ("Edit", "Replace in project", "Replace in project"), ("Edit", "", ""), ("Edit", "Comment lines", "Comment lines")
+    ("View", "Files", "Show the files"), ("View", "Agent", "Show the agent"), ("View", "Terminals", "Show the terminals"), ("View", "New terminal", "New terminal"), ("View", "Changes", "List the changes"), ("View", "", "")
+    ("View", "Larger", "Make everything larger"), ("View", "Smaller", "Make everything smaller"), ("View", "Usual size", "Everything in its usual size")
+    ("Go", "Commands", "Commands"), ("Go", "Go to file", "Go to file"), ("Go", "Go to line", "Go to line"), ("Go", "Go to a name in this file", "Go to a name in this file"), ("Go", "Go to definition", "Go to definition"), ("Go", "", "")
+    ("Go", "Next tab", "Next tab"), ("Go", "Previous tab", "Previous tab")
+    ("Agent", "Ask the agent", "Ask the agent"), ("Agent", "Change these lines", "Change these lines"), ("Agent", "Write a remark on this line", "Write a remark on this line"), ("Agent", "Speak", "Speak")
+]
+
+/// The same for `native/mac.m`: in each line the menu, its name in the language of the window, the line's name, the key's number and what is held
+/// with it. Four empty ones are a line between others.
+fn State.mac_bar(s: State) -> str {
+    let out = ""
+    for (menu, name, command) in BAR {
+        if name.is_empty() {
+            out.push("$menu\t\t\t\t\n")
+            continue
+        }
+        let (k, m) = chord(key_of(command), false)
+        let (key, mods) = on_mac(k, m)
+        out.push("$menu\t${s.said(menu)}\t${titled(s, name)}\t${host_code(key)}\t${bits_of(mods)}\n")
+    }
+    out
+}
+/// In English the lines of a menu have capitals: "Go to File". One that asks for more first ends with three dots.
+priv fn titled(s: State, name: str) -> str {
+    let out = ""
+    if s.speech.tongue.id.is_empty() { for w in name.split(" ") {
+        if !out.is_empty() { out.push(" ") }
+        if out.is_empty() || !(w == "a" || w == "in" || w == "on" || w == "the" || w == "to") { out.push("${w[0..1].upper()}${w[1..]}") } else { out.push(w) }
+    } } else { out = s.said(name) }
+    if name == "Settings" || name == "Open folder" || name == "Go to line" { "$out…" } else { out }
+}

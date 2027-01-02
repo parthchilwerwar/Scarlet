@@ -10,7 +10,7 @@ struct Ran { end: RunEnd, ms: u64, text: str, told: str, lines: Vec<str> }
 
 /// Runs them one after the other in `dir` and answers what came of each. After the first output with `stop_at` in it, the person
 /// stops it, or closes the window.
-priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin"], close: bool = false, dir: str = "/usr") -> Vec<Ran> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn ran(commands: Vec<(str, u64)>, stop_at: str = "", env: Vec<str> = ["PATH=/usr/local/bin:/usr/bin:/bin"], close: bool = false, dir: str = "/usr") -> Vec<Ran> needs { Bell, MacSystem, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let out: Vec<Ran> = []
     let asks: std.sync.Channel<RunAsk> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move asks)
@@ -86,14 +86,14 @@ priv fn around(d: str) -> Vec<str> needs { std.sys.Env } {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from(all) ?? std.sys.EnvMap.empty()) } { agent.env_without_key() }
 }
 /// The same, after the small programs were allowed to run: `sh` asks for that.
-priv fn ready(d: str) -> Vec<str> needs { Bell, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn ready(d: str) -> Vec<str> needs { Bell, MacSystem, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let env = around(d)
     if !std.os.windows() { assert ran([("chmod +x tools/greet tools/fine lure beat", 20)], "", env, false, d)[0].end == .Code(0) }
     env
 }
 
 test "exit codes, quotes, spaces, other letters and small programs are the same on every system" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             bench(d)?
             let env = ready(d)
@@ -111,7 +111,8 @@ test "exit codes, quotes, spaces, other letters and small programs are the same 
                 Case { sh: "echo '\"a & b\"' && echo 'x&y! 100% !z! ^'", cmd: "echo \"a & b\"&& echo x^&y! 100% !z! ^^", end: .Code(0), text: "\"a & b\"\nx&y! 100% !z! ^\n" }
                 Case { sh: "cat 'with sp\u{e4}ce/in side.txt'", cmd: "type \"with sp\u{e4}ce\\in side.txt\"", end: .Code(0), text: "one\ntwo words\n" }
                 Case { sh: "cat \"with sp\u{e4}ce/नमस्ते.txt\"", cmd: "type \"with sp\u{e4}ce\\नमस्ते.txt\"", end: .Code(0), text: "ü 🎉\n" }
-                Case { sh: "ls 'with sp\u{e4}ce'", cmd: "dir /b \"with sp\u{e4}ce\"", end: .Code(0), text: "in side.txt\nनमस्ते.txt\n" }
+                // In which order `ls` has them is the system's own affair.
+                Case { sh: "ls 'with sp\u{e4}ce' | LC_ALL=C sort", cmd: "dir /b \"with sp\u{e4}ce\"", end: .Code(0), text: "in side.txt\nनमस्ते.txt\n" }
                 Case { sh: "cd 'with sp\u{e4}ce' && grep \"two words\" \"in side.txt\"", cmd: "cd \"with sp\u{e4}ce\" && findstr /c:\"two words\" \"in side.txt\"", end: .Code(0), text: "two words\n" }
                 // By its name through PATH, and in quotes from the first letter to the last.
                 both("greet hello", .Code(7), "greet hello\n")
@@ -136,7 +137,7 @@ test "exit codes, quotes, spaces, other letters and small programs are the same 
 }
 
 test "a program that lies in the project isn't found by its bare name, and nobody sees the key" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             bench(d)?
             let env = ready(d)
@@ -154,7 +155,7 @@ test "a program that lies in the project isn't found by its bare name, and nobod
 }
 
 test "output comes in pieces while it goes on, also when one ends inside of a letter" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             let env = around(d)
             let slowly = here("printf 'one\\nh\\303'; sleep 0.6; printf '\\251 two\\n'; sleep 0.6; printf '\\377 three\\n'", "powershell -NoProfile -Command \"$$o=[Console]::OpenStandardOutput(); function p([byte[]]$$b){$$o.Write($$b,0,$$b.Length); $$o.Flush()}; p 111,110,101,10,104,195; Start-Sleep -m 600; p 169,32,116,119,111,10; Start-Sleep -m 600; p 255,32,116,104,114,101,101,10\"")
@@ -166,7 +167,7 @@ test "output comes in pieces while it goes on, also when one ends inside of a le
 }
 
 test "a loud program is read to its end, and little of it is kept" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             let env = around(d)
             let big = "a line of nothing\n".repeat(400_000)
@@ -195,7 +196,7 @@ priv fn is_still(d: str, file: str) -> bool needs { std.sys.Fs, std.sys.Clock } 
 }
 
 test "Stop, the end of the time and a closed window end a command with everything it started" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             bench(d)?
             let env = ready(d)
@@ -214,7 +215,7 @@ test "Stop, the end of the time and a closed window end a command with everythin
 }
 
 test "what goes on behind a command that has ended doesn't hold it up, and ends with it" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             bench(d)?
             let env = ready(d)
@@ -233,10 +234,19 @@ test "a command of several lines is refused where the shell would forget all but
 // What only a system with `sh` has
 
 /// Whether no process with this number runs any more; waits a while for its end.
-priv fn is_dead(pid: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+fn is_dead(pid: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if pid.len() < 2 { return false }
     let since = std.time.Timer.start()
     while since.elapsed_ms() < 10_000 {
+        // A Mac has no /proc.
+        if on_mac_os() {
+            let c = std.sys.command("/bin/ps")
+            c.args = ["-o", "stat=", "-p", pid.clone()]
+            let out = std.Result.ok(try std.sys.Process.run_status(c)) ?? return false
+            if out.stdout.trim().is_empty() || out.stdout.trim().starts_with("Z") { return true }
+            std.sys.Clock.sleep(std.time.millis(20))
+            continue
+        }
         let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? return true
         // One that has ended and only waits to be counted is dead, too.
         if stat.contains(") Z ") { return true }
@@ -246,7 +256,7 @@ priv fn is_dead(pid: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 
 test "a command runs in the folder: its exit code, its errors among its output, and no key" {
     if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         let all = ran([
             ("pwd; echo wrong >&2; echo \"[$$SCARLET_AI_KEY][$$HOME][$$TERM]\"; exit 3", 20)
             ("read x; echo \"got [$$x]\"", 20)
@@ -273,9 +283,9 @@ test "what a command gets to see is the program's own surroundings without the k
 
 test "at the end of its time a command is stopped, and what it started goes with it" {
     if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         // One that stays in the group, one that doesn't listen, and one that leaves for a session of its own.
-        let all = ran([("sleep 971 & a=$$!; sh -c 'trap \"\" TERM INT HUP; echo x $$$$; sleep 972; sleep 972' & b=$$!; setsid sh -c 'echo pid $$$$ own; exec sleep 973' & sleep 0.4; echo \"pids $$$$ $$a $$b end\"; wait", 1)])
+        let all = ran([("sleep 971 & a=$$!; sh -c 'trap \"\" TERM INT HUP; echo x $$$$; sleep 972; sleep 972' & b=$$!; ${apart()} sh -c 'echo pid $$$$ own; exec sleep 973' & sleep 0.4; echo \"pids $$$$ $$a $$b end\"; wait", 1)])
         assert all[0].end == .Late && all[0].ms >= 1000 && all[0].ms < 6000
         let ws = all[0].text.split("pids ")[1].split(" ")
         for i in 0u64..3 { assert is_dead(ws[i]) }
@@ -283,8 +293,19 @@ test "at the end of its time a command is stopped, and what it started goes with
     }
 }
 
+/// What starts a program in a session of its own, away from whoever started it. A Mac has no `setsid`.
+priv fn apart() -> str { if on_mac_os() { "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'" } else { "setsid" } }
 /// So many processes run that were started as `sleep $n`.
-priv fn sleepers(n: str) -> u64 needs { std.sys.Fs } {
+priv fn sleepers(n: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+    if on_mac_os() {
+        let c = std.sys.command("/bin/ps")
+        c.args = ["-axo", "command="]
+        let out: Option<std.sys.Output> = try std.sys.Process.run(c)
+        let .Some(all) = out else { return 1_000 }
+        let n_of: u64 = 0
+        for l in all.stdout.split("\n") { if l.trim() == "sleep $n" { n_of += 1 } }
+        return n_of
+    }
     let out: u64 = 0
     for e in std.sys.Fs.list("/proc") ?? [] { if (std.sys.Fs.read_text("/proc/${e.name}/cmdline") ?? "") == "sleep\0$n\0" { out += 1 } }
     out
@@ -292,8 +313,8 @@ priv fn sleepers(n: str) -> u64 needs { std.sys.Fs } {
 
 test "a program that went away from its command and starts others all the time ends with every one of them" {
     if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
-        let all = ran([("setsid sh -c 'while :; do sleep 29.974 & sleep 0.005; done' >/dev/null 2>&1 & sleep 0.5; echo done", 20)])
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
+        let all = ran([("${apart()} sh -c 'while :; do sleep 29.974 & sleep 0.005; done' >/dev/null 2>&1 & sleep 0.5; echo done", 20)])
         assert all[0].end == .Code(0) && all[0].text == "done\n"
         // One that was ended just now may still be seen for a moment.
         let since = std.time.Timer.start()
@@ -304,7 +325,7 @@ test "a program that went away from its command and starts others all the time e
 
 test "Stop ends it at once and the next one runs; with the window everything ends" {
     if std.os.windows() { return }
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         let all = ran([("sleep 981 & echo \"pids $$$$ $$! go\"; wait", 60), ("echo next", 60)], " go")
         assert all.len() == 2 && all[0].end == .Stopped && all[0].ms < 5000 && all[1].text == "next\n"
         let ws = all[0].text.split(" ")
@@ -316,7 +337,7 @@ test "Stop ends it at once and the next one runs; with the window everything end
 }
 
 test "what others change in the folder is told, with the files as the window has them" {
-    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, Bell, MacSystem, std.sys.Host, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("scarlet") { d =>
             let root = std.sys.Fs.resolve(d)?
             let inbox: std.sync.Channel<(u64, str)> = std.sync.Channel.unbounded()

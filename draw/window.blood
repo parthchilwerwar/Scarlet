@@ -8,6 +8,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
     v.stack("window", ui.Box { h: .Fill }) { v =>
         let (left, right) = (s.width_of(.Files), s.width_of(.Agent))
         draw_ground(mut v, look, left, right, s.floor())
+        if s.mac { draw_strip(mut v) }
         v.row("all", ui.Box { h: .Fill }) { v =>
             if left > 0.0 { draw_files(mut v, look, s, left) }
             v.col("mid", ui.Box { h: .Fill }) { v =>
@@ -51,6 +52,15 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
     }
 }
 
+/// What the window is pulled by on a Mac. It lies under all that is in the strip, so only a press between those comes here.
+priv fn draw_strip(mut v: ui.View<Msg>) {
+    v.row("strip", ui.Box { h: px(TABS_H), style: v.style(ui.Style { bg: .Some(clear()) }) }) { v => v.decorative() }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Carry { twice: clicks == 2 })
+        _ => .Pass
+    } }
+}
+
 /// Where a panel is pulled wider: a strip of ten points over its edge, with a line that lights up.
 priv fn draw_edge(mut v: ui.View<Msg>, look: Look, s: State, side: Side, x: f32) {
     let hot = s.edge == .Some(side) || s.held == .Some(side)
@@ -90,7 +100,13 @@ priv fn draw_foot_edge(mut v: ui.View<Msg>, look: Look, s: State, left: f32) {
 
 fn ch(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 
-/// The keys that work anywhere in the window. Ctrl comes as `cmd` everywhere but on the Mac.
+/// One that may be another on a Mac (`app/mac.blood`).
+priv fn bind(mut v: ui.View<Msg>, s: State, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
+    let (k, m) = if s.mac { on_mac(key, mods) } else { (key, mods) }
+    v.key(k, m, msg)
+}
+
+/// The keys that work anywhere in the window. What is `cmd` here is Ctrl, and ⌘ on a Mac.
 priv fn keys(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
     for (key, mods, msg) in zoom_keys() { v.key(key, mods, msg.clone()) }
@@ -98,8 +114,8 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     // The form has its own.
     if (s.crew.form.is_some() || s.settings.open || s.back_to.open || s.room.open) && s.ask.is_none() { return }
     v.key(ch('f'), ctrl, .FindOpen)
-    v.key(.F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
-    v.key(.F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
+    bind(mut v, s, .F { n: 3 }, ui.Mods {}, .FindGo(.Ahead))
+    bind(mut v, s, .F { n: 3 }, ui.Mods { shift: true }, .FindGo(.Back))
     if s.find.is_some() || s.menu.is_some() || s.ask.is_some() || s.naming.is_some() || s.pick.is_some() || s.sheet.is_some() || s.serve.list.is_some() || s.serve.card.is_some() || s.line_box().is_some() || s.shows_sweep() || s.has_cursors() { v.key(.Escape, ui.Mods {}, .Close) }
     if s.ask.is_some() { return }
     let both = ui.Mods { cmd: true, shift: true }
@@ -121,13 +137,13 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('s'), both, .Files(.SaveAll))
     v.key(ch('w'), ctrl, .Files(.CloseHere))
     v.key(ch('n'), ctrl, .Files(.New { dir: s.here(), folder: false }))
-    v.key(.Tab, ctrl, .Files(.Turn(.Ahead)))
-    v.key(.Tab, both, .Files(.Turn(.Back)))
-    v.key(ch('g'), ctrl, .Basic(.LineOpen))
-    v.key(ch('h'), ctrl, .Basic(.SwapOpen))
+    bind(mut v, s, .Tab, ctrl, .Files(.Turn(.Ahead)))
+    bind(mut v, s, .Tab, both, .Files(.Turn(.Back)))
+    bind(mut v, s, ch('g'), ctrl, .Basic(.LineOpen))
+    bind(mut v, s, ch('h'), ctrl, .Basic(.SwapOpen))
     v.key(ch('h'), both, .Basic(.Sweep(.Open)))
-    for alt in [ui.Mods { cmd: true, opt: true }, ui.Mods { opt: true }] { v.key(ch('z'), alt, .Basic(.Wrap)) }
-    v.key(ch('g'), both, .Git(.Show))
+    for alt in [ui.Mods { cmd: true, opt: true }, ui.Mods { opt: true }] { if alt.cmd || !s.mac { v.key(ch('z'), alt, .Basic(.Wrap)) } }
+    bind(mut v, s, ch('g'), both, .Git(.Show))
     v.key(ch('e'), both, s.with_conceal(!s.conceals()))
     v.key(ch('g'), ui.Mods { cmd: true, opt: true }, .Git(.Compare))
     v.key(.F { n: 8 }, ui.Mods {}, .Serve(.Fault(.Ahead)))
@@ -136,10 +152,10 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(.F { n: 12 }, ui.Mods { shift: true }, .Serve(.Uses))
     v.key(.F { n: 2 }, ui.Mods {}, .Serve(.Rename))
     v.key(ch('o'), both, .Pick(.Open(.Names)))
-    v.key(ch('f'), ui.Mods { cmd: true, opt: true }, .Serve(.Form))
-    v.key(ch('h'), ui.Mods { cmd: true, opt: true }, .Serve(.Say))
-    v.key(ch('`'), ctrl, .Shell(.Turn))
-    v.key(ch('`'), both, .Shell(.New))
+    bind(mut v, s, ch('f'), ui.Mods { cmd: true, opt: true }, .Serve(.Form))
+    bind(mut v, s, ch('h'), ui.Mods { cmd: true, opt: true }, .Serve(.Say))
+    bind(mut v, s, ch('`'), ctrl, .Shell(.Turn))
+    bind(mut v, s, ch('`'), both, .Shell(.New))
     v.key(ch('b'), ui.Mods { cmd: true }, .Toggle(.Files))
     v.key(ch('b'), both, .Git(.Far(.Open)))
     v.key(ch('b'), ui.Mods { cmd: true, opt: true }, .Toggle(.Agent))
@@ -147,7 +163,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
 
 /// The strip of tabs, over the light that comes down from the top.
 priv fn draw_tabs(mut v: ui.View<Msg>, look: Look, s: State) {
-    v.row("tabs", ui.Box { h: px(TABS_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+    v.row("tabs", ui.Box { h: px(TABS_H), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0 + s.lights_here(), top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
         icon(mut v, look, "files", .PanelLeft, if s.files.shown { "Hide the files" } else { "Show the files" }, .Toggle(.Files))
         let p = s.strip()
         v.row("open", ui.Box { h: .Fill, gap: TAB_GAP, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { v =>

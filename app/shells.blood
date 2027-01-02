@@ -190,7 +190,7 @@ fn State.on_shell(mut s: State, move m: ShellMsg, mut c: ui.Cmds<Msg>) {
         }
         .Find => {
             s.menu = .None
-            s.key_in_shell(102, bits_of(ui.Mods { cmd: true, shift: true }))
+            s.key_in_shell(102, bits_of(ui.Mods { cmd: true, shift: !s.mac }))
             to_shell(mut c)
         }
         .Paste => {
@@ -210,8 +210,9 @@ fn State.on_shell(mut s: State, move m: ShellMsg, mut c: ui.Cmds<Msg>) {
                 if key is .Enter { s.end_shell(s.shells.at, mut c) }
                 return
             }
+            if s.mac && s.mac_shell(key, mods, mut c) { return }
             // Ctrl+F finds, but for a program that has the whole screen, such as vi: there it is its own.
-            if key is .Char { ch: 102 } && mods.cmd && !mods.shift && !mods.opt && !s.shells.all[s.shells.at].pane.term.is_alt_screen() {
+            if !s.mac && key is .Char { ch: 102 } && mods.cmd && !mods.shift && !mods.opt && !s.shells.all[s.shells.at].pane.term.is_alt_screen() {
                 s.key_in_shell(102, bits_of(ui.Mods { cmd: true, shift: true }))
                 return
             }
@@ -247,7 +248,7 @@ priv fn State.start_shell(mut s: State) {
     let m = shell_metrics()
     let (w, h) = (s.mid_w(), s.foot_h() - SHELL_HEAD)
     let size = m.grid_for(w, h)
-    let pane = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
+    let pane = ui.terminal.PaneState.with_platform(size.rows, size.cols, .Dark, s.shell_kind())
     pane.set_metrics(m, SHELL_PT)
     pane.set_custom_theme(shell_theme(Dye.new(s.hues())), .Dark)
     pane.mono_face = MONO
@@ -291,7 +292,7 @@ priv fn State.key_in_shell(mut s: State, code: i32, mods: u32) {
     if !s.has_shell() { return }
     let i = s.shells.at
     let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: s.clock }
-    let how = ui.terminal.InputContext { overlay_open: !(s.shells.all[i].pane.overlay is .None), has_selection: s.shells.all[i].pane.selection.is_some() }
+    let how = ui.terminal.InputContext { overlay_open: !(s.shells.all[i].pane.overlay is .None), has_selection: s.shells.all[i].pane.selection.is_some(), platform: s.shell_kind() }
     let size = s.shells.all[i].pane.snap.size
     let cells = s.shells.all[i].pane.metrics
     let x = ui.terminal.translate_host_event(ev, cells, size, 0.0, 0.0, how, "", mut s.shells.all[i].hands)
@@ -300,7 +301,7 @@ priv fn State.key_in_shell(mut s: State, code: i32, mods: u32) {
 priv fn State.hand_in_shell(mut s: State, what: Hand, x: f32, y: f32, mods: ui.Mods) {
     if !s.has_shell() { return }
     let i = s.shells.at
-    let held = ui.terminal.mods_from_host(bits_of(mods))
+    let held = ui.terminal.mods_from_host_for(bits_of(mods), s.shell_kind())
     let (col, row) = s.shells.all[i].pane.metrics.hit_cell(x, y, s.shells.all[i].pane.snap.size)
     match what {
         .Down(clicks) => s.in_shell(.PointerDown { button: .Left, col, row, x_pt: x, y_pt: y, clicks: if clicks % 3 == 1 { .Single } else if clicks % 3 == 2 { .Double } else { .Triple }, mods: held })
@@ -316,6 +317,27 @@ priv fn State.hand_in_shell(mut s: State, what: Hand, x: f32, y: f32, mods: ui.M
             if n != 0.0 { s.in_shell(.Scroll { delta_lines: n.to_i64(), mods: held, col, row, x_pt: x, y_pt: y }) }
         }
     }
+}
+
+/// Whose keys a pane has: what is `cmd` here is Ctrl, and ⌘ on a Mac.
+priv fn State.shell_kind(s: State) -> ui.terminal.HostPlatform { if s.mac { .MacOs } else { .Other } }
+/// What the terminals of a Mac do besides, and a shell wouldn't know: words with ⌥, the ends of the line with ⌘. False when it is another key.
+priv fn State.mac_shell(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut c: ui.Cmds<Msg>) -> bool {
+    if mods == (ui.Mods { cmd: true }) && key is .Char { ch: 107 } {
+        s.on_shell(.Clear, mut c)
+        return true
+    }
+    let bytes: Vec<u8> = match key {
+        .Left if mods == (ui.Mods { opt: true }) => [27, 'b']
+        .Right if mods == (ui.Mods { opt: true }) => [27, 'f']
+        .Left if mods == (ui.Mods { cmd: true }) => [1]
+        .Right if mods == (ui.Mods { cmd: true }) => [5]
+        .Backspace if mods == (ui.Mods { cmd: true }) => [21]
+        .Backspace if mods == (ui.Mods { opt: true }) => [27, 127]
+        _ => return false
+    }
+    s.shells.asks.push(.Keys { id: s.shells.all[s.shells.at].id, bytes })
+    true
 }
 
 /// What a pane wants done. `by_hand` when somebody did something, and not the program: only then may the clipboard change.
@@ -356,8 +378,8 @@ priv fn State.heard_shell(mut s: State, move n: ShellNews) {
 fn State.show_shells(mut s: State) { for i in 0..s.shells.all.len() { if s.shells.all[i].pane.has_pending_snapshot() { s.shells.all[i].pane.flush_snapshot() } } }
 
 /// The bits and codes in which the toolkit's window says a key; `ui.terminal` reads those.
-priv fn bits_of(m: ui.Mods) -> u32 { (if m.cmd { 1u32 } else { 0 }) | (if m.shift { 2 } else { 0 }) | (if m.opt { 4 } else { 0 }) | (if m.ctrl { 8 } else { 0 }) }
-priv fn host_code(k: ui.KeyIn) -> i32 {
+fn bits_of(m: ui.Mods) -> u32 { (if m.cmd { 1u32 } else { 0 }) | (if m.shift { 2 } else { 0 }) | (if m.opt { 4 } else { 0 }) | (if m.ctrl { 8 } else { 0 }) }
+fn host_code(k: ui.KeyIn) -> i32 {
     match k {
         .Tab => ui.engine.HOST_KEY_TAB
         .Enter => ui.engine.HOST_KEY_ENTER

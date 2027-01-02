@@ -509,7 +509,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32,
         if live { look.spot.with { mut r => r = ui.Rect { x: p.x + caret_x, y: p.y + (here - first).to_f32() * BOX_ROW - (if p.up { n.to_f32() * BOX_ROW } else { 0.0 }), w: 2.0, h: BOX_ROW } } }
         unseen(mut v, look, "keys", p.label, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         holds(mut v, all)
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { if p.form && s.drafting() { .Send(.Room(.Scroll(if dy > 0.0 { std.num.min(first + 3, rows.len() - n) } else { first - std.num.min(first, 3) }))) } else { .Pass } } else { box_input(e, s, rows, first, here, caret_x, p.form) } }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { if p.form && s.drafting() { .Send(.Room(.Scroll(if dy > 0.0 { std.num.min(first + 3, rows.len() - n) } else { first - std.num.min(first, 3) }))) } else { .Pass } } else { box_input(if s.mac { from_mac(e) } else { e }, s, rows, first, here, caret_x, p.form) } }
     }
 }
 
@@ -559,6 +559,8 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 .Space => if word { .Pass } else { .Send(.Typed(" ")) }
                 .Backspace => .Send(.Backspace(if word { .Word } else { .Char }))
                 .Delete => .Send(.Delete(if word { .Word } else { .Char }))
+                .Hotkey { .. } if key == TO_START => .Send(.Backspace(.Line))
+                .Hotkey { .. } if key == TO_END => .Send(.Delete(.Line))
                 .Left => .Send(.Go(if word { .WordLeft } else { .Left }, keep))
                 .Right => .Send(.Go(if word { .WordRight } else { .Right }, keep))
                 .Up if !form && !keep && here == 0 && s.queue.editing == 0 && s.chat.words.buf.len() == 0 && !s.queue.all.is_empty() => .Send(.Queue(.EditLast))

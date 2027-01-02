@@ -1,0 +1,218 @@
+/// The keys of a Mac, and what else is different there. They run everywhere: a window is one of a Mac when `State.mac` says so.
+namespace scarlet
+
+priv fn mac_rig(words: str = "one two\nthree\n\nend") -> Rig {
+    let s = pretend_state()
+    s.mac = true
+    s.lights = 72.0
+    let r = rig(move s)
+    r.s.tabs[r.s.at].doc = text.Doc.new(words)
+    r.show()
+    r.turn(.Focus { id: code_id() })
+    r
+}
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+priv const CONTROL: ui.Mods = ui.Mods { ctrl: true }
+priv const OPTION: ui.Mods = ui.Mods { opt: true }
+
+test "keys are written as a Mac writes them, wherever they stand in our words" {
+    assert with_mac_keys("Ctrl+P") == "⌘P" && with_mac_keys("Ctrl+Shift+P") == "⇧⌘P" && with_mac_keys("Ctrl+L") == "⌘L"
+    assert with_mac_keys("Ctrl+Alt+Up") == "⌥⌘↑" && with_mac_keys("Shift+Alt+Down") == "⌥⇧↓" && with_mac_keys("Ctrl+,") == "⌘,"
+    assert with_mac_keys("Ctrl+Plus") == "⌘+" && with_mac_keys("Ctrl+Shift+Enter") == "⇧⌘↩" && with_mac_keys("Shift+F12") == "⇧F12"
+    // What is another one there is said as that.
+    assert with_mac_keys("Ctrl+H") == "⌥⌘F" && with_mac_keys("F3") == "⌘G" && with_mac_keys("Shift+F3") == "⇧⌘G" && with_mac_keys("Ctrl+G") == "⌃G"
+    assert with_mac_keys("Ctrl+`") == "⌃`" && with_mac_keys("Ctrl+Tab") == "⌃⇥" && with_mac_keys("Ctrl+Y") == "⇧⌘Z"
+    assert with_mac_keys("Write a remark (Ctrl+Alt+M)") == "Write a remark (⌥⌘M)" && with_mac_keys("Ctrl+P, Ctrl+Shift+F: look") == "⌘P, ⇧⌘F: look"
+    // Nothing else is touched.
+    for x in ["", "Ctrl", "Hold Ctrl and click", "नमस्ते F3", "Ctrl+{}", "MyCtrl+P", "Ctrl+Shift+", "F3 goes on"] { assert with_mac_keys(x) == x }
+}
+
+test "each command does with the key that is shown on a Mac what its key does elsewhere" {
+    let s = pretend_state()
+    let seen: Vec<(str, str)> = []
+    for c in commands(s) {
+        let ours = key_of(c.name)
+        if ours.is_empty() { continue }
+        let (key, mods) = chord(ours, false)
+        let (k, m) = on_mac(key, mods)
+        // Nothing that the system takes for itself: quitting, hiding, putting away, other programs, other windows, looking for something.
+        for its in ["Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+M", "Alt+Cmd+M", "Cmd+Tab", "Cmd+`", "Cmd+Space", "Ctrl+Cmd+F", "Alt+Cmd+Escape", "Ctrl+Cmd+Q", "Shift+Cmd+Q"] {
+            if its != "Alt+Cmd+M" { assert chord(its, true) != (k, m) }
+        }
+        let shown = with_mac_keys(ours)
+        assert shown == signs_of(k, m) && !shown.contains("Ctrl") && !shown.contains("Alt") && !shown.contains("Shift")
+        // No two of them have the same one, but for a pair that is one switch.
+        for (name, sign) in seen { if sign == shown { assert key_of(name) == ours } }
+        seen.push((c.name.clone(), shown))
+    }
+    assert seen.len() > 30
+}
+
+test "with the Mac's keys the window finds, opens lists and goes to the next one, and the keys of Windows do nothing" {
+    let r = mac_rig("a b a b a")
+    r.hit(ch('f'), CMD)
+    assert r.s.find.is_some()
+    r.turn(.Commit { text: "b" })
+    let first = r.s.tabs[r.s.at].doc.sel
+    r.hit(ch('g'), CMD)
+    assert r.s.tabs[r.s.at].doc.sel != first
+    r.hit(.Escape)
+    assert r.s.find.is_none()
+    r.hit(ch('f'), ui.Mods { cmd: true, opt: true })
+    assert r.s.find is .Some(f) && f.swap
+    r.hit(.Escape)
+    r.hit(ch('p'), ui.Mods { cmd: true, shift: true })
+    assert r.s.pick.is_some()
+    r.hit(.Escape)
+    // ⌘H is the system's.
+    r.hit(ch('h'), CMD)
+    assert r.s.find.is_none()
+    r.hit(ch('g'), CONTROL)
+    assert r.s.line_box().is_some()
+    r.hit(.Escape)
+    r.hit(ch('`'), CONTROL)
+    assert r.s.shells.shown
+    r.hit(ch('`'), CONTROL)
+    assert !r.s.shells.shown
+}
+
+test "⌘ and ⌥ with the arrows move in a text, and ⌃ does what it does in every text of a Mac" {
+    let r = mac_rig()
+    r.hit(.Right, CMD)
+    assert r.sel().caret == 7
+    r.hit(.Left, OPTION)
+    assert r.sel().caret == 4
+    r.hit(.Left, ui.Mods { cmd: true, shift: true })
+    assert r.sel() == text.Sel { anchor: 4, caret: 0 }
+    r.hit(.Down, CMD)
+    assert r.sel().caret == r.words().len()
+    r.hit(.Up, CMD)
+    assert r.sel() == text.Sel { anchor: 0, caret: 0 }
+    r.hit(ch('e'), CONTROL)
+    assert r.sel().caret == 7
+    r.hit(ch('b'), CONTROL)
+    r.hit(ch('b'), CONTROL)
+    assert r.sel().caret == 5
+    r.hit(ch('a'), CONTROL)
+    assert r.sel().caret == 0
+    // No letter comes of any other.
+    let was = r.words()
+    for c in std.bytes.of_str("qwrtyuiosgjlzxcm") { r.hit(ch(c), CONTROL) }
+    r.hit(.Escape)
+    assert r.words() == was
+}
+
+test "⌘⌫ erases to the beginning of the line, ⌃K to its end, ⌥⌫ a word, and ⌘Z brings each back" {
+    let r = mac_rig()
+    r.hit(.Right, OPTION)
+    r.hit(.Backspace, CMD)
+    assert r.words() == " two\nthree\n\nend"
+    r.hit(ch('z'), CMD)
+    assert r.words() == "one two\nthree\n\nend"
+    r.hit(.Up, CMD)
+    r.hit(ch('k'), CONTROL)
+    assert r.words() == "\nthree\n\nend"
+    r.hit(ch('k'), CONTROL)
+    assert r.words() == "three\n\nend"
+    r.hit(.Right, CMD)
+    r.hit(.Backspace, OPTION)
+    assert r.words() == "\n\nend"
+    r.hit(ch('z'), CMD)
+    r.hit(ch('z'), CMD)
+    r.hit(ch('z'), CMD)
+    assert r.words() == "one two\nthree\n\nend"
+    r.hit(ch('z'), ui.Mods { cmd: true, shift: true })
+    assert r.words() == "\nthree\n\nend"
+}
+
+test "what ⌥ types is typed, and does nothing else" {
+    let r = mac_rig("")
+    r.hit(ch('z'), OPTION)
+    r.turn(.Commit { text: "Ω" })
+    assert r.words() == "Ω"
+}
+
+test "in the terminal ⌃ is the program's, ⌘C copies and ⌘V pastes, ⌥ and ⌘ move as in the terminals of a Mac" {
+    let r = mac_rig()
+    r.hit(ch('`'), CONTROL)
+    r.turn(.Tick { now_ns: 1 })
+    assert r.s.shells.shown && r.s.shells.typing
+    let _ = r.sent()
+    for c in std.bytes.of_str("cdzwprakhf") { r.hit(ch(c), CONTROL) }
+    assert r.sent() == "\u{3}\u{4}\u{1a}\u{17}\u{10}\u{12}\u{1}\u{b}\u{8}\u{6}"
+    assert r.s.shells.shown && r.s.pick.is_none() && r.s.find.is_none()
+    r.hit(.Left, OPTION)
+    r.hit(.Right, OPTION)
+    r.hit(.Backspace, OPTION)
+    r.hit(.Left, CMD)
+    r.hit(.Right, CMD)
+    r.hit(.Backspace, CMD)
+    assert r.sent() == "\u{1b}b\u{1b}f\u{1b}\u{7f}\u{1}\u{5}\u{15}"
+    r.turn(.Commit { text: "å" })
+    assert r.sent() == "å"
+    // Chosen with the mouse, and copied; ⌃C still ends the program.
+    r.prints(1, "one two three\r\n")
+    let assert .Some(at) = r.w.rect_of(shell_id())
+    let (x, y) = (at.x + 14.0 + 5.5 * SHELL_PT * 0.6, at.y + 4.0 + 9.0)
+    r.press(x, y)
+    r.press(x, y)
+    r.hit(ch('c'), CMD)
+    assert r.clip == "two" && r.sent().is_empty()
+    r.hit(ch('c'), CONTROL)
+    assert r.sent() == "\u{3}"
+    r.hit(ch('v'), CMD)
+    assert r.sent().contains("two")
+    // All else with ⌘ is the window's.
+    r.hit(ch('p'), ui.Mods { cmd: true, shift: true })
+    assert r.s.pick.is_some() && r.sent().is_empty()
+}
+
+test "the bar at the top of the screen has the keys that the window hears" {
+    let s = pretend_state()
+    s.mac = true
+    let bar = s.mac_bar()
+    for x in ["Scarlet\tScarlet\tSettings…\t44\t1\n", "File\tFile\tNew File\t110\t1\n", "File\tFile\tClose Tab\t119\t1\n", "Edit\tEdit\tFind in File\t102\t1\n", "Edit\tEdit\tNext\t103\t1\n", "Go\tGo\tGo to Line…\t103\t8\n"] { assert bar.contains(x) }
+    for l in bar.trim_end().split("\n") {
+        let w = l.split("\t")
+        assert w.len() == 5
+        // Each does something: it has a key.
+        if !w[2].is_empty() { assert w[3] != "0" }
+    }
+}
+
+test "on a Mac the window is pulled by the strip at its top, but not by what stands in it, and the three round buttons have their room" {
+    let r = mac_rig()
+    let assert .Some(files) = r.w.rect_of(ui.Id.root().child("window").child("all").child("files").child("head"))
+    assert files.h == TABS_H
+    r.turn(.Down { x: r.s.width_of(.Files) + r.s.mid_w() - 60.0, y: 10.0 })
+    assert std.mem.take(mut r.s.carry) == .Some(false)
+    r.turn(.Up { x: r.s.width_of(.Files) + r.s.mid_w() - 60.0, y: 10.0 })
+    r.turn(.Down { x: 30.0, y: 20.0 })
+    assert std.mem.take(mut r.s.carry).is_some()
+    r.turn(.Up { x: 30.0, y: 20.0 })
+    // The button for the files, and a tab.
+    let x = r.s.width_of(.Files) + 8.0
+    r.press(x + 10.0, 21.0)
+    assert r.s.carry.is_none() && !r.s.files.shown
+    // Without the files the tabs begin beside the round buttons.
+    assert r.s.lights_here() >= 70.0
+    r.press(20.0, 21.0)
+    assert r.s.carry.is_some() && !r.s.files.shown
+    r.s.carry = .None
+    r.press(r.s.lights_here() + 20.0, 21.0)
+    assert r.s.carry.is_none() && r.s.files.shown
+    r.press(x + 80.0, 21.0)
+    assert r.s.carry.is_none()
+    // Elsewhere nobody pulls anything.
+    let w = rig(pretend_state())
+    w.press(w.s.width_of(.Files) + w.s.mid_w() - 60.0, 10.0)
+    assert w.s.carry.is_none()
+}
+
+test "programs are found where the shell, the system and their makers put them, and never where we happen to be" {
+    assert mac_path("/opt/homebrew/bin:/usr/bin:.:bin::/x", "/usr/bin:/bin", ["/usr/local/bin", "/bin"]) == "/opt/homebrew/bin:/usr/bin:/x:/bin:/usr/local/bin"
+    assert mac_path("", "/usr/bin:/bin:/usr/sbin:/sbin", []) == "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert between_marks("Welcome!\n$MAC_MARK\n/a:/b\n$MAC_MARK\nbye") == .Some("/a:/b")
+    assert between_marks("$MAC_MARK\n/a:/b").is_none() && between_marks("").is_none() && between_marks("$MAC_MARK\n$MAC_MARK").is_none()
+    assert beside_us("/Applications/Scarlet.app/Contents/MacOS/Scarlet") == "/Applications/Scarlet.app/Contents/Resources" && beside_us("/home/x/out/scarlet") == "/home/x/out"
+}

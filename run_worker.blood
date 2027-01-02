@@ -11,7 +11,7 @@ const LEFT_LOUD_NS: u64 = 2_000_000_000
 const SWEEPS_MOST: u64 = 40
 
 /// `env` is what a command gets to see: everything but the key.
-fn run_on(asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+fn run_on(asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, MacSystem, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let next: Option<RunAsk> = .None
     let nth: u64 = 0
     loop {
@@ -55,7 +55,7 @@ priv fn env_map(env: Vec<str>) -> std.sys.EnvMap {
 }
 
 /// Runs it to its end, or to an end. Answers what was asked meanwhile, if that was another command.
-priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) -> Option<RunAsk> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: std.sync.Channel<RunAsk>, news: std.sync.Channel<RunNews>, env: Vec<str>, window: std.sync.Mutex<u64>) -> Option<RunAsk> needs { Bell, MacSystem, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let since = std.time.Timer.start()
     // Nobody is there to answer a question, so there is nothing to read. Both kinds of output come as one, in their order.
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
@@ -68,6 +68,7 @@ priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: st
             return .None
         }
     }
+    if on_mac_os() { MacSystem.kin_begin(child.pid()) }
     let (wash, out) = (Wash {}, Printed {})
     let next: Option<RunAsk> = .None
     let end: RunEnd = .Stopped
@@ -94,6 +95,7 @@ priv fn run_one(no: u64, dir: str, command: str, limit: u64, mark: str, asks: st
         // Not before every piece of a loud program: that would take longer than reading it.
         if left.is_none() && (!open || now - looked_at >= RUN_LOOK_NS) {
             looked_at = now
+            if on_mac_os() { MacSystem.kin_look() }
             if (child.try_wait() ?? .None) is .Some(x) { left = .Some((x, now)) }
         }
         if left is .Some((x, at)) { if !open || now - at > LEFT_LOUD_NS {
@@ -147,8 +149,9 @@ priv fn ended(x: std.sys.Exit) -> RunEnd {
 
 /// On Linux a program can leave the group it was started in. The mark in its environment stays. What starts others while it is looked for is found on
 /// the next round. One that is just becoming another program shows no environment for a moment, so nothing has to be there twice. False if something
-/// still is after the last round.
-priv fn sweep(mark: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+/// still is after the last round. On a Mac `native/kin_mac.c` does the same, with what it saw of the command while it ran.
+priv fn sweep(mark: str) -> bool needs { MacSystem, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if on_mac_os() { return MacSystem.kin_end(std.bytes.of_str("SCARLET_RUN=$mark")) == 0 }
     if !(std.os.target() is .Linux) { return true }
     let clean = false
     for _ in 0..SWEEPS_MOST {
