@@ -405,6 +405,33 @@ test "what comes late never takes the keyboard from what lies over the text" {
     }
 }
 
+/// Where a card over the foot of the text begins; -1 when it isn't there.
+priv fn top(k: Desk, name: str) -> f32 { if k.r.w.rect_of(ui.key("window").child(name).child("panel")) is .Some(at) { at.y } else { -1.0 } }
+
+test "a note never lies on what asks for an answer" {
+    provide { std.sys.MemFs } {
+        for w in [900.0f32, 1280.0] {
+            let k = desk()?
+            k.tells(.Resized { w, h: 700.0, scale: 1.0, focused: true })
+            k.does(.Row("a.rs"))
+            k.r.s.tell("Something", "happened", [])
+            k.r.show()
+            let alone = top(k, "note")
+            assert alone > 0.0
+            // The same file is changed by somebody else, too.
+            k.type_in("x")
+            put("/p/a.rs", "theirs\n")?
+            k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+            k.r.s.tell("Something", "happened", [])
+            k.r.show()
+            let (note, asks) = (k.r.w.rect_of(ui.key("window").child("note").child("panel")) ?? ui.Rect.zero(), top(k, "banner"))
+            assert asks > 0.0 && note.y + note.h < asks && note.y < alone
+            k.does(.Mine)
+            assert k.tab().clash.is_none() && top(k, "banner") < 0.0
+        }
+    }
+}
+
 test "a clash stops the closing and the leaving" {
     provide { std.sys.MemFs } {
         let k = desk()?

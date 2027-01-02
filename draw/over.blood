@@ -119,7 +119,8 @@ fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
     // As high as its words, for what is cut off can't be read anywhere else.
     let head = rows_of(mut v, what, w - 90.0, ui.Font.sized(13.0, HALF)).len().to_f32() * 18.0
     let h = std.f32.clamp(30.0 + head + rows_of(mut v, why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0)) + if undo { 38.0 } else { 0.0 }
-    float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.floor() - h - 12.0, w, h) { v =>
+    let foot = if s.settings.open || s.crew.form.is_some() { 0.0 } else { foot_h(mut v, look, s) }
+    float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.floor() - h - 12.0 - foot, w, h) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
             sign(mut v, look, "i", if n.fine { .Check } else { .Warning }, 20.0, 17.0, if n.fine { ADDED } else { AMBER })
             v.col("t", ui.Box { gap: 3.0 }) { v =>
@@ -153,26 +154,44 @@ fn size_of(n: u64) -> str { if n >= 1_000_000 { "${n / 1_000_000} MB" } else if 
 
 /// What has to be known about the open file.
 fn draw_state(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
-    if t.page is .Large(len) { banner(mut v, look, s, look.said("This file is ${size_of(len)}. Its beginning is shown, read-only."), false) } else if t.clash.is_some() { banner(mut v, look, s, look.about("{} changed on the disk.", t.name), true) } else if t.gone { banner(mut v, look, s, look.about("{} was deleted on the disk. Saving brings it back.", t.name), false) } else if !t.is_proposed() { draw_starting(mut v, look, s) }
+    if state_words(look, t) is .Some(words) { banner(mut v, look, s, words, t.chooses()) } else if !t.is_proposed() { draw_starting(mut v, look, s) }
+}
+/// What is special about the open file, and whether that asks for an answer.
+priv fn state_words(look: Look, t: Tab) -> Option<str> {
+    if t.page is .Large(len) { .Some(look.said("This file is ${size_of(len)}. Its beginning is shown, read-only.")) } else if t.clash.is_some() { .Some(look.about("{} changed on the disk.", t.name)) } else if t.gone { .Some(look.about("{} was deleted on the disk. Saving brings it back.", t.name)) } else { .None }
+}
+priv fn Tab.chooses(t: Tab) -> bool { !(t.page is .Large(_)) && t.clash.is_some() }
+/// How much of the foot of the text is taken by a question or by what stands over it, with the gap below. A note stands above that: it must not lie on a button.
+fn foot_h(mut v: ui.View<Msg>, look: Look, s: State) -> f32 {
+    if !s.has_tab() { return 0.0 }
+    let t = s.tabs[s.at]
+    let low: f32 = if state_words(look, t) is .Some(words) { 12.0 + foot_size(mut v, look, s, words, if t.chooses() { CHOOSE_W } else { 56.0 }).1 } else if !t.is_proposed() && s.asks_to_start() is .Some(l) { 12.0 + foot_size(mut v, look, s, starting_words(look, l), START_W).1 } else { 0.0 }
+    if t.is_proposed() { std.f32.max(low, review_up(t)) } else { low }
 }
 
+priv const CHOOSE_W: f32 = 270.0
 /// A line about the open file, over the foot of its text.
 priv fn banner(mut v: ui.View<Msg>, look: Look, s: State, words: str, choose: bool) {
-    foot_card(mut v, look, s, "banner", .Warning, AMBER, words, if choose { 270.0 } else { 56.0 }) { v =>
+    foot_card(mut v, look, s, "banner", .Warning, AMBER, words, if choose { CHOOSE_W } else { 56.0 }) { v =>
         if choose {
             pill(mut v, look, "mine", "Keep mine", .Files(.Mine))
             pill(mut v, look, "read", "Reload", .Files(.Reload), .None, .Main)
         }
     }
 }
+/// How wide and high such a card is, and whether its words stand over the rest.
+priv fn foot_size(mut v: ui.View<Msg>, look: Look, s: State, words: str, room: f32) -> (f32, f32, bool) {
+    let st = type_of(13.0, MEDIUM, TEXT)
+    let (full, most) = (wide(mut v, look, words, st, AS_IS) + room, s.mid_w() - 32.0)
+    let w = std.f32.min(full, most)
+    (w, if full > most { 26.0 + rows_of(mut v, words, w - 56.0, st.font).len().to_f32() * 19.0 + if room > 60.0 { 40.0 } else { 0.0 } } else { 46.0 }, full > most)
+}
 /// Words over the foot of the text, as they are read, and behind them what can be pressed. `room` is what all but the words needs. Where they don't fit beside that they stand over
 /// it, in as many lines as they need: nobody can say yes to what can't be read.
 fn foot_card(mut v: ui.View<Msg>, look: Look, s: State, key: str, what: Sign, rgb: u32, words: str, room: f32, body: (mut ui.View<Msg>) -> ()) {
     let st = type_of(13.0, MEDIUM, TEXT)
-    let (full, most, asks) = (wide(mut v, look, words, st, AS_IS) + room, s.mid_w() - 32.0, room > 60.0)
-    let high = full > most
-    let w = std.f32.min(full, most)
-    let h: f32 = if high { 26.0 + rows_of(mut v, words, w - 56.0, st.font).len().to_f32() * 19.0 + if asks { 40.0 } else { 0.0 } } else { 46.0 }
+    let asks = room > 60.0
+    let (w, h, high) = foot_size(mut v, look, s, words, room)
     float(mut v, key, std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - 12.0 - h, w, h) { v =>
         if !high {
             v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
