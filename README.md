@@ -255,6 +255,7 @@ there stand [below](#on-a-mac). These are the ones to know first:
 | Keys on a Mac | What they do |
 |---|---|
 | ⌃`` ` `` or ⌘J, ⌃⇧`` ` `` | Terminals, a new one |
+| ⇧⌘N | Another window |
 | ⌘G, ⇧⌘G | Find next, find previous |
 | ⌥⌘F | Replace in the file |
 | ⌃G | Go to a line |
@@ -278,7 +279,7 @@ Scarlet works with the ones you already have, and finds them by itself:
 | TypeScript, JavaScript | `npm install -g typescript` (version 7 or later) |
 | Python | `npm install -g pyright`, and `pip install ruff` for formatting |
 | Go | `go install golang.org/x/tools/gopls@latest` |
-| C, C++ | `sudo apt install clangd`, on Windows `winget install -e --id LLVM.clangd`, on a Mac `brew install llvm` and its folder in your PATH |
+| C, C++ | `sudo apt install clangd`, on Windows `winget install -e --id LLVM.clangd`, on a Mac `xcode-select --install`, which brings Git too |
 
 A language server can run code from the folder it works in, so the first start in each folder is your decision: Scarlet asks you.
 
