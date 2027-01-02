@@ -239,7 +239,7 @@ fn is_dead(pid: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock 
     let since = std.time.Timer.start()
     while since.elapsed_ms() < 10_000 {
         // A Mac has no /proc.
-        if on_mac_os() {
+        if std.os.target() is .MacOs {
             let c = std.sys.command("/bin/ps")
             c.args = ["-o", "stat=", "-p", pid.clone()]
             let out = std.Result.ok(try std.sys.Process.run_status(c)) ?? return false
@@ -294,10 +294,10 @@ test "at the end of its time a command is stopped, and what it started goes with
 }
 
 /// What starts a program in a session of its own, away from whoever started it. A Mac has no `setsid`.
-priv fn apart() -> str { if on_mac_os() { "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'" } else { "setsid" } }
+priv fn apart() -> str { if std.os.target() is .MacOs { "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'" } else { "setsid" } }
 /// So many processes run that were started as `sleep $n`.
 priv fn sleepers(n: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
-    if on_mac_os() {
+    if std.os.target() is .MacOs {
         let c = std.sys.command("/bin/ps")
         c.args = ["-axo", "command="]
         let out: Option<std.sys.Output> = try std.sys.Process.run(c)

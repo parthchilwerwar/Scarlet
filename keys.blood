@@ -58,7 +58,7 @@ layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env
         }
         let room = std.bytes.Bytes.zeroed(KEY_MOST)
         let n = 0u64
-        let r = if on_mac_os() { MacKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) } else { WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) }
+        let r = if std.os.target() is .MacOs { MacKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) } else { WinKeys.read_key(name, mut room.slice_mut(0, KEY_MOST), mut n) }
         let out = if r == 0 && n <= KEY_MOST { room.view_of()[0..n].to_vec() } else { [] }
         for i in 0..KEY_MOST { room.set(i, 0) }
         if r != 0 { fail key_failure(r) }
@@ -70,7 +70,7 @@ layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env
             let _ = keyring(tools, "store", name, secret, env)?
             return
         }
-        let r = if on_mac_os() { MacKeys.write_key(name, secret) } else { WinKeys.write_key(name, secret) }
+        let r = if std.os.target() is .MacOs { MacKeys.write_key(name, secret) } else { WinKeys.write_key(name, secret) }
         if r != 0 { fail key_failure(r) }
     }
     fn forget(name: str) fails { agent.SafeError } {
@@ -78,7 +78,7 @@ layer Vault(move tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, move env
             let _ = keyring(tools, "clear", name, [], env)?
             return
         }
-        let r = if on_mac_os() { MacKeys.delete_key(name) } else { WinKeys.delete_key(name) }
+        let r = if std.os.target() is .MacOs { MacKeys.delete_key(name) } else { WinKeys.delete_key(name) }
         if r != 0 { fail key_failure(r) }
     }
 }

@@ -26,11 +26,12 @@ shareable extern service MacSystem {
     fn kin_end(mark: [u8]) -> u32 = "scarlet_kin_end"
 }
 
-fn on_mac_os() -> bool { std.os.target() is .MacOs }
+// A call of these stands directly behind `std.os.target() is .MacOs`, in the same function and with that first: then Blood leaves it out on the other
+// systems. Otherwise it refuses the program there.
 
 /// What was opened with Scarlet in the Finder, or dropped on its sign in the Dock, one after the other.
 fn opened_with() -> Option<str> needs { MacWindow } {
-    if !on_mac_os() { return .None }
+    if !(std.os.target() is .MacOs) { return .None }
     let room = std.bytes.Bytes.zeroed(PATH_MOST)
     let n = MacWindow.opened(mut room.slice_mut(0, PATH_MOST))
     if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(room.view_of()[0..n])) }
@@ -49,7 +50,7 @@ const MAC_MARK: str = "--scarlet--"
 
 /// Before there is a second thread: every program that Scarlet starts is looked for in these folders, and is told of them.
 fn mac_surroundings() needs { MacSystem, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if !on_mac_os() { return }
+    if !(std.os.target() is .MacOs) { return }
     let was = std.sys.Env.var("PATH") ?? ""
     let home = home_dir()
     let said = ""
@@ -96,6 +97,7 @@ fn between_marks(said: str) -> Option<str> {
 
 /// The shell that the person has chosen.
 fn mac_shell() -> str needs { MacSystem, std.sys.Env } {
+    if !(std.os.target() is .MacOs) { return "" }
     if std.sys.Env.var_non_empty("SHELL") is .Some(x) { return x }
     let room = std.bytes.Bytes.zeroed(1000)
     let n = MacSystem.shell(mut room.slice_mut(0, 1000))
@@ -124,7 +126,7 @@ priv fn ask_shell(shell: str, home: str, env: Vec<str>, most: u64, wanted: () ->
 }
 /// What is asked again after a start from the Finder: which shell, and where its answer is kept.
 struct AskAgain { shell: str, file: str }
-fn ask_again(real: bool) -> Option<AskAgain> needs { MacSystem, std.sys.Env } { if real && on_mac_os() && !from_a_shell() { .Some(AskAgain { shell: mac_shell(), file: mac_path_file() }) } else { .None } }
+fn ask_again(real: bool) -> Option<AskAgain> needs { MacSystem, std.sys.Env } { if std.os.target() is .MacOs && real && !from_a_shell() { .Some(AskAgain { shell: mac_shell(), file: mac_path_file() }) } else { .None } }
 /// On a thread of its own: what was added since the last time is there the next time.
 fn mac_path_again(a: Option<AskAgain>, home: str, env: Vec<str>, stop: std.sync.Channel<Notice>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let .Some(x) = a else { return }
