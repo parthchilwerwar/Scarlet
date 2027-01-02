@@ -131,7 +131,7 @@ static int look_for(AXUIElementRef e, const char *want, int deep) {
     if (want != NULL && (want[0] == '=' ? strcmp(name, want + 1) == 0 : strstr(name, want) != NULL) && strcmp(role, "AXWindow") != 0) {
         CFTypeRef p = part_of(e, kAXPositionAttribute), s = part_of(e, kAXSizeAttribute);
         CGPoint at; CGSize size;
-        if (p != NULL && s != NULL && AXValueGetValue(p, kAXValueTypeCGPoint, &at) && AXValueGetValue(s, kAXValueTypeCGSize, &size) && size.width > 0) { click(at.x + size.width / 2, at.y + size.height / 2, 1); return 1; }
+        if (p != NULL && s != NULL && AXValueGetValue(p, kAXValueTypeCGPoint, &at) && AXValueGetValue(s, kAXValueTypeCGSize, &size) && size.width > 0) { click(at.x + size.width / 2, at.y + size.height / 2, 1, 0); return 1; }
     }
     CFTypeRef all = deep < 40 ? part_of(e, kAXChildrenAttribute) : NULL;
     int found = 0;
