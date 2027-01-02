@@ -122,7 +122,7 @@ priv fn State.does_git(mut s: State, what: str, move deed: project.Deed) {
     if !s.git.busy.is_empty() || s.git.now.is_none() { return }
     // Git takes what is on the disk. Without a word the last changes would be missing.
     if deed is .Stage(rels) { for t in s.tabs { if !t.path.is_empty() && t.doc.is_changed() { if project.rel_of(s.root, t.path) is .Some(rel) { if rels.contains(rel) || rels.contains(".") {
-        s.tell("${t.name} isn't saved", "Git takes what is on the disk. Save it, then stage it.")
+        s.tell("${t.name} isn't saved", "Git takes what is on the disk. Save it, then stage it.", [t.name.clone()])
         return
     } } } } }
     s.git.busy = what.clone()
@@ -172,7 +172,7 @@ priv fn State.heard_git(mut s: State, move n: project.GitNews) {
         .Branches { no, all, why } => if no == s.no { s.heard_branches(all, why) }
         .Done { no, deed, why, said } => if no == s.no {
             s.git.busy = ""
-            if deed.is_far() { s.far_done(deed, why, said) } else if !why.is_empty() { s.tell(if deed is .Commit(_) { "Git didn't commit" } else { "Git didn't do that" }, why) } else if deed is .Commit(m) {
+            if deed.is_far() { s.far_done(deed, why, said) } else if !why.is_empty() { s.tell(if deed is .Commit(_) { "Git didn't commit" } else { "Git didn't do that" }, why, [if project.is_ours(why) { "" } else { why.clone() }]) } else if deed is .Commit(m) {
                 // What was written meanwhile is for the next one. A hook can take long.
                 if std.text.trim(s.git.message) == m { s.git.message = "" }
             }
@@ -229,7 +229,7 @@ pub fn State.git_rows(s: State) -> Vec<GitRow> {
 priv fn State.open_change(mut s: State, rel: str, mut c: ui.Cmds<Msg>) {
     s.menu = .None
     if rel.starts_with("../") {
-        s.tell("${project.name_of(rel)} is outside this folder", "Open the folder that it is in to see it.")
+        s.tell("${project.name_of(rel)} is outside this folder", "Open the folder that it is in to see it.", [project.name_of(rel)])
         return
     }
     if s.is_gone(rel) {

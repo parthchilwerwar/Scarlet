@@ -27,7 +27,7 @@ fn State.read_so(mut s: State, i: u64, coding: project.Coding) {
     let .Some(x) = s.tabs[i].wish else { return }
     if x == coding { return }
     s.tabs[i].wish = .None
-    s.tell("${s.tabs[i].name} can't be read as ${x.name().0}", "Its bytes don't make letters that way. It is shown as before.")
+    s.tell("${s.tabs[i].name} can't be read as ${x.name().0}", "Its bytes don't make letters that way. It is shown as before.", [s.tabs[i].name.clone()])
 }
 
 /// Reads the file anew in another way. That makes another text of it, so the tab begins again, and nothing may be in it that isn't saved.
@@ -38,11 +38,11 @@ fn State.read_as(mut s: State, x: project.Coding, mut c: ui.Cmds<Msg>) {
     let i = s.at
     if s.tabs[i].path.is_empty() || s.tabs[i].page is .Waiting | .Failed(_) { return }
     if s.tabs[i].is_unsaved() || s.tabs[i].saving || s.tabs[i].clash.is_some() {
-        s.tell("${s.tabs[i].name} isn't saved", "Reading it in another way takes what is on the disk. Save it first, or undo what you changed.")
+        s.tell("${s.tabs[i].name} isn't saved", "Reading it in another way takes what is on the disk. Save it first, or undo what you changed.", [s.tabs[i].name.clone()])
         return
     }
     if s.tabs[i].is_proposed() || s.tabs[i].moving {
-        s.tell("There are changes to decide about", "Accept or reject what is proposed in ${s.tabs[i].name} first.")
+        s.tell("There are changes to decide about", "Accept or reject what is proposed in ${s.tabs[i].name} first.", [s.tabs[i].name.clone()])
         return
     }
     // The same line stays in sight, for the bytes before it may be others.
@@ -67,11 +67,11 @@ fn State.save_as(mut s: State, x: project.Coding, mut c: ui.Cmds<Msg>) {
     let i = s.at
     if !(s.tabs[i].page is .Text) || s.tabs[i].path.is_empty() || s.tabs[i].coding == x { return }
     if s.tabs[i].clash.is_some() || s.tabs[i].saving {
-        s.tell("${s.tabs[i].name} was not saved", "It changed on the disk, or is being saved right now. Settle that first.")
+        s.tell("${s.tabs[i].name} was not saved", "It changed on the disk, or is being saved right now. Settle that first.", [s.tabs[i].name.clone()])
         return
     }
     if x.write(s.tabs[i].doc.text()) is .Err(at) {
-        s.tell("${s.tabs[i].name} can't be saved as ${x.name().0}", "It has no “${s.tabs[i].letter(at)}”, which is chosen now. Nothing was changed.")
+        s.tell("${s.tabs[i].name} can't be saved as ${x.name().0}", "It has no “${s.tabs[i].letter(at)}”, which is chosen now. Nothing was changed.", [s.tabs[i].name.clone()])
         s.choose(i, at, at + s.tabs[i].letter(at).len())
         return
     }

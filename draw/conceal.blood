@@ -12,14 +12,14 @@ fn is_folded(mut v: ui.View<Msg>, look: Look, s: State, i: u64, k: u64, room: f3
 fn part_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, k: u64, room: f32) -> f32 { if is_folded(mut v, look, s, i, k, room) { FOLD_H } else { height_of(mut v, look, s.chat.parts[i].all[k], room) } }
 
 /// What a block of code is, and how long: "rust, 12 lines".
-priv fn name_of_code(p: agent.Part) -> str {
-    let long = agent.count_of(text.lines_in(if p.runs.is_empty() { "" } else { p.runs[0].text }), "line")
+priv fn name_of_code(look: Look, p: agent.Part) -> str {
+    let long = look.said(agent.count_of(text.lines_in(if p.runs.is_empty() { "" } else { p.runs[0].text }), "line"))
     if p.kind is .Code(lang) { if !lang.is_empty() { return "$lang, $long" } }
     long
 }
-fn folded_name(s: State, i: u64, k: u64) -> str { name_of_code(s.chat.parts[i].all[k]) }
+fn folded_name(look: Look, s: State, i: u64, k: u64) -> str { name_of_code(look, s.chat.parts[i].all[k]) }
 /// The first line that says something, its language and how long it is.
-fn paint_folded(mut v: ui.View<Msg>, s: State, i: u64, k: u64, x: f32, y: f32, w: f32, mut deeds: Vec<(Deed, f32, f32)>) {
+fn paint_folded(mut v: ui.View<Msg>, look: Look, s: State, i: u64, k: u64, x: f32, y: f32, w: f32, mut deeds: Vec<(Deed, f32, f32)>) {
     let p = s.chat.parts[i].all[k]
     let code = if p.runs.is_empty() { "" } else { p.runs[0].text }
     let first = ""
@@ -29,7 +29,7 @@ fn paint_folded(mut v: ui.View<Msg>, s: State, i: u64, k: u64, x: f32, y: f32, w
     } }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: FOLD_H }, fill: ink(RAISED), radius: 10.0 })
     let (small, mono) = (ui.Font.sized(12.0, MEDIUM), ui.Font.sized(CODE_SAY, MONO))
-    let long = name_of_code(p)
+    let long = name_of_code(look, p)
     let wide_ = v.measure_text(long, small)
     let _ = v.paint_text(long, ui.PaintText { at: ui.Rect { x: x + w - wide_ - 12.0, y: y + 7.0, w: wide_ + 10.0, h: 18.0 }, color: ink(FAINT), font: small })
     let room = w - wide_ - 12.0 - 36.0 - 12.0
@@ -38,11 +38,18 @@ fn paint_folded(mut v: ui.View<Msg>, s: State, i: u64, k: u64, x: f32, y: f32, w
     deeds.push((.Sign(.ChevronRight, FAINT), x + 12.0, y + 8.0))
     deeds.push((.Folded(i, k, w), x, y))
 }
-fn paint_looks(mut v: ui.View<Msg>, words: str, open: bool, i: u64, x: f32, y: f32, w: f32, h: f32, mut deeds: Vec<(Deed, f32, f32)>) {
+fn paint_looks(mut v: ui.View<Msg>, look: Look, words: str, open: bool, i: u64, x: f32, y: f32, w: f32, h: f32, mut deeds: Vec<(Deed, f32, f32)>) {
     if y + STEP_ROW <= 0.0 || y >= h { return }
-    let _ = v.paint_text(fitting(mut v, words, w - 26.0, step_font()), ui.PaintText { at: ui.Rect { x: x + 26.0, y, w: w - 20.0, h: STEP_ROW }, color: ink(DIM), font: step_font() })
+    let _ = v.paint_text(fitting(mut v, looks_words(look, words), w - 26.0, step_font()), ui.PaintText { at: ui.Rect { x: x + 26.0, y, w: w - 20.0, h: STEP_ROW }, color: ink(DIM), font: step_font() })
     if y >= 0.0 { deeds.push((.Sign(if open { .ChevronDown } else { .ChevronRight }, FAINT), x, y + 1.0)) }
     if y >= 2.0 { deeds.push((.Looks(i, w + 12.0), x - 6.0, y - 2.0)) }
 }
-/// Something that is painted already, as one thing to press.
-fn pressed_row(mut v: ui.View<Msg>, label: str, move msg: Msg, w: f32, h: f32) { v.stack("row", ui.Box { w: px(w), h: px(h) }) { v => unseen(mut v, "b", label, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(white(0.12)) }, msg) } }
+/// "Read 3 files, searched twice": each part by itself, for there are too many of these sentences.
+fn looks_words(look: Look, words: str) -> str {
+    if !look.foreign { return words.clone() }
+    let all: Vec<str> = []
+    for x in words.split(", ") { all.push(look.said(x)) }
+    std.text.join(all, ", ")
+}
+/// Something that is painted already, as one thing to press. Its name is said as it is given.
+fn pressed_row(mut v: ui.View<Msg>, look: Look, label: str, move msg: Msg, w: f32, h: f32) { v.stack("row", ui.Box { w: px(w), h: px(h) }) { v => unseen(mut v, look, "b", label, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(white(0.12)) }, msg, AS_IS) } }

@@ -7,17 +7,17 @@ const BOX_ROWS: u64 = 9
 
 fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     look.flows.check(mut v)
-    let low = ask_h(mut v, s, w) + queue_h(s) + changed_h(s) + remarks_h(s) + guest_plan_h(s) + plea_h(mut v, s, w) + check_h(mut v, s, w)
+    let low = ask_h(mut v, look, s, w) + queue_h(s) + changed_h(s) + remarks_h(s) + guest_plan_h(s) + plea_h(mut v, look, s, w) + check_h(mut v, look, s, w)
     v.col("agent", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(42.0), gap: 2.0, align: .Center, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
-            title(mut v, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.has_guest() { s.guest_called() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill)
+            title(mut v, look, "t", if !s.chat.talk.title.is_empty() { s.chat.talk.title.clone() } else if s.has_guest() { s.guest_called() } else if s.who() is .Some(p) { p.name } else { "Agent" }, .Fill, PANEL_PT, !s.chat.talk.title.is_empty() || s.has_guest() || s.who().is_some())
             icon(mut v, look, "settings", .Settings, "Settings", .Settings(.Open))
             icon(mut v, look, "talks", .History, "Earlier chats", .MenuOpen { x: s.w - MENU_W - 8.0, y: 40.0, of: .Talks })
             icon(mut v, look, "new", .Plus, "New chat", .Chat(.New))
         }
         if s.chat.talk.said.is_empty() && s.has_guest() { draw_no_guest(mut v, look, s, w, s.h - 42.0 - low) } else if s.chat.talk.said.is_empty() && s.settings.lost {
             let words = "None runs on this computer yet. Take one from Claude, OpenAI, Gemini or another service, or a free one for this computer."
-            let theirs = agents_take(mut v, s, words, w, s.h - 42.0 - low, 38.0)
+            let theirs = agents_take(mut v, look, s, words, w, s.h - 42.0 - low, 38.0)
             empty(mut v, look, "lost", w, .Spark, "Which model shall answer?", words) { v =>
                 pill(mut v, look, "choose", "Choose a model", .Settings(.Open), .None, .Main)
                 if theirs > 0.0 { draw_agents(mut v, look, s, w - SIDE_PAD * 2.0) }
@@ -25,11 +25,11 @@ fn draw_agent(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         } else if s.chat.talk.said.is_empty() && s.h - 42.0 - low < IDEAS_FROM { v.space() } else if s.chat.talk.said.is_empty() {
             let who = s.who()
             let words = "${if who is .Some(p) { if p.project { "It follows this project's instructions. " } else { "It follows your instructions. " } } else { "" }}It reads this project only, and changes nothing without your Accept."
-            let theirs = agents_take(mut v, s, words, w, s.h - 42.0 - low, if who is .Some(p) { if p.project { 0.0 } else { 38.0 } } else { 0.0 })
-            empty(mut v, look, "none", w, .Spark, if who is .Some(p) { "Ask ${p.name}" } else { "Ask about your code" }, words) { v =>
+            let theirs = agents_take(mut v, look, s, words, w, s.h - 42.0 - low, if who is .Some(p) { if p.project { 0.0 } else { 38.0 } } else { 0.0 })
+            empty(mut v, look, "none", w, .Spark, if who is .Some(p) { look.about("Ask {}", p.name) } else { look.said("Ask about your code") }, look.said(words), { mut v =>
                 if who is .Some(p) { if !p.project { pill(mut v, look, "edit", "Edit", .Crew(.Edit(p.id)), .Some(.Pencil)) } } else { draw_ideas(mut v, look, s, std.f32.max(s.h - 42.0 - low - theirs, IDEAS_FROM)) }
                 if theirs > 0.0 { draw_agents(mut v, look, s, w - SIDE_PAD * 2.0) }
-            }
+            }, false, AS_IS)
         } else { draw_talk(mut v, look, s, w, s.h - 42.0 - low) }
         draw_guest_plan(mut v, look, s, w)
         draw_plea(mut v, look, s, w)
@@ -68,7 +68,7 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
     // How high everything is comes first, for the talk stands at its end.
     let all: f32 = 6.0
     for i in 0..ch.talk.said.len() { all += said_h(mut v, look, s, i, room) }
-    all += proof_h(mut v, s, room)
+    all += proof_h(mut v, look, s, room)
     let most = std.f32.max(all - h, 0.0)
     let top = look.snap(std.f32.min(ch.top ?? most, most))
     v.stack("talk", ui.Box { h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
@@ -80,8 +80,8 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
             y += tall
         }
         if s.proof.now.is_some() {
-            let tall = proof_h(mut v, s, room) - PROOF_GAP
-            paint_proof(mut v, s, y, h, room)
+            let tall = proof_h(mut v, look, s, room) - PROOF_GAP
+            paint_proof(mut v, look, s, y, h, room)
             let cut = std.f32.max(0.0 - y, 0.0)
             if y < h && tall - cut > 8.0 { deeds.push((.Proof { w: room, h: tall, cut }, SIDE_PAD, y + cut)) }
         }
@@ -97,14 +97,14 @@ priv fn draw_talk(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
                     .Reply(i) => icon(mut v, look, "copy", if ch.copied == std.u64.MAX - i { .Check } else { .Copy }, if ch.copied == std.u64.MAX - i { "Copied" } else { "Copy reply" }, .Chat(.CopyReply(i)), 26.0, 14.0)
                     .Sign(what, rgb) => sign(mut v, look, "i", what, 16.0, 16.0, rgb)
                     .Proof { w: long, h: tall, cut } => draw_proof(mut v, look, s, long, tall, cut)
-                    .Helper(i, nth) => draw_helper_button(mut v, s, i, nth, room - 8.0)
-                    .Folded(i, k, long) => pressed_row(mut v, "Show this code: ${folded_name(s, i, k)}", .Chat(.TurnCode(i, k)), long, FOLD_H)
+                    .Helper(i, nth) => draw_helper_button(mut v, look, s, i, nth, room - 8.0)
+                    .Folded(i, k, long) => pressed_row(mut v, look, look.about("Show this code: {}", folded_name(look, s, i, k)), .Chat(.TurnCode(i, k)), long, FOLD_H)
                     .Fold(i, k) => icon(mut v, look, "fold", .ChevronUp, "Make it one line", .Chat(.TurnCode(i, k)), 26.0, 14.0)
-                    .Looks(i, long) => pressed_row(mut v, if s.looks_of(i) is .Some((words, open)) { "$words: ${if open { "hide" } else { "show" }} the steps" } else { "" }, .Chat(.TurnSteps(i)), long, STEP_ROW + 4.0)
+                    .Looks(i, long) => pressed_row(mut v, look, if s.looks_of(i) is .Some((words, open)) { look.about(if open { "{}: hide the steps" } else { "{}: show the steps" }, looks_words(look, words)) } else { "" }, .Chat(.TurnSteps(i)), long, STEP_ROW + 4.0)
                     .Retry => pill(mut v, look, "retry", "Retry", .Chat(.Retry), .Some(.Refresh))
                     .SetKey => pill(mut v, look, "key", "Set the key", .Key(.Open))
                     .Output { said, nth, w: long, h: tall } => {
-                        v.stack("out", ui.Box { w: px(long), h: px(tall) }) { v => unseen(mut v, "b", said_by(ch.talk.said[said].steps[nth]), ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(white(0.12)) }, if ch.talk.said[said].steps[nth].name.starts_with(GUEST_STEP) { .Chat(.Read { title: ch.talk.said[said].steps[nth].did.clone(), text: ch.talk.said[said].steps[nth].result.clone() }) } else { .Run(.Read { said, nth }) }) }
+                        v.stack("out", ui.Box { w: px(long), h: px(tall) }) { v => unseen(mut v, look, "b", said_by(ch.talk.said[said].steps[nth]), ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(white(0.12)) }, if ch.talk.said[said].steps[nth].name.starts_with(GUEST_STEP) { .Chat(.Read { title: ch.talk.said[said].steps[nth].did.clone(), text: ch.talk.said[said].steps[nth].result.clone() }) } else { .Run(.Read { said, nth }) }) }
                         tip(mut v, said_by(ch.talk.said[said].steps[nth]), v.hover_within(v.scope_id().child("out")))
                     }
                 }
@@ -120,11 +120,16 @@ priv fn over(ps: agent.Parts, k: u64) -> f32 {
     let p = ps.all[k]
     if p.kind is .Heading(_) { 14.0 } else if p.near { 3.0 } else { 9.0 }
 }
-/// What stands under a reply, if it isn't simply whole: a title and some words.
-priv fn trouble_of(s: State, x: agent.Said) -> Option<(str, str)> {
+/// What stands under a reply, if it isn't simply whole: a title and some words, as they are read.
+priv fn trouble_of(look: Look, s: State, x: agent.Said) -> Option<(str, str)> {
     match x.end {
-        .Stopped => .Some(("Stopped", if x.text.is_empty() && x.steps.is_empty() { "Nothing had come yet." } else { "The reply is not complete." }))
-        .Failed(t) => .Some(t.words(s.chat.service))
+        .Stopped => .Some((look.said("Stopped"), look.said(if x.text.is_empty() && x.steps.is_empty() { "Nothing had come yet." } else { "The reply is not complete." })))
+        .Failed(t) => {
+            let (what, why) = t.words(s.chat.service)
+            if !look.foreign { return .Some((what, why)) }
+            let theirs = trouble_theirs(.Some(t.clone()), s.chat.service)
+            .Some((look.said_of(what, theirs), look.said_of(why, theirs)))
+        }
         _ => .None
     }
 }
@@ -138,10 +143,10 @@ priv fn said_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, room: f32) -> 
     let h: f32 = 0.0
     for k in 0..ps.all.len() { h += over(ps, k) + part_h(mut v, look, s, i, k, in_) }
     if x.mine { return h + 20.0 + (if labels(x).is_empty() { 0.0 } else { labels(x).len().to_f32() * 20.0 + 4.0 }) + 16.0 }
-    h += steps_h(mut v, s, i, x, room)
+    h += steps_h(mut v, look, s, i, x, room)
     let checked = if s.check_row(i).is_some() { STEP_ROW + 14.0 } else { 0.0 }
     if x.end is .Open { return h + checked + (if (ps.all.is_empty() && x.steps.is_empty()) || s.has_guest() { 26.0 } else { 0.0 }) + 16.0 }
-    if trouble_of(s, x) is .Some((_, why)) { return h + (if ps.all.is_empty() && x.steps.is_empty() { 0.0 } else { 12.0 }) + trouble_h(mut v, s, x, why, room) + 18.0 }
+    if trouble_of(look, s, x) is .Some((_, why)) { return h + (if ps.all.is_empty() && x.steps.is_empty() { 0.0 } else { 12.0 }) + trouble_h(mut v, look, s, x, why, room) + 18.0 }
     // More follows right after the steps. Steps that follow steps read as one list.
     if !x.steps.is_empty() { return h + checked + (if i + 1 < s.chat.talk.said.len() && s.chat.talk.said[i + 1].text.is_empty() { 0.0 } else { 8.0 }) }
     // What is said by itself goes on right under it.
@@ -157,19 +162,26 @@ priv fn labels(x: agent.Said) -> Vec<str> {
 /// The steps of a reply, each with its sign: a row or more.
 const STEP_ROW: f32 = 18.0
 fn step_font() -> ui.Font { ui.Font.sized(12.5, REGULAR) }
-priv fn steps_h(mut v: ui.View<Msg>, s: State, i: u64, x: agent.Said, room: f32) -> f32 {
+priv fn steps_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, x: agent.Said, room: f32) -> f32 {
     if x.steps.is_empty() { return 0.0 }
     let h: f32 = if x.text.is_empty() { 0.0 } else { 8.0 }
     if s.looks_of(i).is_some() { h += STEP_ROW + 6.0 }
     let fewer = s.hides_looks(i)
-    for k in 0..x.steps.len() { h += if fewer && is_look(x.steps[k]) { 0.0 } else if is_helper(x.steps[k]) { crowd_h(x.steps, k) } else { std.num.max(rows_of(mut v, x.steps[k].did, room - 26.0, step_font()).len(), 1).to_f32() * STEP_ROW + (if s.run_line(i, k).is_empty() { 0.0 } else { STEP_ROW }) + 6.0 } }
+    for k in 0..x.steps.len() { h += if fewer && is_look(x.steps[k]) { 0.0 } else if is_helper(x.steps[k]) { crowd_h(x.steps, k) } else { std.num.max((if look.foreign { rows_of(mut v, step_words(look, x.steps[k]), room - 26.0, step_font()) } else { rows_of(mut v, x.steps[k].did, room - 26.0, step_font()) }).len(), 1).to_f32() * STEP_ROW + (if s.run_line(i, k).is_empty() { 0.0 } else { STEP_ROW }) + 6.0 } }
     h
+}
+/// What a step says, as it is read. A guest says itself what it does; and a file in ours can't make another sentence of it.
+fn step_words(look: Look, t: agent.Step) -> str {
+    if !look.foreign || t.name.starts_with(GUEST_STEP) && t.did != "Thought about it" { return t.did.clone() }
+    look.said_of(t.did, step_theirs(t))
 }
 priv fn sign_of(t: agent.Step) -> Sign {
     if t.refused { return .Warning }
     if t.name.starts_with(GUEST_STEP) { return guest_sign(t.name) }
     match t.name { "list_files" => .Folder, "read_file" => .File, "search" => .Search, "propose_edit" | "propose_move" => .Pencil, "propose_file" => .Plus, "propose_delete" => .Trash, "run_command" => .Terminal, "problems" => .Info, _ => .Command }
 }
+/// What is waited for.
+fn waiting_said(look: Look, s: State) -> str { look.dotted(s.waiting(), [s.model(), agent.host_of(s.chat.service.url)]) }
 /// What a press on a step shows.
 priv fn said_by(t: agent.Step) -> str { if t.name.starts_with(GUEST_STEP) { "Read what came of it" } else { "Show what it printed" } }
 /// As much of a line as there is room for.
@@ -180,13 +192,15 @@ fn fitting(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> str {
     while to > 0 && (!words.is_char_boundary(to) || v.measure_text("${words[..to]}…", font) > room) { to -= 1 }
     "${words[..to]}…"
 }
+/// "You accepted 2 changes, rejected 1. It goes on", part by part.
+priv fn onward_said(look: Look, words: str) -> str { if words.starts_with("You ") && words.ends_with(". It goes on") { look.about("You {}. It goes on", looks_words(look, words[4..words.len() - 12].clone())) } else { look.said(words) } }
 /// What came of looking at the changes, as one more step.
-priv fn paint_check(mut v: ui.View<Msg>, words: str, good: bool, y: f32, h: f32, room: f32, mut deeds: Vec<(Deed, f32, f32)>) {
+priv fn paint_check(mut v: ui.View<Msg>, look: Look, words: str, good: bool, y: f32, h: f32, room: f32, mut deeds: Vec<(Deed, f32, f32)>) {
     if y >= 0.0 && y < h { deeds.push((.Sign(if good { .Check } else { .Warning }, if good { DIM } else { AMBER }), SIDE_PAD, y + 1.0)) }
     if y > 0.0 - STEP_ROW && y < h { let _ = v.paint_text(fitting(mut v, words, room - 26.0, step_font()), ui.PaintText { at: ui.Rect { x: SIDE_PAD + 26.0, y, w: room - 26.0, h: STEP_ROW }, color: ink(DIM), font: step_font() }) }
 }
 priv fn retries(s: State, x: agent.Said) -> bool { !s.chat.busy && !(x.end is .Failed(.Full | .Enough)) && s.chat.talk.said[s.chat.talk.said.len() - 1] == x }
-priv fn trouble_h(mut v: ui.View<Msg>, s: State, x: agent.Said, why: str, room: f32) -> f32 {
+priv fn trouble_h(mut v: ui.View<Msg>, look: Look, s: State, x: agent.Said, why: str, room: f32) -> f32 {
     let n = rows_of(mut v, why, room - 50.0, ui.Font.sized(12.5, REGULAR)).len()
     22.0 + 20.0 + n.to_f32() * 18.0 + (if retries(s, x) { 40.0 } else { 0.0 })
 }
@@ -196,7 +210,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     let ps = s.chat.parts[i]
     let (left, in_, y) = (SIDE_PAD, room, y0)
     if by_itself(x) is .Some(words) {
-        paint_check(mut v, words, onward_row(x).is_some(), y, h, room, mut deeds)
+        paint_check(mut v, look, if onward_row(x).is_some() { onward_said(look, words) } else { look.said(words) }, onward_row(x).is_some(), y, h, room, mut deeds)
         return
     }
     if x.mine {
@@ -216,7 +230,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
         y += over(ps, k)
         let tall = part_h(mut v, look, s, i, k, in_)
         if y < h && y + tall > 0.0 {
-            if is_folded(mut v, look, s, i, k, in_) { paint_folded(mut v, s, i, k, left + p.depth.to_f32() * 18.0, y, in_ - p.depth.to_f32() * 18.0, mut deeds) } else if p.kind is .Code(lang) {
+            if is_folded(mut v, look, s, i, k, in_) { paint_folded(mut v, look, s, i, k, left + p.depth.to_f32() * 18.0, y, in_ - p.depth.to_f32() * 18.0, mut deeds) } else if p.kind is .Code(lang) {
                 let set_in = left + p.depth.to_f32() * 18.0
                 let wide_ = in_ - p.depth.to_f32() * 18.0
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y, w: wide_, h: tall }, fill: ink(RAISED), radius: 10.0 })
@@ -224,7 +238,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
                 let head = std.f32.min(std.f32.max(y, 0.0), y + tall - CODE_HEAD)
                 paint_flow(mut v, look, p.id, left, y, h, head + CODE_HEAD - 4.0)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y: head, w: wide_, h: CODE_HEAD }, fill: ink(RAISED), radius: 10.0 })
-                let _ = v.paint_text(if lang.is_empty() { "code" } else { lang }, ui.PaintText { at: ui.Rect { x: set_in + 12.0, y: head + 6.0, w: wide_ - 60.0, h: 18.0 }, color: ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) })
+                let _ = v.paint_text(if lang.is_empty() { look.said("code") } else { lang.clone() }, ui.PaintText { at: ui.Rect { x: set_in + 12.0, y: head + 6.0, w: wide_ - 60.0, h: 18.0 }, color: ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) })
                 if head >= 0.0 && head + CODE_HEAD < h {
                     deeds.push((.Code(p.id), set_in + wide_ - 32.0, head + 2.0))
                     if s.conceals() && s.chat.opened.code.contains((i, k)) { deeds.push((.Fold(i, k), set_in + wide_ - 60.0, head + 2.0)) }
@@ -236,7 +250,7 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     if x.mine { return }
     if !x.steps.is_empty() && !x.text.is_empty() { y += 8.0 }
     if s.looks_of(i) is .Some((words, open)) {
-        paint_looks(mut v, words, open, i, left, y, in_, h, mut deeds)
+        paint_looks(mut v, look, words, open, i, left, y, in_, h, mut deeds)
         y += STEP_ROW + 6.0
     }
     let fewer = s.hides_looks(i)
@@ -245,16 +259,17 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
         if fewer && is_look(t) { continue }
         if is_helper(t) {
             let tall = crowd_h(x.steps, k)
-            if tall > 0.0 && y < h && y + tall > 0.0 { paint_crowd(mut v, x, i, k, left, y, room, h, mut deeds) }
+            if tall > 0.0 && y < h && y + tall > 0.0 { paint_crowd(mut v, look, x, i, k, left, y, room, h, mut deeds) }
             y += tall
             continue
         }
         let from = y
-        let rows = rows_of(mut v, t.did, room - 26.0, step_font())
+        let did = step_words(look, t)
+        let rows = rows_of(mut v, did, room - 26.0, step_font())
         // What still waits for the ones before it says nothing yet.
         if y >= 0.0 && y < h && !t.did.is_empty() { deeds.push((.Sign(sign_of(t), if t.refused { AMBER } else if t.done { DIM } else { FAINT }), left, y + 1.0)) }
         for (a, z) in rows {
-            if y > 0.0 - STEP_ROW && y < h { let _ = v.paint_text(t.did[a..z], ui.PaintText { at: ui.Rect { x: left + 26.0, y, w: in_ - 20.0, h: STEP_ROW }, color: ink(if t.done { DIM } else { FAINT }), font: step_font() }) }
+            if y > 0.0 - STEP_ROW && y < h { let _ = v.paint_text(did[a..z], ui.PaintText { at: ui.Rect { x: left + 26.0, y, w: in_ - 20.0, h: STEP_ROW }, color: ink(if t.done { DIM } else { FAINT }), font: step_font() }) }
             y += STEP_ROW
         }
         let last = s.run_line(i, k)
@@ -270,18 +285,18 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
     }
     if s.check_row(i) is .Some((words, good)) {
         y += 8.0
-        paint_check(mut v, words, good, y, h, room, mut deeds)
+        paint_check(mut v, look, look.said(words), good, y, h, room, mut deeds)
         y += STEP_ROW + 6.0
     }
     if x.end is .Open {
         if (ps.all.is_empty() && x.steps.is_empty()) || s.has_guest() {
-            let _ = v.paint_text(if s.has_guest() { guest_busy(s, x) } else { s.waiting() }, ui.PaintText { at: ui.Rect { x: left, y: y + 2.0, w: in_, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) })
+            let _ = v.paint_text(fitting(mut v, if s.has_guest() { look.said_with(guest_busy(s, x), s.guest_called()) } else { waiting_said(look, s) }, in_, ui.Font.sized(13.0, REGULAR)), ui.PaintText { at: ui.Rect { x: left, y: y + 2.0, w: in_, h: 20.0 }, color: ink(FAINT), font: ui.Font.sized(13.0, REGULAR) })
         }
         return
     }
-    if trouble_of(s, x) is .Some((what, why)) {
+    if trouble_of(look, s, x) is .Some((what, why)) {
         if !ps.all.is_empty() || !x.steps.is_empty() { y += 12.0 }
-        let tall = trouble_h(mut v, s, x, why, room)
+        let tall = trouble_h(mut v, look, s, x, why, room)
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y, w: in_, h: tall }, fill: ink(RAISED), radius: 10.0 })
         let stopped = x.end is .Stopped
         let font = ui.Font.sized(12.5, REGULAR)
@@ -307,34 +322,34 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
 
 fn say_font() -> ui.Font { ui.Font.sized(SAY, REGULAR) }
 
-/// What goes along, each with its words, what takes it away, and whether it needs a second look.
+/// What goes along, each with its words as they are read, what takes it away, and whether it needs a second look.
 priv struct Going { label: str, tip: str, off: ChatMsg, wary: bool = false, resting: bool = false }
-priv fn going(s: State) -> Vec<Going> {
+priv fn going(look: Look, s: State) -> Vec<Going> {
     let out: Vec<Going> = []
     match s.here_file() {
         .Nothing => {}
         .Whole(rel) => out.push(Going { label: project.name_of(rel), tip: "Don't send this file", off: .NotHere })
         .Lines(rel, a, z) => out.push(Going { label: agent.Extra { name: rel, from: a, to: z, text: "" }.label(), tip: "Don't send these lines", off: .NotHere })
-        .TooLarge(rel) => out.push(Going { label: "${project.name_of(rel)} is too large, choose a part", tip: "Don't show this", off: .NotHere, resting: true })
-        .Kept(rel) => out.push(Going { label: "${project.name_of(rel)} is not sent", tip: "Don't show this", off: .NotHere, resting: true })
+        .TooLarge(rel) => out.push(Going { label: look.about("{} is too large, choose a part", project.name_of(rel)), tip: "Don't show this", off: .NotHere, resting: true })
+        .Kept(rel) => out.push(Going { label: look.about("{} is not sent", project.name_of(rel)), tip: "Don't show this", off: .NotHere, resting: true })
     }
     for i in 0..s.chat.chips.len() {
         let x = s.chat.chips[i]
-        let label = if x.pasted { "Pasted, ${x.extra.text.split("\n").len()} lines" } else { x.extra.label() }
+        let label = if x.pasted { look.said("Pasted, ${x.extra.text.split("\n").len()} lines") } else { x.extra.label() }
         if x.named && x.extra.name.contains("/") && s.twins(x.extra.name) { label = x.extra.name.clone() }
         out.push(Going { label, tip: if !x.pasted && agent.is_secret(x.extra.name) { "May hold secrets. Don't send it" } else { "Don't send this" }, off: .Drop(i), wary: !x.pasted && agent.is_secret(x.extra.name), resting: x.waiting })
     }
-    for m in s.unsent() { if m.bar is .Some(b) { out.push(Going { label: b.short(m.name), tip: "Leave only the word", off: .Unname(m.name.clone()), wary: true }) } }
+    for m in s.unsent() { if m.bar is .Some(b) { out.push(Going { label: look.said_with(b.short(m.name), m.name), tip: "Leave only the word", off: .Unname(m.name.clone()), wary: true }) } }
     out
 }
 const CHIP_H: f32 = 24.0
-priv fn chip_w(mut v: ui.View<Msg>, g: Going, room: f32) -> f32 { std.f32.min(wide(mut v, g.label, type_of(12.0, MEDIUM, TEXT)) + 52.0, room) }
+priv fn chip_w(mut v: ui.View<Msg>, look: Look, g: Going, room: f32) -> f32 { std.f32.min(wide(mut v, look, g.label, type_of(12.0, MEDIUM, TEXT), AS_IS) + 52.0, room) }
 /// The chips in rows, as many in each as fit.
-priv fn chip_rows(mut v: ui.View<Msg>, gs: Vec<Going>, room: f32) -> Vec<(u64, u64)> {
+priv fn chip_rows(mut v: ui.View<Msg>, look: Look, gs: Vec<Going>, room: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (from, x) = (0u64, 0.0f32)
     for i in 0..gs.len() {
-        let w = chip_w(mut v, gs[i], room)
+        let w = chip_w(mut v, look, gs[i], room)
         if x > 0.0 && x + w > room {
             out.push((from, i))
             from = i
@@ -355,10 +370,10 @@ priv fn written(s: State, d: text.Doc) -> (str, u64) {
 }
 
 /// How high the lower part of the panel is, everything in it included.
-fn ask_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 {
+fn ask_h(mut v: ui.View<Msg>, look: Look, s: State, w: f32) -> f32 {
     let room = w - 24.0 - 20.0
-    let gs = going(s)
-    let chips = chip_rows(mut v, gs, room).len().to_f32()
+    let gs = going(look, s)
+    let chips = chip_rows(mut v, look, gs, room).len().to_f32()
     let (all, _) = written(s, s.chat.words)
     let rows = std.num.min(rows_of(mut v, all, room - 4.0, say_font()).len(), BOX_ROWS).to_f32()
     12.0 + 10.0 + (if chips > 0.0 { chips * (CHIP_H + 6.0) + 2.0 } else { 0.0 }) + rows * BOX_ROW + 8.0 + 32.0 + 10.0 + 24.0 + 6.0
@@ -369,45 +384,57 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let ch = s.chat
     v.col("ask", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 6.0 } }) { v =>
         v.col("card", ui.Box { pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(white(if ch.writing && s.crew.form.is_none() && !s.drafting() { 0.2 } else { 0.0 })) }) }) { v =>
-            let gs = going(s)
-            let rows = chip_rows(mut v, gs, room)
+            let gs = going(look, s)
+            let rows = chip_rows(mut v, look, gs, room)
             for (a, z) in rows {
-                v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, gs[i], room)) } }
+                v.row_ix(a, ui.Box { h: px(CHIP_H + 6.0), gap: 6.0 }) { v => for i in a..z { draw_chip(mut v, look, gs[i], i, chip_w(mut v, look, gs[i], room)) } }
             }
             if !rows.is_empty() { gap(mut v, "g", 2.0) }
-            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.queue.editing != 0 { "Change the message" } else if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone(), ghost: s.slash_room() })
+            draw_words(mut v, look, s, ch.words, room, Paper { least: 1, most: BOX_ROWS, x: s.w - w + 22.0, y: s.h - 90.0, up: true, hint: if s.queue.editing != 0 { "Change the message" } else if s.has_plan() { "What should be different?" } else if s.team.plan && !s.has_guest() { "What should change? A plan comes first" } else if s.has_slashes() { "Ask anything, @ adds a file, / a command" } else { "Ask anything, @ adds a file" }, label: "Ask the agent", marks: s.chat.named.marks.clone(), ghost: if s.slash_is_ours() { look.said(s.slash_room()) } else { s.slash_room() } })
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
                 // Beside them are the sign and the switch before, and the button after.
                 let short = room < 380.0
-                draw_plan_switch(mut v, s, short)
+                draw_plan_switch(mut v, look, s, short)
                 draw_choosers(mut v, look, s, room - 28.0 - (if s.has_guest() { 0.0 } else if short { 48.0 } else { 80.0 }) - (if short { 40.0 } else { 88.0 }) - 16.0)
                 v.space()
                 let waits = ch.words.text().trim().is_empty() || ch.chips.any { x => x.waiting }
                 if short { draw_send(mut v, look, ch.busy, waits) } else if ch.busy { pill(mut v, look, "stop", "Stop", .Chat(.Stop), .Some(.Stop)) } else { pill(mut v, look, "send", "Send", .Chat(.Send), .Some(.Send), if waits { .Resting } else { .Main }) }
             }
         }
-        if s.has_guest() { draw_guest_size(mut v, s, w) } else { draw_size(mut v, s, w) }
+        if s.has_guest() { draw_guest_size(mut v, look, s, w) } else { draw_size(mut v, look, s, w) }
     }
 }
 
 /// What would be sent, and roughly how much it is.
-priv fn draw_size(mut v: ui.View<Msg>, s: State, w: f32) {
+priv fn draw_size(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
         v.on_click(.Room(.Open))
-        let full = draw_fullness(mut v, s)
+        let full = draw_fullness(mut v, look, s)
         let st = type_of(11.5, REGULAR, FAINT)
-        line(mut v, "t", shorter_sizes(mut v, s, w - 34.0 - full, st), px(w - 34.0 - full), st)
+        line(mut v, look, "t", shorter_sizes(mut v, look, s, w - 34.0 - full, st), px(w - 34.0 - full), st, AS_IS)
     }
     tip(mut v, "See what fills the model's memory", v.hover_within(v.scope_id().child("size")))
 }
+/// What a service is called, or the words for a place without a name, which are ours.
+fn called_said(look: Look, to: agent.Service) -> str { if to.name.is_empty() && to.called() == "this computer" { look.said(to.called()) } else { to.called() } }
+/// That line as it is read: each of its parts by itself, for they come together in many ways.
+priv fn sizes_said(look: Look, s: State, all: str) -> str {
+    let (to, parts) = (s.in_use().called(), all.split(" · "))
+    let head = "To $to: "
+    if !look.foreign || !parts[0].starts_with(head) { return all.clone() }
+    let rest = looks_words(look, parts[0][head.len()..].clone())
+    let out = look.filled("To {}: {}", [called_said(look, s.in_use()), rest])
+    for i in 1..parts.len() { out.push(" · ${look.said(parts[i])}") }
+    out
+}
 /// The same line in fewer words where all of it doesn't fit, so that its last number is never the one that is missing. The files stand over the box anyway.
-priv fn shorter_sizes(mut v: ui.View<Msg>, s: State, room: f32, st: ui.Style) -> str {
+priv fn shorter_sizes(mut v: ui.View<Msg>, look: Look, s: State, room: f32, st: ui.Style) -> str {
     let out = s.sizes()
     let files = s.outgoing().0
-    for less in [" so far", " for this", if files == 1 { "1 file, " } else { "$files files, " }, " tokens"] { if wide(mut v, out, st) > room { out = out.replace(less, "") } }
-    out
+    for less in [" so far", " for this", if files == 1 { "1 file, " } else { "$files files, " }, " tokens", if look.foreign { "a map of the project, " } else { " tokens" }] { if wide(mut v, look, sizes_said(look, s, out), st, AS_IS) > room { out = out.replace(less, "") } }
+    sizes_said(look, s, out)
 }
 /// 940, 3.2k, 120k
 fn short(n: u64) -> str { if n < 1000 { "$n" } else if n < 10_000 { "${n / 1000}.${n / 100 % 10}k" } else { "${n / 1000}k" } }
@@ -416,7 +443,7 @@ priv fn draw_chip(mut v: ui.View<Msg>, look: Look, g: Going, i: u64, w: f32) {
     let rgb = if g.wary { AMBER } else if g.resting { FAINT } else { DIM }
     v.row_ix(i, ui.Box { w: px(w), h: px(CHIP_H), gap: 4.0, align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.09)) }) }) { v =>
         sign(mut v, look, "i", if g.wary { .Warning } else { .File }, 14.0, 12.0, rgb)
-        line(mut v, "t", g.label, px(w - 52.0), type_of(12.0, MEDIUM, if g.resting { FAINT } else { TEXT }))
+        line(mut v, look, "t", g.label, px(w - 52.0), type_of(12.0, MEDIUM, if g.resting { FAINT } else { TEXT }), AS_IS)
         icon(mut v, look, "x", .Close, g.tip, .Chat(g.off.clone()), 20.0, 11.0)
     }
 }
@@ -457,7 +484,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32,
     let sel = d.sel
     v.stack("box", ui.Box { h: px(std.num.max(n, p.least).to_f32() * BOX_ROW), style: v.style(ui.Style { clip_children: true }) }) { v =>
         if !p.ghost.is_empty() && rows.len() == 1 && s.composing.is_empty() { let _ = v.paint_text(p.ghost, ui.PaintText { at: ui.Rect { x: 4.0 + v.measure_text(all, font), y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
-        if all.is_empty() { let _ = v.paint_text(p.hint, ui.PaintText { at: ui.Rect { x: 2.0, y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
+        if all.is_empty() { let _ = v.paint_text(look.said(p.hint), ui.PaintText { at: ui.Rect { x: 2.0, y: 0.0, w: room, h: BOX_ROW }, color: ink(FAINT), font }) }
         let caret_x: f32 = 2.0
         for k in 0..n {
             let (a, z) = rows[first + k]
@@ -478,7 +505,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, d: text.Doc, room: f32,
             }
         }
         if live { look.spot.with { mut r => r = ui.Rect { x: p.x + caret_x, y: p.y + (here - first).to_f32() * BOX_ROW - (if p.up { n.to_f32() * BOX_ROW } else { 0.0 }), w: 2.0, h: BOX_ROW } } }
-        unseen(mut v, "keys", p.label, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        unseen(mut v, look, "keys", p.label, ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
         holds(mut v, all)
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { if p.form && s.drafting() { .Send(.Room(.Scroll(if dy > 0.0 { std.num.min(first + 3, rows.len() - n) } else { first - std.num.min(first, 3) }))) } else { .Pass } } else { box_input(e, s, rows, first, here, caret_x, p.form) } }
     }
@@ -570,7 +597,7 @@ priv fn row_end(rows: Vec<(u64, u64)>, k: u64) -> u64 {
 /// The files after an `@`, or the commands after a `/`, over the box.
 fn draw_hint(mut v: ui.View<Msg>, look: Look, s: State, h: Hint) {
     let w = s.width_of(.Agent)
-    let low = ask_h(mut v, s, w)
+    let low = ask_h(mut v, look, s, w)
     // Only so many are in sight, with the chosen one among them.
     let n = std.num.min(h.items.len(), HINT_ROWS)
     let first = if h.at < n { 0u64 } else { h.at + 1 - n }
@@ -578,31 +605,31 @@ fn draw_hint(mut v: ui.View<Msg>, look: Look, s: State, h: Hint) {
     let tall = std.num.max(n, 1).to_f32() * 30.0 + 12.0 + (if more { 22.0 } else { 0.0 })
     float(mut v, "hint", s.w - w + 12.0, std.f32.max(s.h - low - tall + 6.0, 8.0), w - 24.0, tall) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
-            if h.items.is_empty() { v.row("no", ui.Box { h: px(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "No file has a name like that.", .Fill, type_of(12.5, REGULAR, FAINT)) } }
+            if h.items.is_empty() { v.row("no", ui.Box { h: px(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", "No file has a name like that.", .Fill, type_of(12.5, REGULAR, FAINT)) } }
             for i in first..first + n {
                 let on = i == h.at
                 v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) }) }) { v =>
                     v.on_click(.Chat(.HintDo(i)))
                     if h.slash {
                         let st = type_of(13.0, MEDIUM, if on { 0xffffffu32 } else { TEXT })
-                        let n = std.f32.min(wide(mut v, h.items[i], st) + 2.0, w - 84.0)
-                        line(mut v, "n", h.items[i], px(n), st)
-                        line(mut v, "a", h.about[i], .Fill, type_of(12.5, REGULAR, if on { 0xffd9de } else { FAINT }))
+                        let n = std.f32.min(wide(mut v, look, h.items[i], st, AS_IS) + 2.0, w - 84.0)
+                        line(mut v, look, "n", h.items[i], px(n), st, AS_IS)
+                        line(mut v, look, "a", h.about[i], .Fill, type_of(12.5, REGULAR, if on { 0xffd9de } else { FAINT }), !s.is_our_about(h.items[i], h.about[i]))
                     } else {
                         sign(mut v, look, "i", .File, 16.0, 13.0, if on { 0xffd9de } else { FAINT })
                         let secret = agent.is_secret(h.items[i])
                         let along = s.goes_along(h.items[i])
-                        place(mut v, h.items[i], w - 84.0 - (if secret { 130.0 } else if along { 76.0 } else { 0.0 }), if on { 0xffffffu32 } else { TEXT }, if on { 0xffd9de } else { FAINT })
+                        place(mut v, look, h.items[i], w - 84.0 - (if secret { 130.0 } else if along { 76.0 } else { 0.0 }), if on { 0xffffffu32 } else { TEXT }, if on { 0xffd9de } else { FAINT })
                         if secret || along {
                             v.space()
-                            word(mut v, "along", if secret { "may hold secrets" } else { "goes along" }, type_of(12.0, MEDIUM, if on { 0xffd9de } else if secret { AMBER } else { FAINT }))
+                            word(mut v, look, "along", if secret { "may hold secrets" } else { "goes along" }, type_of(12.0, MEDIUM, if on { 0xffd9de } else if secret { AMBER } else { FAINT }))
                         }
                     }
                 }
                 // A press takes the keyboard from the box, and with it goes the list: waiting for the button to come up is too late.
                 v.on_input { move e => if e.kind is .Down { button: .Left, .. } { .Send(.Chat(.HintDo(i))) } else { .Pass } }
             }
-            if more { v.row("more", ui.Box { h: px(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "${h.at + 1} of ${h.items.len()}", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+            if more { v.row("more", ui.Box { h: px(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", "${h.at + 1} of ${h.items.len()}", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }
@@ -611,7 +638,7 @@ priv const HINT_ROWS: u64 = 9
 
 /// A text to read, over everything.
 fn draw_sheet(mut v: ui.View<Msg>, look: Look, s: State, x: Sheet) {
-    behind(mut v, 0.6)
+    behind(mut v, look, 0.6)
     let w = std.f32.min(SHEET_COLS.to_f32() * 7.5 + 48.0, s.w - 40.0)
     let h = s.sheet_h()
     let (files, tokens) = s.outgoing()
@@ -620,8 +647,8 @@ fn draw_sheet(mut v: ui.View<Msg>, look: Look, s: State, x: Sheet) {
     float(mut v, "sheet", std.f32.round((s.w - w) * 0.5), 50.0, w, h + 90.0) { v =>
         v.col("in", ui.Box { h: .Fill }) { v =>
             v.row("head", ui.Box { h: px(52.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { v =>
-                word(mut v, "t", if x.title.is_empty() { "What is sent" } else { x.title }, type_of(FORM_PT, TITLES, TEXT))
-                line(mut v, "n", if x.title.is_empty() && s.has_guest() { "to ${s.guest_called()}" } else if x.title.is_empty() { "about ${short(tokens)} tokens to ${agent.host_of(s.chat.service.url)}" } else if long { agent.count_of(x.rows.len(), "line") } else { "" }, .Fill, type_of(12.5, REGULAR, FAINT))
+                word(mut v, look, "t", if x.title.is_empty() { "What is sent" } else { x.title }, type_of(FORM_PT, TITLES, TEXT), x.as_is)
+                line(mut v, look, "n", if x.title.is_empty() && s.has_guest() { "to ${s.guest_called()}" } else if x.title.is_empty() { "about ${short(tokens)} tokens to ${agent.host_of(s.chat.service.url)}" } else if long { agent.count_of(x.rows.len(), "line") } else { "" }, .Fill, type_of(12.5, REGULAR, FAINT))
                 icon(mut v, look, "x", .Close, "Close", .Close)
             }
             divider(mut v, "l")

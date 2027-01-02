@@ -11,7 +11,7 @@ pub enum Msg {
     EdgeHold(Option<Side>)
     EdgeTo { x: f32, y: f32 }
     /// The pointer rests on something that has a name.
-    TipOver { label: str, x: f32, top: f32, bottom: f32 }
+    TipOver { label: str, as_is: bool = false, x: f32, top: f32, bottom: f32 }
     TipOut { label: str, x: f32, top: f32 }
     TipNow(u64)
     MenuOpen { x: f32, y: f32, of: MenuOf }
@@ -41,6 +41,8 @@ pub enum Msg {
     Back(BackMsg)
     Basic(BasicMsg)
     Speed(SpeedMsg)
+    /// The language of the window.
+    Speech(SpeechMsg)
     /// About the card in the agent's panel, whatever it asks.
     Card(CardMsg)
     Close
@@ -101,14 +103,16 @@ pub enum Wish {
 }
 
 /// What a menu is about: the text, or something in the tree. "" is the open folder. `Kinds` are the models for the form of an agent, `Checkers` those for the check, `Guest` what a guest lets choose, `Coding` how the
-/// letters of the open file are written, and `Codings` what it can be read as, or saved as. `Far`: pulling and pushing.
+/// letters of the open file are written, and `Codings` what it can be read as, or saved as. `Far`: pulling and pushing. `Tongues`: the languages of
+/// the window.
 @derive(Eq, Show)
-pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs, Models, Talks, Shell, Server, Crew, Kinds, Checkers, Guest, Coding, Codings(bool), Far }
+pub enum MenuOf { Text, Row { rel: str, dir: bool }, Tabs, Models, Talks, Shell, Server, Crew, Kinds, Checkers, Guest, Coding, Codings(bool), Far, Tongues }
 pub struct Menu { pub x: f32, pub y: f32, pub of: MenuOf, pub at: Option<u64> = .None, pub from: u64 = 0 }
 
-/// Something that went wrong, in words. `fine` when it went well. `undo`: a new name, which can be taken back.
+/// Something that went wrong, in words. `fine` when it went well. `undo`: a new name, which can be taken back. `theirs`: what of it isn't ours, as
+/// names of files or what another program said.
 @derive(Eq, Show)
-pub struct Note { pub what: str, pub why: str, pub fine: bool = false, pub undo: bool = false }
+pub struct Note { pub what: str, pub why: str, pub fine: bool = false, pub undo: bool = false, pub theirs: Vec<str> = [] }
 
 @derive(Copy, Eq, Show)
 pub enum Side { Files, Agent, Foot }
@@ -130,7 +134,8 @@ const MID_MIN: f32 = 300.0
 
 pub const WINDOW_MIN: ui.Size = ui.Size { w: 900.0, h: 600.0 }
 
-struct Tip { label: str, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown: bool = false, n: u64 = 0 }
+/// `as_is`: the name isn't one of ours, so it isn't looked up.
+struct Tip { label: str, as_is: bool = false, x: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0, shown: bool = false, n: u64 = 0 }
 
 /// What a tab last asked Git about: its text, and the state of the repository, by their numbers.
 @derive(Copy, Eq)
@@ -341,6 +346,7 @@ pub struct State {
     pub remarks: Remarks = Remarks {}
     pub basics: Basics = Basics {}
     pub speed: Speed = Speed {}
+    pub speech: Speech = Speech {}
 }
 
 // The code's measures

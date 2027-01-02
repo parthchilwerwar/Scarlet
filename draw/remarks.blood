@@ -29,12 +29,12 @@ fn draw_remarks_in(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, w: f32, h:
         let st = type_of(12.0, MEDIUM, if x.sent { FAINT } else { TEXT })
         let words = one_line(x.words)
         v.row_ix(3_000_000 + x.id, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
-            v.row("b", ui.Box { w: px(std.f32.min(wide(mut v, words, st) + 36.0, room)), h: px(CODE_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ink(0x2e282a)), hover_bg: .Some(ink(0x443c3f)), pressed_bg: .Some(ink(0x524a4d)) }) }) { v =>
+            v.row("b", ui.Box { w: px(std.f32.min(wide(mut v, look, words, st, AS_IS) + 36.0, room)), h: px(CODE_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ink(0x2e282a)), hover_bg: .Some(ink(0x443c3f)), pressed_bg: .Some(ink(0x524a4d)) }) }) { v =>
                 if !x.sent { v.on_click(.Remark(.Edit(x.id))) }
                 sign(mut v, look, "i", .Remark, 14.0, 12.0, if x.sent { FAINT } else { AMBER })
-                if room > 28.0 { line(mut v, "t", words, .Fill, st) }
+                if room > 28.0 { line(mut v, look, "t", words, .Fill, st, AS_IS) }
             }
-            v.describe_label("Your remark: ${x.words}")
+            v.describe_label(look.about("Your remark: {}", x.words))
         }
     }
 }
@@ -46,7 +46,7 @@ fn say_button(mut v: ui.View<Msg>, look: Look, move msg: Msg) {
         v.on_click(msg)
         sign(mut v, look, "i", .Remark, 14.0, 12.0, TEXT)
     }
-    v.describe_label("Write a remark")
+    called_out(mut v, look, "Write a remark")
     tip(mut v, "Write a remark (Ctrl+Alt+M)", hot)
 }
 
@@ -62,15 +62,15 @@ fn draw_saying(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Remark) {
     float(mut v, "remark", std.f32.round(s.width_of(.Files) + std.f32.max(std.f32.min(t.gutter(), s.mid_w() - w - 12.0), 12.0)), TABS_H + std.f32.round(y), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
             v.row("line", ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
-                word(mut v, "n", match x.is { .Comes => "+ ${x.line}", .Goes => "− ${x.line}", .Stays => "${x.line}" }, type_of(12.0, MEDIUM, match x.is { .Comes => ADDED, .Goes => GONE, .Stays => NUMBERS }))
-                line(mut v, "q", if x.quote.trim().is_empty() { "An empty line" } else { x.quote.trim() }, .Fill, type_of(12.0, MONO, DIM))
+                word(mut v, look, "n", match x.is { .Comes => "+ ${x.line}", .Goes => "− ${x.line}", .Stays => "${x.line}" }, type_of(12.0, MEDIUM, match x.is { .Comes => ADDED, .Goes => GONE, .Stays => NUMBERS }), AS_IS)
+                line(mut v, look, "q", if x.quote.trim().is_empty() { "An empty line" } else { x.quote.trim() }, .Fill, type_of(12.0, MONO, DIM), !x.quote.trim().is_empty())
                 if !x.loose {
                     icon(mut v, look, "up", .ChevronUp, "The line above (↑)", .Remark(.Step(.Back)), 24.0, 12.0)
                     icon(mut v, look, "down", .ChevronDown, "The line below (↓)", .Remark(.Step(.Ahead)), 24.0, 12.0)
                 }
                 icon(mut v, look, "x", .Close, "Close (Escape)", .Remark(.Close), 24.0, 12.0)
             }
-            field(mut v, look, "q", if x.about.is_empty() { "What about this line?" } else { "What do you say to: ${one_line(x.about)}" }, x.words, .Some(.Remark), { mut v =>
+            field(mut v, look, "q", if x.about.is_empty() { look.said("What about this line?") } else { look.about("What do you say to: {}", one_line(x.about)) }, x.words, .Some(.Remark), { mut v =>
                 v.on_key(.Enter, ui.Mods {}, .Remark(.Keep))
                 v.on_key(.Enter, ui.Mods { cmd: true }, .Remark(.Send))
                 v.on_key(.Escape, ui.Mods {}, .Remark(.Close))
@@ -80,7 +80,7 @@ fn draw_saying(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Remark) {
                 let some = !x.words.trim().is_empty()
                 icon(mut v, look, "keep", .Check, "Keep it and go on reading (Enter)", .Remark(.Keep), 26.0, 14.0, some)
                 icon(mut v, look, "send", .Send, "Send all remarks to the agent (Ctrl+Enter)", .Remark(.Send), 26.0, 14.0)
-            }) { move y => .Remark(.Text(y)) }
+            }, { move y => .Remark(.Text(y)) }, AS_IS)
         }
     }
 }
@@ -102,20 +102,20 @@ fn draw_remarks(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 6.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
             v.row("head", ui.Box { h: px(38.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
                 sign(mut v, look, "i", .Remark, 16.0, 13.0, AMBER)
-                line(mut v, "t", "${agent.count_of(n, "remark")}, not sent yet", .Fill, type_of(12.5, HALF, TEXT))
-                tiny(mut v, "send", "Send", if s.chat.busy { "The agent is at work. Wait for it, or stop it." } else { "The agent proposes again after them" }, .Remark(.Send), !s.chat.busy)
+                line(mut v, look, "t", "${agent.count_of(n, "remark")}, not sent yet", .Fill, type_of(12.5, HALF, TEXT))
+                tiny(mut v, look, "send", "Send", if s.chat.busy { "The agent is at work. Wait for it, or stop it." } else { "The agent proposes again after them" }, .Remark(.Send), !s.chat.busy)
             }
             if !is_tight(s) { for k in 0..std.num.min(n, remarks_most(s)) {
                 let x = all[k]
                 v.row_ix(x.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: row_style(mut v, false) }) { v =>
                     v.on_click(.Remark(.Edit(x.id)))
-                    word(mut v, "n", "${short_name(x.rel, 18)}:${x.line}", type_of(12.0, MEDIUM, if x.loose { FAINT } else { DIM }))
-                    line(mut v, "t", one_line(x.words), .Fill, type_of(12.5, REGULAR, TEXT))
+                    word(mut v, look, "n", "${short_name(x.rel, 18)}:${x.line}", type_of(12.0, MEDIUM, if x.loose { FAINT } else { DIM }), AS_IS)
+                    line(mut v, look, "t", one_line(x.words), .Fill, type_of(12.5, REGULAR, TEXT), AS_IS)
                     icon(mut v, look, "x", .Close, "Throw this remark away", .Remark(.Drop(x.id)), 22.0, 11.0)
                 }
-                v.describe_label("${x.rel}, line ${x.line}: ${x.words}")
+                v.describe_label(look.filled("{}, line {}: {}", [x.rel.clone(), "${x.line}", x.words.clone()]))
             } }
-            if !is_tight(s) && n > remarks_most(s) { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, "t", "and ${n - remarks_most(s)} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+            if !is_tight(s) && n > remarks_most(s) { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", "and ${n - remarks_most(s)} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }

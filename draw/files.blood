@@ -5,7 +5,7 @@ fn draw_files(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.col("files", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
         v.row("head", ui.Box { h: px(TABS_H), gap: 2.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
             let listed = s.git.shown
-            title(mut v, "t", if listed { "Changes" } else if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill)
+            title(mut v, look, "t", if listed { "Changes" } else if s.folder.is_empty() { "Scarlet" } else { s.folder }, .Fill, PANEL_PT, !listed)
             if s.git.now.is_some() { icon(mut v, look, "git", .Branch, if listed { "Back to the files" } else { "List the changes" }, .Git(.Show), 28.0, 16.0, listed) }
             if listed { return }
             if !s.folder.is_empty() { icon(mut v, look, "new", .Plus, "New file", .Files(.New { dir: s.here(), folder: false })) }
@@ -48,12 +48,12 @@ priv fn draw_row(mut v: ui.View<Msg>, look: Look, s: State, r: project.Row, i: u
         sign(mut v, look, "i", if !r.dir { .File } else if r.open { .FolderOpen } else { .Folder }, 16.0, 15.0, if open_here { BLOOD } else { FAINT })
         let kind = s.git.kinds.get_cloned(r.rel)
         // Left out by Git: there, but fainter.
-        line(mut v, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if kind is .Some(k) { colour_of(k) } else if r.ignored { 0x6b6062 } else { DIM }))
+        line(mut v, look, "n", r.name, .Fill, type_of(13.0, if open_here { MEDIUM } else { REGULAR }, if on { TEXT } else if kind is .Some(k) { colour_of(k) } else if r.ignored { 0x6b6062 } else { DIM }), AS_IS)
         if kind is .Some(k) { draw_kind(mut v, look, k, r.dir) }
     }
     v.describe_label(r.name)
     let state = if s.git.kinds.get_cloned(r.rel) is .Some(k) { say_kind(k) } else if r.ignored { "left out by Git" } else { "" }
-    v.describe((if on { ui.SELECTED } else { ui.SELECTABLE }) | (if r.dir && r.open { ui.EXPANDED } else { 0u8 }), if r.dir { "${if r.open { "open folder" } else { "folder" }}${if state.is_empty() { "" } else { ", $state" }}" } else { state })
+    also(mut v, look, (if on { ui.SELECTED } else { ui.SELECTABLE }) | (if r.dir && r.open { ui.EXPANDED } else { 0u8 }), if r.dir { "${if r.open { "open folder" } else { "folder" }}${if state.is_empty() { "" } else { ", $state" }}" } else { state })
     let (rel, dir) = (r.rel.clone(), r.dir)
     // Only presses: what a row listens to doesn't reach the list, and the wheel is for that.
     v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Right, .. } { .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Row { rel: rel.clone(), dir } }) } else { .Pass } }
@@ -63,12 +63,12 @@ const NAMING_H: f32 = 62.0
 
 /// The name of something new, or another name.
 priv fn draw_naming(mut v: ui.View<Msg>, look: Look, n: Naming) {
-    let what = if !n.was.is_empty() { "Rename ${project.name_of(n.was)}" } else if n.folder { "New folder" } else { "New file" }
+    let what = if !n.was.is_empty() { look.about("Rename {}", project.name_of(n.was)) } else { look.said(if n.folder { "New folder" } else { "New file" }) }
     v.col("naming", ui.Box { h: px(NAMING_H), gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 6.0 } }) { v =>
-        line(mut v, "t", if n.dir.is_empty() || !n.was.is_empty() { what } else { "$what in ${n.dir}" }, .Fill, type_of(12.0, MEDIUM, FAINT))
+        line(mut v, look, "t", if n.dir.is_empty() || !n.was.is_empty() { what } else { look.about(if n.folder { "New folder in {}" } else { "New file in {}" }, n.dir) }, .Fill, type_of(12.0, MEDIUM, FAINT), AS_IS)
         field(mut v, look, "q", what, n.text, .Some(if n.folder { .Folder } else { .File }), { mut v =>
             v.on_key(.Enter, ui.Mods {}, .Files(.NameDone))
             v.on_key(.Escape, ui.Mods {}, .Close)
-        }) { move t => .Files(.NameText(t)) }
+        }, { move t => .Files(.NameText(t)) }, AS_IS)
     }
 }

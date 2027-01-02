@@ -121,7 +121,13 @@ fn State.on_room(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
             // What was taken out can still be read.
             if spot is .Step { said, nth } { if said < s.chat.talk.said.len() { if s.chat.talk.said[said].steps[nth].gone { words = s.chat.talk.said[said].steps[nth].result.clone() } } }
             if spot is .Extra { said, nth } { if said < s.chat.talk.said.len() { if s.chat.talk.said[said].extras[nth].gone { words = s.chat.talk.said[said].extras[nth].text.clone() } } }
-            s.read_words(name, words)
+            // A file is called what it is called.
+            let title = match spot {
+                .Extra { .. } => name.clone()
+                .Step { said, nth } => if said < s.chat.talk.said.len() { s.said_of(name, step_theirs(s.chat.talk.said[said].steps[nth])) } else { name.clone() }
+                .Nowhere => s.said_of(name, [if s.who() is .Some(p) { p.name.clone() } else { "" }])
+            }
+            s.read_words(title, words, true)
         }
         .Out(spot) => if !s.drop_unsent(spot) { s.change_spot(spot, true, false) }
         // Otherwise it would be the first to go when room is needed again.
@@ -253,7 +259,7 @@ fn State.heard_size(mut s: State, x: agent.Size) {
     let before = s.size_known()
     s.chat.size = x.clone()
     if x.read == 0 || before.read == x.read { return }
-    s.tell("The model didn't read all of it", "${s.chat.service.called()} left out the beginning: about ${short(x.read)} of ${short(x.sent)} tokens were read. From now on less is sent. ${more_room(x)}")
+    s.tell("The model didn't read all of it", "${s.chat.service.called()} left out the beginning: about ${short(x.read)} of ${short(x.sent)} tokens were read. From now on less is sent. ${more_room(x)}", [s.chat.service.called()])
 }
 /// What the person can do for a model with little room, in the words of the program that runs it.
 fn more_room(x: agent.Size) -> str {

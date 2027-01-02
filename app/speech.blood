@@ -1,0 +1,75 @@
+/// The language of the window. The program goes on thinking in English: what it says is looked up when it is drawn (`draw/kit.blood`), so nothing
+/// but the words on the screen changes. Kept is only the name of the language, in `Prefs.lang`.
+namespace scarlet
+
+pub struct Speech {
+    pub tongue: project.Tongue = project.Tongue.english()
+    /// Goes up with every change of it.
+    pub n: u64 = 0
+    /// The languages there are, each with its name: those of the app's own folder and those that came with the program.
+    pub all: Vec<(str, str)> = []
+    /// Where the second ones are, or "". No project can have any.
+    pub beside: str = ""
+    /// The language that was asked for last, and why it isn't there; "" when nobody has to know.
+    asked: str = ""
+    pub why: str = ""
+}
+
+pub enum SpeechMsg {
+    /// The menu with the languages, under this place.
+    Menu { x: f32, y: f32 }
+    /// "" is English.
+    Choose(str)
+}
+
+/// The person's own come first.
+fn State.word_dirs(s: State) -> [str; 2] { [if s.shelf.is_empty() { "" } else { project.in_dir(s.shelf, "words") }, s.speech.beside.clone()] }
+
+fn State.on_speech(mut s: State, m: SpeechMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Menu { x, y } => {
+            s.look_for_tongues()
+            on(mut s, .MenuOpen { x, y, of: .Tongues }, mut c)
+        }
+        .Choose(id) => {
+            s.menu = .None
+            // The same one once more is read anew: whoever writes the file wants to see it. No language is called so.
+            s.speech.asked = "?"
+            on(mut s, .Settings(.Prefs(Prefs { lang: id.clone(), ..s.settings.prefs.clone() })), mut c)
+        }
+    }
+}
+fn State.look_for_tongues(mut s: State) { s.jobs.push(.Tongues(s.word_dirs())) }
+
+/// After every message: the settings may name another language, from here or from another window.
+fn State.tend_speech(mut s: State) {
+    if s.speech.asked == s.settings.prefs.lang { return }
+    let id = s.settings.prefs.lang.clone()
+    s.speech.asked = id.clone()
+    if id.is_empty() { s.speaks(.Ok(project.Tongue.english())) } else { s.jobs.push(.Speak { dirs: s.word_dirs(), id }) }
+}
+/// The file of a language was read. Without one it is English, and nothing else happens.
+fn State.heard_tongue(mut s: State, id: str, t: std.Result<project.Tongue, str>) { if id == s.speech.asked { s.speaks(t) } }
+priv fn State.speaks(mut s: State, t: std.Result<project.Tongue, str>) {
+    s.speech.n += 1
+    s.speech.why = ""
+    match t {
+        .Ok(x) => s.speech.tongue = x.clone()
+        .Err(why) => {
+            s.speech.tongue = project.Tongue.english()
+            s.speech.why = if why.is_empty() { "Its file isn't there any more: ${s.speech.asked}.txt." } else { why.clone() }
+        }
+    }
+}
+/// At the start, before the window is there: its first picture is in the right language.
+fn State.speak_first(mut s: State, beside: str) needs { std.sys.Fs } {
+    s.speech.beside = beside.clone()
+    s.speech.asked = s.settings.prefs.lang.clone()
+    if !s.speech.asked.is_empty() { s.speaks(project.tongue_from(s.word_dirs(), s.speech.asked)) }
+}
+/// Words of ours for a place that isn't drawn: what the system shows, or what is searched in.
+fn State.said(s: State, words: str) -> str { s.speech.tongue.said(words) }
+/// The same with words of theirs in them, which stay as they are.
+fn State.said_of(s: State, words: str, theirs: [str]) -> str { s.speech.tongue.said_of(words, theirs) }
+/// What the chosen language is called.
+fn State.tongue_name(s: State) -> str { if s.speech.tongue.id.is_empty() { "English" } else { s.speech.tongue.name.clone() } }

@@ -8,6 +8,11 @@ fn fonts_dir() -> str needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists(beside) ?? false { beside } else { "fonts" }
 }
 
+/// The languages that came with the program, beside it. Only there: the folder that it is started from may be somebody's project.
+priv fn words_beside() -> str needs { std.sys.Process } {
+    if project.dir_of(std.sys.Process.self_path() ?? "") is .Some(d) { project.in_dir(d, "words") } else { "" }
+}
+
 /// Before the window opens, so that already its first picture has them.
 fn set_type(mut r: ui.app.Runner<ui.app.Main, Msg>, dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     for (face, weight, file) in [(TITLES, 0u8, "instrument-serif"), (REGULAR, 0, "geist-regular"), (MEDIUM, 1, "geist-medium"), (HALF, 2, "geist-half"), (MONO, 0, "geist-mono-regular")] {
@@ -295,6 +300,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         s.now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
         s.chat.service = to.clone()
         s.recall(settings_text(s.shelf), from_env())
+        s.speak_first(words_beside())
         s.look_for_crew()
         s.look_for_deeds()
         let none = ui.Cmds.new<Msg>()
@@ -366,6 +372,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         }
         look.k = s.scale * zoomed.to_f32() / 100.0
         look.low = s.h < 470.0
+        look.heed(s)
         if turns < first { r.wake_now() }
         // On X11 a key that comes in just while a picture is handed over is noticed only at the next wake: about one in a thousand stood still
         // until the caret blinked. So after each picture the window looks three times by itself, which costs nothing when there is nothing.

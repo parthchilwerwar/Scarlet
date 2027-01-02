@@ -122,7 +122,7 @@ pub enum ChatMsg {
     TurnCode(u64, u64)
     TurnSteps(u64)
     /// Any other text to read in full.
-    Read { title: str, text: str }
+    Read { title: str, text: str, as_is: bool = false }
     Turn(f32)
     Heard(agent.News)
 }
@@ -412,7 +412,7 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             }
             s.sheet = .Some(Sheet { rows: rows_in(agent.sent_words(t, s.hands(0), s.who(), s.lore_now(), s.bounds())) })
         }
-        .Read { title, text: x } => s.read_words(title, x)
+        .Read { title, text: x, as_is } => s.read_words(title, x, as_is)
         .TurnCode(i, k) => s.turn_code(i, k)
         .TurnSteps(i) => s.turn_steps(i)
         .Turn(dy) => {
@@ -430,13 +430,25 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
 
 /// A text to read, over the window.
 /// Without a title it is what would be sent.
-pub struct Sheet { pub title: str = "", pub rows: Vec<str>, pub top: f32 = 0.0 }
+/// `as_is`: its title isn't ours, as the name of a helper.
+pub struct Sheet { pub title: str = "", pub as_is: bool = false, pub rows: Vec<str>, pub top: f32 = 0.0 }
 pub const SHEET_ROW: f32 = 18.0
 pub const SHEET_COLS: u64 = 100
 pub fn State.sheet_h(s: State) -> f32 { std.f32.max(s.h - 190.0, 100.0) }
-fn State.read_words(mut s: State, title: str, words: str) {
+/// What isn't ours in the words of a step: its files, its command and what it looked for.
+fn step_theirs(t: agent.Step) -> Vec<str> {
+    match t.want() {
+        .Read { rel, .. } | .Edit { rel, .. } | .Make { rel, .. } | .Remove { rel } | .Problems { rel } => [rel]
+        .Move { rel, to } => [rel, to]
+        .List { folder } => [folder]
+        .Search { folder, words } => [agent.in_marks(words), folder]
+        .Run { command, .. } => [agent.in_marks(command)]
+        _ => []
+    }
+}
+fn State.read_words(mut s: State, title: str, words: str, as_is: bool = false) {
     s.hush()
-    s.sheet = .Some(Sheet { title: title.clone(), rows: rows_in(words) })
+    s.sheet = .Some(Sheet { title: title.clone(), as_is, rows: rows_in(words) })
 }
 /// Its lines, the long ones broken.
 priv fn rows_in(words: str) -> Vec<str> {
@@ -640,7 +652,7 @@ priv fn State.heard_reply(mut s: State, move n: agent.News) {
                 // The menu has other services to choose from.
                 if s.menu is .Some(m) { if m.of is .Models && !s.settings.mine.is_empty() { return } }
                 if s.menu is .Some(m) { if m.of is .Models | .Kinds | .Checkers { s.menu = .None } }
-                s.tell(what, why)
+                s.tell(what, why, trouble_theirs(.Some(t.clone()), s.chat.service))
             }
         }
         .Model { no, name } => if s.chat.busy && no == s.chat.no { s.model_heard(name) }

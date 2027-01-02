@@ -8,7 +8,7 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             let out: Vec<Choice> = []
             for i in 0..s.tabs.len() {
                 let t = s.tabs[i]
-                out.push(Choice { label: t.name.clone(), msg: .Tab(i), sign: .Some(if t.is_unsaved() { .Pencil } else { .File }) })
+                out.push(Choice { label: t.name.clone(), as_is: true, msg: .Tab(i), sign: .Some(if t.is_unsaved() { .Pencil } else { .File }) })
             }
             out
         }
@@ -22,13 +22,13 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
             if s.chat.models.is_empty() { out.push(Choice { label: "Looking for models", msg: .Close, line: true, quiet: true }) }
             for i in 0..std.num.min(s.chat.models.len(), std.num.max(((s.h - 260.0) / 30.0).to_u64(), 1)) {
                 let m = s.chat.models[i].clone()
-                out.push(Choice { label: m.clone(), msg: .Crew(.Model(m.clone())), sign: if m == had { .Some(.Check) } else { .None }, line: i == 0 })
+                out.push(Choice { label: m.clone(), as_is: true, msg: .Crew(.Model(m.clone())), sign: if m == had { .Some(.Check) } else { .None }, line: i == 0 })
             }
             out
         }
         .Talks => if s.chat.earlier.is_empty() { [Choice { label: "No earlier chats", msg: .Close }] } else {
             let out: Vec<Choice> = []
-            for (id, title) in s.chat.earlier { out.push(Choice { label: title.clone(), msg: .Chat(.Open(id.clone())), sign: if id == s.chat.talk.id { .Some(.Check) } else { .None } }) }
+            for (id, title) in s.chat.earlier { out.push(Choice { label: title.clone(), as_is: true, msg: .Chat(.Open(id.clone())), sign: if id == s.chat.talk.id { .Some(.Check) } else { .None } }) }
             out
         }
         .Shell => [
@@ -40,6 +40,7 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
         .Coding => coding_choices(s)
         .Codings(save) => codings_choices(s, save)
         .Far => far_choices(s)
+        .Tongues => tongue_choices(s)
         .Text => {
             let out: Vec<Choice> = [
                 Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
@@ -70,31 +71,35 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
 const ASK_W: f32 = 420.0
 
 fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
-    behind(mut v, 0.6)
+    behind(mut v, look, 0.6)
     let unsaved: Vec<str> = []
     for t in s.tabs { if t.is_unsaved() { unsaved.push(t.name.clone()) } }
-    let (name, words, yes, no) = match a {
-        .Tab(id) => ("Save ${if s.tab_of(id) is .Some(i) { s.tabs[i].name.clone() } else { "it" }}?", "What you changed is lost if you don't save it.", "Save", "Don't save")
-        .All => if unsaved.len() == 1 { ("Save ${unsaved[0]}?", "What you changed is lost if you don't save it.", "Save", "Don't save") } else {
-            ("Save ${unsaved.len()} files?", "${std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")}${if unsaved.len() > 6 { " and others" } else { "" }}. What you changed in them is lost if you don't save it.", "Save all", "Don't save")
+    // Title and words as they are read: a name in them stays as it is.
+    let lost = look.said("What you changed is lost if you don't save it.")
+    let (name, words, yes, no): (str, str, str, str) = match a {
+        .Tab(id) => (if s.tab_of(id) is .Some(i) { look.about("Save {}?", s.tabs[i].name) } else { look.said("Save it?") }, lost, "Save", "Don't save")
+        .All => if unsaved.len() == 1 { (look.about("Save {}?", unsaved[0]), lost, "Save", "Don't save") } else {
+            let some = std.text.join(unsaved[0..std.num.min(unsaved.len(), 6)].to_vec(), ", ")
+            (look.said("Save ${unsaved.len()} files?"), look.about(if unsaved.len() > 6 { "{} and others. What you changed in them is lost if you don't save it." } else { "{}. What you changed in them is lost if you don't save it." }, some), "Save all", "Don't save")
         }
-        .Delete { rel, dir, link } => ("Delete ${project.name_of(rel)}?", if link { "Only the link is deleted, not what it leads to." } else if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }, "Delete", "")
-        .Unfit { tab, at, .. } => unfit_words(s, tab, at)
-        .Persona(id) => ("Delete ${if s.persona(id) is .Some(p) { p.name } else { "it" }}?", "Its instructions are deleted for good. The chats stay.", "Delete", "")
-        .Deed(x) => ("Delete /$x?", "What you wrote for it is deleted for good.", "Delete", "")
-        .Form => ("Save this ${if s.is_deed_form() { "command" } else { "agent" }}?", "What you wrote is lost if you don't save it.", "Save", "Don't save")
-        .Service(id) => ("Remove ${if s.owned(id) is .Some(x) { called(x) } else { "it" }}?", if s.owned(id) is .Some(x) { if s.shares_door(x.url, id) is .Some(y) { "Its key stays, because ${called(y)} at the same address needs it." } else { "Its key is forgotten too. Your chats and agents stay." } } else { "" }, "Remove", "")
-        .Setup => ("Save this service?", "What you changed is lost if you don't save it.", "Save", "Don't save")
+        .Delete { rel, dir, link } => (look.about("Delete {}?", project.name_of(rel)), look.said(if link { "Only the link is deleted, not what it leads to." } else if dir { "The folder and everything in it is deleted for good." } else { "The file is deleted for good." }), "Delete", "")
+        .Unfit { tab, at, .. } => unfit_words(look, s, tab, at)
+        .Persona(id) => (if s.persona(id) is .Some(p) { look.about("Delete {}?", p.name) } else { look.said("Delete it?") }, look.said("Its instructions are deleted for good. The chats stay."), "Delete", "")
+        .Deed(x) => (look.about("Delete {}?", "/$x"), look.said("What you wrote for it is deleted for good."), "Delete", "")
+        .Form => (look.said("Save this ${if s.is_deed_form() { "command" } else { "agent" }}?"), look.said("What you wrote is lost if you don't save it."), "Save", "Don't save")
+        .Service(id) => if s.owned(id) is .Some(x) { (look.about("Remove {}?", called(x)), if s.shares_door(x.url, id) is .Some(y) { look.about("Its key stays, because {} at the same address needs it.", called(y)) } else { look.said("Its key is forgotten too. Your chats and agents stay.") }, "Remove", "") } else { (look.said("Remove it?"), "", "Remove", "") }
+        .Setup => (look.said("Save this service?"), lost, "Save", "Don't save")
     }
     let grave = a is .Delete { .. } | .Persona(_) | .Service(_) | .Deed(_)
-    let high: f32 = if wide(mut v, words, type_of(13.0, REGULAR, DIM)) > ASK_W - 40.0 { 178.0 } else { 156.0 }
+    let rows = rows_of(mut v, words, ASK_W - 40.0, ui.Font.sized(13.0, REGULAR)).len()
+    let high: f32 = if rows < 2 { 156.0 } else { 178.0 + (rows - 2).to_f32() * 19.0 }
     float(mut v, "ask", (s.w - ASK_W) * 0.5, std.f32.round(s.h * 0.3), ASK_W, high) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { v =>
             v.row("head", ui.Box { gap: 10.0, align: .Center }) { v =>
                 sign(mut v, look, "i", if grave { .Trash } else if a is .Form | .Setup { .Spark } else { .File }, 20.0, 18.0, if grave { BRIGHT } else { DIM })
-                title(mut v, "t", name, .Fill, FORM_PT)
+                title(mut v, look, "t", name, .Fill, FORM_PT, AS_IS)
             }
-            lines(mut v, "w", words, type_of(13.0, REGULAR, DIM))
+            lines(mut v, look, "w", words, type_of(13.0, REGULAR, DIM), AS_IS)
             v.space()
             v.row("deeds", ui.Box { gap: 8.0, align: .Center }) { v =>
                 if !no.is_empty() { pill(mut v, look, "no", no, .Files(.No)) }
@@ -110,15 +115,16 @@ fn draw_ask(mut v: ui.View<Msg>, look: Look, s: State, a: Ask) {
 fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
     let w = std.f32.min(380.0, s.mid_w() - 32.0)
     let undo = n.undo && s.can_unname()
+    let (what, why) = (look.said_of(n.what, n.theirs), look.said_of(n.why, n.theirs))
     // As high as its words, for what is cut off can't be read anywhere else.
-    let head = rows_of(mut v, n.what, w - 90.0, ui.Font.sized(13.0, HALF)).len().to_f32() * 18.0
-    let h = std.f32.clamp(30.0 + head + rows_of(mut v, n.why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0)) + if undo { 38.0 } else { 0.0 }
+    let head = rows_of(mut v, what, w - 90.0, ui.Font.sized(13.0, HALF)).len().to_f32() * 18.0
+    let h = std.f32.clamp(30.0 + head + rows_of(mut v, why, w - 90.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0, 84.0, std.f32.max(s.h * 0.6, 84.0)) + if undo { 38.0 } else { 0.0 }
     float(mut v, "note", s.width_of(.Files) + s.mid_w() - w - 16.0, s.floor() - h - 12.0, w, h) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
             sign(mut v, look, "i", if n.fine { .Check } else { .Warning }, 20.0, 17.0, if n.fine { ADDED } else { AMBER })
             v.col("t", ui.Box { gap: 3.0 }) { v =>
-                lines(mut v, "a", n.what, type_of(13.0, HALF, TEXT))
-                lines(mut v, "b", n.why, type_of(12.5, REGULAR, DIM))
+                lines(mut v, look, "a", what, type_of(13.0, HALF, TEXT), AS_IS)
+                lines(mut v, look, "b", why, type_of(12.5, REGULAR, DIM), AS_IS)
                 if undo {
                     gap(mut v, "u", 2.0)
                     v.row("undo", ui.Box { h: px(30.0), align: .Center }) { v => pill(mut v, look, "b", "Take it back", .Serve(.Unname)) }
@@ -135,15 +141,15 @@ fn draw_page(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     match t.page {
         .Text | .Large(_) => draw_editor(mut v, look, s, t)
         .Waiting => v.col("code", ui.Box { h: .Fill }) { _v => }
-        .Binary(len) => empty(mut v, look, "code", s.mid_w(), .Info, "This is not a text file", "${t.name} is ${size_of(len)} of something else, so it is not shown here.") { _v => }
-        .Failed(why) => empty(mut v, look, "code", s.mid_w(), .Warning, "${t.name} can't be shown", why) { _v => }
+        .Binary(len) => empty(mut v, look, "code", s.mid_w(), .Info, look.said("This is not a text file"), look.filled("{} is {} of something else, so it is not shown here.", [t.name.clone(), size_of(len)]), { _v => }, false, AS_IS)
+        .Failed(why) => empty(mut v, look, "code", s.mid_w(), .Warning, look.about("{} can't be shown", t.name), look.said(why), { _v => }, false, AS_IS)
     }
 }
 fn size_of(n: u64) -> str { if n >= 1_000_000 { "${n / 1_000_000} MB" } else if n >= 1000 { "${n / 1000} KB" } else { "$n bytes" } }
 
 /// What has to be known about the open file.
 fn draw_state(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
-    if t.page is .Large(len) { banner(mut v, look, s, "This file is ${size_of(len)}. Its beginning is shown, read-only.", false) } else if t.clash.is_some() { banner(mut v, look, s, "${t.name} changed on the disk.", true) } else if t.gone { banner(mut v, look, s, "${t.name} was deleted on the disk. Saving brings it back.", false) } else if !t.is_proposed() { draw_starting(mut v, look, s) }
+    if t.page is .Large(len) { banner(mut v, look, s, look.said("This file is ${size_of(len)}. Its beginning is shown, read-only."), false) } else if t.clash.is_some() { banner(mut v, look, s, look.about("{} changed on the disk.", t.name), true) } else if t.gone { banner(mut v, look, s, look.about("{} was deleted on the disk. Saving brings it back.", t.name), false) } else if !t.is_proposed() { draw_starting(mut v, look, s) }
 }
 
 /// A line about the open file, over the foot of its text.
@@ -155,11 +161,11 @@ priv fn banner(mut v: ui.View<Msg>, look: Look, s: State, words: str, choose: bo
         }
     }
 }
-/// Words over the foot of the text, and behind them what can be pressed. `room` is what all but the words needs. Where they don't fit beside that they stand over
+/// Words over the foot of the text, as they are read, and behind them what can be pressed. `room` is what all but the words needs. Where they don't fit beside that they stand over
 /// it, in as many lines as they need: nobody can say yes to what can't be read.
 fn foot_card(mut v: ui.View<Msg>, look: Look, s: State, key: str, what: Sign, rgb: u32, words: str, room: f32, body: (mut ui.View<Msg>) -> ()) {
     let st = type_of(13.0, MEDIUM, TEXT)
-    let (full, most, asks) = (wide(mut v, words, st) + room, s.mid_w() - 32.0, room > 60.0)
+    let (full, most, asks) = (wide(mut v, look, words, st, AS_IS) + room, s.mid_w() - 32.0, room > 60.0)
     let high = full > most
     let w = std.f32.min(full, most)
     let h: f32 = if high { 26.0 + rows_of(mut v, words, w - 56.0, st.font).len().to_f32() * 19.0 + if asks { 40.0 } else { 0.0 } } else { 46.0 }
@@ -167,7 +173,7 @@ fn foot_card(mut v: ui.View<Msg>, look: Look, s: State, key: str, what: Sign, rg
         if !high {
             v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
                 sign(mut v, look, "i", what, 18.0, 16.0, rgb)
-                line(mut v, "t", words, .Fill, st)
+                line(mut v, look, "t", words, .Fill, st, AS_IS)
                 body(mut v)
             }
             return
@@ -175,7 +181,7 @@ fn foot_card(mut v: ui.View<Msg>, look: Look, s: State, key: str, what: Sign, rg
         v.col("in", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 8.0 } }) { v =>
             v.row("say", ui.Box { gap: 8.0 }) { v =>
                 sign(mut v, look, "i", what, 18.0, 16.0, rgb)
-                lines(mut v, "t", words, st)
+                lines(mut v, look, "t", words, st, AS_IS)
             }
             if asks { v.row("do", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
                 v.space()

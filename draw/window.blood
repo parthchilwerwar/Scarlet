@@ -27,7 +27,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             if s.tabs[s.at].quick is .Some(q) { draw_quick(mut v, look, s, s.tabs[s.at], q) }
             if s.tabs[s.at].saying is .Some(x) { draw_saying(mut v, look, s, s.tabs[s.at], x) }
             if s.serve.card is .Some(x) { draw_card(mut v, look, s, s.tabs[s.at], x) }
-            if s.serve.list is .Some(l) { draw_offers(mut v, s, s.tabs[s.at], l) }
+            if s.serve.list is .Some(l) { draw_offers(mut v, look, s, s.tabs[s.at], l) }
         }
         draw_basics(mut v, look, s)
         draw_back(mut v, look, s)
@@ -164,8 +164,8 @@ priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
     // Named by its number, so that it stays the same one while it is pulled along.
     v.stack_ix(id, ui.Box { w: px(p.w), h: px(30.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { white(if held { 0.17 } else { 0.12 }) } else { clear() }), clip_children: true }) }) { v =>
         let hot = v.hover_within(v.scope_id())
-        unseen(mut v, "b", t.name, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(clear()) }, .Tab(i))
-        chosen(mut v, on, if t.gone { "deleted on disk" } else if t.clash.is_some() { "changed on disk" } else if t.fate is .Goes { "to be deleted" } else if t.is_proposed() { "changes to review" } else if t.is_unsaved() { "not saved" } else { "" })
+        unseen(mut v, look, "b", t.name, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.05)), pressed_bg: .Some(clear()) }, .Tab(i), AS_IS)
+        chosen(mut v, look, on, if t.gone { "deleted on disk" } else if t.clash.is_some() { "changed on disk" } else if t.fate is .Goes { "to be deleted" } else if t.is_proposed() { "changes to review" } else if t.is_unsaved() { "not saved" } else { "" })
         let start = (i - p.first).to_f32() * (p.w + TAB_GAP)
         v.on_input { move e => match e.kind {
             .Down { button: .Left, .. } => .Send(.Files(.Hold(.Some(id))))
@@ -176,7 +176,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
         } }
         v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
             sign(mut v, look, "i", if t.gone || t.clash.is_some() { .Warning } else if t.fate is .Goes { .Trash } else if t.is_proposed() { .Spark } else { .File }, 16.0, 14.0, if t.gone || t.clash.is_some() { AMBER } else if on { TEXT } else { FAINT })
-            line(mut v, "n", t.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+            line(mut v, look, "n", t.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), AS_IS)
             v.stack("x", ui.Box { w: px(22.0), h: px(22.0) }) { v =>
                 if hot || !t.is_unsaved() {
                     if hot || on { icon(mut v, look, "c", .Close, "Close tab", .Files(.CloseTab(id)), 22.0, 12.0) }
@@ -213,26 +213,26 @@ priv struct StatusBar {
     speed: str = ""
 }
 /// How wide all of it is.
-priv fn StatusBar.takes(b: StatusBar, mut v: ui.View<Msg>, s: State, t: Tab) -> f32 {
+priv fn StatusBar.takes(b: StatusBar, mut v: ui.View<Msg>, look: Look, s: State, t: Tab) -> f32 {
     let (st, strong) = (type_of(12.0, REGULAR, FAINT), type_of(12.0, MEDIUM, FAINT))
     // With the space between what is left and what is right.
-    let all = 14.0 + branch_w(mut v, s, b.name, b.apart)
-    for x in [b.at.clone(), b.cursors.clone(), b.many.clone(), b.indent.clone(), b.ends.clone(), b.speed.clone(), if t.doc.locked { "Read-only" } else { "" }] { if !x.is_empty() { all += 14.0 + wide(mut v, x, st) } }
+    let all = 14.0 + branch_w(mut v, look, s, b.name, b.apart)
+    for x in [b.at.clone(), b.cursors.clone(), b.many.clone(), b.indent.clone(), b.ends.clone(), b.speed.clone(), if t.doc.locked { "Read-only" } else { "" }] { if !x.is_empty() { all += 14.0 + wide(mut v, look, x, st) } }
     if !b.at.is_empty() { all += 12.0 }
     let (wrong, careful) = t.count_faults()
     if wrong + careful > 0 { all += 22.0 }
-    for n in [wrong, careful] { if n > 0 { all += 22.0 + wide(mut v, "$n", strong) } }
+    for n in [wrong, careful] { if n > 0 { all += 22.0 + wide(mut v, look, "$n", strong) } }
     if b.marks && !t.marks.is_empty() && !t.is_proposed() {
         let (more, less) = t.marked_lines()
         all += 26.0
-        for n in [more, less] { if n > 0 { all += 3.0 + wide(mut v, "+$n", strong) } }
+        for n in [more, less] { if n > 0 { all += 3.0 + wide(mut v, look, "+$n", strong) } }
     }
-    if b.coding && !t.path.is_empty() { all += 26.0 + wide(mut v, t.coding.name().0, st) }
-    if s.server_words(b.brief) is .Some((words, what)) { all += 26.0 + wide(mut v, words, st) + (if what.is_some() { 19.0 } else { 0.0 }) }
+    if b.coding && !t.path.is_empty() { all += 26.0 + wide(mut v, look, t.coding.name().0, st) }
+    if s.server_words(look, b.brief) is .Some((words, what)) { all += 26.0 + wide(mut v, look, words, st, AS_IS) + (if what.is_some() { 19.0 } else { 0.0 }) }
     all
 }
 /// All of it while there is room. Else what is as always is left out first, then long words get shorter, and what can be asked for in another place goes last.
-priv fn fit_bar(mut v: ui.View<Msg>, s: State, t: Tab) -> StatusBar {
+priv fn fit_bar(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) -> StatusBar {
     let d = t.doc
     let line = d.buf.line_of(d.sel.caret)
     // Of all the cursors.
@@ -251,7 +251,7 @@ priv fn fit_bar(mut v: ui.View<Msg>, s: State, t: Tab) -> StatusBar {
     }
     let room = s.mid_w() - 28.0
     for step in 0u64..13 {
-        if b.takes(mut v, s, t) <= room { break }
+        if b.takes(mut v, look, s, t) <= room { break }
         match step {
             0 => b.indent = ""
             1 => if !d.crlf { b.ends = "" }
@@ -276,35 +276,35 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
         let st = type_of(12.0, REGULAR, FAINT)
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
             let t = s.tabs[s.at]
-            let b = fit_bar(mut v, s, t)
+            let b = fit_bar(mut v, look, s, t)
             draw_branch(mut v, look, s, b.name)
             draw_apart(mut v, look, s, b.apart)
-            if !b.at.is_empty() { draw_position(mut v, b.at) }
-            if !b.cursors.is_empty() { word(mut v, "cursors", b.cursors, type_of(12.0, REGULAR, DIM)) }
-            if !b.many.is_empty() { word(mut v, "many", b.many, st) }
+            if !b.at.is_empty() { draw_position(mut v, look, b.at) }
+            if !b.cursors.is_empty() { word(mut v, look, "cursors", b.cursors, type_of(12.0, REGULAR, DIM)) }
+            if !b.many.is_empty() { word(mut v, look, "many", b.many, st) }
             draw_counted(mut v, look, t)
             v.space()
-            if b.marks { draw_marked(mut v, t) }
-            if t.doc.locked { word(mut v, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
-            if !b.indent.is_empty() { word(mut v, "indent", b.indent, st) }
-            if !b.ends.is_empty() { word(mut v, "ends", b.ends, st) }
-            if b.coding { draw_coding(mut v, s, t) }
+            if b.marks { draw_marked(mut v, look, t) }
+            if t.doc.locked { word(mut v, look, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
+            if !b.indent.is_empty() { word(mut v, look, "indent", b.indent, st) }
+            if !b.ends.is_empty() { word(mut v, look, "ends", b.ends, st) }
+            if b.coding { draw_coding(mut v, look, s, t) }
             draw_server(mut v, look, s, b.brief)
-            draw_speed(mut v, b.speed)
+            draw_speed(mut v, look, b.speed)
         } else {
             draw_branch(mut v, look, s, 180.0)
             draw_apart(mut v, look, s, true)
             v.space()
-            draw_speed(mut v, s.speed_words())
+            draw_speed(mut v, look, s.speed_words())
         }
     }
 }
 
 /// From a key to its letter, and the memory, for who wants to see them.
-priv fn draw_speed(mut v: ui.View<Msg>, words: str) {
+priv fn draw_speed(mut v: ui.View<Msg>, look: Look, words: str) {
     if words.is_empty() { return }
     let hot = v.hover_within(v.scope_id().child("speed"))
-    word(mut v, "speed", words, type_of(12.0, REGULAR, FAINT))
+    word(mut v, look, "speed", words, type_of(12.0, REGULAR, FAINT))
     tip(mut v, SPEED_TIP, hot)
 }
 

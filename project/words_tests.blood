@@ -1,0 +1,125 @@
+/// The words of another language, without a window.
+namespace scarlet.project
+
+/// How many sentences it has.
+pub fn Tongue.len(t: Tongue) -> u64 { t.exact.len() + t.patterns.len() }
+/// "zz" with these lines.
+fn tongue_of(all: str) -> Tongue { tongue_in("zz", all) ?? Tongue.english() }
+/// Why the only line of it isn't used.
+priv fn refused(l: str) -> str {
+    let t = tongue_of(l)
+    if t.len() > 0 { return "used" }
+    if t.bad.is_empty() { "" } else { t.bad[0].1.clone() }
+}
+
+test "a file of words: comments, empty lines, a name, and = inside of them" {
+    let t = tongue_of("\u{feff}# Scarlet\r\n# name: Zett\r\n\r\nSave = evaS\r\nno words here\r\nNot yet = \r\n = nothing\r\nSet A\\=1 first = tsrif 1\\=A teS\r\n#Close = esolC\r\n")
+    assert t.name == "Zett" && t.id == "zz"
+    assert t.len() == 2 && t.bad.is_empty()
+    assert t.said("Save") == "evaS"
+    assert t.said("Set A=1 first") == "tsrif 1=A teS"
+    // What isn't in it stays, to the letter.
+    for x in ["Close", "save", "Save ", "", "Not yet"] { assert t.said(x) == x }
+    // The first of two lines counts.
+    assert tongue_of("Save = one\nSave = two").said("Save") == "one"
+    assert tongue_of("# name: \u{202e}x\nSave = y").name == "zz"
+    assert Tongue.english().said("Save") == "Save"
+}
+
+test "holes keep what stands in them, in any order" {
+    let t = tongue_of("{} files changed = changed are {} files\n{1} of {2} = from {2} the {1}\n{} files = FILES {}\nCopy {} to {} = {2} <- {1}\nAll {} models = {} {1}!\n{2} before {1} = {1}|{2}")
+    assert t.bad.is_empty()
+    assert t.said("12 files changed") == "changed are 12 files"
+    assert t.said("3 of 7") == "from 7 the 3"
+    // The one with more fixed letters goes first, wherever it stands.
+    assert t.said("12 files") == "FILES 12"
+    assert t.said("Copy a.rs to b.rs") == "b.rs <- a.rs"
+    assert t.said("All Save models") == "Save Save!"
+    assert t.said("one before two") == "two|one"
+    // Each hole has something in it.
+    assert t.said(" files changed") == " files changed"
+}
+
+test "what would be found everywhere, or would lose something, isn't used" {
+    let little = "There is too little around its holes"
+    assert refused("{} = x{}") == little && refused("{}: {} = {1} {2}") == little && refused("({}) a = {}") == little && refused("{} + - {} = {} {}") == little
+    assert refused("{}{} files = {} {}") == "Two holes stand side by side"
+    assert refused("Delete {}? = Delete it?") == "A hole is missing on the right"
+    assert refused("Delete it? = Delete {}?") == "There is a hole on the right that isn't on the left"
+    assert refused("Delete {}? = Delete {2}?") == "There is a hole on the right that isn't on the left"
+    assert refused("Move {1} to {1} = {1}") == "A hole has the same number as another one"
+    for x in ["Save = Sa\u{202e}ve", "Save = Sa\u{200b}\u{2066}ve", "Save = a\tb", "Save = \u{f0000}"] { assert refused(x) == "It has letters that nobody can see, or that turn the others round" }
+    assert refused("Save = ${"x".repeat(2_001)}") == "It is too long" && refused("Say {} = ${"{1} ".repeat(30)}") == "It is too long"
+    // Letters of Arabic and Hindi need marks that nobody sees.
+    assert tongue_of("Save = \u{645}\u{200c}\u{645}").len() == 1
+    assert tongue_of("{} of {} = {1}/{2}").said("3 of 7") == "3/7"
+}
+
+test "a broken or much too long file ends nothing" {
+    assert tongue_in("zz", "a".repeat(WORDS_MOST + 1)).is_none()
+    assert tongue_in("zz", "\n".repeat(WORD_LINES + 5)).is_none()
+    for x in ["", "=", " = ", "{", "{} =", "= {}", "{999} x = {999}", "{1 = 1}", "}{ = }{", "\\= = \\=", "# name:", "#", "\u{0} = \u{0}", "“ = „"] { for w in ["", "Save", "{", "”", "a b. C d? E", "\n\n", "é"] {
+        let t = tongue_of(x)
+        assert t.said(w) == w
+    } }
+    let t = tongue_of("Save = S")
+    let long = "Save. ".repeat(4_000)
+    assert t.said(long) == long
+}
+
+test "a text of several sentences is looked up sentence by sentence" {
+    let t = tongue_of("The file is gone. = A.\nTry it again. = B.\nFirst this. Then that. = C.\n{} was not saved. = D {}.\nWhat now? = E?")
+    assert t.said("The file is gone. Try it again.") == "A. B."
+    assert t.said("First this. Then that. What now?") == "C. E?"
+    assert t.said("The file is gone. Nobody knows why. Try it again.") == "A. Nobody knows why. B."
+    assert t.said("The file is gone.\nTry it again.") == "A.\nB."
+    assert t.said("\n\nThe file is gone.\n") == "\n\nA.\n"
+    // A hole never holds two sentences.
+    assert t.said_of("Try it again. a.rs was not saved.", ["a.rs"]) == "B. D a.rs."
+    assert t.said("What now? Mine.rs was not saved.") == "E? D Mine.rs."
+}
+
+test "what stands between quotation marks, and what is said to be theirs, is never looked up" {
+    let t = tongue_of("Save = S\nRun {} now = R {}\nOpen it. = O.\n{} and {} more = {1} + {2}\nDelete {}? = D {}?\n{} says: {} = {1}: {2}\nClose = C\nYes = Y")
+    assert t.said("Run “Save” now") == "R “Save”"
+    assert t.said("Run “a and 3 more” now") == "R “a and 3 more”"
+    assert t.said("“a and 3 more”") == "“a and 3 more”"
+    assert t.said("“Open it. Open it.”") == "“Open it. Open it.”"
+    for name in ["Save", "Save and 3 more", "Yes. Close", "Open it. Open it.", "Delete Save?", "{1}", "\u{f0000}"] {
+        let it: [str; 1] = [name.clone()]
+        assert unmarked(t.said(with_marks("Delete {}?")), it) == "D $name?"
+        if !has_mark(name) { assert t.said_of("Delete $name?", it) == "D $name?" }
+        assert t.said_of(name, it) == name
+        assert with_holes("Delete {}?", it) == "Delete $name?"
+    }
+    assert t.said_of("Close says: Save", ["Close", "Save"]) == "Close: Save"
+    // A name inside of another word isn't it, and one that isn't there changes nothing.
+    assert t.said_of("Save", ["av", ""]) == "S"
+    // More names than there are marks.
+    let many: Vec<str> = []
+    for i in 0..200 { many.push("n$i") }
+    assert t.said_of("Delete n199?", many) == "D n199?" && t.said_of("Delete n3?", many) == "D n3?"
+}
+
+test "languages are found beside the program and in the app's own folder, which comes first" {
+    provide { std.sys.MemFs } {
+        for d in ["/own", "/with"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/own/zz.txt", "# name: Mine\nSave = mine")?
+        std.sys.write_text("/with/zz.txt", "# name: Theirs\nSave = theirs")?
+        std.sys.write_text("/with/yy.txt", "\u{feff}# words\n# name: 中文\nSave = 保存")?
+        for no in ["template.txt", "a b.txt", "zz.md", ".txt", "x.y.txt"] { std.sys.write_text("/with/$no", "Save = no")? }
+        std.sys.Fs.write("/with/bad.txt", [0xffu8, 0xfe, 0x00])?
+        std.sys.write_text("/with/long.txt", "\n".repeat(WORD_LINES + 1))?
+        let dirs: [str; 3] = ["/own", "", "/with"]
+        assert tongues_in(dirs) == [("bad", "bad"), ("long", "long"), ("yy", "中文"), ("zz", "Mine")]
+        assert tongues_in(["/nowhere"]).is_empty()
+        let .Ok(t) = tongue_from(dirs, "zz") else { assert false; return }
+        assert t.said("Save") == "mine"
+        let .Ok(u) = tongue_from(dirs, "yy") else { assert false; return }
+        assert u.said("Save") == "保存" && u.name == "中文"
+        for (id, why) in [("bad", "It isn't written in UTF-8."), ("long", "It has more than 20,000 lines."), ("nobody", ""), ("template", ""), ("../own/zz", ""), ("", "")] {
+            let .Err(x) = tongue_from(dirs, id) else { assert id == "refused"; return }
+            assert x == why
+        }
+    }
+}

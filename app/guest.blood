@@ -248,7 +248,7 @@ fn State.take_guests(mut s: State, words: str) {
 fn State.guest_may_hear(mut s: State) -> bool {
     if !s.has_guest() { return true }
     if s.root.is_empty() {
-        s.tell("Open a folder first", "${s.guest_called()} works in a folder.")
+        s.tell("Open a folder first", "${s.guest_called()} works in a folder.", [s.guest_called()])
         return false
     }
     if s.guest_here() is .Some(g) { if !g.ready {
@@ -385,7 +385,7 @@ fn State.on_guest(mut s: State, move m: GuestMsg, mut c: ui.Cmds<Msg>) {
             let command = if whole { project.how_to_install_guest(s.chat.talk.guest) } else { project.how_to_get_guest(s.chat.talk.guest) }
             if command.is_empty() {
                 s.wishes.push(.Copy("https://${project.site_of_guest(s.chat.talk.guest)}"))
-                s.tell("The address was copied", "Its maker says there how to get ${s.guest_called()}.")
+                s.tell("The address was copied", "Its maker says there how to get ${s.guest_called()}.", [s.guest_called()])
                 return
             }
             s.type_in_shell(command, mut c)
@@ -477,7 +477,7 @@ priv fn is_free_mode(id: str) -> bool {
 priv fn State.type_in_shell(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
     // Nothing that a shell could take for more than words, and above all no line end.
     for b in std.bytes.of_str(words) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == ' ' || b == '-' || b == '_' || b == '.' || b == '/' || b == '@' || b == '=' || b == ':') {
-        s.tell("This command can't be typed for you", words)
+        s.tell("This command can't be typed for you", words, [words.clone()])
         return
     } }
     on(mut s, .Shell(.New), mut c)
@@ -512,7 +512,7 @@ priv fn State.heard_guest(mut s: State, move n: GuestNews, mut c: ui.Cmds<Msg>) 
             s.guest.run = 0
             s.drop_pleas()
             let name = s.guest_called()
-            if s.chat.busy { s.end_reply(.Failed(.Guest { name, why })) } else if !why.is_empty() && why != project.last_words("") { s.tell("$name ended", why) }
+            if s.chat.busy { s.end_reply(.Failed(.Guest { name, why })) } else if !why.is_empty() && why != project.last_words("") { s.tell("$name ended", why, [if project.is_ours(why) { "" } else { why.clone() }, name]) }
         }
         .Content { q, barred, content, at } => s.plea_file(q, barred, content, at)
         .LoreHere { root, files } => if root == s.root && s.lore_said().is_none() { s.lore.here = files }
@@ -529,7 +529,7 @@ priv fn State.guest_says(mut s: State, no: u64, move says: project.GuestSays, mu
             let had = !s.chat.talk.session.is_empty()
             s.chat.talk.session = session
             s.keep_talk()
-            if had && !known { s.tell("${s.guest_called()} begins anew", "It doesn't know this chat any more. What was said before stays here to read.") }
+            if had && !known { s.tell("${s.guest_called()} begins anew", "It doesn't know this chat any more. What was said before stays here to read.", [s.guest_called()]) }
         }
         .Modes { now, all } => {
             s.guest.mode = now
@@ -598,7 +598,7 @@ priv fn State.guest_says(mut s: State, no: u64, move says: project.GuestSays, mu
             s.guest.allowed = []
             s.end_reply(match why { "" => .Whole, "cancelled" => .Stopped, "max_tokens" => .Failed(.Full), "max_turn_requests" => .Failed(.Guest { name: s.guest_called(), why: "It took as many steps as it allows itself. Ask it to go on." }), "refusal" => .Failed(.Guest { name: s.guest_called(), why: "It doesn't want to answer this." }), _ => .Whole })
         }
-        .Failed(why) => if s.chat.busy { s.end_reply(.Failed(.Guest { name: s.guest_called(), why })) } else { s.tell("${s.guest_called()} had a problem", why) }
+        .Failed(why) => if s.chat.busy { s.end_reply(.Failed(.Guest { name: s.guest_called(), why })) } else { s.tell("${s.guest_called()} had a problem", why, [if project.is_ours(why) { "" } else { why.clone() }, s.guest_called()]) }
     }
 }
 /// The names of a guest's steps, which tell their signs.
@@ -740,7 +740,7 @@ priv fn State.see_plea(mut s: State, q: u64, mut c: ui.Cmds<Msg>) {
             return
         } }
         s.show(i, mut c)
-        s.tell("The change can't be shown in ${s.tabs[i].name}", "Its text here is not what ${s.guest_called()} wants to change. The card shows all of it.")
+        s.tell("The change can't be shown in ${s.tabs[i].name}", "Its text here is not what ${s.guest_called()} wants to change. The card shows all of it.", [s.tabs[i].name.clone(), s.guest_called()])
         return
     }
     s.guest.pleas[k].waiting = true
@@ -790,7 +790,7 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
     if writes {
         s.tell_guest(.Wrote { q, trouble })
         s.drop_plea(q)
-    } else { s.tell("The change can't be shown in ${p.rel}", trouble) }
+    } else { s.tell("The change can't be shown in ${p.rel}", trouble, [p.rel.clone()]) }
 }
 
 /// Whether this answer lets it do something.
@@ -851,7 +851,7 @@ fn State.guest_decides(mut s: State, i: u64, yes: bool) -> bool {
             for x in s.guest.pleas[k].choices { if option.is_empty() && x.kind == (if yes { "allow_once" } else { "reject_once" }) { option = x.id.clone() } }
             if yes && (option.is_empty() || !seen) {
                 s.agent.shown = true
-                s.tell("Answer on the card", "${s.guest_called()} doesn't ask about this one change only. Its card says what a yes would mean.")
+                s.tell("Answer on the card", "${s.guest_called()} doesn't ask about this one change only. Its card says what a yes would mean.", [s.guest_called()])
                 return true
             }
         }
@@ -976,7 +976,7 @@ fn State.guest_commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = []
     if !s.chat.busy {
         // The chosen one too: whoever types its name should find it, and gets to the box.
-        for (id, name) in s.guests_named() { out.push(Command { name: "${if s.is_missing(id) { "Get" } else { "Ask" }} $name", msg: .Guest(.Take(id.clone())) }) }
+        for (id, name) in s.guests_named() { out.push(Command { name: "${if s.is_missing(id) { "Get" } else { "Ask" }} $name", part: name.clone(), msg: .Guest(.Take(id.clone())) }) }
         if !s.root.is_empty() { out.push(Command { name: "Ask another program", msg: .Guest(.Own) }) }
     }
     out
@@ -1007,6 +1007,7 @@ fn State.guest_plea(s: State) -> Option<Plea> {
                 code: "${agent.seen(s.root, "")}\n$path"
                 words: "It is your own program, not a part of Scarlet. By its own rules it can read and change files and run commands, and it follows what this project's settings tell it, hooks and commands included. Say yes only to a folder you trust."
                 choices: [PleaWay { name: "Let it work here", msg: .Guest(.Trust), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }]
+                theirs: [name, s.folder.clone()]
             })
         }
         .Get => return .Some(Plea {
@@ -1016,6 +1017,7 @@ fn State.guest_plea(s: State) -> Option<Plea> {
             code: project.how_to_get_guest(s.chat.talk.guest)
             words: "$name is on this computer, but not the piece that lets it work inside an editor. This command gets it. It needs Node.js."
             choices: [PleaWay { name: "Open it in the terminal", msg: .Guest(.Get), main: true }, PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }]
+            theirs: [name]
         })
         .Install => {
             let command = project.how_to_install_guest(s.chat.talk.guest)
@@ -1023,13 +1025,13 @@ fn State.guest_plea(s: State) -> Option<Plea> {
             return .Some(Plea { of: INSTALL_CARD, sign: .Info, title: "$name isn't on this computer", code: if command.is_empty() { project.site_of_guest(s.chat.talk.guest) } else { command.clone() }, words, choices: [
                 PleaWay { name: if command.is_empty() { "Copy the address" } else { "Open it in the terminal" }, msg: .Guest(.Get), main: true }
                 PleaWay { name: "Not now", msg: .Guest(.Away), safe: true }
-            ] })
+            ], theirs: [name] })
         }
         .Login => {
             let ways: Vec<PleaWay> = []
-            for i in 0..std.num.min(s.guest.logins.len(), 3) { ways.push(PleaWay { name: if s.guest.logins[i].name.is_empty() { "Log in" } else { s.guest.logins[i].name.clone() }, msg: .Guest(.Login(i)), main: i == 0 }) }
+            for i in 0..std.num.min(s.guest.logins.len(), 3) { ways.push(PleaWay { name: if s.guest.logins[i].name.is_empty() { "Log in" } else { s.guest.logins[i].name.clone() }, as_is: !s.guest.logins[i].name.is_empty(), msg: .Guest(.Login(i)), main: i == 0 }) }
             ways.push(PleaWay { name: "Not now", msg: .Guest(.Away), safe: true })
-            return .Some(Plea { of: LOGIN_CARD, sign: .Info, title: "$name wants you to log in", words: "The login belongs to $name. Scarlet neither sees nor keeps it. Choose a way, and send your message again when it is done.", choices: ways })
+            return .Some(Plea { of: LOGIN_CARD, sign: .Info, title: "$name wants you to log in", words: "The login belongs to $name. Scarlet neither sees nor keeps it. Choose a way, and send your message again when it is done.", choices: ways, theirs: [name] })
         }
         .Nothing => {}
     }
@@ -1042,7 +1044,7 @@ fn State.guest_plea(s: State) -> Option<Plea> {
     if p.text.is_some() {
         choices = [PleaWay { name: "Accept", msg: .Guest(.Choose { q: p.q, option: "yes" }), main: true }, PleaWay { name: "Reject", msg: .Guest(.Choose { q: p.q, option: "" }), safe: true }]
         let own = if s.tab_at(project.join(s.root, p.rel)) is .Some(i) { s.tabs[i].is_unsaved() } else { false }
-        return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to write ${project.name_of(where_)}", whole: false, code: if p.shown.is_empty() { where_.clone() } else { p.shown.clone() }, words: "Scarlet writes $where_ when you accept.${if p.mixed { " You changed it meanwhile: the card shows what comes of it now, and $name is told." } else if own { " What you changed there yourself is saved with it." } else { "" }}$more", choices: see_too(choices, p) })
+        return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to write ${project.name_of(where_)}", whole: false, code: if p.shown.is_empty() { where_.clone() } else { p.shown.clone() }, words: "Scarlet writes $where_ when you accept.${if p.mixed { " You changed it meanwhile: the card shows what comes of it now, and $name is told." } else if own { " What you changed there yourself is saved with it." } else { "" }}$more", choices: see_too(choices, p), theirs: [where_.clone(), project.name_of(where_), name] })
     }
     let mains: u64 = 0
     // A no is always among the first ones.
@@ -1055,7 +1057,7 @@ fn State.guest_plea(s: State) -> Option<Plea> {
         if (i >= last && !(is_no(x.kind) && noes == 1)) || (p.cut && !is_no(x.kind)) { continue }
         let main = x.kind == "allow_once" && mains == 0
         if main { mains += 1 }
-        choices.push(PleaWay { name: if x.name.is_empty() { x.id.clone() } else { x.name.clone() }, msg: .Guest(.Choose { q: p.q, option: x.id.clone() }), main, safe: is_no(x.kind) })
+        choices.push(PleaWay { name: if x.name.is_empty() { x.id.clone() } else { x.name.clone() }, as_is: true, msg: .Guest(.Choose { q: p.q, option: x.id.clone() }), main, safe: is_no(x.kind) })
     }
     let left = if p.cut { 0 } else { p.choices.len() - choices.len() }
     if noes == 0 { choices.push(PleaWay { name: "Don't allow it", msg: .Guest(.Choose { q: p.q, option: "" }), safe: true }) }
@@ -1067,9 +1069,14 @@ fn State.guest_plea(s: State) -> Option<Plea> {
     let fresh = if !p.act.diffs.any({ d => d.fresh }) { "" } else if p.act.diffs.len() == 1 { " It writes the whole file: if there is one already, all that is in it goes." } else { " Where “the whole file” stands, all that is in it now goes." }
     let what = if p.rel.is_empty() { where_.clone() } else { project.name_of(where_) }
     let bar = if p.cut { "It is too long to be shown to its end, so it can't be allowed. " } else { "" }
-    if !p.act.command.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Terminal, title: if where_.is_empty() { "$name wants to run a command" } else { "$name wants to run a command and to change $what" }, code: p.shown.clone(), words: "${bar}It runs it itself${s.runs_where(p.act)}${if where_.is_empty() { "" } else { ", and writes $where_ itself" }}.$fresh$more$said", choices: see_too(choices, p), left }) }
-    if !where_.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to change $what", whole: false, top: p.top, code: p.shown.clone(), words: "${bar}It writes $where_ itself when you say yes.$fresh$more$said", choices: see_too(choices, p), left }) }
-    .Some(Plea { of: guest_card(p.q), sign: .Info, title: "$name asks", code: p.shown.clone(), words: "$bar${more.trim()}$before".trim().clone(), choices, left })
+    // What it calls it and says of it, the places, and its own name: nothing in them is ours.
+    let theirs: Vec<str> = [title.clone(), if p.act.before.is_empty() { "" } else { agent.as_said(p.act.before) }, words.clone()]
+    for (key, x) in p.act.given { if key == "cwd" { theirs.push(agent.as_said(x)) } }
+    if p.act.diffs.len() == 1 { for x in [where_.clone(), project.name_of(where_)] { theirs.push(x.clone()) } }
+    for x in [s.folder.clone(), name.clone()] { theirs.push(x.clone()) }
+    if !p.act.command.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Terminal, title: if where_.is_empty() { "$name wants to run a command" } else { "$name wants to run a command and to change $what" }, code: p.shown.clone(), words: "${bar}It runs it itself${s.runs_where(p.act)}${if where_.is_empty() { "" } else { ", and writes $where_ itself" }}.$fresh$more$said", choices: see_too(choices, p), left, theirs }) }
+    if !where_.is_empty() { return .Some(Plea { of: guest_card(p.q), sign: .Pencil, title: "$name wants to change $what", whole: false, top: p.top, code: p.shown.clone(), words: "${bar}It writes $where_ itself when you say yes.$fresh$more$said", choices: see_too(choices, p), left, theirs }) }
+    .Some(Plea { of: guest_card(p.q), sign: .Info, title: "$name asks", code: p.shown.clone(), words: "$bar${more.trim()}$before".trim().clone(), choices, left, theirs })
 }
 /// Whether its title says more than its command or the name of a file that it changes, with one word before that. In doubt it does.
 priv fn names_more(a: project.Act) -> bool {

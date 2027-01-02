@@ -28,6 +28,8 @@ pub struct Check {
     pub root: str
     /// What is checked, as in "Checking the changes".
     pub what: str
+    /// That is the name of a file.
+    pub file: bool = false
     pub now: str = "Thinking"
     pub looks: u64 = 0
     pub model: str
@@ -39,6 +41,8 @@ pub struct Check {
     pub lost: u64 = 0
     pub skipped: u64 = 0
     pub trouble: Option<(str, str)> = .None
+    /// What in that isn't ours.
+    pub theirs: Vec<str> = []
     /// The tokens it took, and what they cost in millionths of a dollar, if that is known.
     pub used: agent.Used = agent.Used {}
     pub cost: u64 = 0
@@ -115,7 +119,7 @@ fn State.on_team(mut s: State, move m: TeamMsg, mut c: ui.Cmds<Msg>) {
         .Read { i, nth } => {
             if i >= s.chat.talk.said.len() || nth >= s.chat.talk.said[i].steps.len() { return }
             let x = s.chat.talk.said[i].steps[nth].clone()
-            on(mut s, .Chat(.Read { title: name_in(x), text: helper_words(x) }), mut c)
+            on(mut s, .Chat(.Read { title: name_in(x), as_is: true, text: s.helper_words(x) }), mut c)
         }
         .Check(of) => s.start_check(of)
         .CheckOff => {
@@ -197,15 +201,17 @@ pub fn line_in(did: str, n: u64) -> str {
     did[at..std.bytes.find_byte(did, at, did.len(), '\n')].clone()
 }
 /// All of it, to read.
-priv fn helper_words(x: agent.Step) -> str {
-    let out: str = ""
-    if x.done { out.push("--- ${if x.refused { "What happened" } else { "Report" }}\n\n${agent.untagged(x.result)}\n\n") }
-    if x.want() is .Helper { orders, task, .. } { out.push("--- What it was told\n\n${orders.trim()}\n\n${task.trim()}\n\n") }
+priv fn State.helper_words(s: State, x: agent.Step) -> str {
+    let parts: Vec<(str, str)> = []
+    if x.done { parts.push((if x.refused { "What happened" } else { "Report" }, agent.untagged(x.result))) }
+    if x.want() is .Helper { orders, task, .. } { parts.push(("What it was told", "${orders.trim()}\n\n${task.trim()}")) }
     let looked: str = ""
     let rows = x.did.split("\n")
-    for i in 3..std.num.max(rows.len(), 3) { looked.push("${rows[i]}\n") }
-    if !looked.is_empty() { out.push("--- What it looked at\n\n$looked\n") } else if !x.done { out.push("--- Right now\n\n${line_in(x.did, 2)}\n") }
-    if x.used.into + x.used.out > 0 { out.push("--- What it took\n\n${agent.count_of(x.used.into + x.used.out, "token")}\n") }
+    for i in 3..std.num.max(rows.len(), 3) { looked.push("${s.said(rows[i])}\n") }
+    if !looked.is_empty() { parts.push(("What it looked at", looked.trim_end())) } else if !x.done { parts.push(("Right now", s.said(line_in(x.did, 2)))) }
+    if x.used.into + x.used.out > 0 { parts.push(("What it took", s.said(agent.count_of(x.used.into + x.used.out, "token")))) }
+    let out: str = ""
+    for (head, body) in parts { out.push("--- ${s.said(head)}\n\n$body\n\n") }
     out.trim_end()
 }
 /// How long something took, in words.
@@ -282,6 +288,18 @@ priv fn State.helper_done(mut s: State, nth: u64, r: agent.Report) {
     step.finish(told, "$name\n${agent.count_of(r.looked.len(), "look")}, ${took_words(if s.now > from { s.now - from } else { 0 })}\n$short${if r.looked.is_empty() { "" } else { "\n${std.text.join(r.looked, "\n")}" }}", !why.is_empty() || r.blind)
     step.out = false
     s.chat.talk.said[last].steps[nth] = step
+}
+/// What in the words about it isn't ours: what another program or a service said, and names.
+fn trouble_theirs(t: Option<agent.Trouble>, to: agent.Service) -> Vec<str> {
+    let out: Vec<str> = match t {
+        .Some(.Server(_, told)) => [told.clone()]
+        .Some(.Guest { name, why }) => if project.is_ours(why) { [name.clone()] } else { [why.clone(), name.clone()] }
+        .Some(.NoModel(name)) => [name.clone()]
+        _ => []
+    }
+    out.push(called(to))
+    out.push(agent.host_of(to.url))
+    out
 }
 /// What went wrong with a helper, in one or two sentences; "" when nothing did.
 fn trouble_words(t: Option<agent.Trouble>, to: agent.Service) -> str {
@@ -360,16 +378,16 @@ fn State.team_commands(s: State) -> Vec<Command> {
         if x.found.any({ f => f.1 }) { out.push(Command { name: "Fix what the check found", msg: .Team(.Fix) }) }
         for i in 0..x.found.len() {
             let (f, on_) = x.found[i]
-            let which = "the bug at ${project.name_of(f.rel)}:${f.line}: ${title_of(f.wrong)}"
-            out.push(Command { name: "Go to $which", msg: .Team(.GoTo(i)) })
-            out.push(Command { name: if on_ { "Leave out $which" } else { "Take in $which" }, msg: .Team(.Mark(i)) })
+            let which = "${project.name_of(f.rel)}:${f.line}: ${title_of(f.wrong)}"
+            out.push(Command { name: "Go to the bug at $which", part: which.clone(), msg: .Team(.GoTo(i)) })
+            out.push(Command { name: if on_ { "Leave out the bug at $which" } else { "Take in the bug at $which" }, part: which.clone(), msg: .Team(.Mark(i)) })
         }
     }
     let i = s.chat.talk.said.len()
     while i > 0 && !s.chat.talk.said[i - 1].mine {
         i -= 1
         let steps = s.chat.talk.said[i].steps
-        for nth in 0..steps.len() { if steps[nth].name == "start_helper" { out.push(Command { name: "See the report of ${name_in(steps[nth])}", msg: .Team(.Read { i, nth }) }) } }
+        for nth in 0..steps.len() { if steps[nth].name == "start_helper" { out.push(Command { name: "See the report of ${name_in(steps[nth])}", part: name_in(steps[nth]), msg: .Team(.Read { i, nth }) }) } }
     }
     out
 }
@@ -482,7 +500,7 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
                 return
             }
             if s.is_kept_back(s.at, rel) && !t.given.contains(rel) {
-                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
+                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.", [rel.clone()])
                 return
             }
             what = x.name.clone()
@@ -493,7 +511,7 @@ priv fn State.start_check(mut s: State, of: CheckOf) {
     s.agent.shown = true
     s.chat.no += 1
     s.team.no = s.chat.no
-    s.team.check = .Some(Check { no: s.team.no, root: s.root.clone(), what, model: t.model.clone(), to, at })
+    s.team.check = .Some(Check { no: s.team.no, root: s.root.clone(), what, file: of is .File, model: t.model.clone(), to, at })
     s.team.asks.push(.Check { no: s.team.no, of, task: t, pairs, asked })
 }
 /// The files with proposed changes, before and after.
@@ -527,6 +545,8 @@ priv fn State.check_done(mut s: State, r: agent.Checked) {
     x.lost = r.lost
     x.skipped = r.skipped.len()
     let why = trouble_words(r.report.trouble, x.to)
+    x.theirs = trouble_theirs(r.report.trouble, x.to)
+    x.theirs.push(x.model.clone())
     if !why.is_empty() { x.trouble = .Some(("The check did not come to an end", why)) } else if r.odd { x.trouble = .Some(("The check came to nothing", "${if x.model.is_empty() { "The model" } else { x.model }} didn't answer with a list of bugs. Try another model.")) }
     for f in r.found { x.found.push((agent.Finding { wrong: agent.unmarked(f.wrong), ..f.clone() }, true)) }
     s.team.check = .Some(x)

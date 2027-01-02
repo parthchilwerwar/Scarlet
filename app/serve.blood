@@ -340,7 +340,7 @@ fn State.ask_server(mut s: State, k: u64, move what: project.About) -> u64 {
     s.serve.no
 }
 /// Says why a question can't be asked.
-fn State.not_there(mut s: State, k: u64) { s.say_here(s.why_not(k)) }
+fn State.not_there(mut s: State, k: u64) { s.say_here(s.why_not(k), [project.how_to_get(LANGS[k]), if s.serve.all[k].stand is .Broken(why) { why.clone() } else { "" }]) }
 fn State.why_not(s: State, k: u64) -> str {
     let name = project.lang_name(LANGS[k])
     match s.serve.all[k].stand {
@@ -362,7 +362,7 @@ priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c
         .Stand(x) => {
             // One that was stopped here still talks for a moment.
             if s.serve.all[k].unwanted && is_up(x) { return }
-            if x is .Broken(why) { s.tell("The server for ${project.lang_name(LANGS[k])} has ended", "$why It was started again three times. You can start it at the foot of the window.") }
+            if x is .Broken(why) { s.tell("The server for ${project.lang_name(LANGS[k])} has ended", "$why It was started again three times. You can start it at the foot of the window.", [if project.is_ours(why) { "" } else { why.clone() }]) }
             s.serve.all[k].stand = x
             if !is_up(s.serve.all[k].stand) { for i in 0..s.tabs.len() { if s.tabs[i].server() == .Some(k) { s.tabs[i].put_faults([]) } } }
         }
@@ -433,10 +433,10 @@ priv fn State.heard_server(mut s: State, k: u64, move n: project.LangNews, mut c
             let here = s.has_tab() && s.tabs[s.at].id == tab
             if q == s.serve.for_form {
                 s.serve.for_form = 0
-                if here && !why.is_empty() { s.tell("The text was left as it is", why) }
+                if here && !why.is_empty() { s.tell("The text was left as it is", why, [if project.is_ours(why) { "" } else { why.clone() }]) }
             } else if q == s.serve.for_place || (s.serve.by_key && (q == s.serve.for_card || q == s.serve.for_list)) {
                 if q == s.serve.for_place { s.serve.for_place = 0 }
-                if here && !why.is_empty() { s.say_here(why) }
+                if here && !why.is_empty() { s.say_here(why, [if project.is_ours(why) { "" } else { why.clone() }]) }
             }
         }
     }
@@ -536,12 +536,12 @@ priv fn State.rested(mut s: State) {
     if s.serve.card is .Some(x) { if at >= x.from && at <= x.to { return } }
     s.look_up(at, false)
 }
-/// A few words at the caret, until something else happens.
-fn State.say_here(mut s: State, words: str) {
+/// A few words at the caret, until something else happens. They become a part like those of a server, so they are looked up here.
+fn State.say_here(mut s: State, words: str, theirs: Vec<str> = []) {
     let t = s.tabs[s.at]
     let at = t.doc.sel.caret
     s.chat.next += 1
-    s.serve.card = .Some(Card { tab: t.id, rev: t.doc.rev(), from: at, to: at, parts: agent.Parts.plain(words, s.chat.next), by_key: true, at: t.scrolled(), caret: at })
+    s.serve.card = .Some(Card { tab: t.id, rev: t.doc.rev(), from: at, to: at, parts: agent.Parts.plain(s.said_of(words, theirs), s.chat.next), by_key: true, at: t.scrolled(), caret: at })
 }
 priv fn State.ask_place(mut s: State, k: u64, at: u64, mut _c: ui.Cmds<Msg>) {
     s.serve.for_place = s.ask_server(k, .Where(at))

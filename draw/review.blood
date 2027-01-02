@@ -2,24 +2,24 @@
 namespace scarlet
 
 /// A small button with a word, for places where many stand.
-priv fn tiny(mut v: ui.View<Msg>, key: str, label: str, tip_: str, move msg: Msg, main: bool = false) {
+priv fn tiny(mut v: ui.View<Msg>, look: Look, key: str, label: str, tip_: str, move msg: Msg, main: bool = false, tip_as_is: bool = false) {
     let hot = v.hover_within(v.scope_id().child(key))
     let st = v.style(ui.Style { corners: .Capsule, bg: .Some(if main { ink(BLOOD) } else { ink(0x2e282a) }), hover_bg: .Some(if main { ink(BRIGHT) } else { ink(0x443c3f) }), pressed_bg: .Some(if main { ink(0xb80d24) } else { ink(0x524a4d) }) })
     v.row(key, ui.Box { w: .Hug, h: px(22.0), align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { v =>
         v.on_click(msg)
-        word(mut v, "t", label, type_of(12.0, HALF, if main { 0xffffffu32 } else { TEXT }))
+        label_in(mut v, look, "t", label, type_of(12.0, HALF, if main { 0xffffffu32 } else { TEXT }))
     }
-    v.describe_label(label)
-    if !tip_.is_empty() { tip(mut v, tip_, hot) }
+    called_out(mut v, look, label)
+    if !tip_.is_empty() { tip(mut v, tip_, hot, tip_as_is) }
 }
 
 /// The lines added and taken away, for screen readers.
 priv fn say_counts(more: u64, less: u64) -> str { "${agent.count_of(more, "line")} added, $less taken away" }
 
 /// The lines added and taken away, as "+3 −1".
-priv fn draw_counts(mut v: ui.View<Msg>, more: u64, less: u64, size: f32) {
-    if more > 0 { word(mut v, "more", "+$more", type_of(size, MEDIUM, ADDED)) }
-    if less > 0 { word(mut v, "less", "−$less", type_of(size, MEDIUM, GONE)) }
+priv fn draw_counts(mut v: ui.View<Msg>, look: Look, more: u64, less: u64, size: f32) {
+    if more > 0 { word(mut v, look, "more", "+$more", type_of(size, MEDIUM, ADDED), AS_IS) }
+    if less > 0 { word(mut v, look, "less", "−$less", type_of(size, MEDIUM, GONE), AS_IS) }
 }
 
 // In the text
@@ -113,8 +113,8 @@ fn draw_hunk_deeds(mut v: ui.View<Msg>, look: Look, t: Tab, w: f32, h: f32) {
         v.row_ix(nth, ui.Box { w: px(w - BAR_W - 4.0), h: .Hug, gap: 6.0, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
             // In a narrow editor it would stand on the code. The press beside the number and the key do the same.
             if w >= SAY_W { say_button(mut v, look, .Remark(.Change { id, nth })) }
-            tiny(mut v, "no", "Reject", if on { "Reject this change (Ctrl+Alt+N)" } else { "" }, .Review(.One { id, nth, from: at, yes: false }))
-            tiny(mut v, "yes", "Accept", if on { "Accept this change (Ctrl+Alt+Y)" } else { "" }, .Review(.One { id, nth, from: at, yes: true }), on)
+            tiny(mut v, look, "no", "Reject", if on { "Reject this change (Ctrl+Alt+N)" } else { "" }, .Review(.One { id, nth, from: at, yes: false }))
+            tiny(mut v, look, "yes", "Accept", if on { "Accept this change (Ctrl+Alt+Y)" } else { "" }, .Review(.One { id, nth, from: at, yes: true }), on)
         }
     }
 }
@@ -129,12 +129,12 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let changes = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
     let (words, no_all, yes_all) = match t.fate {
         // A guest asked about all of it at once.
-        .Stays => if t.guest != 0 { (changes, "Reject", "Accept") } else { (changes, "Reject file", "Accept file") }
-        .New => ("New file", "Reject file", "Accept file")
-        .Goes => ("To be deleted", "Keep the file", "Delete the file")
-        .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", $changes" } else { "" }}", if n > 0 { "Reject file" } else { "Don't rename" }, if n > 0 { "Accept file" } else { "Rename" })
+        .Stays => if t.guest != 0 { (look.said(changes), "Reject", "Accept") } else { (look.said(changes), "Reject file", "Accept file") }
+        .New => (look.said("New file"), "Reject file", "Accept file")
+        .Goes => (look.said("To be deleted"), "Keep the file", "Delete the file")
+        .Moves(to) => ("${moved_words(s, t, to)}${if n > 0 { ", ${look.said(changes)}" } else { "" }}", if n > 0 { "Reject file" } else { "Don't rename" }, if n > 0 { "Accept file" } else { "Rename" })
     }
-    let full = wide(mut v, words, st) + wide(mut v, "+$more−$less", st) + wide(mut v, no_all, st) + wide(mut v, yes_all, st) + (if t.fate is .Goes { 190.0 } else { 166.0 })
+    let full = wide(mut v, look, words, st, AS_IS) + wide(mut v, look, "+$more−$less", st, AS_IS) + wide(mut v, look, no_all, st) + wide(mut v, look, yes_all, st) + (if t.fate is .Goes { 190.0 } else { 166.0 }) + (if look.foreign { 24.0 } else { 0.0 })
     let w = std.f32.min(full, s.mid_w() - 24.0)
     // Where that has no room, the buttons say it in one word and the keys go from change to change.
     let short = full > w
@@ -145,8 +145,8 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
             if t.fate is .Goes { sign(mut v, look, "i", .Trash, 16.0, 15.0, GONE) }
             let cut = short || t.fate is .Moves(_)
-            if cut { line(mut v, "t", if !short { words } else { match t.fate { .Goes => "Delete it?", .Stays => "${at + 1} of $n", _ => words } }, .Fill, st) } else { word(mut v, "t", words, st) }
-            draw_counts(mut v, more, less, 13.0)
+            if cut { line(mut v, look, "t", if !short { words } else { match t.fate { .Goes => look.said("Delete it?"), .Stays => look.said("${at + 1} of $n"), _ => words } }, .Fill, st, AS_IS) } else { word(mut v, look, "t", words, st, AS_IS) }
+            draw_counts(mut v, look, more, less, 13.0)
             if !cut { v.space() }
             if !short { v.row("go", ui.Box { w: .Hug, gap: 0.0 }) { v =>
                 icon(mut v, look, "up", .ChevronUp, "Previous change", .Review(.Go(.Back)), 26.0, 13.0)
@@ -190,17 +190,18 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 6.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
             v.row("head", ui.Box { h: px(38.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
                 // The words are there while the buttons have room beside them. In the narrowest panel the list of commands has the check.
-                let three = w >= 324.0
-                line(mut v, "t", "${agent.count_of(files, "file")}${if w > 380.0 { " to review" } else { "" }}", px(std.f32.max(w - (if three { 272.0 } else { 212.0 }), 40.0)), type_of(12.5, HALF, TEXT))
-                v.space()
-                if three { tiny(mut v, "check", "Check", "Look for bugs before you accept", .Team(.Check(.Changes))) }
-                tiny(mut v, "no", "Reject all", "", .Review(.All(false)))
-                tiny(mut v, "yes", "Accept all", if s.to_go().is_empty() { "" } else { "Also deletes ${std.text.join(s.to_go(), ", ")}" }, .Review(.All(true)), true)
+                let st = type_of(12.0, HALF, TEXT)
+                let three = w >= 324.0 && (!look.foreign || wide(mut v, look, "Check", st) + wide(mut v, look, "Reject all", st) + wide(mut v, look, "Accept all", st) < w - 165.0)
+                line(mut v, look, "t", "${agent.count_of(files, "file")}${if w > 380.0 { " to review" } else { "" }}", if look.foreign { .Fill } else { px(std.f32.max(w - (if three { 272.0 } else { 212.0 }), 40.0)) }, type_of(12.5, HALF, TEXT))
+                if !look.foreign { v.space() }
+                if three { tiny(mut v, look, "check", "Check", "Look for bugs before you accept", .Team(.Check(.Changes))) }
+                tiny(mut v, look, "no", "Reject all", "", .Review(.All(false)))
+                tiny(mut v, look, "yes", "Accept all", if s.to_go().is_empty() { "" } else { look.about("Also deletes {}", std.text.join(s.to_go(), ", ")) }, .Review(.All(true)), true, AS_IS)
             }
             if !s.to_go().is_empty() {
                 v.row("goes", ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
                     sign(mut v, look, "i", .Warning, 16.0, 13.0, AMBER)
-                    line(mut v, "t", goes_words(s), .Fill, type_of(12.0, REGULAR, AMBER))
+                    line(mut v, look, "t", look.said_with(goes_words(s), project.name_of(s.to_go()[0])), .Fill, type_of(12.0, REGULAR, AMBER), AS_IS)
                 }
             }
             let all = s.lined_up()
@@ -215,14 +216,14 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row_ix(t.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, i == s.at) }) { v =>
                     v.on_click(.Review(.Open(t.id)))
                     sign(mut v, look, "i", match t.fate { .New => .Plus, .Goes => .Trash, _ => .Pencil }, 16.0, 13.0, match t.fate { .New => ADDED, .Goes => GONE, _ => DIM })
-                    line(mut v, "n", named, .Fill, type_of(12.5, MEDIUM, TEXT))
-                    if !why.is_empty() { word(mut v, "w", why, type_of(11.5, REGULAR, if why == "no test" { FAINT } else { AMBER })) }
-                    draw_counts(mut v, a, b, 12.0)
+                    line(mut v, look, "n", named, .Fill, type_of(12.5, MEDIUM, TEXT), AS_IS)
+                    if !why.is_empty() { word(mut v, look, "w", why, type_of(11.5, REGULAR, if why == "no test" { FAINT } else { AMBER })) }
+                    draw_counts(mut v, look, a, b, 12.0)
                 }
                 v.describe_label(named)
-                chosen(mut v, i == s.at, "${if why.is_empty() { "" } else { "$why, " }}${match t.fate { .New => "new file, ", .Goes => "to be deleted, ", _ => "" }}${say_counts(a, b)}")
+                chosen(mut v, look, i == s.at, look.each([why, match t.fate { .New => "new file", .Goes => "to be deleted", _ => "" }, say_counts(a, b)]), AS_IS)
             }
-            if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+            if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, look, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }
@@ -232,7 +233,7 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
     let w = std.f32.min(520.0, s.mid_w() - 32.0)
     // As high as the words are that say what went wrong: nowhere else can they be read.
-    let wrong = if q.trouble is .Some((what, why)) { "$what. $why" } else { "" }
+    let wrong = if q.trouble is .Some((what, why)) { "${look.said_of(what, q.theirs)}. ${look.said_of(why, q.theirs)}" } else { "" }
     let wrong_h = if wrong.is_empty() { 0.0f32 } else { rows_of(mut v, wrong, w - 70.0, ui.Font.sized(12.5, REGULAR)).len().to_f32() * 17.0 + 15.0 }
     let h: f32 = if wrong_h > 0.0 { 46.0 + wrong_h } else if q.no != 0 { 78.0 } else { 46.0 }
     let (first, last) = if q.span is .Some((a, z)) { (t.doc.buf.line_of(a), t.doc.buf.line_of(std.num.max(z, a + 1) - 1)) } else { (t.line_at(0.0), t.line_at(0.0)) }
@@ -252,12 +253,12 @@ fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
             if !wrong.is_empty() {
                 v.row("told", ui.Box { h: px(wrong_h), gap: 6.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 0.0 } }) { v =>
                     sign(mut v, look, "i", .Warning, 16.0, 14.0, AMBER)
-                    lines(mut v, "t", wrong, type_of(12.5, REGULAR, DIM))
+                    lines(mut v, look, "t", wrong, type_of(12.5, REGULAR, DIM), AS_IS)
                 }
             } else if q.no != 0 {
                 v.row("told", ui.Box { h: px(32.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
                     let n = text.lines_in(agent.code_in(q.reply).trim_end())
-                    line(mut v, "t", if q.reply.contains("```") && n > 0 { "Writing, ${agent.count_of(n, "line")} so far" } else { "Waiting for ${if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model }}" }, .Fill, type_of(12.5, REGULAR, DIM))
+                    line(mut v, look, "t", if q.reply.contains("```") && n > 0 { look.said("Writing, ${agent.count_of(n, "line")} so far") } else { look.about("Waiting for {}", if s.chat.service.model.is_empty() { look.said("the model") } else { s.chat.service.model.clone() }) }, .Fill, type_of(12.5, REGULAR, DIM), AS_IS)
                 }
             }
         }

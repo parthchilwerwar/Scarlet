@@ -1,0 +1,349 @@
+/// The words of another language: a file of lines "ours = theirs", and what it makes of a sentence. It changes what is read and nothing else: the
+/// program goes on thinking in English. Files are looked for beside the program and in the app's own folder, and never in a project.
+namespace scarlet.project
+
+/// A longer file isn't used.
+pub const WORDS_MOST: u64 = 1_000_000
+pub const WORD_LINES: u64 = 20_000
+/// Only the first so many patterns count, and a longer text is none of ours. Both keep a bad file from making the window slow.
+priv const PATTERNS: u64 = 5_000
+pub const SAID_MOST: u64 = 1_000
+priv const HOLES: u64 = 12
+/// So many languages are offered.
+priv const TONGUES: u64 = 100
+/// Some programs write it at the start of a file.
+priv const BOM: str = "\u{feff}"
+
+/// `id` is the name of its file; "" is English, where nothing is looked up.
+pub struct Tongue {
+    pub id: str = ""
+    pub name: str = ""
+    priv exact: std.Map<str, str> = std.Map.new()
+    /// Those with the most fixed letters first.
+    priv patterns: Vec<Pattern> = []
+    /// Lines that can't be used: the number of each, and why.
+    pub bad: Vec<(u64, str)> = []
+}
+/// A sentence with holes. `parts` stand around them: one more than there are holes. So does `out` on the right, where `holes` says which one
+/// stands there.
+priv struct Pattern { parts: Vec<str>, out: Vec<str>, holes: Vec<u64>, fixed: u64 }
+
+/// Nothing is looked up in it.
+pub fn Tongue.english() -> Tongue { Tongue {} }
+
+/// What a file says. None when it is too long to be one.
+pub fn tongue_in(id: str, all: str) -> Option<Tongue> {
+    if all.len() > WORDS_MOST { return .None }
+    let t = Tongue { id: id.clone(), name: name_in(id, all) }
+    let n: u64 = 0
+    for raw in all.split("\n") {
+        n += 1
+        if n > WORD_LINES { return .None }
+        let l = (if raw.starts_with(BOM) { raw[BOM.len()..].clone() } else { raw.clone() }).trim()
+        if l.starts_with("#") { continue }
+        let .Some(at) = (try l.find(" = ")).ok() else { continue }
+        let (ours, theirs) = (l[0..at].trim().replace("\\=", "="), l[at + 3..].trim().replace("\\=", "="))
+        if ours.is_empty() || theirs.is_empty() { continue }
+        let why = t.add(ours, theirs)
+        if !why.is_empty() { t.bad.push((n, why)) }
+    }
+    // Among equals the one that stands first.
+    let (most, sorted) = (0u64, Vec<Pattern>.new())
+    for p in t.patterns { most = std.num.max(most, p.fixed) }
+    for k in 0..most + 1 { for p in t.patterns { if p.fixed + k == most { sorted.push(p.clone()) } } }
+    t.patterns = sorted
+    .Some(t)
+}
+/// What the language is called: "# name: 中文" in the first line that says so, or else the name of the file.
+priv fn name_in(id: str, all: str) -> str {
+    for l in all.split("\n") { if l.starts_with("#") || l.starts_with(BOM) {
+        let x = l.replace(BOM, "").trim()
+        let x = if x.starts_with("#") { x[1..].trim() } else { "" }
+        let name = if x.starts_with("name:") { x[5..].trim() } else { "" }
+        if !name.is_empty() && name.len() <= 60 && !has_unseen(name) { return name }
+    } }
+    id.clone()
+}
+
+/// Why this line can't be used, or "".
+priv fn Tongue.add(mut t: Tongue, ours: str, theirs: str) -> str {
+    if has_unseen(theirs) { return "It has letters that nobody can see, or that turn the others round" }
+    let (parts, marks) = pieces_of(ours)
+    let (out, holes) = pieces_of(theirs)
+    let n = marks.len()
+    if ours.len() > SAID_MOST || theirs.len() > 2 * SAID_MOST || n > HOLES || holes.len() > HOLES { return "It is too long" }
+    for i in 0..n {
+        if i > 0 && parts[i].is_empty() { return "Two holes stand side by side" }
+        for k in 0..i { if marks[i] == marks[k] { return "A hole has the same number as another one" } }
+    }
+    let at: Vec<u64> = []
+    for x in holes { for i in 0..n { if marks[i] == x { at.push(i) } } }
+    if at.len() < holes.len() { return "There is a hole on the right that isn't on the left" }
+    // What stands in it belongs to the person, and may not get lost.
+    for i in 0..n { if !at.contains(i) { return "A hole is missing on the right" } }
+    if n == 0 {
+        if t.exactly(ours).is_none() { t.exact.insert(ours.clone(), theirs.clone()) }
+        return ""
+    }
+    let (fixed, letters) = (0u64, 0u64)
+    for w in parts { for c in w.chars() {
+        fixed += 1
+        if (c | 32 >= 97 && c | 32 <= 122) || c > 191 { letters += 1 }
+    } }
+    // Otherwise it would be found in nearly everything.
+    if fixed < 3 || letters < 2 { return "There is too little around its holes" }
+    if t.patterns.len() == PATTERNS { return "There are too many lines with holes" }
+    t.patterns.push(Pattern { parts, out, holes: at, fixed })
+    ""
+}
+/// "{1} of {2}" as what stands around its holes, and their numbers. Those of `{}` are counted.
+priv fn pieces_of(words: str) -> (Vec<str>, Vec<u64>) {
+    let (parts, holes) = (Vec<str>.new(), Vec<u64>.new())
+    let (from, i) = (0u64, 0u64)
+    while i < words.len() {
+        if words.byte(i) == '{' {
+            let (k, n) = (i + 1, 0u64)
+            while k < words.len() && k < i + 3 && words.byte(k) >= '0' && words.byte(k) <= '9' {
+                n = n * 10 + (words.byte(k) - '0').to_u64()
+                k += 1
+            }
+            if k < words.len() && words.byte(k) == '}' && (n > 0 || k == i + 1) {
+                parts.push(words[from..i].clone())
+                holes.push(if n == 0 { holes.len() + 1 } else { n })
+                from = k + 1
+                i = k
+            }
+        }
+        i += 1
+    }
+    parts.push(words[from..].clone())
+    (parts, holes)
+}
+/// Controls, and what turns the letters after it round: with that a command could look like another one. Marks that Arabic, Hebrew, Persian
+/// or Hindi are written with may stand there.
+priv fn has_unseen(words: str) -> bool {
+    for c in words.chars() { if c < 32 || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xfff0 && c <= 0xfffb) || c == 0xfeff || c >= 0xe0000 { return true } }
+    false
+}
+
+/// What exactly these words are in that language.
+pub fn Tongue.exactly(t: Tongue, words: str) -> Option<str> { t.exact.get_cloned_str(words) }
+/// The same by the patterns. What stands in a hole is put in letter for letter, and isn't looked up itself.
+pub fn Tongue.by_pattern(t: Tongue, words: str) -> Option<str> {
+    for p in t.patterns { if p.holes_in(words) is .Some(holes) {
+        let out = p.out[0].clone()
+        for i in 0..p.holes.len() {
+            out.push(words[holes[p.holes[i]].0..holes[p.holes[i]].1])
+            out.push(p.out[i + 1])
+        }
+        return .Some(out)
+    } }
+    .None
+}
+/// What isn't there word for word: by a pattern, or else line by line and sentence by sentence, for many of our texts are put together from
+/// several. None where nothing of it is known.
+pub fn Tongue.by_parts(t: Tongue, words: str) -> Option<str> {
+    if words.len() > SAID_MOST { return .None }
+    if words.contains("\n") {
+        let (rows, any) = (Vec<str>.new(), false)
+        for l in words.split("\n") {
+            let x: Option<str> = if t.known(l) is .Some(y) { .Some(y) } else { t.by_sentence(l) }
+            any = any || x.is_some()
+            rows.push(x ?? l.clone())
+        }
+        return if any { .Some(std.text.join(rows, "\n")) } else { .None }
+    }
+    if t.by_pattern(words) is .Some(x) { return .Some(x) }
+    t.by_sentence(words)
+}
+priv fn Tongue.known(t: Tongue, words: str) -> Option<str> { if t.exactly(words) is .Some(x) { .Some(x) } else { t.by_pattern(words) } }
+/// At each sentence as many as are known together.
+priv fn Tongue.by_sentence(t: Tongue, words: str) -> Option<str> {
+    let ends: Vec<u64> = []
+    for i in 0..words.len() { if sentence_ends(words, i) && !is_quoted(words, i) { ends.push(i + 1) } }
+    if ends.is_empty() || ends.len() > SENTENCES { return .None }
+    ends.push(words.len())
+    let (out, any, from, k) = ("", false, 0u64, 0u64)
+    while k < ends.len() {
+        let n = ends.len()
+        while n > k {
+            if t.known(words[from..ends[n - 1]]) is .Some(x) {
+                out.push(x)
+                any = true
+                break
+            }
+            n -= 1
+        }
+        if n == k {
+            n = k + 1
+            out.push(words[from..ends[k]])
+        }
+        k = n
+        if k < ends.len() {
+            out.push(" ")
+            from = ends[k - 1] + 1
+        }
+    }
+    if any { .Some(out) } else { .None }
+}
+priv const SENTENCES: u64 = 12
+/// A full stop, a question or an exclamation mark, and another sentence after it: it begins large, or with something of theirs.
+priv fn sentence_ends(words: str, i: u64) -> bool {
+    if i + 2 >= words.len() || words.byte(i + 1) != ' ' { return false }
+    let (b, c) = (words.byte(i), words.byte(i + 2))
+    (b == '.' || b == '?' || b == '!') && ((c >= 'A' && c <= 'Z') || c >= 128)
+}
+/// These words in that language, or as they are.
+pub fn Tongue.said(t: Tongue, words: str) -> str {
+    if t.id.is_empty() { return words.clone() }
+    t.known(words) ?? t.by_parts(words) ?? words.clone()
+}
+/// The same with words of theirs in them, which stay as they are.
+pub fn Tongue.said_of(t: Tongue, words: str, theirs: [str]) -> str {
+    if t.id.is_empty() || has_mark(words) { return words.clone() }
+    unmarked(t.said(marked(words, theirs)), theirs)
+}
+/// Where the holes are in these words; each has something in it. What stands between “ and ” is a command or other words of theirs, in which
+/// nothing of ours is looked for.
+priv fn Pattern.holes_in(p: Pattern, words: str) -> Option<Vec<(u64, u64)>> {
+    let last = p.parts.len() - 1
+    if words.len() < p.parts[0].len() + p.parts[last].len() + last || !words.starts_with(p.parts[0]) || !words.ends_with(p.parts[last]) { return .None }
+    let (out, at, end) = (Vec<(u64, u64)>.new(), p.parts[0].len(), words.len() - p.parts[last].len())
+    if is_quoted(words, end) { return .None }
+    for k in 1..last {
+        let i = at
+        loop {
+            i = (try words.find_from(p.parts[k], i + 1)).ok()?
+            if i + p.parts[k].len() >= end { return .None }
+            if !is_quoted(words, i) { break }
+        }
+        out.push((at, i))
+        at = i + p.parts[k].len()
+    }
+    if at >= end { return .None }
+    out.push((at, end))
+    for (a, z) in out { for i in a..z { if sentence_ends(words[a..z], i - a) || words.byte(i) == '\n' { return .None } } }
+    // So little as " of " is in many sentences that nobody put into this language yet. Around numbers and plain names it is enough.
+    if p.parts[0].is_empty() && p.fixed < 10 { for (a, z) in out { if words[a..z].contains(" ") { return .None } } }
+    .Some(out)
+}
+priv fn is_quoted(words: str, at: u64) -> bool {
+    if !words.contains("“") { return false }
+    let (deep, i) = (false, 0u64)
+    while i < at {
+        if words.matches_at(i, "“") { deep = true } else if words.matches_at(i, "”") { deep = false }
+        i += 1
+    }
+    deep && !words.matches_at(at, "”")
+}
+
+// Sentences of ours about something of theirs. A mark that nobody writes stands for it while the sentence is looked up, so nothing in a name can
+// make another sentence of it, and it comes back letter for letter.
+
+priv fn mark_of(i: u64) -> str { std.text.from_scalar(0xf0000 + i.to_u32()) }
+/// Nobody writes one, and who does isn't looked up.
+pub fn has_mark(words: str) -> bool {
+    for i in 0..words.len() { if words.byte(i) == 0xf3 && is_mark(words, i) { return true } }
+    false
+}
+priv fn is_mark(words: str, i: u64) -> bool { i + 4 <= words.len() && words.byte(i) == 0xf3 && words.byte(i + 1) == 0xb0 && words.byte(i + 2) == 0x80 }
+/// So many there are at most: what comes after them is looked up with the sentence.
+priv const MARKS: u64 = 64
+/// "Delete {}?" with a mark for each hole.
+pub fn with_marks(ours: str) -> str {
+    let (out, n) = ("", 0u64)
+    for w in ours.split("{}") {
+        if n > 0 { out.push(mark_of(n - 1)) }
+        out.push(w)
+        n += 1
+    }
+    out
+}
+/// The same with what belongs there.
+pub fn with_holes(ours: str, holes: [str]) -> str {
+    let (out, n) = ("", 0u64)
+    for w in ours.split("{}") {
+        if n > 0 { out.push(holes[n - 1]) }
+        out.push(w)
+        n += 1
+    }
+    out
+}
+/// A finished sentence with marks where the words of theirs are, each where it stands alone for the first time.
+pub fn marked(words: str, theirs: [str]) -> str {
+    let out = words.clone()
+    for k in 0..std.num.min(theirs.len(), MARKS) { if !theirs[k].is_empty() {
+        let (own, from) = (theirs[k].len(), 0u64)
+        while from < out.len() {
+            let .Some(i) = (try out.find_from(theirs[k], from)).ok() else { break }
+            if (i == 0 || ends_here(out, i - 1)) && (i + own == out.len() || ends_here(out, i + own)) {
+                out = "${out[0..i]}${mark_of(k)}${out[i + own..]}"
+                break
+            }
+            from = i + 1
+        }
+    } }
+    out
+}
+priv fn ends_here(words: str, i: u64) -> bool { let b = words.byte(i)
+    b >= 128 || b == ' ' || b == '\n' || b == ',' || b == ':' || b == '.' || b == '(' || b == ')' || b == '/' || b == '?' || b == '!' || b == '\'' }
+/// The marks away again.
+pub fn unmarked(words: str, theirs: [str]) -> str {
+    let (out, from, i) = ("", 0u64, 0u64)
+    while i + 4 <= words.len() {
+        if is_mark(words, i) {
+            let k = (words.byte(i + 3) - 0x80).to_u64()
+            out.push(words[from..i])
+            if k < theirs.len() { out.push(theirs[k]) }
+            i += 4
+            from = i
+        } else { i += 1 }
+    }
+    out.push(words[from..])
+    out
+}
+
+/// Whether we say this, and not another program. Where either of them tells why something didn't work, only what begins so is looked up: what Git, a
+/// server or a guest says stays as it is.
+pub fn is_ours(why: str) -> bool {
+    for x in OURS.split("|") { if why.starts_with(x) { return true } }
+    false
+}
+priv const OURS: str = "The server isn't running any more.|The text changed meanwhile.|The server has no answer just now.|The server knows nothing here|Nothing was renamed. |There is no server for |The server for |There is no language server for |No file is open.|No language server is running|A name has no spaces in it.|The file is not open any more.|It is not there any more.|You are not allowed to do that here|It took longer than ten minutes|There is no repository here any more.|Another branch was opened meanwhile.|No branch is open.|Both sides went on: |Nothing was changed: |The server wants to know who you are.|The server doesn't know your SSH key|Is Git installed?|It ended without a word.|This folder is a repository of its own|This server can't do that.|It is still starting.|It didn't answer in time.|Its answer made no sense.|Its changes contradict each other.|It introduced itself with words|It didn't listen any more.|This TypeScript is too old|Pyright leaves the form of a text alone.|Its program is another one than|It took as many steps as it allows itself.|It doesn't want to answer this.|It wants you to log in first.|All branches of |There is nothing new on |Another folder was opened.|You have no right to do that."
+
+// The files
+
+/// Whether a file can be called so: a language is chosen by a name, and never by a way to a file.
+pub fn is_tongue(id: str) -> bool {
+    if id.is_empty() || id.len() > 40 || id == "template" { return false }
+    for b in std.bytes.of_str(id) { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false } }
+    true
+}
+/// The language `id` from the first of `dirs` that has it; or why there is none.
+pub fn tongue_from(dirs: [str], id: str) -> std.Result<Tongue, str> needs { std.sys.Fs } {
+    if !is_tongue(id) { return .Err("") }
+    for d in dirs { if !d.is_empty() {
+        let path = in_dir(d, "$id.txt")
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let .Some(b) = (try std.sys.Fs.read_regular_bounded(path, WORDS_MOST)).ok() else { return .Err("It can't be read, or is larger than 1 MB.") }
+        let .Some(all) = (try std.text.from_utf8_slice(b.view_of())).ok() else { return .Err("It isn't written in UTF-8.") }
+        let .Some(t) = tongue_in(id, all) else { return .Err("It has more than 20,000 lines.") }
+        return .Ok(t)
+    } }
+    .Err("")
+}
+/// The languages there are: the name of each file and what the language is called. In two of `dirs` the first one counts.
+pub fn tongues_in(dirs: [str]) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for d in dirs { if !d.is_empty() { for e in std.sys.Fs.list(d) ?? [] {
+        if out.len() == TONGUES { break }
+        if !e.name.ends_with(".txt") || e.kind is .Dir { continue }
+        let id = e.name[0..e.name.len() - 4].clone()
+        if !is_tongue(id) || out.any({ x => x.0 == id }) { continue }
+        let .Some(b) = (try std.sys.Fs.read_regular_bounded(in_dir(d, e.name), WORDS_MOST)).ok() else { continue }
+        let name = name_in(id, std.text.from_utf8_lossy(b.view_of()))
+        let at: u64 = for i in 0..out.len() { if out[i].0 > id { break i } } else { out.len() }
+        out.insert(at, (id, name)) ?? ()
+    } } }
+    out
+}

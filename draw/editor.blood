@@ -68,7 +68,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
                 if x >= left - 1.0 { box(mut v, x - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
             }
         } }
-        let signs = draw_faults(mut v, t, first, end, w)
+        let signs = draw_faults(mut v, look, t, first, end, w)
         for i in first..end {
             let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect { x: 0.0, y: t.y_of(i), w: left - 18.0, h: CODE_ROW }, color: ink(if i == here { TEXT } else { NUMBERS }), font: ui.Font.aligned(13.0, MONO, .Right) })
         }
@@ -85,7 +85,7 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
             v.decorative()
             v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v => for r in rows { write_line(mut v, t, r, from, left, w) } }
         }
-        unseen(mut v, "keys", "Code editor, ${t.name}", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+        unseen(mut v, look, "keys", look.about("Code editor, {}", t.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
         // A screen reader reads the line that the caret is in.
         holds(mut v, b.line(here))
         let held = s.hold.is_some()
@@ -248,9 +248,9 @@ fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
                     v.on_key(.Escape, ui.Mods {}, .Close)
                 }) { move x => .FindEdit(x) }
                 let (told, good) = told_of(s, f)
-                if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if good { DIM } else { AMBER })) }
-                letters(mut v, "case", "Aa", "Match case", f.query.case, .FindCase)
-                letters(mut v, "word", "ab", "Whole word", f.query.word, .FindWord)
+                if !told.is_empty() { word(mut v, look, "n", told, type_of(12.0, REGULAR, if good { DIM } else { AMBER })) }
+                letters(mut v, look, "case", "Aa", "Match case", f.query.case, .FindCase)
+                letters(mut v, look, "word", "ab", "Whole word", f.query.word, .FindWord)
                 icon(mut v, look, "up", .ChevronUp, "Previous", .FindGo(.Back), 26.0, 14.0)
                 icon(mut v, look, "down", .ChevronDown, "Next", .FindGo(.Ahead), 26.0, 14.0)
                 icon(mut v, look, "x", .Close, "Close", .Close, 26.0, 14.0)
@@ -262,8 +262,8 @@ fn draw_find(mut v: ui.View<Msg>, look: Look, s: State, f: Find) {
                         v.on_key(.Enter, ui.Mods { cmd: true }, .Basic(.SwapAll))
                         v.on_key(.Escape, ui.Mods {}, .Close)
                     }) { move t => .Basic(.SwapText(t)) }
-                    tiny(mut v, "one", "Replace", "Replace this one and go to the next (Enter)", .Basic(.SwapOne))
-                    tiny(mut v, "all", "All", "Replace all in this file (Ctrl+Enter)", .Basic(.SwapAll))
+                    tiny(mut v, look, "one", "Replace", "Replace this one and go to the next (Enter)", .Basic(.SwapOne))
+                    tiny(mut v, look, "all", "All", "Replace all in this file (Ctrl+Enter)", .Basic(.SwapAll))
                 }
             }
         }
@@ -281,14 +281,14 @@ priv fn told_of(s: State, f: Find) -> (str, bool) {
 }
 
 /// A switch that is a letter or two.
-fn letters(mut v: ui.View<Msg>, key: str, short: str, label: str, on: bool, move msg: Msg) {
+fn letters(mut v: ui.View<Msg>, look: Look, key: str, short: str, label: str, on: bool, move msg: Msg) {
     let hot = v.hover_within(v.scope_id().child(key))
     v.stack(key, ui.Box { w: px(28.0), h: px(26.0) }) { v =>
-        unseen(mut v, "b", label, ui.Style { radius: 7.0, bg: .Some(if on { ink(BLOOD, 0.3) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD, 0.4) } else { white(0.09) }), pressed_bg: .Some(white(0.16)) }, msg)
+        unseen(mut v, look, "b", label, ui.Style { radius: 7.0, bg: .Some(if on { ink(BLOOD, 0.3) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD, 0.4) } else { white(0.09) }), pressed_bg: .Some(white(0.16)) }, msg)
         v.describe_switch(on)
         v.col("t", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
             v.decorative()
-            word(mut v, "w", short, type_of(12.0, MEDIUM, if on { TEXT } else { DIM }))
+            word(mut v, look, "w", short, type_of(12.0, MEDIUM, if on { TEXT } else { DIM }), AS_IS)
         }
         v.decorative()
     }
