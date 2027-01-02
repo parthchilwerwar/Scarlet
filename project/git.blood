@@ -170,7 +170,7 @@ priv fn set_at(r: git.Repo, refs: Vec<str>) -> str needs { std.sys.Fs } {
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
 priv fn signs_of(root: str, refs: Vec<str>) -> str needs { std.sys.Fs } {
     let .Some(r) = repository(root) else { return "none" }
-    let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
+    let out = "at ${head_of(r)} ${small_words(in_dir(r.git_dir, "HEAD"))}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
     if halfway_in(r) is .Some(x) { out.push(" $x") }
     out.push(set_at(r, refs))
@@ -241,7 +241,7 @@ priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> Repo
         out.changes.truncate(CHANGES_MOST)
     }
     if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false {
-        for l in (std.sys.Fs.read_text(in_dir(r.git_dir, "MERGE_MSG")) ?? "").split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
+        for l in small_words(in_dir(r.git_dir, "MERGE_MSG")).split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
             out.words = std.text.trim(l)
             break
         } }

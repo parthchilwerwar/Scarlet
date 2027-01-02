@@ -117,6 +117,20 @@ test "the server for C knows all files only with a list of them" {
     }
 }
 
+test "a file of a project that never ends, or that is a pipe, doesn't stop who looks at it" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("endless") { d =>
+            shell_does("cd '$d' && git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m a && mkfifo .clangd .git/MERGE_MSG && ln -s /dev/zero .git/MERGE_HEAD && mkdir .git/rebase-merge && mkfifo .git/rebase-merge/head-name .git/rebase-merge/msgnum && ln -s /dev/zero .git/rebase-merge/end")
+            assert knows_only_open("$d/a.c")
+            assert state_of(d).map({ move x => x.words }) == .Some("") && state_of(d).map({ move x => x.halfway }) == .Some(.Some(.Rebase { at: 0, of: 0 }))
+            // Small enough to be one that somebody wrote.
+            shell_does("cd '$d' && rm .clangd && { echo 'CompileFlags: {CompilationDatabase: out}'; head -c 2000000 /dev/zero; } > .clangd")
+            assert knows_only_open("$d/a.c")
+        }?
+    }
+}
+
 test "Go's server is found in Go's own folders, but never in the open one" {
     if std.os.windows() { return }
     let env: Vec<str> = ["PATH=/bin", "GOPATH=/g", "GOBIN=bin", "X=1"]
