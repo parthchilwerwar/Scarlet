@@ -105,6 +105,7 @@ Known and left as it is:
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
+| The same, built for size | 6.34 MB | 0.36 MB |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
@@ -112,8 +113,21 @@ Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
 **1.5 added 1.38 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
-2.0 would have added about 2 MB (10.3 MB on Linux when built as before). So the release is built with `--opt s`: 1.7 MB smaller, a key and a picture take as long as before, lists
+2.0 would have added about 2 MB (10.3 MB on Linux when built as before). So it was built with `--opt s`: 1.7 MB smaller, a key and a picture take as long as before, lists
 15 % and colouring 27 % longer, which is a few milliseconds with large files.
+
+**The release is built with** `blood build --release --opt z --lto full --strip-blame -o scarlet scarlet.main`, and on Windows with `-o scarlet.exe`. The command stands here, in
+`README.md`, `docs/compare.md`, the skill `scarlet-window` and `.github/workflows/windows.yml`; all of them have to say the same. What each part brings on Linux:
+- `--strip-blame` 0.79 MB: a program that stops by itself no longer names the file and the line. `blood build --help` doesn't list it, but 0.0.26 knows it.
+- What somebody can still send when Scarlet ends by itself: what it writes as its last words, which is the kind of mistake with its numbers and the places it came through. On
+  Windows nobody sees them unless it was started in a command prompt with `scarlet.exe 2> trouble.txt`; each place is `scarlet.exe+0x...`, and the artifact `names` of the same run
+  on GitHub turns it into the name of a function (the workflow says how). On Linux, built with `BLOOD_KEEP_SYMS=1` before the command, the names stand there by themselves. Words of
+  the person's files are not in it. Scarlet keeps no such file itself: on Windows that needs `SetStdHandle` at the start, which has to be tried there first.
+- `--opt z` instead of `s` 1.33 MB, and `--lto full` (linked as one piece) 0.35 MB more, and a part of the speed back. With `s`, linking as one piece saves only 0.03 MB.
+- Our own part of a frame is as before: scrolling 0.70 ms (0.68), typing 0.66 (0.66), jumping 0.76 (0.75), typing while a reply comes in 1.87 (2.08). Start and one picture take
+  577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), a WebP
+  picture 35 ms (13). Measure new decoders with these options: `z` slows such loops most.
+- Packages that only the build needs cost nothing: `http` and TLS, which `ui.terminal` brings, are not in the program at all.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
