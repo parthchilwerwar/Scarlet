@@ -228,15 +228,19 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
 
     def answers(self, longest=20):
         """How long until the files have gone after a key, and come back, with what the window's thread did meanwhile. None: not in time."""
-        if self.files_are(True, longest) is None: return None
         worst = (0.0, 0, 0)
-        for shown in (False, True):
+        for shown in (None, False, True):
             (w, q), t = thread(self.p.pid), time.time()
-            self.screen.key("ctrl+b")
-            x = self.files_are(shown, longest, t)
+            if shown is not None: self.screen.key("ctrl+b")
+            x = self.files_are(shown is not False, 2, t)
+            if x is None:
+                # In a small window that was just zoomed the list gives way to the chat by itself, and a key at that moment turns it the other way
+                # round. Only a window that rested meanwhile gets a second key; one that works is waited for.
+                if thread(self.p.pid)[0] - w < 500: self.screen.key("ctrl+b"); self.out["pressed twice"] = self.out.get("pressed twice", 0) + 1; t += 2
+                x = self.files_are(shown is not False, longest, t)
             if x is None: return None
             w2, q2 = thread(self.p.pid)
-            worst = max(worst, (x, round(w2 - w), round(q2 - q)))
+            if shown is not None or x > 0.3: worst = max(worst, (x, round(w2 - w), round(q2 - q)))
         return worst
 
     def word(self, n=12): return self.dice.choice(WORDS[:n])
@@ -391,7 +395,8 @@ open(d + "/mixed.txt", "w", newline="").write("".join(f"नमस्ते {i} �
             # As many tabs may be open as files were opened, and the talk holds what was read.
             for _ in range(self.opened + 40): s.key("ctrl+w", "Escape", delay=10)
             if self.ai: s.key("ctrl+l", "ctrl+a", "BackSpace"); s.type("/new"); s.key("Return", "Escape")
-            time.sleep(6)
+            # Free memory goes back to the system every 20 seconds at most.
+            time.sleep(25)
             out["memory"]["all closed"], u = memory(p.pid), used(p.pid)
             time.sleep(5)
             out["work at rest"] = f"{(used(p.pid) - u) / 5 * 100:.1f} % of a core"

@@ -141,7 +141,7 @@ priv fn said_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, room: f32) -> 
     if by_itself(x).is_some() { return STEP_ROW + 6.0 + (if i + 1 < s.chat.talk.said.len() && s.chat.talk.said[i + 1].text.is_empty() { 0.0 } else { 8.0 }) }
     let in_ = if x.mine { room - CARD_PAD * 2.0 } else { room }
     let h: f32 = 0.0
-    for k in 0..ps.all.len() { h += over(ps, k) + part_h(mut v, look, s, i, k, in_) }
+    h += look.flows.sum(ps.all, in_, folds_of(s, i), { k => over(ps, k) + part_h(mut v, look, s, i, k, in_) })
     if x.mine { return h + 20.0 + (if labels(x).is_empty() { 0.0 } else { labels(x).len().to_f32() * 20.0 + 4.0 }) + 16.0 }
     h += steps_h(mut v, look, s, i, x, room)
     let checked = if s.check_row(i).is_some() { STEP_ROW + 14.0 } else { 0.0 }
@@ -236,14 +236,14 @@ priv fn paint_said(mut v: ui.View<Msg>, look: Look, s: State, i: u64, y0: f32, h
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y, w: wide_, h: tall }, fill: ink(RAISED), radius: 10.0 })
                 // Its head stays in sight as long as the code is. Words always lie over a ground, so what is under the head isn't painted.
                 let head = std.f32.min(std.f32.max(y, 0.0), y + tall - CODE_HEAD)
-                paint_flow(mut v, look, p.id, left, y, h, head + CODE_HEAD - 4.0)
+                paint_flow(mut v, look, p, left, y, h, head + CODE_HEAD - 4.0)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: set_in, y: head, w: wide_, h: CODE_HEAD }, fill: ink(RAISED), radius: 10.0 })
                 let _ = v.paint_text(if lang.is_empty() { look.said("code") } else { lang.clone() }, ui.PaintText { at: ui.Rect { x: set_in + 12.0, y: head + 6.0, w: wide_ - 60.0, h: 18.0 }, color: ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) })
                 if head >= 0.0 && head + CODE_HEAD < h {
                     deeds.push((.Code(p.id), set_in + wide_ - 32.0, head + 2.0))
                     if s.conceals() && s.chat.opened.code.contains((i, k)) { deeds.push((.Fold(i, k), set_in + wide_ - 60.0, head + 2.0)) }
                 }
-            } else { paint_flow(mut v, look, p.id, left, y, h) }
+            } else { paint_flow(mut v, look, p, left, y, h) }
         }
         y += tall
     }

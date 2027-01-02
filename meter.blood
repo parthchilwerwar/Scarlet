@@ -9,10 +9,14 @@ extern service WinMeter {
 }
 
 @target(os: "linux")
-extern service LinuxMemory { fn mallopt(what: i32, value: i32) -> i32 = "mallopt" }
+extern service LinuxMemory {
+    fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
+    fn malloc_trim(keep: u64) -> i32 = "malloc_trim"
+}
 
 /// Linux keeps memory that was given back for the next time, for every thread by itself: three copies of a large file, and 25 MB for the list of
-/// what Git knows about 98,000 files. Asked for once, and before there is a second thread, pieces from a megabyte on are really given back.
+/// what Git knows about 98,000 files. Asked for once, and before there is a second thread, pieces from a megabyte on are really given back,
+/// and all threads share two stores instead of having one each, where what one made and another dropped lay about: 15 to 23 MB.
 /// Windows does so by itself.
 fn keep_little() needs { LinuxMemory } {
     if !(std.os.target() is .Linux) { return }
@@ -21,7 +25,14 @@ fn keep_little() needs { LinuxMemory } {
     if first.len() == 0 { return }
     // M_MMAP_THRESHOLD and M_TRIM_THRESHOLD of <malloc.h>.
     for what in [-3i32, -1] { let _ = LinuxMemory.mallopt(what, 1_048_576) }
+    // M_ARENA_MAX.
+    let _ = LinuxMemory.mallopt(-8, 2)
 }
+/// What lies free between small pieces is given back too: 40 MB after a long talk. It takes up to 2 ms, and a window that shows nothing new
+/// doesn't do it.
+fn give_back() needs { LinuxMemory } { if std.os.target() is .Linux { let _ = LinuxMemory.malloc_trim(0) } }
+/// So much time lies between two times. Waiting for a rest wouldn't do: in 25 minutes of work none came.
+const GIVE_BACK_NS: u64 = 20_000_000_000
 
 /// The toolkit's switch for ClearType, which the programs in the terminals needn't see.
 const LETTERS: str = "BLOOD_UI_CLEARTYPE"

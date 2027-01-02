@@ -415,6 +415,10 @@ From 2.0:
   (`Note`, `Plea`); in a `Command` it is `part`. An error that is all ours must begin like one in `OURS` (`project/words.blood`), or it counts as another program's and stays English.
 - No language is shipped yet. With the first one `words` has to be added to the `Copy-Item` line in `.github/workflows/windows.yml`.
 - Linux shows Chinese, Japanese and Hindi in the interface as boxes when its font "DejaVu Sans" has none: Blood takes one font for all that is missing.
+- Words on the screen take about twenty times the room of their text. In `draw/flow.blood` only what is in sight has them; the rest keeps its height, and the height of a whole message is
+  added up once (`Flows.sum`). Whatever changes a height without a new part belongs into `folds_of`, or the old sum stays.
+- On Linux memory that was given free stays with the program until `malloc_trim`; `give_back` does it every 20 seconds while something new is shown. Each thread had a store of its own:
+  now two for all (`mallopt`, before the second thread starts).
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.
