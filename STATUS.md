@@ -35,7 +35,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 
 ### Version 2.0, early beta
 Built on the branch `v2` in six parts, each with its own tests, then put together. After that six bug hunts and two reviews by somebody who hadn't written the code.
-**912 tests**, all passing on Linux and on GitHub's Windows, and all 69 steps of `tools/try-windows.ps1` in the real window there: https://github.com/parthchilwerwar/Scarlet/actions/runs/53251087160.
+**932 tests**, all passing on Linux and on GitHub's Windows, and all 73 steps of `tools/try-windows.ps1` in the real window there, fetching speech included: https://github.com/parthchilwerwar/Scarlet/actions/runs/53277748274.
 
 Load test with the finished version (`tools/load.py`, with everything it does, also the chat): the answer to one key, and the memory at the start, at most, and after closing all.
 

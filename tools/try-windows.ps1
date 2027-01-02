@@ -360,7 +360,7 @@ public static class Lines {
         Say ((Focus) -match "^Download") "the microphone leads to the page where speech is fetched: '$(Focus)'"
         Keys "{ENTER}" 500
         Say (Until { (Words) -match "(?m)^Ready" } 180) "it is fetched, checked and ready: $(@(Get-ChildItem $voice -File -ErrorAction SilentlyContinue | ForEach-Object { '{0} ({1:N1} MB)' -f $_.Name, ($_.Length / 1e6) }) -join ', ')"
-        Look "speech-ready"
+        Start-Sleep 1; Look "speech-ready"
         Keys "{ESC}"; Keys "^l"; Keys "^+m"
         Say (Until { (Words) -match "No microphone was found" } 45) "there is none here, and it says so"
         Look "speech-none"
