@@ -1,0 +1,323 @@
+/// Speaking instead of typing. A small program of its own listens, on this computer and only while the person wants it, and what it understood
+/// stands in the message box like anything that was typed: nothing is sent before the person sends it. That program and the files for a language
+/// are no part of Scarlet. They are fetched once, when the person asks for it, and have to be exactly the ones that we know.
+namespace scarlet
+
+/// The listening program for this system, or None where there is none.
+fn listener() -> Option<Pack> {
+    if !(std.os.host_cpu() is .X86_64) { return .None }
+    match std.os.target() {
+        .Windows => .Some(Pack { file: "scarlet-voice-windows-x86_64.exe", size: 1, sum: "" })
+        .Linux => .Some(Pack { file: "scarlet-voice-linux-x86_64", size: 1, sum: "" })
+        _ => .None
+    }
+}
+const LISTENER_AT: str = "https://raw.githubusercontent.com/parthchilwerwar/Scarlet/v2/voice/bin/"
+
+/// What it is called where it is kept. Another version has another name, so an old one is never taken for it.
+fn Pack.kept_as(p: Pack) -> str {
+    let n = p.sum[0..std.num.min(8, p.sum.len())]
+    if p.file.ends_with(".exe") { "${p.file[0..p.file.len() - 4]}-$n.exe" } else { "$n-${p.file}" }
+}
+/// Everything that one language needs.
+fn packs_for(code: str) -> Vec<(str, Pack)> {
+    let out: Vec<(str, Pack)> = []
+    if listener() is .Some(p) { out.push((LISTENER_AT.clone(), p)) }
+    out.push((PACKS_AT.clone(), VAD))
+    for (c, _, i) in HEARD { if c == code { out.push((PACKS_AT.clone(), PACKS[i].clone())) } }
+    out
+}
+
+/// What the thread that listens is asked to do. `dir` is the folder in the app's own folder where those files are kept.
+@derive(Eq, Show)
+pub enum EarAsk {
+    /// Which files are there.
+    Look(str)
+    Fetch { no: u64, dir: str, all: Vec<(str, Pack)> }
+    /// All of them go.
+    Drop(str)
+    Listen { no: u64, dir: str, code: str, names: str }
+    /// It may finish what it has heard.
+    Stop(u64)
+    /// Nobody wants it any more, be it a fetching or a listening.
+    Quit(u64)
+}
+@derive(Eq, Show)
+pub enum EarNews {
+    /// What is there, and how many bytes all of it takes.
+    Has { files: Vec<str>, bytes: u64 }
+    Got { no: u64, of: u64 }
+    /// It is all there, or why not.
+    Fetched { no: u64, why: str }
+    Open(u64)
+    Level { no: u64, of: u64 }
+    /// Everything that was said so far.
+    Said { no: u64, words: str }
+    Done { no: u64, words: str, why: str }
+    Trouble { no: u64, what: str, words: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EarDoes {
+    Nothing
+    Fetching { of: u64, all: u64 }
+    /// The microphone isn't open yet.
+    Opening
+    Hearing
+    /// It writes down the last words.
+    Ending
+}
+/// So many of the last levels are shown.
+const LEVELS: u64 = 4
+
+pub struct Ear {
+    pub does: EarDoes = .Nothing
+    pub no: u64 = 0
+    /// The files that are there, once somebody looked. None before.
+    pub files: Option<Vec<str>> = .None
+    pub bytes: u64 = 0
+    priv looks: bool = false
+    /// The person wants to speak as soon as it is known what is there.
+    priv wants: bool = false
+    /// Why the last fetching came to nothing.
+    pub why: str = ""
+    /// How loud it was, the newest last.
+    pub levels: Vec<u64> = []
+    /// What was chosen in the box when it began, and the text that was put there, with the state of the box after that.
+    priv spot: text.Sel = text.Sel { anchor: 0, caret: 0 }
+    priv put: str = ""
+    priv rev: u64 = 0
+    /// The message goes out when the last words are there.
+    pub sends: bool = false
+    pub asks: Vec<EarAsk> = []
+}
+/// The microphone is on, or about to be.
+pub fn Ear.hears(e: Ear) -> bool { e.does is .Opening | .Hearing }
+
+pub enum EarMsg {
+    /// Begins, or ends and keeps what was said.
+    Press
+    Fetch
+    /// Stops the fetching.
+    Quit
+    Drop
+    Menu { x: f32, y: f32 }
+    /// The language that the person speaks.
+    Choose(str)
+    Heard(EarNews)
+}
+
+/// Why a file didn't come, or why it wasn't kept when it did.
+fn parcel_words(gone: agent.Gone) -> str {
+    match gone {
+        .Ended | .Lost(63) => "What came isn't the file that Scarlet knows, so it wasn't kept."
+        .Stopped => "It was stopped."
+        .NoCurl => "The program curl isn't on this computer. Scarlet needs it to fetch anything."
+        .Quiet => "Nothing came any more. Try it again later."
+        .Lost(22) => "The file isn't there. Try it again later."
+        .Lost(n) => "The connection failed. Curl calls it error $n."
+    }
+}
+const UNPACKS_NOT: str = "What came can't be unpacked."
+
+/// The language that it listens for: the one that was chosen, or that of the window, or English.
+fn State.heard_code(s: State) -> str {
+    for want in [s.settings.prefs.voice.clone(), s.speech.tongue.id.clone()] { for (c, _, _) in HEARD { if c == want { return c.clone() } } }
+    "en"
+}
+fn State.heard_name(s: State) -> str {
+    let code = s.heard_code()
+    for (c, name, _) in HEARD { if c == code { return name.clone() } }
+    ""
+}
+fn State.ear_dir(s: State) -> str { if s.shelf.is_empty() { "" } else { project.in_dir(s.shelf, "voice") } }
+/// What has to be fetched before it can listen for the language.
+fn State.ear_lacks(s: State) -> Vec<(str, Pack)> {
+    let here = s.ear.files ?? []
+    let out: Vec<(str, Pack)> = []
+    for (at, p) in packs_for(s.heard_code()) { if !here.contains(p.kept_as()) { out.push((at.clone(), p.clone())) } }
+    out
+}
+fn bytes_of(all: Vec<(str, Pack)>) -> u64 {
+    let n: u64 = 0
+    for (_, p) in all { n += p.size }
+    n
+}
+/// Whether it can work here at all.
+fn State.ear_fits(s: State) -> bool { listener().is_some() && !s.shelf.is_empty() }
+
+fn State.on_ear(mut s: State, m: EarMsg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Press => match s.ear.does {
+            .Nothing => {
+                if s.crew.form.is_some() || s.drafting() { return }
+                if !s.ear_fits() || s.ear.files.is_some() {
+                    s.begin_ear(mut c)
+                    return
+                }
+                s.ear.wants = true
+                s.look_for_ear()
+            }
+            .Fetching { .. } => on(mut s, .Settings(.Show(.Ear)), mut c)
+            .Opening | .Hearing => s.end_ear()
+            .Ending => {}
+        }
+        .Fetch => {
+            let all = s.ear_lacks()
+            if !(s.ear.does is .Nothing) || !s.ear_fits() || all.is_empty() { return }
+            s.ear.no += 1
+            s.ear.why = ""
+            s.ear.does = .Fetching { of: 0, all: bytes_of(all) }
+            s.ear.asks.push(.Fetch { no: s.ear.no, dir: s.ear_dir(), all })
+        }
+        .Quit => if s.ear.does is .Fetching { .. } { s.quit_ear() }
+        .Drop => if s.ear.does is .Nothing { s.ear.asks.push(.Drop(s.ear_dir())) }
+        .Menu { x, y } => if s.ear.does is .Nothing { on(mut s, .MenuOpen { x, y, of: .Heard }, mut c) }
+        .Choose(code) => {
+            s.menu = .None
+            s.ear.why = ""
+            on(mut s, .Settings(.Prefs(Prefs { voice: code.clone(), ..s.settings.prefs.clone() })), mut c)
+        }
+        .Heard(n) => s.ear_hears(n, mut c)
+    }
+}
+priv fn State.look_for_ear(mut s: State) {
+    if s.ear.looks { return }
+    s.ear.looks = true
+    s.ear.asks.push(.Look(s.ear_dir()))
+}
+priv fn State.begin_ear(mut s: State, mut c: ui.Cmds<Msg>) {
+    // There it says what is needed, or why it can't be.
+    if !s.ear_fits() || !s.ear_lacks().is_empty() {
+        on(mut s, .Settings(.Show(.Ear)), mut c)
+        return
+    }
+    if s.settings.open { s.leave_settings(mut c) }
+    on(mut s, .Chat(.Go), mut c)
+    s.chat.hint = .None
+    let d = s.chat.words
+    s.ear.no += 1
+    s.ear.does = .Opening
+    s.ear.levels = []
+    s.ear.spot = d.sel
+    s.ear.put = ""
+    s.ear.rev = d.rev()
+    s.ear.sends = false
+    s.ear.asks.push(.Listen { no: s.ear.no, dir: s.ear_dir(), code: s.heard_code(), names: s.names_to_hear() })
+}
+/// Names that may be said: the project and the open files. They only help to hear right, and go to nobody but the program here.
+priv fn State.names_to_hear(s: State) -> str {
+    let out: Vec<str> = []
+    if !s.root.is_empty() { out.push(project.title_of(s.root)) }
+    for t in s.tabs { if out.len() < 40 && !out.contains(t.name) { out.push(t.name.clone()) } }
+    std.text.join(out, ", ")
+}
+/// It writes down what it heard last, and then it is done.
+priv fn State.end_ear(mut s: State) {
+    if !s.ear.hears() { return }
+    s.ear.does = .Ending
+    s.ear.asks.push(.Stop(s.ear.no))
+}
+/// It ends at once, and nothing more of it is wanted.
+priv fn State.quit_ear(mut s: State) {
+    if s.ear.does is .Nothing { return }
+    s.ear.asks.push(.Quit(s.ear.no))
+    s.ear_done()
+}
+priv fn State.ear_done(mut s: State) {
+    s.ear.no += 1
+    s.ear.does = .Nothing
+    s.ear.sends = false
+    s.ear.levels = []
+    s.ear.put = ""
+}
+
+/// "Send" while it still listens: the last words are waited for. True when it will be sent later.
+fn State.ear_sends(mut s: State) -> bool {
+    if !s.ear.hears() && !(s.ear.does is .Ending) { return false }
+    s.ear.sends = true
+    s.end_ear()
+    true
+}
+
+priv fn State.ear_hears(mut s: State, n: EarNews, mut c: ui.Cmds<Msg>) {
+    let no = match n {
+        .Has { .. } => s.ear.no
+        .Got { no, .. } | .Fetched { no, .. } | .Open(no) | .Level { no, .. } | .Said { no, .. } | .Done { no, .. } | .Trouble { no, .. } => no
+    }
+    if no != s.ear.no { return }
+    match n {
+        .Has { files, bytes } => {
+            s.ear.files = .Some(files.clone())
+            s.ear.bytes = bytes
+            s.ear.looks = false
+            if std.mem.replace(mut s.ear.wants, false) && s.ear.does is .Nothing { s.begin_ear(mut c) }
+        }
+        .Got { of, .. } => if s.ear.does is .Fetching { all, .. } { s.ear.does = .Fetching { of: std.num.min(of, all), all } }
+        .Fetched { why, .. } => {
+            s.ear_done()
+            s.ear.why = why.clone()
+        }
+        .Open(_) => if s.ear.does is .Opening { s.ear.does = .Hearing }
+        .Level { of, .. } => {
+            if s.ear.levels.len() >= LEVELS { s.ear.levels = s.ear.levels[1..].to_vec() }
+            s.ear.levels.push(std.num.min(of, 100))
+        }
+        .Said { words, .. } => s.put_heard(words)
+        .Done { words, why, .. } => {
+            s.put_heard(words)
+            let sends = s.ear.sends
+            s.ear_done()
+            match why {
+                "quiet" => s.tell_fine("The microphone is off", "Nobody spoke for a while.")
+                "long" => s.tell_fine("The microphone is off", "Ten minutes is the most at once. What you said is in the message box.")
+                "lost" => s.tell("The microphone went away", "What was heard until then is in the message box.")
+                _ => {}
+            }
+            if sends { s.send(mut c) }
+        }
+        .Trouble { what, words, .. } => {
+            s.ear_done()
+            // Somebody may have taken the files away.
+            s.ear.files = .None
+            let (a, b) = match what {
+                "no-microphone" => ("No microphone was found", "Connect one, or choose one in the sound settings of the system.")
+                "not-allowed" => ("The system doesn't let Scarlet hear you", "Allow apps to use the microphone in the privacy settings of the system.")
+                "busy" => ("The microphone is in use", "Another program has it for itself.")
+                "model" => ("The files for this language can't be read", "Remove them in the settings under Speech, and download them again.")
+                _ => ("Listening didn't work", if words.is_empty() { "The program that listens ended by itself." } else { words.clone() })
+            }
+            s.tell(a, b)
+        }
+    }
+}
+
+/// They are written without gaps between words.
+const GAPLESS: [str; 7] = ["zh", "ja", "yue", "th", "lo", "my", "km"]
+/// Puts what was said into the box, in the place of what it put there before. So "undo" takes all of it back at once.
+priv fn State.put_heard(mut s: State, words: str) {
+    if s.ear.does is .Nothing || !s.box_is_ours() || words == s.ear.put { return }
+    let d = std.mem.replace(mut s.chat.words, text.Doc.new(""))
+    if !s.ear.put.is_empty() { let _ = d.undo_once() }
+    d.select(s.ear.spot)
+    if !words.is_empty() {
+        let (before, after) = (d.buf.slice(0, d.sel.from()), d.buf.slice(d.sel.to(), d.buf.len()))
+        let gaps = !GAPLESS.any({ x => s.heard_code().split("-")[0] == x })
+        d.insert("${if gaps && before.trim_end().len() == before.len() && !before.is_empty() { " " } else { "" }}$words${if gaps && after.trim_start().len() == after.len() && !after.is_empty() { " " } else { "" }}")
+    }
+    s.ear.rev = d.rev()
+    s.ear.put = words.clone()
+    s.chat.words = d
+    s.chat.hint = .None
+    s.wake()
+}
+/// Nobody else wrote in it since.
+priv fn State.box_is_ours(s: State) -> bool { s.chat.words.rev() == s.ear.rev && (s.ear.put.is_empty() || s.chat.words.text().contains(s.ear.put)) }
+
+/// After every message.
+fn State.tend_ear(mut s: State) {
+    if s.settings.open && s.settings.topic is .Ear && s.ear.files.is_none() && s.ear_fits() { s.look_for_ear() }
+    if !s.ear.hears() && !(s.ear.does is .Ending) { return }
+    // Whoever begins to type goes on by hand, and what was said until then stays. The microphone is never on where nobody sees it.
+    if !s.box_is_ours() { s.quit_ear() } else if !s.agent.shown { s.end_ear() }
+}

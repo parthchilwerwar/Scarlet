@@ -40,6 +40,15 @@ fn pretend_settings(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
         "settings-limits" => s.on_settings(.Show(.Limits), mut c)
         "settings-editor" => s.on_settings(.Show(.Editor), mut c)
         "settings-look" => s.on_settings(.Show(.Look), mut c)
+        "settings-ear" | "settings-ear-gets" | "settings-ear-here" | "settings-ear-menu" => {
+            pretend_ear(mut s, name == "settings-ear-here")
+            s.on_settings(.Show(.Ear), mut c)
+            if name == "settings-ear-menu" { on(mut s, .Ear(.Menu { x: s.w - 460.0, y: 220.0 }), mut c) }
+            if name == "settings-ear-gets" {
+                on(mut s, .Ear(.Fetch), mut c)
+                on(mut s, .Ear(.Heard(.Got { no: s.ear.no, of: 21_400_000 })), mut c)
+            }
+        }
         "settings-about" => s.on_settings(.Show(.About), mut c)
         "setup" => {
             s.on_settings(.Test, mut c)
@@ -57,4 +66,11 @@ fn pretend_settings(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
         }
         _ => {}
     }
+}
+/// What is needed to listen is there, or nothing of it.
+fn pretend_ear(mut s: State, here: bool) {
+    let files: Vec<str> = []
+    if here { for (_, p) in packs_for(s.heard_code()) { files.push(p.kept_as()) } }
+    s.ear.bytes = if here { 41_800_000 } else { 0 }
+    s.ear.files = .Some(files)
 }

@@ -114,10 +114,13 @@ pub fn State.lacks(s: State, f: Form) -> str {
 
 fn State.on_crew(mut s: State, move m: CrewMsg, mut c: ui.Cmds<Msg>) {
     match move m {
-        .Menu => if !s.chat.busy {
+        // A plan can be asked for while an answer comes, for the message after it. Who answers can't be changed then.
+        .Menu => if !s.chat.busy || !s.has_guest() {
             s.agent.shown = true
-            s.look_for_crew()
-            s.guest.asks.push(.Look(s.root.clone()))
+            if !s.chat.busy {
+                s.look_for_crew()
+                s.guest.asks.push(.Look(s.root.clone()))
+            }
             on(mut s, .MenuOpen { x: s.w - s.width_of(.Agent) + 14.0, y: s.h - 90.0, of: .Crew }, mut c)
         }
         .Take(id) => {

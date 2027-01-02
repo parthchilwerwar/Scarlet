@@ -677,3 +677,51 @@ test "Retry doesn't leave a check waiting for ever" {
         assert k.r.s.chat.busy && k.r.s.chat.no > no
     }
 }
+
+/// Goes down the open list with the arrows to the line that is called so, and takes it.
+priv fn Desk.takes_line(mut k: Desk, name: str) needs { std.sys.Fs } {
+    let all = crew_choices(k.r.s)
+    for _ in 0..all.len() {
+        k.r.hit(.Down)
+        if k.r.s.menu is .Some(m) { if m.at is .Some(i) { if all[i].label == name {
+            k.r.hit(.Enter)
+            k.settle()
+            return
+        } } }
+    }
+    assert "there is no line $name" == ""
+}
+/// What the list beside the box has, or only what is chosen there.
+priv fn listed(s: State, chosen: bool) -> str {
+    let out: Vec<str> = []
+    for x in crew_choices(s) { if !chosen || x.sign is .Some(.Check) { out.push(x.label.clone()) } }
+    std.text.join(out, "+")
+}
+test "Agent, Plan and the person's own agents are one list, also for the next message while an answer comes" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.makes("Reviewer", "Look closely.")
+        let id = k.r.s.crew.all[0].id
+        assert listed(k.r.s, true) == "Reviewer"
+        k.tells(.Crew(.Menu))
+        k.takes_line("Plan")
+        // The list is gone, the box has the keyboard, and who answers stayed.
+        assert k.r.s.menu.is_none() && k.r.s.team.plan && k.r.s.chat.talk.who == id && listed(k.r.s, true) == "Plan+Reviewer"
+        k.asks("Say hello")
+        assert k.next_ask().0 is .Plan
+        // While it works: only how the next one is done.
+        k.tells(.Crew(.Menu))
+        assert listed(k.r.s, false) == "Reviewer+Plan+For your next message"
+        k.takes_line("Reviewer")
+        assert !k.r.s.team.plan && k.r.s.chat.busy && k.r.s.chat.talk.who == id
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.tells(.Crew(.Menu))
+        k.takes_line("Plan")
+        k.tells(.Crew(.Menu))
+        k.takes_line("Agent")
+        assert !k.r.s.team.plan && k.r.s.chat.talk.who == 0 && listed(k.r.s, true) == "Agent"
+        // The keys do the same as the list.
+        k.r.hit(.Tab, ui.Mods { shift: true })
+        assert k.r.s.team.plan && listed(k.r.s, true) == "Plan"
+    }
+}

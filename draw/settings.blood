@@ -27,7 +27,7 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                     let on = s.settings.topic == t
                     v.row(t.name(), ui.Box { h: px(34.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, on) }) { v =>
                         v.on_click(.Settings(.Show(t)))
-                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Tools => .Terminal, .Allowed => .Check, .Limits => .Gauge, .Editor => .Code, .Look => .Drop, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
+                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Tools => .Terminal, .Allowed => .Check, .Limits => .Gauge, .Editor => .Code, .Look => .Drop, .Ear => .Mic, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
                         line(mut v, look, "t", t.name(), .Fill, look.type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
                     }
                     v.on_key(.Down, ui.Mods {}, .Settings(.To(topic_id(TOPICS[(i + 1) % TOPICS.len()]))))
@@ -49,6 +49,7 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                         .Limits => draw_limits(mut v, look, s, cw)
                         .Editor => draw_editor_settings(mut v, look, s)
                         .Look => draw_looks(mut v, look, s, cw, ch_)
+                        .Ear => draw_ear(mut v, look, s, cw)
                         .About => draw_about(mut v, look, s)
                     }
                 }
@@ -476,12 +477,11 @@ fn model_choices(s: State) -> Vec<Choice> {
 priv const TONGUE_W: f32 = 190.0
 /// The language of the window, and a menu with those there are.
 priv fn tongue_row(mut v: ui.View<Msg>, look: Look, s: State, y: f32) {
-    let w = std.f32.min(PAGE_W, s.w - 40.0)
-    let (right, top) = (std.f32.round((s.w + w) * 0.5) - PAGE_PAD, std.f32.round((s.h - std.f32.min(PAGE_H, s.h - 40.0)) * 0.5) + 14.0 + PAGE_HEAD + y)
+    let (left, top) = s.under_row(y)
     v.row("tongue", ui.Box { h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
         line(mut v, look, "t", "Language", .Fill, look.type_of(13.0, REGULAR, TEXT))
         let name = s.tongue_name()
-        chooser(mut v, look, "now", name, look.said("Choose the language"), std.f32.min(wide(mut v, look, name, look.type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, TONGUE_W), false, .Speech(.Menu { x: right - 4.0 - MENU_W, y: top + 34.0 }))
+        chooser(mut v, look, "now", name, look.said("Choose the language"), std.f32.min(wide(mut v, look, name, look.type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, TONGUE_W), false, .Speech(.Menu { x: left, y: top }))
         v.describe_label("${look.said("Language")}: $name")
     }
     if !s.speech.why.is_empty() { line(mut v, look, "tongue-why", "${s.settings.prefs.lang}: ${look.said(s.speech.why)}", .Fill, look.type_of(12.0, REGULAR, AMBER), AS_IS) }

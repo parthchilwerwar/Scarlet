@@ -23,6 +23,8 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 - Blood is pinned to 0.0.26. Do not upgrade unless asked; releases break code.
 - Dependencies: Blood's own packages only (`ui`, `ui.app`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
   `ui.terminal`, `jsonrpc`, `md`). Ask before anything else.
+- Speech: Scarlet may fetch TinyASR's files and our own small program `voice/`, which listens (allowed by the person for this one thing). Both are no part of
+  the app and are only fetched when the person asks for it; the app stays under 10 MB without them.
 - Target: a release program under 10 MB with its fonts. Say so when a change adds more than 500 KB.
 - No extension marketplace, collaboration or debugger.
 - Version 1.5 is a code editor and an agent in the style of Claude Code in one: a settings page, services in their own formats, commands
@@ -88,6 +90,8 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 - `.env`, key files and anything ignored by Git are never sent unless the person attaches them.
 - API keys are never put in a command line, a log, the project folder or a commit.
 - Blood's own TLS is unaudited. HTTPS goes through the system's `curl`, with the key passed on its standard input.
+- What is spoken never leaves the computer. The microphone is on only while the window shows it, no sound is written to a file, and what was understood waits in
+  the message box until the person sends it. Files for it come over HTTPS from a fixed revision, and one with another SHA-256 than ours is thrown away.
 - Save by writing a new file and swapping it in (`std.sys.Fs.write_atomic`). If the file changed on disk, ask first.
 
 ## Licences

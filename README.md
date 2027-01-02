@@ -79,7 +79,7 @@ Up to four work at the same time. They look and report; one agent writes.
 
 ![Three helpers at work side by side](docs/helpers.png)
 
-- **Plan first:** press **Shift+Tab**, read the plan, then choose "Do it" or "Change the plan".
+- **Plan or Agent, in one list:** choose it beside the message box, or press **Shift+Tab**. Read the plan, then choose "Do it" or "Change the plan".
 - **Check:** a second agent with fresh eyes looks for real bugs in the changes, in a file, or in everything since your last commit. A finding counts only if the line it quotes is really in your code. It can be a different model, even from another service.
 - **Your own agents:** say in one sentence what an agent should do, press "Write it for me", and keep it.
 
@@ -110,6 +110,10 @@ uses the project's skills and agents, and offers its commands after `/`.
 See what changed since the last commit, in the list and in the file. Stage, let the agent write the message, commit, switch branches, pull and push. Real terminals open below the code.
 
 ![Staged and changed files beside the code](docs/git.png)
+
+### Speak instead of typing
+
+Press the microphone in the message box, or **Ctrl+Shift+M**, and say what you want. The words appear while you speak, and wait there until you send them. Your voice never leaves your computer: a small program turns it into text, with [TinyASR](https://github.com/dkaraush/tinyasr) from Telegram. Scarlet fetches it once, when you ask for it in **Settings**, **Speech**: about 35 MB for each group of languages, and there are more than 70.
 
 ### Your colours
 
@@ -176,6 +180,7 @@ A guest is your own program and follows its own rules, which the panel says at t
 
 - **You see what is sent.** The line under the message box shows how much goes out, and where. Press it to read all of it.
 - **Secrets stay with you.** `.env`, key files and everything Git ignores stay on your computer, unless you attach them yourself with `@`.
+- **Your voice stays here.** Speech becomes text on your computer, and the microphone is on only while you see it.
 - **The agent has one place to look:** the project you opened. It writes and runs only what you said yes to.
 - **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, Linux in the keyring when `secret-tool` is there. Scarlet never hands it to the commands that its agent runs.
 - **A project speaks only when you let it.** Its instructions count after your yes, and Scarlet's own rules always come first.
@@ -190,6 +195,7 @@ A guest is your own program and follows its own rules, which the panel says at t
 | Ctrl+Shift+F, Ctrl+Shift+H | Search the whole project, replace in it |
 | Ctrl+D | The same word once more, with a cursor of its own |
 | Ctrl+L | Ask the agent; `@` names a file, `/` a command |
+| Ctrl+Shift+M | Speak instead of typing |
 | Shift+Tab | Plan first, in the message box |
 | Ctrl+, | Settings |
 | Ctrl+K | Ask for a change to the selected lines |

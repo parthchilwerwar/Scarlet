@@ -1,0 +1,255 @@
+/// The thread that fetches the files for listening, and that runs the program which listens.
+namespace scarlet
+
+/// How often it looks whether it shall go on, and how often it says how far it is.
+const EAR_LOOK_NS: u64 = 30_000_000
+const EAR_TELL_NS: u64 = 120_000_000
+/// So long it may write down the last words.
+const EAR_LAST_NS: u64 = 30_000_000_000
+/// A line that is longer isn't from our program.
+const EAR_LINE: u64 = 4_194_304
+/// A file is never larger than that once it is unpacked, and is unpacked in parts of this size.
+const EAR_FILE: u64 = 134_217_728
+const EAR_PART: u64 = 262_144
+
+fn ear_on(asks: std.sync.Channel<EarAsk>, news: std.sync.Channel<EarNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, agent.Parcels, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    loop {
+        let a = (try asks.recv()).ok() ?? return
+        match a {
+            .Look(dir) => ear_tells(news, window, here_in(dir))
+            .Drop(dir) => {
+                // Only what we know of: it is our folder, but nobody should have to rely on that.
+                for (name, _) in ear_files(dir) { let _ = try std.sys.Fs.remove(project.in_dir(dir, name)) }
+                ear_tells(news, window, here_in(dir))
+            }
+            .Fetch { no, dir, all } => {
+                let why = ear_fetches(no, dir, all, asks, news, window)
+                ear_tells(news, window, here_in(dir))
+                ear_tells(news, window, .Fetched { no, why })
+            }
+            .Listen { no, dir, code, names } => ear_listens(no, dir, code, names, asks, news, env, window)
+            .Stop(_) | .Quit(_) => {}
+        }
+        if asks.is_closed() { return }
+    }
+}
+priv fn ear_tells(news: std.sync.Channel<EarNews>, window: std.sync.Mutex<u64>, n: EarNews) needs { Bell } {
+    let _ = news.try_send(n.clone())
+    wake(window)
+}
+
+/// The files of ours in there, whole ones and what is left of one that was being fetched, each with its size.
+priv fn ear_files(dir: str) -> Vec<(str, u64)> needs { std.sys.Fs } {
+    let out: Vec<(str, u64)> = []
+    for x in (try std.sys.Fs.list(dir)).ok() ?? [] {
+        if !(x.kind is .File) { continue }
+        let n = x.name
+        if !(n.contains("scarlet-voice-") || n.contains(".tzf") || n.contains(".onnx")) { continue }
+        out.push((n.clone(), if (try std.sys.Fs.stat(project.in_dir(dir, n))).ok() is .Some(st) { st.len } else { 0 }))
+    }
+    out
+}
+fn here_in(dir: str) -> EarNews needs { std.sys.Fs } {
+    let (files, bytes): (Vec<str>, u64) = ([], 0)
+    for (n, size) in ear_files(dir) {
+        bytes += size
+        files.push(n.clone())
+    }
+    .Has { files, bytes }
+}
+
+/// Fetches all of them, one after the other. Answers why not, or "".
+fn ear_fetches(no: u64, dir: str, all: Vec<(str, Pack)>, asks: std.sync.Channel<EarAsk>, news: std.sync.Channel<EarNews>, window: std.sync.Mutex<u64>) -> str needs { Bell, agent.Parcels, std.sys.Fs, std.sys.Clock } {
+    project.keep_private(project.dir_of(dir) ?? dir)
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { kind, .. } => return project.why(kind) }
+    let (before, told_at) = (0u64, 0u64)
+    let since = std.time.Timer.start()
+    for (at, p) in all {
+        let packed = project.in_dir(dir, "${p.kept_as()}.gz")
+        let why = ear_fetch(at, p, packed, { => wanted_still(asks, no) }) { n =>
+            let now = since.elapsed_ns()
+            if now - told_at >= EAR_TELL_NS {
+                told_at = now
+                ear_tells(news, window, .Got { no, of: before + n })
+            }
+        }
+        if why.is_empty() { why = unpacked(packed, project.in_dir(dir, p.kept_as())) }
+        let _ = try std.sys.Fs.remove(packed)
+        if !why.is_empty() { return why }
+        before += p.size
+    }
+    ""
+}
+/// Whether nobody took it back.
+priv fn wanted_still(asks: std.sync.Channel<EarAsk>, no: u64) -> bool {
+    if asks.is_closed() { return false }
+    match asks.try_recv() {
+        .Ok(.Quit(n)) | .Ok(.Stop(n)) => n != no
+        // Nothing else is asked meanwhile.
+        _ => true
+    }
+}
+/// Puts one file where `to` says, as it comes, and looks whether it is the one that we know.
+priv fn ear_fetch(at: str, p: Pack, to: str, on: () -> bool, tell: (u64) -> ()) -> str needs { agent.Parcels, std.sys.Fs } {
+    let file = try { std.sys.AtomicFile.create(to, 0o600)? } catch { std.sys.IoError { kind, .. } => return project.why(kind) }
+    let sum = std.crypto.Sha256.new()
+    let (n, why) = (0u64, "")
+    let gone = agent.Parcels.fetch("$at${p.file}.gz", p.size, on) { x =>
+        n += x.len()
+        if why.is_empty() && n <= p.size {
+            sum.update(x)
+            try { file.write_all(x)? } catch { std.sys.IoError { kind, .. } => why = project.why(kind) }
+            tell(n)
+        }
+        why.is_empty() && n <= p.size
+    }
+    let same = in_hex(sum.finish()) == p.sum && n == p.size
+    if why.is_empty() {
+        why = if gone is .Ended && same { "" } else if n > p.size { parcel_words(.Ended) } else { parcel_words(gone) }
+    }
+    if !why.is_empty() {
+        file.abort()
+        return why
+    }
+    try { file.commit()? } catch { std.sys.IoError { kind, .. } => why = project.why(kind) }
+    why
+}
+fn in_hex(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    let digits = std.bytes.of_str("0123456789abcdef")
+    for b in bytes {
+        out.push(digits[(b >> 4).to_u64()])
+        out.push(digits[(b & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out)
+}
+/// Unpacks `from` into `to`, in parts. The program among them has to be one that can be started.
+fn unpacked(from: str, to: str) -> str needs { std.sys.Fs } {
+    try {
+        let file = std.sys.AtomicFile.create(to, if to.contains("scarlet-voice-") { 0o700 } else { 0o600 })?
+        let why = ""
+        let d = std.compress.gzip.Decoder.new()
+        let all: u64 = 0
+        let fd = match move (try std.sys.Fs.open(from, .Read)) {
+            .Ok(x) => x
+            .Err(std.sys.IoError { kind, .. }) => {
+                file.abort()
+                return project.why(kind)
+            }
+        }
+        let at: u64 = 0
+        loop {
+            let part = std.bytes.Bytes.new()
+            let n = (try std.sys.Fs.read_at(fd, at, EAR_PART, mut part)).ok() ?? 0
+            if n == 0 { break }
+            at += n
+            // It takes all of it at once, and gives what comes out of it in steps.
+            let first = true
+            loop {
+                let out: Vec<u8> = []
+                let .Some((_, made)) = (try d.push_bounded(part.view_of()[if first { 0 } else { part.view_of().len() }..], EAR_PART, mut out)).ok() else {
+                    why = UNPACKS_NOT.clone()
+                    break
+                }
+                first = false
+                if made == 0 { break }
+                all += made
+                if all > EAR_FILE { why = UNPACKS_NOT.clone() } else if (try file.write_all(out)).err() is .Some(std.sys.IoError { kind, .. }) { why = project.why(kind) }
+                if !why.is_empty() { break }
+            }
+            if !why.is_empty() { break }
+        }
+        std.sys.Fs.close_quiet(move fd)
+        while why.is_empty() {
+            let out: Vec<u8> = []
+            let .Some(n) = (try d.finish_bounded(EAR_PART, mut out)).ok() else {
+                why = UNPACKS_NOT.clone()
+                break
+            }
+            if out.is_empty() { break }
+            all += n
+            if all > EAR_FILE { why = UNPACKS_NOT.clone() } else if (try file.write_all(out)).err() is .Some(std.sys.IoError { kind, .. }) { why = project.why(kind) }
+        }
+        if why.is_empty() && !d.is_finished() { why = UNPACKS_NOT.clone() }
+        if !why.is_empty() {
+            file.abort()
+            return why.clone()
+        }
+        file.commit()?
+        ""
+    } catch { std.sys.IoError { kind, .. } => project.why(kind) }
+}
+
+/// Lets the program listen until it is done, or until nobody wants it any more. Then the end of its input tells it so, and it is ended.
+fn ear_listens(no: u64, dir: str, code: str, names: str, asks: std.sync.Channel<EarAsk>, news: std.sync.Channel<EarNews>, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Clock } {
+    let files = packs_for(code)
+    if files.len() < 3 { return }
+    let (program, vad, model) = (project.in_dir(dir, files[0].1.kept_as()), project.in_dir(dir, files[1].1.kept_as()), project.in_dir(dir, files[2].1.kept_as()))
+    let cmd = std.sys.command(program)
+    cmd.args = ["listen", "--model", model, "--vad", vad, "--lang", code.clone()]
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match move (try std.sys.spawn_io(cmd, how)) {
+        .Ok(c) => c
+        .Err(std.sys.IoError { kind, .. }) => {
+            ear_tells(news, window, .Trouble { no, what: "start", words: project.why(kind) })
+            return
+        }
+    }
+    if !names.is_empty() { let _ = try child.write_all(std.bytes.of_str("${std.json.encode(EarNames { names: names.clone() })}\n")) }
+    let since = std.time.Timer.start()
+    let (stopped_at, over, heard): (Option<u64>, bool, str) = (.None, false, "")
+    let held: Vec<u8> = []
+    while !over {
+        match asks.try_recv() {
+            .Ok(.Stop(n)) if n == no => {
+                stopped_at = .Some(since.elapsed_ns())
+                let _ = try child.write_all(std.bytes.of_str("{\"do\":\"stop\"}\n"))
+            }
+            .Ok(.Quit(n)) if n == no => break
+            .Ok(_) | .Err(_) => {}
+        }
+        if asks.is_closed() { break }
+        if stopped_at is .Some(at) { if since.elapsed_ns() - at > EAR_LAST_NS {
+            ear_tells(news, window, .Done { no, words: heard, why: "stop" })
+            break
+        } }
+        let got = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut got, EAR_LOOK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        if n == 0 || held.len() + n > EAR_LINE {
+            ear_tells(news, window, .Trouble { no, what: "ended", words: "" })
+            break
+        }
+        held.push_bytes(got.view_of())
+        let from: u64 = 0
+        for i in 0..held.len() { if held[i] == '\n' {
+            if !over { if ear_line(no, std.text.from_utf8_lossy(held[from..i].to_vec())) is .Some(x) {
+                if x is .Said { words, .. } { heard = words.clone() }
+                over = x is .Done { .. } | .Trouble { .. }
+                ear_tells(news, window, x)
+            } }
+            from = i + 1
+        } }
+        held = held[from..].to_vec()
+    }
+    child.abort()
+}
+@derive(std.Json)
+struct EarNames { names: str }
+/// What a line of it means. Anything else is left out: a newer one may say more.
+fn ear_line(no: u64, line: str) -> Option<EarNews> {
+    let v = (try std.json.Value.parse(line)).ok()?
+    match word_in(v, "is") {
+        "listening" => .Some(.Open(no))
+        "level" => .Some(.Level { no, of: if (try v.get("of")).ok() is .Some(x) { x.as_u64() ?? 0 } else { 0 } })
+        "text" => .Some(.Said { no, words: "${word_in(v, "sure")}${word_in(v, "open")}" })
+        "done" => .Some(.Done { no, words: word_in(v, "text"), why: word_in(v, "why") })
+        "trouble" => .Some(.Trouble { no, what: word_in(v, "what"), words: word_in(v, "words") })
+        _ => .None
+    }
+}
+priv fn word_in(v: std.json.Value, key: str) -> str { if (try v.get(key)).ok() is .Some(x) { x.as_str() ?? "" } else { "" } }

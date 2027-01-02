@@ -90,14 +90,21 @@ pub layer Curl(move env: Vec<str>, move tools: std.sync.Shared<std.sync.Mutex<sc
         if gone is .Lost(LONG_LINE) && !c.body.is_empty() { run_curl(curl, env, c, true, patience(c.url), on, tell) } else { gone }
     }
 }
-priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, quiet: u64, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } {
+priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, quiet: u64, on: () -> bool, tell: ([u8]) -> ()) -> Gone needs { std.sys.Process } { 
+    curl_with(curl, env, settings(c, loose, quiet), if loose { c.body } else { "" }, on) { x =>
+        tell(x)
+        true
+    }
+}
+/// `told` are its settings, and `rest` is what follows after them just as it is. It also stops when `tell` says false.
+priv fn curl_with(curl: str, env: Vec<str>, told: str, rest: str, on: () -> bool, tell: ([u8]) -> bool) -> Gone needs { std.sys.Process } {
     let cmd = std.sys.command(curl)
     // The first says that settings of the person's own, which may write a log, don't count.
     cmd.args = ["--disable", "--config", "-"]
     cmd.env = .Some(env.clone())
     let .Some(child) = std.Result.ok(try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) else { return .NoCurl }
-    let _ = try child.write_all(std.bytes.of_str(settings(c, loose, quiet)))
-    if loose { let _ = try child.write_all(std.bytes.of_str(c.body)) }
+    let _ = try child.write_all(std.bytes.of_str(told))
+    if !rest.is_empty() { let _ = try child.write_all(std.bytes.of_str(rest)) }
     child.close_stdin()
     loop {
         if !on() {
@@ -110,12 +117,15 @@ priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, quiet: u64, on:
             std.sys.IoError { .. } => 0
         }
         if n == 0 { break }
-        tell(got.view_of())
+        if !tell(got.view_of()) {
+            child.abort()
+            return .Stopped
+        }
     }
     // It has one number for both waits, and only its words say which one it was.
-    let told = std.bytes.Bytes.new()
-    let _ = try child.read_stderr_within(mut told, LOOK_NS)
-    let slow = (told.view_of().to_str() ?? "").contains("too slow")
+    let says = std.bytes.Bytes.new()
+    let _ = try child.read_stderr_within(mut says, LOOK_NS)
+    let slow = (says.view_of().to_str() ?? "").contains("too slow")
     match std.Result.ok(try child.close_exit()) {
         .Some(.Code { code: 0 }) => .Ended
         .Some(.Code { code: 28 }) if slow => .Quiet
@@ -123,6 +133,23 @@ priv fn run_curl(curl: str, env: Vec<str>, c: Call, loose: bool, quiet: u64, on:
         _ => .Lost(56)
     }
 }
+
+/// Files that the person lets Scarlet fetch for itself. No key and nothing about the person goes along.
+pub shareable service Parcels {
+    /// Hands on what comes as it comes, of a file that is no longer than `most`. It stops when one of the two says false.
+    fn fetch(url: str, most: u64, on: () -> bool, tell: ([u8]) -> bool) -> Gone
+}
+/// The same curl.
+pub layer CurlParcels(move env: Vec<str>, move tools: std.sync.Shared<std.sync.Mutex<scarlet.project.Tools>>): Parcels needs { std.sys.Process, std.sys.Fs } {
+    fn fetch(url: str, most: u64, on: () -> bool, tell: ([u8]) -> bool) -> Gone {
+        let .Some(curl) = tools.with_mutex({ mut t => t.clone() }).place("curl") else { return .NoCurl }
+        curl_with(curl, env, parcel_settings(url, most), "", on, tell)
+    }
+}
+/// A page that says "not found" is no file, and wherever it is sent on to has to be safe, too.
+fn parcel_settings(url: str, most: u64) -> str { "url = ${quoted(url)}\nsilent\nshow-error\nfail\nlocation\nmax-redirs = 5\nproto = \"=https\"\nproto-redir = \"=https\"\nmax-filesize = $most\nconnect-timeout = $CONNECT_S\nspeed-limit = 1\nspeed-time = $PARCEL_S\n" }
+/// So many seconds without a byte, and it has come to nothing.
+const PARCEL_S: u64 = 30
 
 /// What the window asks for.
 pub enum Ask {

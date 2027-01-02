@@ -394,10 +394,12 @@ priv fn draw_box(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             gap(mut v, "g2", 8.0)
             v.row("deeds", ui.Box { h: px(32.0), gap: 4.0, align: .Center }) { v =>
                 icon(mut v, look, "at", .At, "Add a file", .Chat(.AddFile))
-                // Beside them are the sign and the switch before, and the button after.
+                // Beside them are the signs before, and the button after.
                 let short = room < 380.0
-                draw_plan_switch(mut v, look, s, short)
-                draw_choosers(mut v, look, s, room - 28.0 - (if s.has_guest() { 0.0 } else if short { 48.0 } else { 80.0 }) - (if short { 40.0 } else { 88.0 }) - 16.0)
+                let mic = if s.ear_fits() { 32.0f32 } else { 0.0 }
+                if mic > 0.0 { draw_mic(mut v, look, s) }
+                let left = room - 28.0 - mic - (if short { 40.0 } else { 88.0 }) - 16.0
+                if s.ear.hears() || s.ear.does is .Ending { draw_hearing(mut v, look, s, left) } else { draw_choosers(mut v, look, s, left) }
                 v.space()
                 let waits = ch.words.text().trim().is_empty() || ch.chips.any { x => x.waiting }
                 if short { draw_send(mut v, look, ch.busy, waits) } else if ch.busy { pill(mut v, look, "stop", "Stop", .Chat(.Stop), .Some(.Stop)) } else { pill(mut v, look, "send", "Send", .Chat(.Send), .Some(.Send), if waits { .Resting } else { .Main }) }
@@ -550,7 +552,7 @@ priv fn box_input(e: ui.InputEvent, s: State, rows: Vec<(u64, u64)>, first: u64,
                 _ => {}
             } } }
             match key {
-                .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.queue.editing != 0 { .Send(.Queue(.EditOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
+                .Escape => if form || s.menu.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.ask.is_some() || s.pick.is_some() { .Pass } else if s.chat.hint.is_some() { .Send(.Chat(.HintOff)) } else if s.ear.hears() { .Send(.Ear(.Press)) } else if s.queue.editing != 0 { .Send(.Queue(.EditOff)) } else if s.chat.busy { .Send(.Chat(.Stop)) } else { .Send(.Chat(.Leave)) }
                 .Enter => if form && word { .Send(if s.drafting() { .Room(.Take) } else { .Crew(.Save) }) } else if form || keep { .Send(.Newline) } else { .Send(.Chat(.Send)) }
                 .Tab if form && keep => if s.drafting() { .Pass } else { .Send(.Crew(.To(.Model))) }
                 .Tab if keep => .Send(.Team(.Plan))

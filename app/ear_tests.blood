@@ -1,0 +1,408 @@
+/// Speaking instead of typing: from the button to the message that goes out, and the thread behind it. The program that listens is played.
+namespace scarlet
+
+priv fn Desk.hears_ear(mut k: Desk, n: EarNews) needs { std.sys.Fs } {
+    k.tells(.Ear(.Heard(n.clone())))
+    k.settle()
+}
+priv fn Desk.ear_asks(mut k: Desk) -> Vec<EarAsk> { std.mem.replace(mut k.r.s.ear.asks, []) }
+/// The names of everything that the language needs.
+priv fn names_for(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (_, p) in packs_for(code) { out.push(p.kept_as()) }
+    out
+}
+/// English is there, and the keyboard is in the box.
+priv fn ear_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = talk_desk()?
+    k.r.s.ear.files = .Some(names_for("en"))
+    k.r.s.ear.bytes = 41_000_000
+    k.keys('l')
+    k.r.s.chat.asks = []
+    k
+}
+/// Begins with Ctrl+Shift+M, and the microphone is open. Answers the number of it.
+priv fn Desk.speaks(mut k: Desk) -> u64 needs { std.sys.Fs } {
+    k.r.ctrl_shift('m')
+    k.settle()
+    let no = k.r.s.ear.no
+    k.hears_ear(.Open(no))
+    no
+}
+priv fn Desk.in_box(k: Desk) -> str { k.r.s.chat.words.text() }
+priv fn Desk.ear_note(k: Desk) -> str { if k.r.s.note is .Some(n) { n.what.clone() } else { "" } }
+/// Only there it works. Elsewhere the page says so.
+priv fn ears_here() -> bool { listener().is_some() }
+
+test "every language has its file, and every file a checksum" {
+    let seen: Vec<str> = []
+    for (code, name, i) in HEARD {
+        assert i < PACKS.len() && !name.is_empty() && !seen.contains(code) && !code.contains(" ")
+        seen.push(code.clone())
+    }
+    assert HEARD[0].0 == "en"
+    let sums: Vec<str> = []
+    for p in PACKS { sums.push(p.sum.clone()) }
+    sums.push(VAD.sum.clone())
+    if listener() is .Some(p) { sums.push(p.sum.clone()) }
+    for x in sums {
+        assert x.len() == 64
+        for b in std.bytes.of_str(x) { assert (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+    }
+    for i in 0..PACKS.len() {
+        assert PACKS[i].size > 20_000_000 && PACKS[i].size < 50_000_000 && HEARD.any({ h => h.2 == i })
+        assert PACKS[i].file.ends_with(".tzf") && PACKS[i].kept_as().starts_with(PACKS[i].sum[0..8])
+    }
+}
+
+test "the first time the button leads to the page where it is fetched, and then it listens" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.ctrl_shift('m')
+        assert k.ear_asks() == [EarAsk.Look("/home/app/voice")] && !k.r.s.settings.open
+        // Pressed once more it isn't asked twice.
+        k.r.ctrl_shift('m')
+        assert k.ear_asks().is_empty()
+        k.hears_ear(.Has { files: [], bytes: 0 })
+        assert k.r.s.settings.open && k.r.s.settings.topic == .Ear && k.r.s.ear.does == .Nothing
+        k.tells(.Ear(.Fetch))
+        let all = k.ear_asks()
+        assert all.len() == 1
+        let assert .Fetch { no, dir, all: packs } = all[0]
+        assert dir == "/home/app/voice" && packs.len() == 3 && packs[1].1 == VAD && packs[2].1 == PACKS[0]
+        for (at, _) in packs { assert at.starts_with("https://") && at.ends_with("/") }
+        let most = bytes_of(packs)
+        assert k.r.s.ear.does == (EarDoes.Fetching { of: 0, all: most })
+        k.hears_ear(.Got { no, of: 20_000_000 })
+        assert k.r.s.ear.does == (EarDoes.Fetching { of: 20_000_000, all: most })
+        // Nothing else begins meanwhile, and the files aren't taken away under it.
+        k.tells(.Ear(.Fetch))
+        k.tells(.Ear(.Drop))
+        assert k.ear_asks().is_empty()
+        k.hears_ear(.Has { files: names_for("en"), bytes: 42_000_000 })
+        k.hears_ear(.Fetched { no, why: "" })
+        assert k.r.s.ear.does == .Nothing && k.r.s.ear_lacks().is_empty() && k.r.s.ear.why.is_empty()
+        k.tells(.Close)
+        k.r.ctrl_shift('m')
+        let all = k.ear_asks()
+        assert all.len() == 1 && all[0] is .Listen { .. }
+        if all[0] is .Listen { code, names, .. } { assert code == "en" && names.contains("a.rs") && names.starts_with("p") }
+    }
+}
+
+test "the fetching can be stopped, and what is missing is said" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.hears_ear(.Has { files: [], bytes: 0 })
+        k.tells(.Ear(.Press))
+        k.tells(.Ear(.Fetch))
+        let no = k.r.s.ear.no
+        k.ear_asks()
+        k.tells(.Ear(.Quit))
+        assert k.ear_asks() == [EarAsk.Quit(no)] && k.r.s.ear.does == .Nothing
+        // What is still on its way about it doesn't count.
+        k.hears_ear(.Fetched { no, why: "It was stopped." })
+        assert k.r.s.ear.why.is_empty()
+        k.tells(.Ear(.Fetch))
+        k.hears_ear(.Fetched { no: k.r.s.ear.no, why: "The file isn't there. Try it again later." })
+        assert k.r.s.ear.why.starts_with("The file isn't there") && k.r.s.ear.does == .Nothing
+        // Another language needs its own file only.
+        k.hears_ear(.Has { files: names_for("en"), bytes: 1 })
+        k.tells(.Ear(.Choose("de")))
+        assert k.r.s.ear.why.is_empty() && k.r.s.heard_name() == "German"
+        let lacks = k.r.s.ear_lacks()
+        assert lacks.len() == 1 && lacks[0].1.file == "fr-de.tzf"
+        k.settle()
+        assert settings_text("/home/app").contains("\"voice\": \"de\"")
+        // One that nobody knows is that of the window.
+        k.r.s.settings.prefs.voice = "nonsense"
+        assert k.r.s.heard_code() == "en"
+    }
+}
+
+test "what is said stands in the box, where the caret was, and undo takes all of it back at once" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = ear_desk()?
+        k.type_in("Please now")
+        k.r.ctrl_shift('m')
+        assert k.r.s.ear.does == .Opening
+        let no = k.r.s.ear.no
+        k.hears_ear(.Open(no))
+        for of in [10u64, 40, 90, 20, 30, 400] { k.hears_ear(.Level { no, of }) }
+        assert k.r.s.ear.does == .Hearing && k.r.s.ear.levels == [90, 20, 30, 100]
+        k.hears_ear(.Said { no, words: "Rename" })
+        assert k.in_box() == "Please now Rename"
+        k.hears_ear(.Said { no, words: "Rename the function" })
+        assert k.in_box() == "Please now Rename the function" && k.r.s.chat.words.sel.caret == 30
+        k.r.ctrl_shift('m')
+        assert k.r.s.ear.does == .Ending && k.ear_asks().contains(.Stop(no))
+        // Nothing was sent, and the last words still come.
+        k.hears_ear(.Done { no, words: "Rename the function.", why: "stop" })
+        assert k.in_box() == "Please now Rename the function." && k.r.s.ear.does == .Nothing && k.r.s.chat.asks.is_empty() && k.ear_note().is_empty()
+        k.r.ctrl('z')
+        assert k.in_box() == "Please now"
+        k.r.ctrl('y')
+        assert k.in_box() == "Please now Rename the function."
+        // In the middle of something, with gaps where they belong, and in the place of what was chosen.
+        k.r.s.chat.words.select(text.Sel { anchor: 7, caret: 10 })
+        let no = k.speaks()
+        k.hears_ear(.Said { no, words: "quickly" })
+        assert k.in_box() == "Please quickly Rename the function."
+        k.hears_ear(.Done { no, words: "", why: "stop" })
+        assert k.in_box() == "Please now Rename the function." && k.r.s.chat.words.sel == (text.Sel { anchor: 7, caret: 10 })
+    }
+}
+
+test "languages without gaps between words get none" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = ear_desk()?
+        k.r.s.settings.prefs.voice = "ja"
+        k.r.s.ear.files = .Some(names_for("ja"))
+        k.type_in("これ")
+        let no = k.speaks()
+        k.hears_ear(.Done { no, words: "です。", why: "stop" })
+        assert k.in_box() == "これです。"
+    }
+}
+
+test "Enter waits for the last words and sends, Escape only ends it" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = ear_desk()?
+        let no = k.speaks()
+        k.hears_ear(.Said { no, words: "Why is" })
+        k.r.hit(.Enter)
+        assert k.r.s.ear.does == .Ending && k.r.s.ear.sends && k.question().0 == 0
+        // A second one changes nothing.
+        k.r.hit(.Enter)
+        assert k.question().0 == 0
+        k.hears_ear(.Done { no, words: "Why is it slow?", why: "stop" })
+        let (_, t) = k.question()
+        assert t.said.len() == 1 && t.said[0].text == "Why is it slow?" && k.in_box().is_empty()
+        k.replies(k.r.s.chat.no)
+        k.keys('l')
+        let no = k.speaks()
+        k.hears_ear(.Said { no, words: "Not this" })
+        k.r.hit(.Escape)
+        assert k.r.s.ear.does == .Ending && !k.r.s.ear.sends && k.r.s.chat.writing
+        k.hears_ear(.Done { no, words: "Not this one", why: "stop" })
+        assert k.in_box() == "Not this one" && k.question().0 == 0
+        // Said nothing: nothing is sent.
+        k.r.ctrl('a')
+        k.r.hit(.Backspace)
+        let no = k.speaks()
+        k.r.hit(.Enter)
+        k.hears_ear(.Done { no, words: "", why: "stop" })
+        assert k.question().0 == 0 && k.in_box().is_empty()
+    }
+}
+
+test "whoever types goes on by hand: the microphone is off, and what was said stays" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = ear_desk()?
+        let no = k.speaks()
+        k.hears_ear(.Said { no, words: "Make it" })
+        k.ear_asks()
+        k.type_in("!")
+        assert k.ear_asks() == [EarAsk.Quit(no)] && k.r.s.ear.does == .Nothing && k.in_box() == "Make it!"
+        k.hears_ear(.Said { no, words: "Make it blue" })
+        k.hears_ear(.Done { no, words: "Make it blue", why: "stop" })
+        assert k.in_box() == "Make it!"
+        // The caret may move.
+        let no = k.speaks()
+        k.hears_ear(.Said { no, words: "one" })
+        k.r.hit(.Home)
+        k.hears_ear(.Said { no, words: "one two" })
+        assert k.in_box() == "Make it! one two"
+        // It is never on where nobody sees it.
+        k.ear_asks()
+        k.r.ctrl_alt('b')
+        assert k.ear_asks() == [EarAsk.Stop(no)] && k.r.s.ear.does == .Ending
+        k.hears_ear(.Done { no, words: "one two three", why: "stop" })
+        assert k.in_box() == "Make it! one two three"
+    }
+}
+
+test "what goes wrong is said, and nothing is lost or sent by it" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        for (what, says) in [("no-microphone", "No microphone was found"), ("not-allowed", "The system doesn't let Scarlet hear you"), ("busy", "The microphone is in use"), ("model", "The files for this language can't be read"), ("ended", "Listening didn't work")] {
+            let k = ear_desk()?
+            let no = k.speaks()
+            k.hears_ear(.Said { no, words: "So far" })
+            k.r.hit(.Enter)
+            k.hears_ear(.Trouble { no, what: what.clone(), words: "" })
+            assert k.ear_note() == says && k.r.s.ear.does == .Nothing && k.in_box() == "So far" && k.question().0 == 0
+            // What is there is looked up anew.
+            k.ear_asks()
+            k.r.ctrl_shift('m')
+            assert k.ear_asks() == [EarAsk.Look("/home/app/voice")]
+        }
+        for (why, says) in [("quiet", "The microphone is off"), ("long", "The microphone is off"), ("lost", "The microphone went away")] {
+            let k = ear_desk()?
+            let no = k.speaks()
+            k.hears_ear(.Done { no, words: "Some words", why: why.clone() })
+            assert k.ear_note() == says && k.in_box() == "Some words"
+        }
+    }
+}
+
+test "/voice listens, and the mouse does it, too" {
+    if !ears_here() { return }
+    provide { std.sys.MemFs } {
+        let k = ear_desk()?
+        k.writes_this("/voice")
+        assert k.r.s.ear.does == .Opening && k.in_box().is_empty()
+        let mic = ui.key("window").child("all").child("agent").child("ask").child("card").child("deeds").child("mic")
+        k.clicks(mic)
+        assert k.r.s.ear.does == .Ending
+        k.hears_ear(.Done { no: k.r.s.ear.no, words: "", why: "stop" })
+        k.clicks(mic)
+        assert k.r.s.ear.does == .Opening
+        // Its name says what it does.
+        k.r.goes(mic)
+        assert k.r.w.a11y.speak(mic).contains("Stop listening")
+    }
+}
+
+// The thread behind it
+
+/// Files as the network gives them, in pieces. What isn't there is "not found".
+priv layer Parcelled(all: Vec<(str, Vec<u8>)>, piece: u64): agent.Parcels {
+    fn fetch(url: str, _most: u64, on: () -> bool, tell: ([u8]) -> bool) -> agent.Gone {
+        for (at, bytes) in all { if at == url {
+            let i: u64 = 0
+            while i < bytes.len() {
+                if !on() { return .Stopped }
+                let to = std.num.min(i + piece, bytes.len())
+                if !tell(bytes[i..to]) { return .Stopped }
+                i = to
+            }
+            return .Ended
+        } }
+        .Lost(22)
+    }
+}
+/// A file with this in it, as it is packed, and what we know of it.
+priv fn packed(name: str, words: str) -> (Vec<u8>, Pack) {
+    let z = std.compress.gzip.compress(std.bytes.of_str(words))
+    let p = Pack { file: name.clone(), size: z.len(), sum: in_hex(std.crypto.sha256(z)) }
+    (z, p)
+}
+/// Fetches them into `/app/voice`: why not, the news, and the names and words of what is there then.
+priv fn fetched(there: Vec<(str, Vec<u8>)>, want: Vec<(str, Pack)>, stop: bool = false) -> (str, Vec<EarNews>, Vec<(str, str)>) needs { std.sys.Fs, std.sys.Clock, Bell } fails { std.sys.IoError } {
+    let asks: std.sync.Channel<EarAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let news: std.sync.Channel<EarNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let window = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    if stop { let _ = asks.try_send(.Quit(7)) }
+    let why = provide { Parcelled(there, 1000) } { ear_fetches(7, "/app/voice", want, asks, news, window) }
+    let told: Vec<EarNews> = []
+    loop { if (news.try_recv()).ok() is .Some(n) { told.push(n) } else { break } }
+    let files: Vec<(str, str)> = []
+    for (n, _) in ear_files("/app/voice") { files.push((n.clone(), std.text.from_utf8_lossy(std.sys.Fs.read("/app/voice/$n")?))) }
+    (why, told, files)
+}
+
+test "only the files that we know are kept, whole and unpacked" {
+    provide { std.sys.Host, Bell } { provide { std.sys.MemFs } {
+        let long = ""
+        for i in 0..60_000 { long.push("$i ") }
+        let ((a, pa), (b, pb)) = (packed("one.tzf", long), packed("two.onnx", "small"))
+        let (x, y) = ("https://x.org/", "https://y.org/")
+        let there: Vec<(str, Vec<u8>)> = [("${x}one.tzf.gz", a.clone()), ("${y}two.onnx.gz", b.clone())]
+        let (why, told, files) = fetched(there, [(x.clone(), pa.clone()), (y.clone(), pb.clone())])?
+        assert why.is_empty() && files.len() == 2
+        for (name, words) in files { assert if name == pa.kept_as() { words == long } else { name == pb.kept_as() && words == "small" } }
+        for n in told { assert n is .Got { no: 7, .. } }
+        std.sys.Fs.remove_tree("/app/voice")?
+        // One letter of the checksum is another one.
+        let wrong = Pack { sum: "0${pa.sum[1..]}", ..pa.clone() }
+        let (why, _, files) = fetched(there, [(x.clone(), if wrong.sum == pa.sum { Pack { sum: "1${pa.sum[1..]}", ..pa.clone() } } else { wrong })])?
+        assert why.contains("isn't the file") && files.is_empty()
+        // It goes on for longer than it should, or it ends too early.
+        for size in [a.len() - 1, a.len() + 1] {
+            let (why, _, files) = fetched(there, [(x.clone(), Pack { size, ..pa.clone() })])?
+            assert why.contains("isn't the file") && files.is_empty()
+        }
+        let (why, _, files) = fetched([], [(x.clone(), pa.clone())])?
+        assert why.starts_with("The file isn't there") && files.is_empty()
+        let (why, _, files) = fetched(there, [(x.clone(), pa.clone())], true)?
+        assert why == "It was stopped." && files.is_empty()
+        // What we know of may be broken itself.
+        for bad in [a[0..a.len() - 9].to_vec(), std.bytes.of_str("no gzip at all")] {
+            let p = Pack { file: "bad.tzf", size: bad.len(), sum: in_hex(std.crypto.sha256(bad)) }
+            let (why, _, files) = fetched([("${x}bad.tzf.gz", bad.clone())], [(x.clone(), p)])?
+            assert why == "What came can't be unpacked." && files.is_empty()
+        }
+        // Of two, the first one stays when the second doesn't come.
+        let (why, _, files) = fetched([("${x}one.tzf.gz", a.clone())], [(x.clone(), pa.clone()), (y.clone(), pb.clone())])?
+        assert !why.is_empty() && files.len() == 1 && files[0].0 == pa.kept_as()
+    } }
+}
+
+test "curl is told to stay with https and to stop at the size" {
+    let x = agent.parcel_settings("https://x.org/a\"b.gz", 12)
+    assert x.contains("url = \"https://x.org/a\\\"b.gz\"\n") && x.contains("proto = \"=https\"\n") && x.contains("proto-redir = \"=https\"\n") && x.contains("max-filesize = 12\n") && x.contains("\nfail\n") && !x.contains("include")
+}
+
+/// A listening program in a few lines of `sh`.
+priv const PRETENDS: str = "#!/bin/sh\necho \"$$@\" > args\nread -r names\nprintf '%s\\n' \"$$names\" >> args\necho '{\"is\":\"listening\"}'\necho '{\"is\":\"level\",\"of\":50}'\necho 'no json'\necho '{\"is\":\"news\",\"of\":1}'\nprintf '{\"is\":\"text\",\"sure\":\"One\",'\nsleep 0.1\necho '\"open\":\" tw\"}'\nread more\ncase \"$$more\" in *stop*) echo '{\"is\":\"done\",\"text\":\"One two.\",\"why\":\"stop\"}'; exit 0;; esac\nexit 3\n"
+/// Lets it listen with this program: every news. What `ask` says to one of them is asked.
+priv fn listened(dir: str, program: str, ask: (EarNews) -> Option<EarAsk>, most_ms: u64 = 20_000) -> Vec<EarNews> needs { Bell, agent.Parcels, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let to = project.in_dir(dir, names_for("en")[0])
+    let file = std.sys.AtomicFile.create(to, 0o700)?
+    let done = try file.write_all(std.bytes.of_str(program))
+    if done is .Ok(_) { file.commit()? } else { file.abort() }
+    let out: Vec<EarNews> = []
+    let asks: std.sync.Channel<EarAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let news: std.sync.Channel<EarNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let window = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    scope {
+        let ear = fork { ear_on(asks, news, ["PATH=/usr/local/bin:/usr/bin:/bin"], window) }
+        let _ = asks.try_send(.Listen { no: 4, dir: dir.clone(), code: "en", names: "sta\"ck.c" })
+        let since = std.time.Timer.start()
+        while since.elapsed_ms() < most_ms {
+            let .Some(n) = (news.recv_timeout(50_000_000)).ok() else { continue }
+            if ask(n) is .Some(a) { let _ = asks.try_send(a) }
+            let last = n is .Done { .. } | .Trouble { .. }
+            out.push(n)
+            if last { break }
+        }
+        std.sync.Channel.close(asks)
+        let _ = ear.join()
+    }
+    out
+}
+
+test "the program that listens is asked and heard line by line, and ends when nobody wants it" {
+    if std.os.windows() || !ears_here() { return }
+    provide { std.os.Libc, Bell, std.sys.Host, std.tasks.PoolTasks, Parcelled([], 1) } {
+        std.r#test.with_temp_dir("ear") { dir =>
+            let all = listened(dir, PRETENDS) { n => if n is .Said { .. } { .Some(.Stop(4)) } else { .None } }?
+            assert all == [EarNews.Open(4), EarNews.Level { no: 4, of: 50 }, EarNews.Said { no: 4, words: "One tw" }, EarNews.Done { no: 4, words: "One two.", why: "stop" }]
+            let told = std.sys.Fs.read_text(project.in_dir(dir, "args"))?
+            for x in ["listen --model ", " --lang en\n", "{\"names\":\"sta\\\"ck.c\"}\n"] { assert told.contains(x) }
+            // It ends before it is done, doesn't start, or says what is wrong.
+            let all = listened(dir, "#!/bin/sh\necho '{\"is\":\"listening\"}'\nexit 1\n") { _ => .None }?
+            assert all == [EarNews.Open(4), EarNews.Trouble { no: 4, what: "ended", words: "" }]
+            let all = listened(dir, "#!/nowhere/to/be/found\n") { _ => .None }?
+            assert all.len() == 1 && all[0] is .Trouble { no: 4, .. }
+            let all = listened(dir, "#!/bin/sh\necho '{\"is\":\"trouble\",\"what\":\"busy\",\"words\":\"In use.\"}'\nexit 1\n") { _ => .None }?
+            assert all == [EarNews.Trouble { no: 4, what: "busy", words: "In use." }]
+            // Nobody wants it any more: it is gone, although it would go on for ever.
+            let all = listened(dir, "#!/bin/sh\necho $$$$ > pid\necho '{\"is\":\"listening\"}'\nwhile :; do sleep 0.1; done\n", { n => if n is .Open(_) { .Some(.Quit(4)) } else { .None } }, 800)?
+            assert all == [EarNews.Open(4)] && !std.sys.Fs.exists("/proc/${std.sys.Fs.read_text(project.in_dir(dir, "pid"))?.trim()}")?
+        }?
+    }
+}

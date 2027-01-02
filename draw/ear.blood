@@ -1,0 +1,98 @@
+/// Speaking: the button in the message box, and the page of the settings where it is set up.
+namespace scarlet
+
+/// 36 MB. Never less than one.
+fn in_mb(n: u64) -> str { "${std.num.max((n + 500_000) / 1_000_000, 1)} MB" }
+
+/// The button. While the microphone is on, it is lit.
+fn draw_mic(mut v: ui.View<Msg>, look: Look, s: State) {
+    let on_ = s.ear.hears()
+    let name = if on_ { "Stop listening" } else { "Speak" }
+    let hot = v.hover_within(v.scope_id().child("mic"))
+    v.row("mic", ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(if on_ { look.ink(BLOOD, 0.5) } else { clear() }), hover_bg: .Some(if on_ { look.ink(BLOOD, 0.62) } else { white(0.09) }), pressed_bg: .Some(white(0.16)) }) }) { v =>
+        v.on_click(.Ear(.Press))
+        sign(mut v, look, "i", .Mic, 18.0, 16.0, if on_ || hot { TEXT } else { DIM })
+    }
+    called_out(mut v, look, name)
+    chosen(mut v, look, on_)
+    tip(mut v, name, hot)
+}
+/// What stands in the place of the choosers as long as it listens: how loud it is, and what it does.
+fn draw_hearing(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
+    v.row("hearing", ui.Box { w: px(room), h: px(28.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+        if s.ear.does is .Hearing {
+            v.row("level", ui.Box { w: px(LEVELS.to_f32() * 6.0), h: px(20.0), gap: 3.0, align: .Center }) { v =>
+                v.decorative()
+                for i in 0..LEVELS {
+                    let back = LEVELS - i
+                    let of = if s.ear.levels.len() >= back { s.ear.levels[s.ear.levels.len() - back] } else { 0 }
+                    v.rect("l$i", ui.Box { w: px(3.0), h: px(std.f32.round(3.0 + of.to_f32() * 0.15)), style: v.style(ui.Style { radius: 1.5, bg: .Some(look.ink(BRIGHT)) }) })
+                }
+            }
+        }
+        line(mut v, look, "t", match s.ear.does { .Opening => "Opening the microphone", .Hearing => "Listening", _ => "Writing down the last words" }, px(room - 12.0 - LEVELS.to_f32() * 6.0 - 8.0), look.type_of(12.5, REGULAR, DIM))
+    }
+}
+
+/// Where a menu of this page opens: under a button at the right of a row, `y` below the head of the page.
+fn State.under_row(s: State, y: f32) -> (f32, f32) {
+    let w = std.f32.min(PAGE_W, s.w - 40.0)
+    (std.f32.round((s.w + w) * 0.5) - PAGE_PAD - 4.0 - MENU_W, std.f32.round((s.h - std.f32.min(PAGE_H, s.h - 40.0)) * 0.5) + 14.0 + PAGE_HEAD + y + 34.0)
+}
+
+fn draw_ear(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    let st = look.type_of(13.0, REGULAR, DIM)
+    let says = look.said("Speak instead of typing. Your voice stays on this computer: a small program turns it into words, and they wait in the message box until you send them.")
+    lines(mut v, look, "what", says, st, AS_IS)
+    gap(mut v, "g", 14.0)
+    let there = listener().is_some()
+    if !there || s.shelf.is_empty() {
+        lines(mut v, look, "no", if there { "Scarlet has no folder of its own here, so it can't keep the files for it." } else { "This works only on Windows and Linux so far, on computers with an Intel or AMD processor." }, look.type_of(13.0, REGULAR, AMBER))
+        return
+    }
+    let high = rows_of(mut v, says, w, ui.Font.sized(13.0, REGULAR)).len().to_f32() * 20.0
+    let busy = !(s.ear.does is .Nothing)
+    let name = s.heard_name()
+    v.row("speaks", ui.Box { h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+        line(mut v, look, "t", "You speak", .Fill, look.type_of(13.0, REGULAR, TEXT))
+        let (x, y) = s.under_row(high + 14.0)
+        chooser(mut v, look, "now", name, look.said("Choose the language that you speak"), std.f32.min(wide(mut v, look, name, look.type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, TONGUE_W), busy, .Ear(.Menu { x, y }))
+        v.describe_label("${look.said("You speak")}: $name")
+    }
+    gap(mut v, "g2", 14.0)
+    let lacks = s.ear_lacks()
+    v.col("card", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.04)) }) }) { v =>
+        match s.ear.does {
+            .Fetching { of, all } => {
+                line(mut v, look, "a", "Downloading ${in_mb(of)} of ${in_mb(all)}", .Fill, look.type_of(13.0, HALF, TEXT))
+                let room = w - 28.0
+                v.row("bar", ui.Box { w: px(room), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(white(0.14)), clip_children: true }) }) { v =>
+                    v.decorative()
+                    v.rect("b", ui.Box { w: px(std.f32.max(room * of.to_f32() / std.num.max(all, 1).to_f32(), 2.0)), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(look.ink(BLOOD)) }) })
+                }
+                v.row("do", ui.Box { h: px(32.0), align: .Center }) { v => pill(mut v, look, "quit", "Cancel", .Ear(.Quit)) }
+            }
+            _ => if s.ear.files.is_none() { line(mut v, look, "a", "Looking for the files", .Fill, st) } else if lacks.is_empty() {
+                line(mut v, look, "a", "Ready", .Fill, look.type_of(13.0, HALF, TEXT))
+                lines(mut v, look, "b", "Press the microphone in the message box or ${key_of("Speak")}, and speak. Press it again when you are done, or Enter to send at once.", st)
+                v.row("do", ui.Box { h: px(32.0), gap: 10.0, align: .Center }) { v =>
+                    pill(mut v, look, "drop", "Remove", .Ear(.Drop), .Some(.Trash), if busy { .Resting } else { .Plain })
+                    line(mut v, look, "size", "Takes ${in_mb(s.ear.bytes)} on this computer, for all languages that you downloaded", .Fill, look.type_of(12.5, REGULAR, FAINT))
+                }
+            } else {
+                line(mut v, look, "a", look.about("{} isn't here yet", name), .Fill, look.type_of(13.0, HALF, TEXT), AS_IS)
+                lines(mut v, look, "b", "It is fetched once, from github.com and huggingface.co. Nothing about you is sent along, and only the exact files that Scarlet knows are kept.", st)
+                v.row("do", ui.Box { h: px(32.0), gap: 10.0, align: .Center }) { v => pill(mut v, look, "get", "Download ${in_mb(bytes_of(lacks))}", .Ear(.Fetch), .Some(.Down), .Main) }
+            }
+        }
+        if !s.ear.why.is_empty() { lines(mut v, look, "why", s.ear.why, look.type_of(12.5, REGULAR, AMBER)) }
+    }
+    gap(mut v, "g3", 14.0)
+    lines(mut v, look, "thanks", "The words are found by TinyASR from Telegram, which is open source.", look.type_of(12.0, REGULAR, FAINT))
+}
+fn heard_choices(s: State) -> Vec<Choice> {
+    let here = s.heard_code()
+    let out: Vec<Choice> = []
+    for (code, name, _) in HEARD { out.push(Choice { label: name.clone(), as_is: true, msg: .Ear(.Choose(code.clone())), sign: if code == here { .Some(.Check) } else { .None } }) }
+    out
+}

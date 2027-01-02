@@ -1,17 +1,26 @@
 /// The person's own agents: which one answers, and the form for one of them.
 namespace scarlet
 
-/// Who can answer, and what can be done about them.
+/// How it works and who answers, in one list, and what can be done about the person's own agents.
 fn crew_choices(s: State) -> Vec<Choice> {
-    let who = s.who()
-    let here = if who is .Some(p) { p.id } else { 0u64 }
-    let out: Vec<Choice> = [Choice { label: "Agent", msg: .Crew(.Take(0)), sign: if here == 0 && !s.has_guest() { .Some(.Check) } else { .None } }]
+    let (who, guest) = (s.who(), s.has_guest())
+    let (here, plan) = (if who is .Some(p) { p.id } else { 0u64 }, s.team.plan && !guest)
+    let to_plan = Choice { label: "Plan", msg: .Team(.Work { plan: true, who: here }), sign: if plan { .Some(.Check) } else { .None }, keys: "Shift+Tab" }
+    if s.chat.busy {
+        let now = if who is .Some(p) { p.name.clone() } else { "Agent" }
+        return [Choice { label: now, as_is: here != 0, msg: .Team(.Work { plan: false, who: here }), sign: if plan { .None } else { .Some(.Check) } }, to_plan, Choice { label: "For your next message", msg: .Nothing, line: true, quiet: true }]
+    }
+    let out: Vec<Choice> = [Choice { label: "Agent", msg: .Team(.Work { plan: false, who: 0 }), sign: if here == 0 && !guest && !plan { .Some(.Check) } else { .None } }]
+    if !guest { out.push(to_plan) }
     let most = std.num.max(((s.h - 160.0) / 30.0).to_u64(), 1)
-    for p in s.crew.all { if out.len() < most { out.push(Choice { label: p.name.clone(), as_is: true, msg: .Crew(.Take(p.id)), sign: if p.id == here { .Some(.Check) } else { .None } }) } }
+    for i in 0..s.crew.all.len() {
+        let p = s.crew.all[i]
+        if out.len() < most { out.push(Choice { label: p.name.clone(), as_is: true, msg: .Team(.Work { plan: false, who: p.id }), sign: if p.id == here { .Some(.Check) } else { .None }, line: i == 0 }) }
+    }
     for i in 0..s.lore.agents.len() {
         let p = s.lore.agents[i]
         if i == 0 { out.push(Choice { label: "From this project", msg: .Nothing, line: true, quiet: true }) }
-        if out.len() < most { out.push(Choice { label: p.name.clone(), as_is: true, msg: .Crew(.Take(p.id)), sign: if p.id == here { .Some(.Check) } else { .None } }) }
+        if out.len() < most { out.push(Choice { label: p.name.clone(), as_is: true, msg: .Team(.Work { plan: false, who: p.id }), sign: if p.id == here { .Some(.Check) } else { .None } }) }
     }
     out.append_move(guests_to_choose(s))
     out.push(Choice { label: "New agent", msg: .Crew(.New), sign: .Some(.Plus), line: true })
@@ -23,24 +32,26 @@ fn crew_choices(s: State) -> Vec<Choice> {
 }
 
 /// A word that opens a list, in the box of the panel. It and what is told of it come as they are read.
-fn chooser(mut v: ui.View<Msg>, look: Look, key: str, label: str, told: str, w: f32, still: bool, move msg: Msg, bare: bool = false) {
-    v.row(key, ui.Box { w: px(w), h: px(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(clear()), hover_bg: .Some(if still { clear() } else { white(0.09) }) }) }) { v =>
+fn chooser(mut v: ui.View<Msg>, look: Look, key: str, label: str, told: str, w: f32, still: bool, move msg: Msg, bare: bool = false, lit: bool = false) {
+    v.row(key, ui.Box { w: px(w), h: px(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if lit { look.ink(BLOOD, 0.5) } else { clear() }), hover_bg: .Some(if lit { look.ink(BLOOD, 0.65) } else if still { clear() } else { white(0.09) }) }) }) { v =>
         if !still { v.on_click(msg) }
-        line(mut v, look, "t", label, px(w - if still || bare { 14.0 } else { 34.0 }), look.type_of(12.0, MEDIUM, if still { FAINT } else { DIM }), AS_IS)
-        if !still && !bare { sign(mut v, look, "i", .ChevronDown, 16.0, 11.0, FAINT) }
+        line(mut v, look, "t", label, px(w - if still || bare { 14.0 } else { 34.0 }), look.type_of(12.0, MEDIUM, if lit { TEXT } else if still { FAINT } else { DIM }), AS_IS)
+        if !still && !bare { sign(mut v, look, "i", .ChevronDown, 16.0, 11.0, if lit { TEXT } else { FAINT }) }
     }
     tip(mut v, told, v.hover_within(v.scope_id().child(key)), AS_IS)
 }
 /// In the narrowest panel the words matter more than the arrows beside them.
 fn lacks_arrows(takes: f32, room: f32) -> bool { takes > room && room < 140.0 }
-/// Who answers, and with which model, side by side in `room`.
+/// How it works and who answers in one list, and with which model, side by side in `room`.
 fn draw_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     if s.has_guest() {
         draw_guest_choosers(mut v, look, s, room)
         return
     }
     let st = look.type_of(12.0, MEDIUM, DIM)
-    let name = if s.who() is .Some(p) { p.name } else { look.said("Agent") }
+    let plan = s.team.plan
+    let who = if s.who() is .Some(p) { p.name } else { look.said("Agent") }
+    let name = if !plan { who.clone() } else if s.who() is .Some(_) { "${look.said("Plan")} · $who" } else { look.said("Plan") }
     let model = s.model()
     let shown = if model.is_empty() { look.said("Model") } else { model.clone() }
     let (a, b) = (wide(mut v, look, name, st, AS_IS) + 35.0, wide(mut v, look, shown, st, AS_IS) + 35.0)
@@ -53,7 +64,7 @@ fn draw_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
         a = std.f32.min(a, std.f32.max(room * 0.45, room - b))
         b = room - a
     }
-    chooser(mut v, look, "who", name, look.about("Who answers: {}", name), a, s.chat.busy, .Crew(.Menu), bare)
+    chooser(mut v, look, "who", name, look.about(if plan { "A plan comes first. Who answers: {}" } else { "Who answers: {}" }, who), a, false, .Crew(.Menu), bare, plan)
     chooser(mut v, look, "model", shown, if model.is_empty() { look.said("Choose a model. Until then the first one there is answers") } else { look.about("Model: {}", model) }, b, s.chat.busy, .Chat(.Models), bare)
 }
 
