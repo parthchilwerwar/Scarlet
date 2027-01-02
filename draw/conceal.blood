@@ -10,6 +10,13 @@ fn is_folded(mut v: ui.View<Msg>, look: Look, s: State, i: u64, k: u64, room: f3
     height_of(mut v, look, p, room) > CODE_HEAD + 10.0 + (CODE_STAYS.to_f32() + 0.5) * CODE_SAY_ROW
 }
 fn part_h(mut v: ui.View<Msg>, look: Look, s: State, i: u64, k: u64, room: f32) -> f32 { if is_folded(mut v, look, s, i, k, room) { FOLD_H } else { height_of(mut v, look, s.chat.parts[i].all[k], room) } }
+/// A number for what is folded in message `i`: a different one for everything that `is_folded` goes by, but for the parts themselves.
+fn folds_of(s: State, i: u64) -> u64 {
+    if !s.conceals() || s.chat.talk.said[i].mine { return 0 }
+    let n: u64 = 1
+    for (a, k) in s.chat.opened.code { if a == i { n = n.wrapping_mul(1_000_003).wrapping_add(k + 2) } }
+    n
+}
 
 /// What a block of code is, and how long: "rust, 12 lines".
 priv fn name_of_code(p: agent.Part) -> str {

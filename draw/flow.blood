@@ -6,7 +6,10 @@ namespace scarlet
 struct Bit { x: f32, y: f32, w: f32, h: f32, text: str, font: ui.Font, rgb: u32, under: bool = false, gone: bool = false }
 /// A part, laid out: how high it is, the grounds under its words, and the words. The toolkit only guesses how wide words are when
 /// it sees them for the first time, `per` point for each letter, and draws again when it knows. A part with a guess in it is `rough`.
-struct Flow { room: f32 = 0.0, h: f32 = 0.0, grounds: Vec<(ui.Rect, f32)> = [], bits: Vec<Bit> = [], per: f32 = 0.0, rough: bool = false, turn: u64 = 0, seen: u64 = 0, know: Know = Know {} }
+/// The words themselves take twenty times the room of the text, so only what is in sight has them; the others are `flat`: a height.
+struct Flow { room: f32 = 0.0, h: f32 = 0.0, grounds: Vec<(ui.Rect, f32)> = [], bits: Vec<Bit> = [], per: f32 = 0.0, rough: bool = false, turn: u64 = 0, seen: u64 = 0, know: Know = Know {}, broad: f32 = 0.0, flat: bool = true, shown: u64 = 0 }
+/// How high all parts of a message are together, for that room, and by what it is known that it is still the same.
+priv struct Sum { last: u64, n: u64, mark: u64, room: f32, h: f32 }
 /// How wide words are, as far as that is known. The toolkit keeps 1024 widths only and measures 256 in one go, so a long talk would
 /// push out its own words for ever. By a number for the font and the word: the width, when it was asked for last, and how often.
 priv struct Know { wide: Map<u64, (f32, u64, u64)> = Map.new(), turn: u64 = 0, open: u64 = 0 }
@@ -18,7 +21,7 @@ priv const KEPT: u64 = 4000
 
 /// What was laid out, by the number of its part.
 linear struct Flows { priv all: std.sync.Mutex<LaidOut> }
-priv struct LaidOut { at: Map<u64, u64> = Map.new(), list: Vec<Flow> = [], probe: f32 = 0.0, per: f32 = 0.0, laid: u64 = 0, most: u64 = KEPT, know: Know = Know {} }
+priv struct LaidOut { at: Map<u64, u64> = Map.new(), list: Vec<Flow> = [], probe: f32 = 0.0, per: f32 = 0.0, laid: u64 = 0, most: u64 = KEPT, know: Know = Know {}, held: Vec<u64> = [], guessed: u64 = 0, sums: Map<u64, Sum> = Map.new() }
 fn Flows.new() -> Flows { Flows { all: std.sync.Mutex.new(LaidOut {}) } }
 fn Flows.close(move x: Flows) {
     let Flows { all } = move x
@@ -38,11 +41,21 @@ const CODE_HEAD: f32 = 30.0
 fn Flows.check(x: Flows, mut v: ui.View<Msg>) {
     let now = v.measure_text("Measure 0", ui.Font.sized(SAY, REGULAR)) + v.measure_text("Measure 0", ui.Font.sized(SAY, HALF)) + v.measure_text("Measure 0", ui.Font.sized(CODE_SAY, MONO))
     x.all.with { mut all =>
+        // What the last picture didn't paint any more keeps its height only.
+        let held: Vec<u64> = []
+        for i in std.mem.replace(mut all.held, []) { if all.list[i].shown == all.know.turn { held.push(i) } else {
+            all.list[i].grounds = []
+            all.list[i].bits = []
+            all.list[i].flat = true
+        } }
+        all.held = held
         // While a reply grows its last part is a new one every time. What the last picture still showed stays.
         if all.list.len() > all.most {
             let (at, list): (Map<u64, u64>, Vec<Flow>) = (Map.new(), [])
+            all.held = []
             for (id, i) in all.at.entries() { if all.list[i].seen == all.know.turn {
                 at.insert(id, list.len())
+                if !all.list[i].flat { all.held.push(list.len()) }
                 list.push(std.mem.replace(mut all.list[i], Flow {}))
             } }
             all.most = std.num.max(KEPT, list.len() * 2)
@@ -50,6 +63,7 @@ fn Flows.check(x: Flows, mut v: ui.View<Msg>) {
             all.list = list
         }
         if all.know.wide.len() > 50_000 { all.know.wide = Map.new() }
+        if all.sums.len() > 10_000 { all.sums = Map.new() }
         all.know.turn += 1
         all.know.open = 0
         if all.probe == now { return }
@@ -92,9 +106,7 @@ priv fn gauge(mut v: ui.View<Msg>, mut f: Flow, words: str, font: ui.Font, pt: f
 /// How far the lines of a part reach that was laid out.
 fn Flows.breadth(x: Flows, id: u64) -> f32 {
     x.all.with { mut all =>
-        let most: f32 = 0.0
-        if all.at.get_cloned(id) is .Some(i) { for b in all.list[i].bits { most = std.f32.max(most, b.x + b.w) } }
-        most
+        if all.at.get_cloned(id) is .Some(i) { all.list[i].broad } else { 0.0 }
     }
 }
 /// How high a part is in `room`.
@@ -105,13 +117,17 @@ fn height_of(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 {
         if had is .Some(i) {
             all.list[i].seen = turn
             // With guesses in it once in each picture, as long as that can bring something new.
-            if all.list[i].room == room && (!all.list[i].rough || all.list[i].turn == turn || all.know.open >= ASKS) { return all.list[i].h }
+            if all.list[i].room == room && (!all.list[i].rough || all.list[i].turn == turn || all.know.open >= ASKS) {
+                if all.list[i].rough { all.guessed += 1 }
+                return all.list[i].h
+            }
         }
-        let f = lay_out(mut v, p, room, all.per, mut all.know)
+        let f = lay_out(mut v, p, room, all.per, mut all.know, true)
         f.room = room
         f.turn = turn
         f.seen = turn
         all.laid += 1
+        if f.rough { all.guessed += 1 }
         let h = f.h
         if had is .Some(i) { all.list[i] = f } else {
             all.at.insert(p.id, all.list.len())
@@ -120,9 +136,32 @@ fn height_of(mut v: ui.View<Msg>, look: Look, p: agent.Part, room: f32) -> f32 {
         h
     }
 }
+/// How high the parts `ps` of a whole message are together, by `each`. A long talk has thousands of them, and every picture asks: the sum is
+/// kept, but for guesses. `mark` is different when `each` may say something else for the same parts.
+fn Flows.sum(x: Flows, ps: Vec<agent.Part>, room: f32, mark: u64, each: |u64| -> f32) -> f32 {
+    let n = ps.len()
+    if n == 0 { return 0.0 }
+    let (first, last) = (ps[0].id, ps[n - 1].id)
+    let (had, before) = x.all.with { mut all => (all.sums.get_cloned(first), all.guessed) }
+    if had is .Some(a) { if a.last == last && a.n == n && a.mark == mark && a.room == room { return a.h } }
+    let h: f32 = 0.0
+    for k in 0..n { h += each(k) }
+    x.all.with { mut all => if all.guessed == before { all.sums.insert(first, Sum { last, n, mark, room, h }) } }
+    h
+}
 /// Paints a part with its corner at `x`, `y`, as far as it is between 0 and `h`, and no row that begins above `least`.
-fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32, least: f32 = -1000.0) {
-    look.flows.all.with { mut all => if all.at.get_cloned(id) is .Some(i) {
+fn paint_flow(mut v: ui.View<Msg>, look: Look, p: agent.Part, x: f32, y: f32, h: f32, least: f32 = -1000.0) {
+    look.flows.all.with { mut all => if all.at.get_cloned(p.id) is .Some(i) {
+        if all.list[i].flat {
+            // It came into sight.
+            let f = lay_out(mut v, p, all.list[i].room, all.per, mut all.know, false)
+            all.list[i].grounds = std.mem.replace(mut f.grounds, [])
+            all.list[i].bits = std.mem.replace(mut f.bits, [])
+            // A width may be a guess again, when too many others were asked for since.
+            all.list[i].flat = f.rough
+            if !all.held.contains(i) { all.held.push(i) }
+        }
+        all.list[i].shown = all.know.turn
         for (r, light) in all.list[i].grounds { if y + r.y < h && y + r.y + r.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + r.x, y: y + r.y, w: r.w, h: r.h }, fill: white(light), radius: 4.0 }) } }
         for b in all.list[i].bits {
             let at = y + b.y
@@ -134,8 +173,8 @@ fn paint_flow(mut v: ui.View<Msg>, look: Look, id: u64, x: f32, y: f32, h: f32, 
     } }
 }
 
-priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32, mut know: Know) -> Flow {
-    let f = Flow { per, know: std.mem.replace(mut know, Know {}) }
+priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32, mut know: Know, flat: bool) -> Flow {
+    let f = Flow { per, know: std.mem.replace(mut know, Know {}), flat }
     let left = p.depth.to_f32() * 18.0
     match p.kind {
         .Rule => {
@@ -162,7 +201,7 @@ priv fn lay_out(mut v: ui.View<Msg>, p: agent.Part, room: f32, per: f32, mut kno
     } else if !p.mark.is_empty() {
         let font = ui.Font.sized(SAY, REGULAR)
         let w = gauge(mut v, mut f, p.mark, font, SAY)
-        f.bits.insert(0, Bit { x: std.f32.max(left - w - 6.0, 0.0), y: 0.0, w, h: SAY_ROW, text: p.mark.clone(), font, rgb: DIM }) ?? {}
+        if !flat { f.bits.insert(0, Bit { x: std.f32.max(left - w - 6.0, 0.0), y: 0.0, w, h: SAY_ROW, text: p.mark.clone(), font, rgb: DIM }) ?? {} }
     }
     if p.quote { f.grounds.push((ui.Rect { x: std.f32.max(left - 14.0, 0.0), y: 0.0, w: 2.0, h: f.h }, 0.35)) }
     know = std.mem.replace(mut f.know, Know {})
@@ -238,6 +277,8 @@ priv fn word_flow(mut v: ui.View<Msg>, mut f: Flow, runs: Vec<agent.Run>, left: 
 /// Puts down what was collected.
 priv fn put_bit(mut f: Flow, r: agent.Run, said: str, x: f32, w: f32, font: ui.Font, rgb: u32, row: f32) {
     if said.is_empty() { return }
+    f.broad = std.f32.max(f.broad, x + w)
+    if f.flat { return }
     if r.code || r.mark { f.grounds.push((ui.Rect { x: x - 2.0, y: f.h + 2.5, w: w + 4.0, h: row - 5.0 }, 0.22)) }
     f.bits.push(Bit { x, y: f.h, w, h: row, text: said.clone(), font, rgb: if r.code { 0xf2b8a0 } else if r.mark { NAMED } else { rgb }, under: r.link, gone: r.gone })
 }
@@ -274,7 +315,8 @@ priv fn code_flow(mut v: ui.View<Msg>, mut f: Flow, code: str, lang: str, left: 
                     x = 0.0
                     continue
                 }
-                if !(s.tone is .Space) && l.byte(i) != '\t' { f.bits.push(Bit { x: left + x, y: f.h, w, h: CODE_SAY_ROW, text: l[i..n].clone(), font, rgb: tone(s.tone) }) }
+                if !(s.tone is .Space) && l.byte(i) != '\t' { f.broad = std.f32.max(f.broad, left + x + w) }
+                if !f.flat && !(s.tone is .Space) && l.byte(i) != '\t' { f.bits.push(Bit { x: left + x, y: f.h, w, h: CODE_SAY_ROW, text: l[i..n].clone(), font, rgb: tone(s.tone) }) }
                 x += w
                 i = n
             }

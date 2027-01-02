@@ -171,3 +171,61 @@ test "a reply that grows for long doesn't make the talk over it be laid out agai
         assert look.flows.all.with { mut all => all.list.len() } < 5_000
     }
 }
+
+test "of a long talk only what is in sight is kept word for word, and only its parts are asked for their height" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Much, please")
+        let words = ""
+        for i in 0..3_000 { words.push("Some words in line $i.\n\n") }
+        k.reads_it(words)
+        let look = Look.new()
+        defer look.close()
+        let _ = k.pictures(look, 30)
+        let (bits, asked) = look.flows.all.with { mut all =>
+            let (bits, asked) = (0u64, 0u64)
+            for f in all.list {
+                bits += f.bits.len()
+                if f.seen == all.know.turn { asked += 1 }
+            }
+            (bits, asked)
+        }
+        assert bits > 5 && bits < 200
+        // Those of the message that is in sight, once each and no more.
+        assert asked <= 3_010
+        k.asks("Thanks")
+        k.reads_it("${"A line.\n\n".repeat(60)}")
+        let _ = k.pictures(look, 30)
+        let now = look.flows.all.with { mut all =>
+            let n: u64 = 0
+            for f in all.list { if f.seen == all.know.turn { n += 1 } }
+            n
+        }
+        assert now < 100
+    }
+}
+
+test "what is kept of a message's height changes when its code is folded and opened" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("Write it")
+        k.reads_it(LONG)
+        let look = Look.new()
+        defer look.close()
+        let last = k.r.s.chat.parts.len() - 1
+        let id = k.r.s.chat.parts[last].all[0].id
+        let open = k.tall(look, id)
+        k.r.ctrl_shift('e')
+        let shut = k.tall(look, k.r.s.chat.parts[last].all[0].id)
+        assert shut + 100.0 < open
+        k.r.s.turn_code(last, 1)
+        assert k.tall(look, k.r.s.chat.parts[last].all[0].id) == open
+        k.r.s.turn_code(last, 1)
+        assert k.tall(look, k.r.s.chat.parts[last].all[0].id) == shut
+    }
+}
+/// How high the message that begins with this part is taken to be.
+priv fn Desk.tall(mut k: Desk, look: Look, id: u64) -> f32 {
+    let _ = k.pictures(look, 12)
+    look.flows.all.with { mut all => if all.sums.get_cloned(id) is .Some(x) { x.h } else { -1.0 } }
+}
