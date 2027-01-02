@@ -107,7 +107,6 @@ Known and left as it is:
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
 | The same with speech, built for size | **6.34 MB; on Windows 6.74 MB** (9.13 before), all files of the zip 7.48 MB (9.88) | 0.49 MB |
 | The same with thinner fonts | 6.33 MB; on Windows 6.74 MB, all files of the zip **7.36 MB** (run 53288980420: 932 tests, 73 steps in the window, letters as before) | **0.36 MB** |
-| With thinner fonts | the same; all files of the zip 0.13 MB less, the zip 0.06 | 0.36 MB |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
