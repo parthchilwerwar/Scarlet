@@ -13,7 +13,8 @@ cd tinyasr
 [ -d .git ] || git init -q
 git config core.autocrlf false
 git remote get-url origin >/dev/null 2>&1 || git remote add origin https://github.com/dkaraush/tinyasr
-git sparse-checkout set --no-cone /src/ /include/ /Cargo.toml /LICENSE
+# By its input: as arguments Git for Windows would take them for paths of its own folder.
+printf '%s\n' /src/ /include/ /Cargo.toml /LICENSE | git sparse-checkout set --no-cone --stdin
 git fetch -q --depth 1 --filter=blob:none origin "$commit"
 git checkout -q -f "$commit"
 echo "TinyASR $commit is in voice/tinyasr"
