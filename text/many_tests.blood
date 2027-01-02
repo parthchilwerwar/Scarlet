@@ -324,3 +324,16 @@ test "too many places: as many as there may be, from here on" {
     d.add_cursor(Sel.at(0))
     assert d.cursors() == CURSORS_MOST && d.text().starts_with("ab ab ab ab ab ab ab ab ab ab c c c")
 }
+
+test "where Ctrl+D finds no other place it knows so until the text or the cursors are others" {
+    let d = Doc.new("one two\nthree one\ntwo")
+    d.place(8, false)
+    assert d.add_next() && !d.add_next() && !d.add_next() && d.cursors() == 1
+    d.place(d.buf.len(), false)
+    d.insert(" three", .Other)
+    d.place(8, false)
+    assert d.add_next() && d.add_next() && d.cursors() == 2 && !d.add_next()
+    // One of the two is gone again.
+    d.place(8, false)
+    assert d.add_next() && d.add_next() && d.cursors() == 2
+}

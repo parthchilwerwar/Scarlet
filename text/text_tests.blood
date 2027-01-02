@@ -390,3 +390,28 @@ test "the nth character of a line is where it is counted to be" (seed: u64, mut 
     }
     assert b.nth_of_line(0, 9999) == b.line_end(0)
 }
+
+test "words with letters that have a small and a large form are found as if each place was tried" (seed: u64, mut t: std.Tape) {
+    let signs = ["a", "A", "é", "É", "k", "\u{212a}", "s", "\u{17f}", "\u{130}", "\u{df}", " ", "ж", "Ж", "漢", "b", "b", "c"]
+    let (s, q): (str, str) = ("", "")
+    for _ in 0u64..t.pick(200) { s.push(if t.pick(3) == 0 { signs[t.pick(signs.len())] } else { signs[t.pick(2)] }) }
+    for _ in 0u64..t.pick(4) + 1 { q.push(signs[t.pick(signs.len())]) }
+    let want: Vec<std.text.Char> = []
+    for c in q.chars() { want.push(std.text.fold_char(c)) }
+    for word in [false, true] {
+        let (plain, i): (Vec<Hit>, u64) = ([], 0)
+        while i < s.len() {
+            let (k, n) = (i, 0u64)
+            while n < want.len() && k < s.len() && std.text.fold_char(std.text.decode_char(s, k).c) == want[n] {
+                k += std.text.decode_char(s, k).len
+                n += 1
+            }
+            if n == want.len() && (!word || Buffer.new(s).is_word(i, k)) {
+                plain.push(Hit { from: i, to: k })
+                i = k
+            } else { i += std.text.decode_char(s, i).len }
+        }
+        // Where only plain letters have two forms the fast way is taken, and the sign for Kelvin is no k.
+        if q.contains("é") || q.contains("É") || q.contains("ж") || q.contains("Ж") { assert (q.clone(), s.clone(), Buffer.new(s).find_all(Query { text: q.clone(), word }, 9999)) == (q.clone(), s.clone(), plain.clone()) }
+    }
+}

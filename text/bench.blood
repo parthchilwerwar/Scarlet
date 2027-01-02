@@ -41,6 +41,27 @@ priv fn enter_in_many(mut b: std.perf.Bencher, cols: u64) -> u64 {
     d.rows_all()
 }
 
+/// A whole word that stands there once, in 45 MB, as Ctrl+D looks for the next one; and one whose letters stand within another word in every line.
+pub fn bench_text_same_once(mut b: std.perf.Bencher) -> u64 { find_in_much(mut b, Query { text: "zebra", case: true, word: true }) }
+pub fn bench_text_same_within(mut b: std.perf.Bencher) -> u64 { find_in_much(mut b, Query { text: "comp", case: true, word: true }) }
+/// Typing a word into Find that stands there once, large or small; and one with a letter that only the slow way knows.
+pub fn bench_text_same_find_any_case(mut b: std.perf.Bencher) -> u64 { find_in_much(mut b, Query { text: "zebra" }) }
+pub fn bench_text_same_find_accent(mut b: std.perf.Bencher) -> u64 { find_in_much(mut b, Query { text: "zébra" }) }
+priv fn find_in_much(mut b: std.perf.Bencher, q: Query) -> u64 {
+    let d = Doc.new("${"    let value = compute(index, \"some words\");\n".repeat(1_000_000)}${q.text}")
+    let n: u64 = 0
+    while b.step() { n += d.buf.find_all(q, 1000).len() }
+    n
+}
+priv fn same_in(mut b: std.perf.Bencher, word: str) -> u64 {
+    let d = Doc.new("${"    let value = compute(index, \"some words\");\n".repeat(500_000)}$word\n${"    let value = compute(index, \"some words\");\n".repeat(500_000)}")
+    d.place(d.buf.line_start(500_000), false)
+    let _ = d.add_next()
+    let n: u64 = 0
+    while b.step() { if d.add_next() { n += 1 } }
+    n + d.sel.to()
+}
+
 /// The sixty lines a window shows.
 pub fn bench_text_read_screen(mut b: std.perf.Bencher) -> u64 {
     let d = Doc.new(big_file())
