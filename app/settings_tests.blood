@@ -684,3 +684,17 @@ test "each list of what is allowed rolls by itself, and no further than its end"
     on(mut r.s, .Settings(.Show(.Allowed)), mut ui.Cmds.new<Msg>())
     assert was > 0 && r.s.settings.along[1] == 0
 }
+
+test "a new service that was filled in is asked about before it goes, also without a key" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        k.sets(.Open)
+        k.sets(.Add(99))
+        k.r.hit(.Escape)
+        assert k.r.s.ask.is_none() && k.r.s.settings.form.is_none()
+        k.sets(.Add(99))
+        k.sets(.Write(.Url, "https://api.example.com/v1"))
+        k.r.hit(.Escape)
+        assert k.r.s.ask == .Some(.Setup) && k.form().url == "https://api.example.com/v1"
+    }
+}
