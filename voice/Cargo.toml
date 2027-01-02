@@ -1,0 +1,27 @@
+[package]
+name = "scarlet-voice"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Turns speech into text for the code editor Scarlet, on this computer only."
+publish = false
+
+[dependencies]
+# Telegram's TinyASR, Apache 2.0. `get-tinyasr.sh` fetches it, always the same commit: a newer one may want other model files.
+tinyasr = { path = "tinyasr" }
+
+# The recognition needs 3: with "s" it takes about twice the processor time and is only 0.3 MB smaller. Giving 3 to tinyasr alone isn't enough, because
+# in the end everything is optimised once more together (lto), and there the number of the program counts.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Tests recognise real speech too, so they don't crawl.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
+[workspace]
+exclude = ["tinyasr"]
