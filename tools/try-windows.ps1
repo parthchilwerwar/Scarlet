@@ -196,6 +196,73 @@ function Team {
     }
 }
 
+# Files that aren't text. Each picture is one plain colour, so that its pixels can be counted on the screen: what is seen there came through the
+# second process (`scarlet --sight`) and back. A program among the files is only looked at.
+function Seen($r, $g, $b) {
+    $a = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $p = New-Object System.Drawing.Bitmap $a.Width, $a.Height
+    $d = [System.Drawing.Graphics]::FromImage($p)
+    $d.CopyFromScreen(0, 0, 0, 0, $p.Size)
+    $n = 0
+    for ($y = 0; $y -lt $a.Height; $y += 8) { for ($x = 0; $x -lt $a.Width; $x += 8) {
+        $c = $p.GetPixel($x, $y)
+        if ([Math]::Abs($c.R - $r) -le 6 -and [Math]::Abs($c.G - $g) -le 6 -and [Math]::Abs($c.B - $b) -le 6) { $n++ }
+    } }
+    $d.Dispose(); $p.Dispose()
+    return $n * 64
+}
+function Eyes { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "scarlet.exe" -and $_.CommandLine -match "--sight" }) }
+function OpenFile($name, $wait = 2500) { Keys "^p"; Keys $name 400; Keys "{ENTER}" $wait }
+function Sights {
+    $was = $env:APPDATA
+    $room = Join-Path $at "for sights"
+    $three = Join-Path $room "looks at things"
+    New-Item -ItemType Directory -Force $three, (Join-Path $room "kept") | Out-Null
+    $env:APPDATA = Join-Path $room "kept"
+    try {
+        foreach ($f in @(@("green.png", "Png", 0, 200, 83), @("blue.jpg", "Jpeg", 41, 98, 255), @("orange.gif", "Gif", 255, 145, 0), @("violet.bmp", "Bmp", 170, 0, 255))) {
+            $b = New-Object System.Drawing.Bitmap 900, 700
+            $d = [System.Drawing.Graphics]::FromImage($b)
+            $d.Clear([System.Drawing.Color]::FromArgb($f[2], $f[3], $f[4]))
+            $b.Save((Join-Path $three $f[0]), [System.Drawing.Imaging.ImageFormat]::($f[1]))
+            $d.Dispose(); $b.Dispose()
+        }
+        $whole = [IO.File]::ReadAllBytes((Join-Path $three "green.png"))
+        [IO.File]::WriteAllBytes((Join-Path $three "torn.png"), [byte[]]$whole[0..60])
+        Copy-Item (Join-Path $env:SystemRoot "System32\where.exe") (Join-Path $three "tool.exe")
+        Set-Content (Join-Path $three "notes.md") "# A title`n`nSome **words** and a list:`n`n- one`n- two`n`n| a | b |`n|---|---|`n| 1 | 2 |`n" -NoNewline
+        $q = Start-Process -FilePath $Exe -ArgumentList "`"$three`"" -PassThru -RedirectStandardError (Join-Path $Pictures "errors-sights.txt")
+        Say (Until { $q.Refresh(); $q.HasExited -or $q.MainWindowHandle -ne 0 } 30) "a window opens on a folder of pictures"
+        Start-Sleep 2; $q.Refresh()
+        [Win]::SetForegroundWindow($q.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 500
+        foreach ($f in @(@("green.png", 0, 200, 83), @("blue.jpg", 41, 98, 255), @("orange.gif", 255, 145, 0), @("violet.bmp", 170, 0, 255))) {
+            OpenFile $f[0]
+            $n = Seen $f[1] $f[2] $f[3]
+            Say ($n -gt 40000) "$($f[0]) is seen as a picture ($n pixels of its colour)"
+        }
+        Look "sight-picture"
+        Say ((Eyes).Count -ge 1) "a process of its own reads the files ($((Eyes).Count))"
+        # It is ended from outside, as a file that breaks it would do.
+        Eyes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep 1; $q.Refresh()
+        Say (-not $q.HasExited) "the window stays when that process ends"
+        OpenFile "green.png"
+        Say ((Seen 0 200 83) -gt 40000) "and a picture can be seen again after it"
+        OpenFile "torn.png"; Look "sight-torn"
+        $q.Refresh(); Say (-not $q.HasExited) "half a picture does no harm"
+        OpenFile "tool.exe"; Look "sight-bytes"
+        Say (@(Get-Process -Name "tool" -ErrorAction SilentlyContinue).Count -eq 0) "a program among the files isn't started"
+        OpenFile "notes.md"; Keys "^+v" 1500; Look "sight-markdown"
+        $q.Refresh()
+        "Memory with pictures: {0:N0} MB" -f ($q.PrivateMemorySize64 / 1e6)
+        $q.CloseMainWindow() | Out-Null
+        Say ($q.WaitForExit(10000) -and $q.ExitCode -eq 0) "it closes by itself after pictures (exit code $($q.ExitCode))"
+        Say (Until { (Eyes).Count -eq 0 }) "and nothing that reads files is left"
+        Read (Join-Path $Pictures "errors-sights.txt")
+        if (-not $q.HasExited) { Stop-Process -Id $q.Id }
+    } finally { $env:APPDATA = $was }
+}
 # The page of settings: a service with a key, from Ctrl+, to "Remove". The service refuses everyone who comes without this key. It is
 # made up here for this once, and is in the environment of the service alone. Nothing here prints it.
 function Settings {
@@ -493,6 +560,7 @@ Say ($p.WaitForExit(10000) -and $p.ExitCode -eq 0) "it closes by itself (exit co
 Read (Join-Path $Pictures "errors.txt")
 if (-not $p.HasExited) { Stop-Process -Id $p.Id }
 Team
+Sights
 Settings
 if (-not $ai.HasExited) { Stop-Process -Id $ai.Id }
 Guest

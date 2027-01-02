@@ -60,6 +60,7 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 | Speech | the microphone beside the message box, `Ctrl+Shift+M`, `/voice`; words appear while one speaks and wait there; 94 languages and variants, each group about 35 MB, fetched when the person asks for it in the settings under `Speech` | `voice/` is a program of its own (Rust, TinyASR, 1.4 MB, its protocol in `voice/README.md`); `ear_worker.blood`, `app/ear.blood`, `app/packs.blood` (written by `tools/packs.py`), `draw/ear.blood` |
 | One list | how it works (Agent, Plan) and who answers are one list beside the message box; also while an answer comes, then for the next message | `crew_choices` in `draw/crew.blood` |
 | Speed | less memory, fewer pictures, a meter in the status bar; on Windows one painting for each picture instead of two | `app/meter.blood`, `native/window_windows.c` |
+| Files that aren't text | pictures (PNG, JPEG, GIF, WebP, BMP, TIFF, TGA, QOI, PPM, icons, SVG), a Markdown file beside its text, the bytes of every other file | `sight/`, `app/sight.blood`, `app/prose.blood`, `app/bytes.blood` |
 
 ## Windows
 - Blood 0.0.26 refuses to build any program there that has its package `ui.desktop`, even one that does nothing with it: "inline assembly keyword
@@ -185,6 +186,15 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Files over 50 MB show their first 1 MB, read-only. What isn't UTF-8 isn't shown.
 - The last folder and tabs are kept in `%APPDATA%\Scarlet\last`, on Linux in `$XDG_STATE_HOME/scarlet/last`.
 - `package.blood` has a grant for `walk`, which is Blood's own and which `watch` uses to read ignore rules.
+
+## Files that aren't text
+- `sight/kinds.blood` says what a file is, by its first bytes before its name. `.svg`, `.md` and CSV open as text and have a second look (the eye, Ctrl+Shift+V).
+- One of at most three threads (`sight_worker.blood`) holds a second process for one tab (`scarlet --sight`, `sight_child.blood`). That reads the one file it is told, writes only its
+  answers to standard output, and ends with its input. `sight/talk.blood` holds the messages and their limits: 32 MB for a head, 64 MB for pixels, 30 s to open.
+- Ends, hangs or talks nonsense: one sentence and the file's bytes. Bytes are read by a thread of the window's own program, so they are always there.
+- Blood has no limit for the memory of a child, so the engines count first: 67 megapixels, picture files up to 256 MB, a GIF moves up to 16.8 megapixels. Measured on Linux: a photo of
+  40 megapixels (21 MB) 223 MB at most, one of 200 is refused at 61 MB, hostile pictures of 67 megapixels 343 to 402 MB.
+- No file is ever started. "Open in its own program" goes by the ending, as the system does, and only for the endings in `sight.may_open`.
 
 ## The picker
 - `app/pick.blood` has the list of commands and the table of keys (`key_of`), which tooltips and menus read too.
@@ -359,6 +369,8 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
 
 ## Traps
+- What came from the reading process is only "there" once the window took its pixels (`Piece.is_there`). Never ask for it again in between: a moving GIF never showed for that reason.
+- `--shot` starts no second process: `State.pretend_eyes` answers for made-up files. `text_w()`, not `mid_w()`, is the width of the code. `State.reveal` takes a look away that covers the text.
 - **Git for Windows turns arguments that begin with `/` into paths of its own folder**: `git sparse-checkout set /src/` asked for `C:/Program Files/Git/src/`. Such things go over standard input.
 - `Decoder.push_bounded` of `std.compress.gzip` takes the whole chunk, also when what comes out reaches the limit. What is left is drawn out with empty chunks; giving the chunk again adds it twice.
 - What starts a pretend program in a test with `read` needs `read -r`, or it eats each backslash of the JSON.
@@ -501,6 +513,7 @@ From 2.0:
 - What `run_slash` does can call `on` again, and that tends the queue: make the queue rest before, not after.
 
 ## Not tested
+- **Pictures, Markdown and bytes**: photos from a real phone (only the eight directions made here), a real screen reader, the Mac.
 - Speech with a real microphone and a real Windows computer of a person: what the system asks for, and whether a virus scanner dislikes the small unsigned program that is fetched. Here sound files played through a pretend microphone, in the real window on Linux.
 - On Windows: saving over a file that another program holds.
 - Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, colour emoji (नमस्ते was seen joined, 👋 in one colour),
