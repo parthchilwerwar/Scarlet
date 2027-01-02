@@ -343,6 +343,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let whole = ui.Size { w: how.w, h: how.h }
     let pulled = false
     let turns: u64 = 0
+    // What a made-up file has open, for no child reads it.
+    let sham: Shown = .Nothing
     let took: Vec<u64> = []
     // The part of a frame that is our own: what a message does, laying out and painting, without the toolkit and the GPU.
     let spent = std.sync.Mutex.new(0u64)
@@ -565,6 +567,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             for a in std.mem.replace(mut s.runs.asks, []) { let _ = run_asks.try_send(a.clone()) }
             for a in std.mem.replace(mut s.guest.asks, []) { let _ = guest_asks.try_send(a.clone()) }
             for a in std.mem.replace(mut s.ear.asks, []) { let _ = ear_asks.try_send(a.clone()) }
+            if !real { s.pretend_eyes(mut sham) }
             for (k, a) in std.mem.replace(mut s.sights.asks, []) { match k {
                 0 => { let _ = eye1.try_send(a.clone()) }
                 1 => { let _ = eye2.try_send(a.clone()) }
@@ -627,6 +630,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         }
         // Now that it can be shown, what lay there before can go.
         if fresh { let _ = r.send(mut s, ui.app.MAIN, .Sight(.Tick)) { mut s, move m, mut c => on(mut s, move m, mut c) } }
+        if fresh && shot { turns = std.num.min(turns, 6) }
         if turns < first { r.invalidate(ui.app.MAIN) } else if shot {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(how.shot) }

@@ -288,3 +288,34 @@ test "the text of a drawing can be looked at as a drawing, as it stands in the t
         assert !k.tab().shows_sight() && k.text().starts_with("x<svg") && k.r.s.sights.hung.is_empty()
     }
 }
+
+test "what takes long to open says so, and not what is there at once" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.r.s.clock = 1_000_000_000
+        k.does(.Row("a.png"))
+        assert !k.r.s.opens_slowly() && k.r.s.sight_due() == .Some(1_300_000_000)
+        k.r.s.clock = 1_300_000_000
+        k.tells(.Sight(.Tick))
+        assert k.r.s.opens_slowly() && k.r.s.sight_due().is_none()
+        k.look(mut e)
+        assert !k.r.s.opens_slowly() && k.r.s.sight_due().is_none()
+    }
+}
+
+test "pictures come back at the next start, each at its place among the tabs" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("a.rs"))
+        k.does(.Row("a.png"))
+        k.look(mut e)
+        let kept = k.r.s.kept(true)
+        let next = Desk { r: rig(State {}), d: project.Disk {} }
+        let c = ui.Cmds.new<Msg>()
+        assert next.r.s.bring_back(kept, mut c)
+        next.settle()
+        let eyes = Eyes.new()
+        next.look(mut eyes)
+        assert next.r.s.tabs.len() == 2 && next.r.s.tabs[0].page is .Text && next.tab().name == "a.png" && next.sight().whole && next.plane().percent() == 100
+    }
+}

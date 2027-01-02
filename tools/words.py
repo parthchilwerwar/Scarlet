@@ -19,7 +19,7 @@ PARTS = [
     ("Lists of files, commands and names", "draw/pick draw/names app/pick app/names"),
     ("Language servers", "draw/serve app/serve app/checks project/serve project/symbols project/mending project/lsp"),
     ("The letters of a file", "draw/coding app/coding"),
-    ("Files that aren't text", "draw/sight app/sight app/bytes draw/bytes sight_worker sight_child sight/kinds sight/picture sight/icon sight/talk"),
+    ("Files that aren't text", "draw/sight app/sight app/bytes draw/bytes app/prose draw/prose sight_worker sight_child sight/kinds sight/picture sight/icon sight/talk"),
     ("Git", "draw/git draw/branches draw/title app/git app/branches app/title project/git project/branches"),
     ("Terminals", "draw/shells app/shells"),
     ("The agent", "draw/agent draw/agents draw/conceal app/chat app/agents app/conceal app/mentions app/shared agent/talk agent/steps agent/looks agent/filled agent/wire app/moves app/notice"),

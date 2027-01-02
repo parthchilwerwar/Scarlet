@@ -18,10 +18,11 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             }
             if right > 0.0 { draw_agent(mut v, look, s, right) }
         }
+        if s.beside() { draw_beside(mut v, look, s) }
         if left > 0.0 { draw_edge(mut v, look, s, .Files, left) }
         if right > 0.0 { draw_edge(mut v, look, s, .Agent, s.w - right) }
         if s.foot_h() > 0.0 { draw_foot_edge(mut v, look, s, left) }
-        if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
+        if s.find is .Some(f) { if s.has_tab() && !s.covers_text() && !(s.tabs[s.at].page is .Binary(_)) { draw_find(mut v, look, s, f) } }
         if s.has_tab() {
             draw_state(mut v, look, s, s.tabs[s.at])
             draw_review(mut v, look, s, s.tabs[s.at])
@@ -127,6 +128,8 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(ch('h'), ctrl, .Basic(.SwapOpen))
     v.key(ch('h'), both, .Basic(.Sweep(.Open)))
     for alt in [ui.Mods { cmd: true, opt: true }, ui.Mods { opt: true }] { v.key(ch('z'), alt, .Basic(.Wrap)) }
+    // In a terminal and in the message these keys put in what was copied.
+    if s.other_look().is_some() && !s.shells.typing && !s.chat.writing { v.key(ch('v'), both, .Sight(.Turn)) }
     v.key(ch('g'), both, .Git(.Show))
     v.key(ch('e'), both, s.with_conceal(!s.conceals()))
     v.key(ch('g'), ui.Mods { cmd: true, opt: true }, .Git(.Compare))
@@ -154,6 +157,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, look: Look, s: State) {
             for i in p.first..p.first + p.shown { draw_tab(mut v, look, s, p, i) }
         }
         if p.shown < s.tabs.len() { icon(mut v, look, "more", .ChevronDown, "All open files", .MenuOpen { x: s.width_of(.Files) + s.mid_w() - MENU_W - 8.0, y: TABS_H - 2.0, of: .Tabs }, 28.0, 13.0) }
+        if s.other_look() is .Some(on) { icon(mut v, look, "look", .Eye, if on { "Show only the text (Ctrl+Shift+V)" } else { "Show what it looks like (Ctrl+Shift+V)" }, .Sight(.Turn), 28.0, 16.0, on) }
         icon(mut v, look, "agent", .PanelRight, if s.agent.shown { "Hide the agent" } else { "Show the agent" }, .Toggle(.Agent))
     }
 }

@@ -4,6 +4,9 @@ namespace scarlet.sight
 /// What is opened at most: as many pixels as Blood's package decodes at all. The blocks of a file are bounded by its length.
 priv const CAPS: image.Caps = image.Caps { max_pixels: 67_108_864, max_chunks: 16_777_216 }
 
+/// A larger one that moves stands still, for it takes the room of two: what is shown, and what the next one is drawn on.
+priv const MOVES_MOST: u64 = 16_777_216
+
 priv enum From {
     /// All of it is in `levels`.
     Still
@@ -31,6 +34,8 @@ pub struct Picture {
 }
 
 pub fn Picture.opening(p: Picture) -> Opening { p.opening.clone() }
+/// Something can be seen through it.
+pub fn Picture.is_clear(p: Picture) -> bool { p.opening.clear }
 
 pub fn Picture.open(kind: Kind, move data: std.bytes.Bytes) -> Picture fails { Sorry } {
     let p = Picture { kind, data, opening: Opening {}, from: .Still, turn: 1, at: .None, levels: [], gif: .None, frame: 0, wait: 0 }
@@ -71,7 +76,10 @@ priv fn Picture.open_gif(mut p: Picture) fails { Sorry } {
     p.fill(0)?
     let (w, h) = p.size_now()
     p.opening.line = ["$w × $h"]
-    if n > 1 {
+    if n > 1 && w.to_u64() * h.to_u64() > MOVES_MOST {
+        p.opening.line.push("the first of its moving pictures")
+        p.gif = .None
+    } else if n > 1 {
         p.opening.line.push("$n pictures")
         p.opening.frames = n
         p.from = .Moving
@@ -186,6 +194,18 @@ pub fn Picture.paint(mut p: Picture, part: u32, scale: f32, x: u32, y: u32, w: u
     }
     let rgba = sampled(p.levels[level], p.turn, all_w, all_h, x, y, w, h, scale >= 2.0)
     Painted { w, h, rgba, wait: if p.opening.frames > 1 { shown_for(p.wait) } else { 0 }, last: p.opening.frames > 1 && p.frame + 1 >= p.opening.frames }
+}
+/// What lets light through lies on two greys in squares, neither of which hides black or white. `x`, `y` is the corner of the piece, `w` how wide it is.
+pub fn chequered(mut rgba: Vec<u8>, x: u32, y: u32, w: u32) {
+    for i in 0..rgba.len() / 4 {
+        let p = std.bytes.load_u32_le(rgba.view_of(), i * 4)
+        let a = p >> 24
+        if a == 255 { continue }
+        let (at, down) = (x.to_u64() + i % w.to_u64(), y.to_u64() + i / w.to_u64())
+        let ground = if (at / 16 + down / 16) % 2 == 0 { 0xff6c6c6c } else { 0xff5e5e5e }
+        // 256 parts, as `between` counts them.
+        std.bytes.store_u32_le_slice(mut rgba, i * 4, between(ground, p, a + (a >> 7)) | 0xff000000)
+    }
 }
 /// How many screen pixels `units` take.
 pub fn shown_size(units: f32, scale: f32) -> u32 { std.num.max(1, std.num.min(std.f32.round(units * scale), 4_000_000.0).to_u32()) }

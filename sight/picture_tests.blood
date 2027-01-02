@@ -65,14 +65,33 @@ test "a picture is turned as the camera was held" {
     }
 }
 
-test "what a camera wrote about how it was held is found" {
-    let jpg = image.jpeg_encode(graded(16, 8), 90)?
-    let exif: Vec<u8> = [0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+/// A photo as a phone writes it that was held in the direction `turn`: an upright one has a red corner at the upper left, a green one at the lower right.
+priv fn held(turn: u64) -> Vec<u8> fails { image.Error } {
+    let (w, h) = if turn >= 5 { (32u32, 48u32) } else { (48u32, 32u32) }
+    let px: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        // Where this pixel of the file stands when the photo is upright.
+        let (u, v) = match turn { 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (h - 1 - y, x), 7 => (h - 1 - y, w - 1 - x), 8 => (y, w - 1 - x), _ => (x, y) }
+        px.push_bytes(if u < 16 && v < 16 { [255u8, 0, 0, 255] } else if u >= 32 && v >= 16 { [0, 255, 0, 255] } else { [0, 0, 60, 255] })
+    } }
+    let jpg = image.jpeg_encode(image.Image { w, h, pixels: px }, 95)?
     let out: Vec<u8> = [0xff, 0xd8]
-    out.push_bytes(exif)
+    out.push_bytes([0xffu8, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, turn.to_u8(), 0, 0, 0, 0, 0, 0])
     out.push_bytes(jpg[2..])
-    let p = Picture.open(.Jpeg, bytes_of(out))?
-    assert p.turn == 6 && p.opening().line == ["8 × 16"]
+    out
+}
+
+test "a photo stands upright, whichever of the eight ways the camera was held" {
+    for turn in 1u64..9 {
+        let p = Picture.open(.Jpeg, bytes_of(held(turn)?))?
+        assert p.turn == turn && p.opening().line == ["48 × 32"]
+        let all = p.paint(0, 1.0, 0, 0, 99, 99, 0)?
+        let (a, b, c, d) = (at(all, 7, 7), at(all, 40, 24), at(all, 40, 5), at(all, 7, 26))
+        assert all.w == 48 && all.h == 32
+        assert a.0 > 200 && a.1 < 50
+        assert b.1 > 200 && b.0 < 50
+        assert c.0 < 50 && c.1 < 50 && d.0 < 50 && d.1 < 50
+    }
 }
 
 test "smaller is the middle of what is there, and what is clear gives no colour" {
@@ -83,6 +102,20 @@ test "smaller is the middle of what is there, and what is clear gives no colour"
     assert p.opening().clear
     let small = p.paint(0, 0.125, 0, 0, 9, 9, 0)?
     assert small.w == 2 && near(at(small, 0, 0), (255, 0, 0, 223), 1) && at(small, 1, 0).3 == 0
+}
+
+test "what is clear lies on grey squares, and what isn't stays as it is" {
+    // Four rows of 40: clear, half clear white, solid, nearly solid.
+    let d: Vec<u8> = []
+    for a in [0u8, 128, 255, 254] { for _ in 0u64..40 { d.push_bytes([255, 0, 255, a]) } }
+    let out = d.clone()
+    chequered(mut out, 8, 15, 40)
+    for i in 0..d.len() / 4 { assert out[i * 4 + 3] == 255 }
+    assert out[0..3] == [0x6c, 0x6c, 0x6c] && out[8 * 4..8 * 4 + 3] == [0x5e, 0x5e, 0x5e]
+    // The next row of squares begins with the second row.
+    assert out[40 * 4] > 170 && out[40 * 4] < 190 && out[40 * 4 + 1] > 42 && out[40 * 4 + 1] < 50
+    assert out[80 * 4..120 * 4] == d[80 * 4..120 * 4]
+    assert out[120 * 4] >= 253 && out[120 * 4 + 1] <= 1
 }
 
 test "large pixels stay square when a picture is shown large" {
@@ -150,6 +183,15 @@ test "a moving one has its pictures in order, each with its time, and starts aga
     assert b.last
     let again = p.paint(0, 1.0, 0, 0, 9, 9, 0)?
     assert at(again, 0, 0) == (255, 0, 0, 255) && again.wait == 50
+}
+
+test "a very large one that moves stands still" {
+    // The same two pictures on a ground of 5000 by 4000.
+    let d = two_pictures()
+    for (i, x) in [(6u64, 0x88u8), (7, 0x13), (8, 0xa0), (9, 0x0f)] { d[i] = x }
+    let p = Picture.open(.Gif, bytes_of(d))?
+    assert p.opening().frames == 0 && p.opening().line == ["5000 × 4000", "the first of its moving pictures"]
+    assert at(p.paint(0, 1.0, 0, 0, 9, 9, 0)?, 0, 0) == (255, 0, 0, 255)
 }
 
 test "an SVG is drawn sharply at every size, piece by piece" {

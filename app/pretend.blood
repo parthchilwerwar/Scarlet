@@ -184,12 +184,16 @@ priv fn scene_of(name: str) -> State {
             s.rest_queue()
         }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
-        "binary" => {
-            let some: Vec<u8> = std.bytes.of_str("SAVE2\u{0}\u{1}\u{0}Harbour at night\u{0}\u{0}\u{0}level=7;lamps=on")
-            for i in 0u64..48_170 { some.push((i * i / 7 % 256).to_u8()) }
-            pretend_sight(mut s, "harbour.save", .Other, some)
+        "binary" => pretend_sight(mut s, "harbour.save", .Other)
+        "picture" => pretend_sight(mut s, "harbour.svg", .Svg)
+        "preview" | "preview-alone" => {
+            s.tabs[1] = Tab.new("README.md", "# disk-size\n\nSays which folders take the most room. It is **quick**, reads only, and runs on *every* system that has `cargo`.\n\n## Use it\n\n```sh\ncargo install disk-size\ndisk-size ~/Downloads --top 5\n```\n\n1. Choose a folder.\n2. Wait a moment.\n   - Hidden files count too.\n   - Links are not followed.\n\n> Sizes are what the files hold, not what they take on the disk.\n\n| Way | Shows | Since |\n|---|---|---|\n| `--top 5` | the five largest | 0.1 |\n| `--json` | the same for a program | 0.3 |\n\n## To do\n\n- [x] Count hidden files\n- [ ] Say how far it is\n\n### As a library\n\n```ts\nimport { scan } from \"disk-size\";\nconst all = await scan(\"/tmp\");\nconsole.log(all.length); // folders\n```\n\nMore in the [manual](https://example.com/manual).\n")
+            s.tabs[1].id = 2
+            s.at = 1
+            s.row = "README.md"
+            s.agent.shown = name != "preview"
+            on(mut s, .Sight(.Turn), mut c)
         }
-        "picture" => pretend_sight(mut s, "harbour.svg", .Svg, std.bytes.of_str("<svg viewBox='0 0 1200 760'><rect x='40' y='40' width='1120' height='680' rx='90' fill='#17324a'/><circle cx='880' cy='250' r='96' fill='#ffcf7a'/><path d='M40 470C240 400 420 520 640 450S1000 420 1160 470V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0f6f8f'/><path d='M40 560C260 510 460 610 700 550S1040 540 1160 570V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0a4c68'/><path d='M360 470l40 70h250l60-70z' fill='#c23a2b'/><path d='M500 180v280M500 200l140 220H500zM486 240L390 420h96z' fill='#f5efe4' stroke='#f5efe4' stroke-width='6'/></svg>"))
         "large" => {
             s.tabs[0].page = .Large(120_400_000)
             s.tabs[0].doc.locked = true
@@ -440,23 +444,42 @@ pub fn pretend_state() -> State {
 }
 
 /// The open tab as one of something that isn't text, with what its child would have answered by now.
-priv fn pretend_sight(mut s: State, name: str, kind: sight.Kind, data: Vec<u8>) {
+/// What is in the made-up files that aren't text.
+priv fn pretend_file(name: str) -> Vec<u8> {
+    if name == "harbour.svg" { return std.bytes.of_str("<svg viewBox='0 0 1200 760'><rect x='40' y='40' width='1120' height='680' rx='90' fill='#17324a'/><circle cx='880' cy='250' r='96' fill='#ffcf7a'/><path d='M40 470C240 400 420 520 640 450S1000 420 1160 470V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0f6f8f'/><path d='M40 560C260 510 460 610 700 550S1040 540 1160 570V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0a4c68'/><path d='M360 470l40 70h250l60-70z' fill='#c23a2b'/><path d='M500 180v280M500 200l140 220H500zM486 240L390 420h96z' fill='#f5efe4' stroke='#f5efe4' stroke-width='6'/></svg>") }
+    let some: Vec<u8> = std.bytes.of_str("SAVE2\u{0}\u{1}\u{0}Harbour at night\u{0}\u{0}\u{0}level=7;lamps=on")
+    for i in 0u64..48_170 { some.push((i * i / 7 % 256).to_u8()) }
+    some
+}
+priv fn pretend_sight(mut s: State, name: str, kind: sight.Kind) {
+    let len = pretend_file(name).len()
     s.tabs[0].name = name.clone()
-    s.tabs[0].page = .Binary(data.len())
-    s.tabs[0].sight = .Some(Sight.new(kind, data.len()))
-    let (none, shown) = (ui.Cmds.new<Msg>(), Shown.Nothing)
+    s.tabs[0].page = .Binary(len)
+    s.tabs[0].sight = .Some(Sight.new(kind, len))
+    let shown = Shown.Nothing
     s.tend_sight()
-    while !s.sights.asks.is_empty() { for (_, a) in std.mem.replace(mut s.sights.asks, []) {
+    s.pretend_eyes(mut shown)
+}
+/// Does in the same moment what the children do, for a made-up file.
+pub fn State.pretend_eyes(mut s: State, mut shown: Shown) {
+    let none = ui.Cmds.new<Msg>()
+    while !s.sights.asks.is_empty() && s.has_tab() { for (_, a) in std.mem.replace(mut s.sights.asks, []) {
+        let name = s.tabs[s.at].name.clone()
+        let open = sight.Errand.Open { path: "", name: name.clone(), kind: sight.kind_named(name), live: true }
         let n = match a {
             .Open { no, .. } => {
-                let (what, load) = sight_done(mut shown, .Open { path: "", name: name.clone(), kind, live: true }, std.bytes.Bytes.from_vec(data.clone()))
+                let (what, load) = sight_done(mut shown, open, std.bytes.Bytes.from_vec(pretend_file(name)))
                 EyeNews { no, seq: 0, what: .Heard { what, load } }
             }
             .Do { no, seq, what } => {
+                if shown is .Nothing { let _ = sight_done(mut shown, open, std.bytes.Bytes.from_vec(pretend_file(name))) }
                 let (what, load) = sight_done(mut shown, what, std.bytes.Bytes.new())
                 EyeNews { no, seq, what: .Heard { what, load } }
             }
-            .Look { no, seq, at, len, .. } => EyeNews { no, seq, what: .Bytes { at, of: data.len(), data: data[at..std.num.min(at + len, data.len())].to_vec() } }
+            .Look { no, seq, at, len, .. } => {
+                let all = pretend_file(name)
+                EyeNews { no, seq, what: .Bytes { at, of: all.len(), data: all[at..std.num.min(at + len, all.len())].to_vec() } }
+            }
             .Close => continue
         }
         on(mut s, .Sight(.Heard(n)), mut none)

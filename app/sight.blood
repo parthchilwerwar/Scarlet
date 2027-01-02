@@ -58,6 +58,8 @@ pub enum SightMsg {
     /// The other view: what it looks like, or its text.
     Turn
     Bytes
+    /// What a text looks like is scrolled to there by itself.
+    Roll(f32)
 }
 @derive(Copy, Eq, Show)
 pub enum SightGo { Up, Down, Left, Right, PageUp, PageDown, Start, End, Top, Bottom }
@@ -76,6 +78,8 @@ pub struct Sights {
     pub grip: Option<(f32, f32, f64, f64)> = .None
     /// Files that the system shall show: in their own program, or (`true`) where they lie.
     pub outside: Vec<(str, bool)> = []
+    /// Numbers for the parts of what texts look like, far from those of the chat.
+    pub parts: u64 = 1_099_511_627_776
 }
 @derive(Copy, Eq, Show)
 pub struct Seat { pub tab: u64 = 0, pub used: u64 = 0 }
@@ -97,6 +101,8 @@ pub struct Sight {
     pub seat: Option<u64> = .None
     pub asked: bool = false
     pub open: bool = false
+    /// Since when it is being opened.
+    pub since: u64 = 0
     /// Errands are numbered, and these are on their way.
     pub seq: u64 = 0
     pub out: Vec<u64> = []
@@ -119,6 +125,7 @@ pub struct Sight {
     pub still: bool = false
     pub next: Option<Piece> = .None
     pub hex: Hex = Hex {}
+    pub prose: Prose = Prose {}
 }
 
 /// A piece of a part, painted at `scale` pixels of the screen for one unit.
@@ -147,7 +154,7 @@ pub struct Lies { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
 pub fn Sight.new(kind: sight.Kind, len: u64) -> Sight {
     let bytes = kind.view() is .Bytes
-    Sight { kind, len, bytes, stand: if kind.is_unread() { .Broke("Pictures of this kind can't be shown here, so here are its bytes.") } else if bytes { .Ready } else { .Waiting } }
+    Sight { kind, len, bytes, stand: if kind.is_unread() { .Broke("Pictures of this kind can't be shown here, so here are its bytes.") } else if bytes || kind.view() is .Prose { .Ready } else { .Waiting } }
 }
 
 /// There are several of the same in it, as in an icon.
@@ -347,8 +354,14 @@ pub fn State.sight_due(s: State) -> Option<u64> {
     if !s.has_tab() || !s.tabs[s.at].shows_sight() { return .None }
     let .Some(x) = s.tabs[s.at].sight else { return .None }
     if x.next is .Some(n) { if n.is_there() && !x.still && !x.bytes { return .Some(x.due) } }
+    if x.waits() && s.clock < x.since + SLOW_NS { return .Some(x.since + SLOW_NS) }
     .None
 }
+/// What takes longer than this to open says that it is being opened. Before that it would only flicker.
+priv const SLOW_NS: u64 = 300_000_000
+/// Nothing of it can be seen yet.
+priv fn Sight.waits(x: Sight) -> bool { !x.bytes && x.asked && (x.stand is .Waiting || (x.view() is .Plane && x.old.is_empty() && !x.now.any({ q => q.is_there() }))) }
+pub fn State.opens_slowly(s: State) -> bool { if s.has_tab() && s.tabs[s.at].shows_sight() && s.tabs[s.at].sight is .Some(x) { x.waits() && s.clock >= x.since + SLOW_NS } else { false } }
 
 /// After every message: the tab in front has a thread, its file is open, and what is missing is asked for.
 fn State.tend_sight(mut s: State) {
@@ -360,6 +373,12 @@ fn State.tend_sight(mut s: State) {
     let g = s.glass()
     let at = s.at
     let .Some(x) = std.mem.take(mut s.tabs[at].sight) else { return }
+    if x.view() is .Prose {
+        // The window reads this by itself.
+        x.prose.tend(s.tabs[at], mut s.sights.parts)
+        s.tabs[at].sight = .Some(x)
+        return
+    }
     if x.seat.is_none() {
         // A free place, or the one of the tab that was seen longest ago.
         let k = 0u64
@@ -390,6 +409,7 @@ fn State.tend_sight(mut s: State) {
     } }
     if !x.bytes && !x.asked {
         x.asked = true
+        x.since = s.clock
         let t = s.tabs[at]
         if x.seat is .Some(k) { s.sights.asks.push((k, .Open { no: x.no, path: t.path.clone(), name: t.name.clone(), kind: x.kind, live: if t.page is .Text { .Some(t.doc.text()) } else { .None } })) }
     }
@@ -491,6 +511,10 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
         .Copy => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), x.hex.letters) }
         .CopyAs { text: as_text } => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), as_text) }
         .Outside { place } => if place || sight.may_open(x.kind, s.tabs[at].name) { s.sights.outside.push((s.tabs[at].path.clone(), place)) }
+        .Roll(to) => {
+            x.prose.top = .Some(to)
+            x.prose.was = s.tabs[at].top
+        }
         .Heard(_) | .Turn | .Tick => {}
     }
     if !x.bytes { x.keep_in(g) }
@@ -501,17 +525,15 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
 /// From the text to what it looks like, and back.
 fn State.turn_sight(mut s: State) {
     let at = s.at
-    if !(s.tabs[at].page is .Text) { return }
+    if s.other_look().is_none() { return }
     let kind = sight.kind_named(s.tabs[at].name)
     if std.mem.take(mut s.tabs[at].sight) is .Some(x) {
         x.over = !x.over
         // Meanwhile somebody may have written in it.
         if x.over {
             x.no = 0
-            if x.stand is .Broke(_) {
-                x.stand = .Waiting
-                x.bytes = false
-            }
+            x.stand = Sight.new(x.kind, x.len).stand
+            x.bytes = false
         } else {
             // Nobody sees it, so nobody has to hold it.
             if x.seat is .Some(k) {

@@ -4,18 +4,26 @@ namespace scarlet
 fn draw_sight(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let .Some(x) = t.sight else { return }
     let g = s.glass()
+    if x.view() is .Prose {
+        draw_prose_alone(mut v, look, s, t, x)
+        return
+    }
+    let slow = s.opens_slowly()
     v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
         v.col("sight", ui.Box { h: .Fill }) { v =>
             draw_sight_row(mut v, look, s, t, x, g)
-            v.stack("thing", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v => match x.view() {
-                .Plane => draw_plane(mut v, look, s, x, g)
-                // HOOK pages: draw_pages(mut v, look, s, t, x, g) over the plane. HOOK sheets: .Table => draw_sheets(mut v, look, s, t, x, g)
-                .Bytes => draw_bytes(mut v, look, s, x, g)
-                _ => {}
-            } }
+            v.stack("thing", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+                match x.view() {
+                    .Plane => draw_plane(mut v, look, s, x, g)
+                    // HOOK pages: draw_pages(mut v, look, s, t, x, g) over the plane. HOOK sheets: .Table => draw_sheets(mut v, look, s, t, x, g)
+                    .Bytes => draw_bytes(mut v, look, s, x, g)
+                    _ => {}
+                }
+                if slow { let _ = v.paint_text(look.said("Opening"), ui.PaintText { at: ui.Rect { x: 0.0, y: std.f32.floor(g.h.to_f32() / g.k * 0.45), w: s.mid_w(), h: 22.0 }, color: look.ink(DIM), font: ui.Font.aligned(14.0, REGULAR, .Center) }) }
+            }
         }
         // The keyboard is where it is in every tab, and the pointer on everything that isn't a button.
-        unseen(mut v, look, "keys", look.about("{}", sight_said(look, t, x, g)), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
+        unseen(mut v, look, "keys", "${sight_said(look, t, x, g)}${if slow { ", ${look.said("Opening")}" } else { "" }}", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
         holds(mut v, sight_holds(x))
         let held = s.sights.grip.is_some()
         v.on_input { move e => sight_input(e, held) }
@@ -63,7 +71,11 @@ priv fn has_words(l: str) -> bool {
 
 priv fn draw_sight_row(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Sight, _g: Glass) {
     v.row("row", ui.Box { h: px(SIGHT_ROW), align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
-        line(mut v, look, "facts", std.text.join(sight_facts(look, x), " · "), px(std.f32.max(s.mid_w() - 32.0 - sight_deeds_w(t, x), 40.0)), look.type_of(13.0, REGULAR, DIM), AS_IS)
+        let room = std.f32.max(s.mid_w() - 32.0 - sight_deeds_w(t, x), 40.0)
+        // Whole facts from the left, as many as there is room for. A letter of this size is at most about this wide in the middle.
+        let facts = sight_facts(look, x)
+        while facts.len() > 1 && std.text.join(facts, " · ").len().to_f32() * 6.8 > room { facts.truncate(facts.len() - 1) }
+        line(mut v, look, "facts", std.text.join(facts, " · "), px(room), look.type_of(13.0, REGULAR, DIM), AS_IS)
     }
 }
 /// Room for what can be pressed in the row.
