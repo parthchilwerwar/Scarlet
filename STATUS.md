@@ -105,6 +105,7 @@ Known and left as it is:
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
+| with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
