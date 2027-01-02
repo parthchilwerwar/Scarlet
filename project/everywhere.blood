@@ -5,9 +5,10 @@ namespace scarlet.project
 /// With the folder of a repository after it, this is a link to the file with the person's own rules for that.
 pub const EVERYWHERE: str = ":what is left out everywhere:"
 
-/// The files of this computer, and that link. `known`: what was asked last, and the answer.
+/// The files of this computer, that link, and the one to the person's own folder (`AT_HOME`). `known`: what was asked last, and the answer.
 pub layer OwnIgnores(move env: Vec<str>, move known: std.sync.Shared<std.sync.Mutex<(str, str)>>): std.sys.Fs needs { std.sys.Fs, std.sys.Process } {
     fn read_link(path: str) -> str fails { std.sys.IoError } {
+        if path == AT_HOME { return sure_home(env) }
         if !path.starts_with(EVERYWHERE) { return std.sys.Fs.read_link(path)? }
         ignores_for(path[EVERYWHERE.len()..].clone(), env, known)
     }
@@ -30,6 +31,11 @@ priv fn home_in(env: Vec<str>) -> str {
     let home = value_of(env, "HOME")
     if home.is_empty() { value_of(env, "USERPROFILE") } else { home }
 }
+/// The same as Git understands it; "" when it may be another one. Without HOME it takes the one of the network on Windows, if that answers.
+fn sure_home(env: Vec<str>) -> str {
+    let net = "${value_of(env, "HOMEDRIVE")}${value_of(env, "HOMEPATH")}"
+    if value_of(env, "HOME").is_empty() && !net.is_empty() && net != value_of(env, "USERPROFILE") { "" } else { home_in(env) }
+}
 priv fn git_folder(env: Vec<str>) -> str {
     let own = value_of(env, "XDG_CONFIG_HOME")
     in_dir(if own.is_empty() { in_dir(home_in(env), ".config") } else { own }, "git")
@@ -46,7 +52,7 @@ priv fn ignores_for(move root: str, env: Vec<str>, known: std.sync.Shared<std.sy
     let had: Option<str> = known.with_mutex { mut k => if k.0 == key { .Some(k.1.clone()) } else { .None } }
     if had is .Some(x) { return x }
     let other = files.any({ x =>
-        let words = (try std.sys.Fs.read_regular_bounded(x, RULES_MOST)).ok().map({ move b => std.text.from_utf8_lossy(b.view_of()).lower() }) ?? ""
+        let words = small_words(x).lower()
         words.contains("excludesfile") || words.contains("include")
     })
     let out = usual_ignores(env)
