@@ -9,7 +9,7 @@ priv fn brightness(rgb: u32) -> f32 {
 test "Blood is the colours as they were chosen, to the last bit" {
     let d = Dye.new(Hues {})
     for (rgb, _) in TINTED { assert d.of(rgb) == rgb }
-    assert d.glow == WASH && hues_of("").is_blood() && LOOKS[0].2.is_blood()
+    assert hues_of("").is_blood() && LOOKS[0].2.is_blood()
     // Turned by nothing it would be nearly the same: what is almost grey is put where red is.
     for (rgb, _) in TINTED { for by in [16u32, 8, 0] { assert ((turned(rgb, RED, 100) >> by & 255).to_i32() - (rgb >> by & 255).to_i32()).abs() <= 3 } }
 }
@@ -36,9 +36,9 @@ test "another look is as bright as Blood in everything, and keeps what has a mea
 }
 
 test "what stands in the settings as a look is understood, or it is Blood" {
-    assert hues_of("own 210 300") == (Hues { top: 210, low: 300 }) && hues_of(own_look(359, 0)) == (Hues { top: 359, low: 0 })
-    for odd in ["own", "own ", "own 1", "own 360 2", "own -1 2", "own 1 2 3", "own a b", "own  1 2", "Blue", "nothing", "own 99999999999999999999 1"] { assert hues_of(odd).is_blood() && look_name(odd) == "Blood" }
-    assert look_name("blue") == "Blue" && look_name("own 1 2") == "Your own"
+    assert hues_of("blue") == (Hues { hue: 262 })
+    // Also what an early 2.0 wrote there.
+    for odd in ["own 210 300", "aurora", "Blue", "nothing", " "] { assert hues_of(odd).is_blood() }
 }
 
 test "no colour is written in the pictures that nobody decided about" {
@@ -66,73 +66,37 @@ priv fn hex_of(x: str) -> Option<u32> {
     if x.len() == 6 { .Some(out) } else { .None }
 }
 
-priv fn wheel_id(key: str) -> ui.Id { page_root().child("page").child(key).child("wheel") }
-
 test "a look is chosen with the pointer and with keys, is there after a restart, and the terminals take it on" {
     provide { std.sys.MemFs } {
         let k = set_desk()?
         k.sets(.Show(.Look))
         assert k.r.s.hues().is_blood() && k.r.spoken().any({ x => x.1.starts_with("Blue") })
-        let assert .Some(at) = k.r.w.rect_of(page_root().child("page").child("looks1").child("look7"))
+        let assert .Some(at) = k.r.w.rect_of(page_root().child("page").child("looks").child("look1"))
         k.r.press(at.x + 20.0, at.y + 20.0)
         k.settle()
         assert k.r.s.settings.prefs.look == "blue" && settings_text(k.r.s.shelf).contains("\"look\": \"blue\"")
         // The next one with the keys: Tab goes to it, Enter takes it.
-        k.r.turn(.Focus { id: page_root().child("page").child("looks2").child("look8") })
+        k.r.turn(.Focus { id: page_root().child("page").child("looks").child("look2") })
         k.r.hit(.Enter)
-        assert k.r.s.settings.prefs.look == "nebula"
+        assert k.r.s.settings.prefs.look == "emerald"
         k.settle()
         let again = State {}
         let _ = again.heard_shared("settings.json", settings_text(k.r.s.shelf))
         again.recall(settings_text(k.r.s.shelf), FromEnv {})
-        assert again.hues() == hues_of("nebula")
+        assert again.hues() == hues_of("emerald")
     }
 }
-
-test "the two wheels make a look of one's own, by pulling and with the arrow keys, and only the end of pulling is written down" {
-    provide { std.sys.MemFs } {
-        let k = set_desk()?
-        k.sets(.Show(.Look))
-        k.sent_look("blue")
-        k.settle()
-        let was = settings_text(k.r.s.shelf)
-        let assert .Some(at) = k.r.w.rect_of(wheel_id("top"))
-        k.r.turn(.Down { x: at.x + at.w * 0.5, y: at.y + at.h * 0.5 })
-        assert k.r.s.hues() == (Hues { top: 180, low: 258 }) && k.r.s.hue_held == .Some(false)
-        // Beyond its end is its end.
-        k.r.turn(.Move { x: at.x + at.w + 400.0, y: at.y + 90.0 })
-        assert k.r.s.hues() == (Hues { top: 359, low: 258 })
-        k.settle()
-        assert settings_text(k.r.s.shelf) == was
-        k.r.turn(.Move { x: at.x + at.w * 0.25, y: at.y })
-        k.r.turn(.Up { x: at.x + at.w * 0.25, y: at.y })
-        k.settle()
-        assert k.r.s.hue_held.is_none() && k.r.s.settings.prefs.look == "own 90 258" && settings_text(k.r.s.shelf).contains("own 90 258")
-        // The pointer alone changes nothing any more.
-        k.r.turn(.Move { x: at.x + 10.0, y: at.y + 5.0 })
-        assert k.r.s.settings.prefs.look == "own 90 258"
-        k.r.turn(.Focus { id: wheel_id("low") })
-        for _ in 0u64..3 { k.r.hit(.Right) }
-        k.r.hit(.Left)
-        assert k.r.s.settings.prefs.look == "own 90 268"
-        for _ in 0u64..60 { k.r.hit(.Left) }
-        assert k.r.s.settings.prefs.look == "own 90 328"
-        let (_, words) = k.r.spoken().filter({ x => x.0 == wheel_id("low") })[0].clone()
-        assert words.contains("Into")
-    }
-}
-priv fn Desk.sent_look(mut k: Desk, id: str) { k.tells(.Look(.Choose(id.clone()))) }
 
 test "/theme chooses by name, opens the page alone, and says what there is" {
     provide { std.sys.MemFs } {
         let k = slash_desk()?
-        k.writes_this("/theme aurora")
-        assert k.r.s.settings.prefs.look == "aurora" && !k.r.s.settings.open
+        k.writes_this("/theme violet")
+        assert k.r.s.settings.prefs.look == "violet" && !k.r.s.settings.open
         k.writes_this("/colors blo")
         assert k.r.s.hues().is_blood()
         k.writes_this("/theme plaid")
         let assert .Some(n) = k.r.s.note
-        assert n.what.contains("plaid") && n.why.contains("Sunset") && k.r.s.hues().is_blood()
+        assert n.what.contains("plaid") && n.why.contains("Emerald") && k.r.s.hues().is_blood()
         k.writes_this("/theme")
         assert k.r.s.settings.open && k.r.s.settings.topic == .Look
     }
@@ -144,6 +108,6 @@ test "the next colours come one after the other, and all around" {
         s.on_look(.Choose(s.next_look()))
         assert s.settings.prefs.look == LOOKS[i % LOOKS.len()].0
     }
-    s.on_look(.Choose(own_look(1, 2)))
+    s.on_look(.Choose("gone"))
     assert s.next_look() == ""
 }

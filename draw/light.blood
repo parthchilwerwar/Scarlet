@@ -3,15 +3,10 @@ namespace scarlet
 
 /// How much of the light's colour there is: so many points below the top of the window, so much. It is strongest behind the tabs.
 const FALL: [(f32, f32); 4] = [(0.0, 0.62), (TABS_H, 0.40), (250.0, 0.19), (620.0, 0.0)]
-/// The same for a light of two colours. The second one comes in under the tabs and has to be seen, so that one dies away later.
-const LONG_FALL: [(f32, f32); 4] = [(0.0, 0.66), (TABS_H, 0.40), (300.0, 0.30), (620.0, 0.0)]
-/// From here to there the first colour goes over into the second one.
-const OVER: (f32, f32) = (20.0, 320.0)
-
 /// How much of it there is so many points below the top.
-priv fn much_at(fall: [(f32, f32); 4], y: f32) -> f32 {
-    for i in 1..fall.len() {
-        let ((a, much), (z, less)) = (fall[i - 1], fall[i])
+priv fn much_at(y: f32) -> f32 {
+    for i in 1..FALL.len() {
+        let ((a, much), (z, less)) = (FALL[i - 1], FALL[i])
         if y < z { return much + (less - much) * std.f32.clamp((y - a) / (z - a), 0.0, 1.0) }
     }
     0.0
@@ -26,26 +21,11 @@ priv fn much_at(fall: [(f32, f32); 4], y: f32) -> f32 {
 /// So many pixels wide is the strip of light that is drawn once and laid side by side.
 const STRIP: u64 = 128
 const LIGHT_H: f32 = FALL[FALL.len() - 1].0
-/// So bright the light may be where there is code, a little more than Blood's is. Two colours that are mixed can come out brighter than either.
-const MOST_LIGHT: f64 = 0.0075
 /// Its colour so many points below the top, red, green and blue, in parts of 255.
 fn lit(d: Dye, y: f32) -> [f32; 3] {
-    let much = much_at(if d.glow == d.of(WASH) { FALL } else { LONG_FALL }, y)
-    let out = mixed(d, y, much)
-    while y >= TABS_H && bright((as_light(out[0]), as_light(out[1]), as_light(out[2]))) > MOST_LIGHT {
-        much *= 0.98
-        out = mixed(d, y, much)
-    }
-    out
-}
-priv fn mixed(d: Dye, y: f32, much: f32) -> [f32; 3] {
-    let (back, wash) = (d.of(BACK), d.of(WASH))
-    let over = std.f32.clamp((y - OVER.0) / (OVER.1 - OVER.0), 0.0, 1.0)
+    let (back, wash, much) = (d.of(BACK), d.of(WASH), much_at(y))
     let out = [0.0f32, 0.0, 0.0]
-    for (i, by) in [(0u64, 16u32), (1, 8), (2, 0)] {
-        let to = part(wash, by) + (part(d.glow, by) - part(wash, by)) * over
-        out[i] = part(back, by) + (to - part(back, by)) * much
-    }
+    for (i, by) in [(0u64, 16u32), (1, 8), (2, 0)] { out[i] = part(back, by) + (part(wash, by) - part(back, by)) * much }
     out
 }
 /// The light in the 256 steps that a screen has. It is so dark that the steps would show as bands, so each point is a little lighter or

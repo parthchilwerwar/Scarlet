@@ -35,7 +35,7 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 
 ### Version 2.0, early beta
 Built on the branch `v2` in six parts, each with its own tests, then put together. After that six bug hunts and two reviews by somebody who hadn't written the code.
-**912 tests**, all passing on Linux and on GitHub's Windows, and all 69 steps of `tools/try-windows.ps1` in the real window there: https://github.com/parthchilwerwar/Scarlet/actions/runs/53251087160.
+**932 tests**, all passing on Linux and on GitHub's Windows, and all 73 steps of `tools/try-windows.ps1` in the real window there, fetching speech included: https://github.com/parthchilwerwar/Scarlet/actions/runs/53277748274.
 
 Load test with the finished version (`tools/load.py`, with everything it does, also the chat): the answer to one key, and the memory at the start, at most, and after closing all.
 
@@ -55,8 +55,10 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 | Memory and tools | `/context`, `/compact` with a summary that can be changed, Ask/Always/Off for each tool, limits for cost and steps, slow models at home are waited for, nearly right quotes, a map of the project | `app/room.blood`, `shorter.blood`, `app/prefs.blood`, `agent/rough.blood`, `agent/map.blood` |
 | Review | going on after Accept, `/rewind`, what really happened, risky changes first, remarks on lines, OpenCode's changes shown clean and asked about once | `app/back.blood`, `proof.blood`, `remarks.blood`, `agent/risk.blood` |
 | Editor | go to a line, replace in the file and the project, several cursors, size, long lines that go on, files that aren't UTF-8, colours for HTML, CSS, Markdown, YAML, TOML | `text/many.blood`, `text/wrap.blood`, `text/coding.blood`, `project/swap.blood`, `tint/` |
-| Colours | twelve looks, and one of two colours of the person's own with two wheels; `/theme`, `Choose the colours`, `Next colours`. Everything that is red in Blood turns, as bright as before; in two colours the light goes from one into the other. Terminals take it on. Drawing isn't slower (`blood bench -k look`: 0.16 ms in both), choosing takes 0.65 ms, pulling the wheel takes no memory | `app/hues.blood`, `draw/looks.blood`, `draw/light.blood` |
+| Colours | five looks of one colour each (Blood, Blue, Emerald, Violet, Graphite); `/theme`, `Choose the colours`, `Next colours`. Everything that is red in Blood turns, as bright as before. Terminals take it on. Drawing isn't slower. There were twelve, some of two colours, and two wheels for one's own: the person found two colours bad and wanted five | `app/hues.blood`, `draw/looks.blood`, `draw/light.blood` |
 | Code and Git | all uses, another name everywhere, names of the file and the project, Go, C, C++ and Zig; branches, pull, push; the title of a commit | `app/uses.blood`, `names.blood`, `branches.blood`, `project/mending.blood` |
+| Speech | the microphone beside the message box, `Ctrl+Shift+M`, `/voice`; words appear while one speaks and wait there; 94 languages and variants, each group about 35 MB, fetched when the person asks for it in the settings under `Speech` | `voice/` is a program of its own (Rust, TinyASR, 1.4 MB, its protocol in `voice/README.md`); `ear_worker.blood`, `app/ear.blood`, `app/packs.blood` (written by `tools/packs.py`), `draw/ear.blood` |
+| One list | how it works (Agent, Plan) and who answers are one list beside the message box; also while an answer comes, then for the next message | `crew_choices` in `draw/crew.blood` |
 | Speed | less memory, fewer pictures, a meter in the status bar; on Windows one painting for each picture instead of two | `app/meter.blood`, `native/window_windows.c` |
 
 ## Windows
@@ -76,7 +78,7 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 2. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No service on the internet has been asked yet.
 3. Claude Code and OpenCode with the person's own login, on Windows.
 4. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
-5. Speech to text: possible as a download of its own, so that the program stays under 10 MB. Waits for the person's yes, for it would be the first part that isn't Blood's own.
+5. The listening program lies in the repository, at one fixed commit. With many users an asset of a public release is a better home; that needs the person's yes.
 6. Prices and models in `agent/providers.blood` are of 30 December 2026. They are renewed by hand.
 
 Known and left as it is:
@@ -103,14 +105,46 @@ Known and left as it is:
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
+| The same with speech, built for size | **6.34 MB; on Windows 6.74 MB** (9.13 before), all files of the zip 7.48 MB (9.88) | 0.49 MB |
+| With thinner fonts | the same; all files of the zip 0.13 MB less, the zip 0.06 | 0.36 MB |
+| with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
+
+**Files that aren't text** (the frame, the child, pictures and bytes, without PDF, tables and the Markdown preview) cost 470 KB: 6,335,568 bytes at af228f5, 6,805,472 at 66d171b.
+What each format takes of that was measured in a small program with the picture engine alone (687,480 bytes), built with the same flags (`--release --opt z --lto full
+--strip-blame`) and then again without one format, in a changed copy of Blood's `image` outside the repository:
+
+| Without | Saves | Without | Saves |
+|---|---|---|---|
+| WebP, lossy and lossless | 117.4 KB | GIF | 8.8 KB |
+| JPEG | 86.5 KB | BMP | 7.6 KB |
+| TIFF | 22.3 KB | TGA | 6.4 KB |
+| QOI | 13.7 KB | PPM | 2.8 KB |
+
+PNG, icons and SVG were not measured by themselves, and the other 205 KB were not split further. In the program itself no format can be left out alone: BMP, QOI, PPM and
+lossless WebP are only reached through `image.decode`, which links them all. The PDF engine's own JPEG reader takes 16.5 KB, measured in the same way. The package's can't
+stand in for it: it refuses data that is cut off, and gives CMYK only as red, green and blue.
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
 Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 MB for Git (`git`).
 **1.5 added 1.38 MB**, more than the 0.5 MB that must be told: engine 0.17, files and commands 0.18, team 0.20, settings 0.22, guests 0.37, repairs the rest. No new package.
-2.0 would have added about 2 MB (10.3 MB on Linux when built as before). So the release is built with `--opt s`: 1.7 MB smaller, a key and a picture take as long as before, lists
+2.0 would have added about 2 MB (10.3 MB on Linux when built as before). So it was built with `--opt s`: 1.7 MB smaller, a key and a picture take as long as before, lists
 15 % and colouring 27 % longer, which is a few milliseconds with large files.
+
+**The release is built with** `blood build --release --opt z --lto full --strip-blame -o scarlet scarlet.main`, and on Windows with `-o scarlet.exe`. The command stands here, in
+`README.md`, `docs/compare.md`, the skill `scarlet-window` and `.github/workflows/windows.yml`; all of them have to say the same. What each part brings on Linux:
+- `--strip-blame` 0.79 MB: a program that stops by itself no longer names the file and the line. `blood build --help` doesn't list it, but 0.0.26 knows it.
+- What somebody can still send when Scarlet ends by itself: what it writes as its last words, which is the kind of mistake with its numbers and the places it came through. On
+  Windows nobody sees them unless it was started in a command prompt with `scarlet.exe 2> trouble.txt`; each place is `scarlet.exe+0x...`, and the artifact `names` of the same run
+  on GitHub turns it into the name of a function (the workflow says how). On Linux, built with `BLOOD_KEEP_SYMS=1` before the command, the names stand there by themselves. It was
+  numbers and places only wherever we saw it, but whoever sends it should read it first. Scarlet keeps no such file itself: on Windows that needs `SetStdHandle` at the start, which has to be tried there first.
+- `--opt z` instead of `s` 1.33 MB, and `--lto full` (linked as one piece) 0.35 MB more, and a part of the speed back. With `s`, linking as one piece saves only 0.03 MB.
+- Our own part of a frame is as before: scrolling 0.70 ms (0.68), typing 0.66 (0.66), jumping 0.76 (0.75), typing while a reply comes in 1.87 (2.08). Start and one picture take
+  577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), and
+  with Blood's `image` a WebP picture 35 ms (13), a JPEG of 12 MP 59 (52). Measure new decoders with these options: `z` slows such loops most.
+- On Windows, run 53283612032 on GitHub against 53277748274: 932 of 932 tests, 73 of 73 steps in the real window, 131 MB of memory in the last window.
+- Packages that only the build needs cost nothing: `http` and TLS, which `ui.terminal` brings, are not in the program at all.
 
 `libwgpu_native.so` (9.3 MB) is needed on Linux only and is not counted. Windows draws with Direct3D 12.
 
@@ -325,9 +359,13 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
 
 ## Traps
+- **Git for Windows turns arguments that begin with `/` into paths of its own folder**: `git sparse-checkout set /src/` asked for `C:/Program Files/Git/src/`. Such things go over standard input.
+- `Decoder.push_bounded` of `std.compress.gzip` takes the whole chunk, also when what comes out reaches the limit. What is left is drawn out with empty chunks; giving the chunk again adds it twice.
+- What starts a pretend program in a test with `read` needs `read -r`, or it eats each backslash of the JSON.
 - **Windows joins signs when the font has lists for it, Linux doesn't.** Geist Mono joins 66 pairs (`--`, `->`, `!=` ...) into one sign that is one letter wide. A command
   then isn't shown letter for letter, and what follows is left of the caret. So the lists are taken out of our copy: run `tools/mono-font.py` after every new version of
-  the font. A test looks at it.
+  the font. A test looks at it. After that `tools/thin-font.py fonts/*.ttf`: it takes out the names of the signs and the other shapes that nothing asks for (0.13 MB of 0.49). All characters
+  stay, and shape, width and hints of each were compared. The hints of Geist Mono and Instrument Serif are another 0.06 MB; only Windows uses them, so they stay until somebody has looked there.
 - `std.path.join`, `parent`, `file_name` and `relative` know only `/`, on Windows too. `project/tree.blood` has ours (`in_dir`, `dir_of`, `title_of`, `rel_of`).
   Tests with files in memory don't show it. Saving was broken on Windows because of it.
 - `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
@@ -463,6 +501,7 @@ From 2.0:
 - What `run_slash` does can call `on` again, and that tends the queue: make the queue rest before, not after.
 
 ## Not tested
+- Speech with a real microphone and a real Windows computer of a person: what the system asks for, and whether a virus scanner dislikes the small unsigned program that is fetched. Here sound files played through a pretend microphone, in the real window on Linux.
 - On Windows: saving over a file that another program holds.
 - Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, colour emoji (नमस्ते was seen joined, 👋 in one colour),
   the scaling of a second screen, `--speed`.

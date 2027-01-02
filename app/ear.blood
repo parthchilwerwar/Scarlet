@@ -7,12 +7,13 @@ namespace scarlet
 fn listener() -> Option<Pack> {
     if !(std.os.host_cpu() is .X86_64) { return .None }
     match std.os.target() {
-        .Windows => .Some(Pack { file: "scarlet-voice-windows-x86_64.exe", size: 1, sum: "" })
-        .Linux => .Some(Pack { file: "scarlet-voice-linux-x86_64", size: 1, sum: "" })
+        .Windows => .Some(Pack { file: "scarlet-voice-windows-x86_64.exe", size: 636_997, sum: "ba70999ac1b6be94e6b7c09f41313e44e64e41b0074f6e8fada06f7736384840" })
+        .Linux => .Some(Pack { file: "scarlet-voice-linux-x86_64", size: 659_556, sum: "3e7c1f2e528c66ad76a1ce764ba43b5fb9c5c4d277008ba644b4cbfcc4ff4599" })
         _ => .None
     }
 }
-const LISTENER_AT: str = "https://raw.githubusercontent.com/parthchilwerwar/Scarlet/v2/voice/bin/"
+/// One commit, so that nobody can put another file there. See `voice/bin/README.md`.
+const LISTENER_AT: str = "https://raw.githubusercontent.com/parthchilwerwar/Scarlet/76d78bd2c7ceb4a67d958c9c13a9a38283a0f570/voice/bin/"
 
 /// What it is called where it is kept. Another version has another name, so an old one is never taken for it.
 fn Pack.kept_as(p: Pack) -> str {
@@ -146,21 +147,29 @@ fn bytes_of(all: Vec<(str, Pack)>) -> u64 {
 /// Whether it can work here at all.
 fn State.ear_fits(s: State) -> bool { listener().is_some() && !s.shelf.is_empty() }
 
+/// The microphone was pressed: begin, or stop.
+priv fn State.press_ear(mut s: State, mut c: ui.Cmds<Msg>) {
+    match s.ear.does {
+        .Nothing => {
+            if s.crew.form.is_some() || s.drafting() { return }
+            if !s.ear_fits() || s.ear.files.is_some() {
+                s.begin_ear(mut c)
+                return
+            }
+            s.ear.wants = true
+            s.look_for_ear()
+        }
+        .Fetching { .. } => on(mut s, .Settings(.Show(.Ear)), mut c)
+        .Opening | .Hearing => s.end_ear()
+        .Ending => {}
+    }
+}
 fn State.on_ear(mut s: State, m: EarMsg, mut c: ui.Cmds<Msg>) {
     match m {
-        .Press => match s.ear.does {
-            .Nothing => {
-                if s.crew.form.is_some() || s.drafting() { return }
-                if !s.ear_fits() || s.ear.files.is_some() {
-                    s.begin_ear(mut c)
-                    return
-                }
-                s.ear.wants = true
-                s.look_for_ear()
-            }
-            .Fetching { .. } => on(mut s, .Settings(.Show(.Ear)), mut c)
-            .Opening | .Hearing => s.end_ear()
-            .Ending => {}
+        .Press => {
+            // Its name under the pointer is another one from now on.
+            s.hush()
+            s.press_ear(mut c)
         }
         .Fetch => {
             let all = s.ear_lacks()

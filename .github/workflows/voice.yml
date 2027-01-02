@@ -1,0 +1,72 @@
+name: Voice
+
+# The small program that listens (voice/). It changes rarely, and Scarlet's own runs don't need it.
+on:
+  push:
+    paths: ["voice/**", ".github/workflows/voice.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build and try on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: voice
+    steps:
+      - name: Keep line endings as they are
+        working-directory: .
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Sources of TinyASR, one fixed commit
+        run: ./get-tinyasr.sh
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          mkdir -p out
+          cp target/release/scarlet-voice.exe out/scarlet-voice-windows-x86_64.exe
+          gzip -9nk out/scarlet-voice-windows-x86_64.exe
+          { echo '```'; wc -c out/*; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm out/*.gz
+          # A clean Windows doesn't have Microsoft's runtime: it has to be inside.
+          if grep -aiE 'vcruntime[0-9]|msvcp[0-9]|api-ms-win-crt' -o out/scarlet-voice-windows-x86_64.exe; then echo "needs a runtime"; exit 1; fi
+
+      - name: Speech files for English and a clip, from fixed revisions and checked by SHA-256
+        run: ./get-test-files.sh "$RUNNER_TEMP/files"
+
+      # --version, sound files, everything that can go wrong, and the microphone that this computer doesn't have: it has to say so and not hang.
+      - name: Try it
+        timeout-minutes: 15
+        run: python -I test.py out/scarlet-voice-windows-x86_64.exe "$RUNNER_TEMP/files" --no-microphone
+
+      # The one that Scarlet really fetches was made on Linux, so it is tried here as well.
+      - name: Try the one that is fetched
+        timeout-minutes: 15
+        run: |
+          gzip -dc bin/scarlet-voice-windows-x86_64.exe.gz > "$RUNNER_TEMP/scarlet-voice.exe"
+          python -I test.py "$RUNNER_TEMP/scarlet-voice.exe" "$RUNNER_TEMP/files" --no-microphone
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scarlet-voice-windows-x86_64
+          path: voice/out/scarlet-voice-windows-x86_64.exe
+          if-no-files-found: error
