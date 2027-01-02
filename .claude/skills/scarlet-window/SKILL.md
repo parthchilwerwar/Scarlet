@@ -11,7 +11,7 @@ Tests call `on` and `draw` by themselves. Many bugs are only in the real window:
 
 ## The real window
 ```bash
-mkdir -p out/home out/state && blood build --release --opt s -o scarlet scarlet.main
+mkdir -p out/home out/state && blood build --release --opt z --lto full --strip-blame -o scarlet scarlet.main
 cp -r some/project out/project            # never a project that matters: the window may save files
 HOME=$PWD/out/home XDG_STATE_HOME=$PWD/out/state APP="./scarlet out/project" \
   bash tools/drive.sh out/end.png 1280x800 -- "key ctrl+p" "type main" "shot out/1.png" "key Return" "sleep 1" "mousemove 400 176 click 1"
@@ -19,6 +19,8 @@ HOME=$PWD/out/home XDG_STATE_HOME=$PWD/out/state APP="./scarlet out/project" \
 - A step is what `xdotool` takes, or `type WORDS`, `sleep N`, `shot FILE`, `sh COMMAND`. The window is at 0,0, so places in the picture are places for the mouse.
 - Look at every picture yourself. "window still running" only says that it didn't crash.
 - `HOME` and `XDG_STATE_HOME` of its own: otherwise the last folder, settings and talks of another try come along.
+- This is the program that people get. Where it ends by itself it says `in ?`, for the places in the code are left out of it (0.8 MB). Build without
+  `--strip-blame` to be told the file and the line.
 - Sizes to look at: 900x600 (the smallest), 1280x800, 1920x1080.
 
 ## With an agent that answers
