@@ -17,6 +17,8 @@ pub struct Room {
     priv mark: u64 = 0
     /// A summary for the beginning of the talk: being written, or there to be read.
     pub brief: Option<Shorter> = .None
+    /// Those that wait for the person in other chats, each with the number of its chat.
+    priv aside: Vec<(str, Shorter)> = []
     /// It has just been finished, and hasn't got the keyboard yet.
     priv came: bool = false
     /// Which tools the agent has.
@@ -92,15 +94,16 @@ fn State.on_room(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
             s.room.first = 0
             s.room.mark = 0
             s.tend_room()
-            c.focus(room_row_id(0))
+            c.focus(if s.drafting() { shorter_id() } else { room_row_id(0) })
         }
         .Close => {
             // First the summary, and then the page. One that is there waits until the page is opened again.
-            if s.room.brief is .Some(b) { if !b.alone && (!b.done || b.old) {
+            if s.room.brief is .Some(b) { if !b.alone && (!b.done || (b.old && !b.is_edited())) {
                 s.drop_shorter()
                 c.focus(room_row_id(0))
                 return
             } }
+            s.shorter_waits()
             s.room.open = false
             s.room.rows = []
             s.go_home(mut c)
@@ -146,8 +149,11 @@ priv fn State.drop_unsent(mut s: State, at: agent.Spot) -> bool {
     let .Extra { said, nth } = at else { return false }
     if s.chat.busy || said != s.chat.talk.said.len() { return false }
     let here = s.to_send()
-    let n = here.said[here.said.len() - 1].extras.len() - s.chat.chips.len()
-    if nth < n { match s.here_file() { .Whole(rel) | .Lines(rel, _, _) => s.chat.without = rel, _ => {} } } else if nth - n < s.chat.chips.len() { let _ = s.chat.chips.remove(nth - n) ?? return true }
+    let all = here.said[here.said.len() - 1].extras
+    if nth >= all.len() { return true }
+    let n = all.len() - s.chat.chips.len()
+    // Before what is beside the box stand what the person decided and the open file, if they are there.
+    if all[nth].name == agent.DECIDED { s.told_decisions() } else if nth < n { s.chat.without = all[nth].name.clone() } else if s.chat.chips[nth - n].named { s.unname(all[nth].name.clone()) } else { let _ = s.chat.chips.remove(nth - n) ?? return true }
     true
 }
 /// What the service counted holds only for what was there when it counted, and what a model thought only behind the very same words.

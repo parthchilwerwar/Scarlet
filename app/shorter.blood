@@ -28,12 +28,16 @@ pub struct Shorter {
     /// The first row in sight, and whether it was turned there and doesn't follow the caret.
     pub top: u64 = 0
     pub free: bool = false
+    /// The person had changed it when the window was closed.
+    priv edited: bool = false
     /// How many tokens the next question has without it, and with it.
     pub was: u64 = 0
     pub now: u64 = 0
 }
 /// Which part is written, when there are more.
 fn Shorter.part_words(b: Shorter) -> str { if b.parts.len() < 2 { "" } else { " · part ${b.at + 1} of ${b.parts.len()}" } }
+/// There is something of the person in it.
+fn Shorter.is_edited(b: Shorter) -> bool { b.edited || b.draft.is_changed() }
 /// So many new messages have to come before a talk is made shorter by itself once more.
 const SHORTER_AGAIN: u64 = 6
 /// Two notes that send the person to the page.
@@ -202,6 +206,49 @@ fn State.shortens(mut s: State, rest: u64) -> bool {
 }
 /// Nothing of it is wanted any more.
 fn State.drop_shorter(mut s: State) { s.room.brief = .None }
+/// The page closes, and one that is there waits until it is opened again.
+fn State.shorter_waits(mut s: State) { if s.room.brief is .Some(b) { if b.done { s.tell_fine(IT_WAITS, if b.old { "What you changed in it counts when you use it, on the page about the memory. Until then the one from before is sent." } else { "It counts when you use it, on the page about the memory. Until then the whole chat is sent." }) } } }
+/// The talk was cut or read again, and its first `n` messages are those that the summary knows. What comes after them is not in it.
+fn State.fit_shorter(mut s: State, n: u64) {
+    let .Some(b) = std.mem.take(mut s.room.brief) else { return }
+    let all = s.chat.talk.briefs
+    b.old = b.old && !all.is_empty() && all[all.len() - 1].upto == b.upto
+    b.upto = std.num.min(b.upto, n)
+    let done = b.done
+    s.room.brief = .Some(b)
+    if done { s.size_shorter() }
+}
+/// Another talk comes. A summary that the person hasn't used yet waits with the one that it is about.
+fn State.lay_shorter_by(mut s: State) {
+    let .Some(b) = std.mem.take(mut s.room.brief) else { return }
+    if !b.done || b.alone || (b.old && !b.is_edited()) || s.chat.talk.id.is_empty() { return }
+    let id = s.chat.talk.id.clone()
+    s.room.aside.retain { x => x.0 != id }
+    s.room.aside.push((id, b))
+}
+/// And it is there when that one comes again.
+fn State.take_shorter_up(mut s: State) {
+    let id = s.chat.talk.id.clone()
+    for i in 0..s.room.aside.len() { if s.room.aside[i].0 == id {
+        let x = s.room.aside.remove(i) ?? return
+        s.room.brief = .Some(x.1)
+        s.fit_shorter(s.chat.talk.said.len())
+        s.shorter_waits()
+        return
+    } }
+}
+/// Those that wait, for the file of the folder: the number of the chat, what it is about, and its words. And back from there.
+@derive(std.Json)
+struct KeptShorter { talk: str, upto: u64, words: str, keep: str = "", old: bool = false, edited: bool = false }
+fn State.kept_shorter(s: State) -> Vec<KeptShorter> {
+    let out: Vec<KeptShorter> = []
+    for (id, b) in s.room.aside { out.push(KeptShorter { talk: id.clone(), upto: b.upto, words: b.draft.text(), keep: b.keep.clone(), old: b.old, edited: b.is_edited() }) }
+    out
+}
+fn State.bring_shorter(mut s: State, all: Vec<KeptShorter>) {
+    s.room.aside = []
+    for x in all { s.room.aside.push((x.talk.clone(), Shorter { upto: x.upto, keep: x.keep.clone(), done: true, old: x.old, edited: x.edited, draft: text.Doc.new(x.words) })) }
+}
 /// The one that the agent waits for ends with its reply. One that the person reads or has changed stays.
 fn State.stop_shorter(mut s: State) { if s.room.brief is .Some(b) { if b.alone { s.drop_shorter() } } }
 
@@ -213,11 +260,19 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
                 s.tell("${s.guest_called()} keeps its own memory", "It makes a long chat shorter by itself, by its own rules.")
                 return
             }
-            // Once more, with other words about what has to stay.
-            if !s.chat.busy { s.drop_shorter() }
-            if !s.may_say() { return }
-            if !s.shorten(words) {
-                s.tell("This chat is still short", "A summary would be as long as the chat itself.")
+            // One that is there already is shown first. From its page it is written once more, with other words about what has to stay.
+            if s.room.brief is .Some(b) { if b.done && !s.room.open {
+                if !words.is_empty() { s.on_shorter(.Keep(words.clone()), mut c) }
+                s.on_room(.Open, mut c)
+                return
+            } }
+            // It goes only when another one has begun.
+            if s.chat.busy && !s.may_say() { return }
+            let was = std.mem.take(mut s.room.brief)
+            let free = s.may_say()
+            if !free || !s.shorten(words) {
+                s.room.brief = was
+                if free { s.tell("This chat is still short", "A summary would be as long as the chat itself.") }
                 return
             }
             if !s.room.open { s.on_room(.Open, mut c) }
@@ -233,6 +288,7 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
             if b.old { let _ = s.chat.talk.briefs.pop() ?? agent.Brief {} }
             s.put_brief(std.num.min(b.upto, s.chat.talk.said.len()), words)
             s.keep_talk()
+            s.begun_done()
             s.room.first = 0
             c.focus(room_row_id(0))
         }
@@ -240,6 +296,7 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
             // The one that comes by itself belongs to the work that goes on.
             if s.chat.busy { return }
             s.drop_shorter()
+            s.begun_done()
             c.focus(room_row_id(0))
         }
         // The one that counts is opened again, to be read or changed.

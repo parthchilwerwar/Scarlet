@@ -67,10 +67,17 @@ priv fn draw_taking(mut v: ui.View<Msg>, look: Look, s: State, m: Moment, w: f32
         line(mut v, "t", if m.said.is_some() { "Before ${agent.in_marks(m.name)}" } else if m.name == "You went back" { "Before you went back" } else { "Before you accepted ${if m.about.ends_with("files") { "changes in ${m.about}" } else { "the changes in ${m.about}" }}" }, .Fill, type_of(13.5, HALF, TEXT))
         let (gone, more) = s.talk_moves()
         line(mut v, "c", if gone + more == 0 { "The chat is the same." } else { "In the chat ${if gone > 0 { "${agent.count_of(gone, "message")} ${if gone == 1 { "goes" } else { "go" }}" } else { "" }}${if gone > 0 && more > 0 { " and " } else { "" }}${if more > 0 { "${agent.count_of(more, "message")} ${if more == 1 { "comes" } else { "come" }} back" } else { "" }}." }, .Fill, type_of(12.5, REGULAR, DIM))
+        let waits = s.goes_unanswered().len()
+        if waits > 0 {
+            v.row("waits", ui.Box { h: px(22.0), gap: 6.0, align: .Center }) { v =>
+                sign(mut v, look, "i", .Warning, 18.0, 15.0, AMBER)
+                line(mut v, "w", "Changes in ${agent.count_of(waits, "file")} that wait for your Accept go too, for good.", .Fill, type_of(12.5, REGULAR, TEXT))
+            }
+        }
         gap(mut v, "g", 6.0)
         let ran = s.ran_since()
         let foot: f32 = 44.0 + if ran.is_empty() { 0.0f32 } else { 40.0 }
-        let free = h - 24.0 - 52.0 - foot
+        let free = h - 24.0 - 52.0 - foot - if waits > 0 { 24.0f32 } else { 0.0 }
         let plan = s.back_to.plan
         if !s.back_to.ready { line(mut v, "wait", "Looking at the files…", .Fill, type_of(12.5, REGULAR, FAINT)) } else if plan.is_empty() { line(mut v, "same", "No file is different from then.", .Fill, type_of(12.5, REGULAR, DIM)) }
         let (i, used) = (0u64, 0.0f32)
@@ -123,7 +130,7 @@ priv fn draw_back_foot(mut v: ui.View<Msg>, look: Look, s: State) {
     let (gone, more) = s.talk_moves()
     let (files, talk) = (s.to_take(), gone + more > 0)
     v.row("foot", ui.Box { h: px(56.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { v =>
-        if s.back_to.plan.len() > 0 || !s.ran_since().is_empty() { pill(mut v, look, "all", "Read all of it", .Back(.Show)) }
+        if s.back_to.plan.len() > 0 || !s.ran_since().is_empty() || !s.goes_unanswered().is_empty() { pill(mut v, look, "all", "Read all of it", .Back(.Show)) }
         v.space()
         if s.chat.busy {
             line(mut v, "busy", "The agent is at work.", .Hug, type_of(12.5, REGULAR, DIM))

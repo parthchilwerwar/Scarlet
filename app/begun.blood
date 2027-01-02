@@ -1,12 +1,12 @@
 /// What the person began and didn't finish. Nobody is asked about it when the window closes or another folder opens: it is there again the next time.
-/// Remarks that no agent has yet and the message for a commit lie beside the chats of their folder, a form lies in the app's own folder.
+/// Remarks that no agent has yet, the message for a commit and summaries that weren't used yet lie beside the chats of their folder, a form lies in the app's own folder.
 /// What stands in the box is kept with the messages that wait (`queue.blood`). A key that was typed is never in any of them.
 namespace scarlet
 
 @derive(std.Json)
 priv struct KeptRemark { rel: str, line: u64 = 0, quote: str = "", words: str = "", about: str = "" }
 @derive(std.Json)
-priv struct KeptWork { remarks: Vec<KeptRemark> = [], commit: str = "" }
+priv struct KeptWork { remarks: Vec<KeptRemark> = [], commit: str = "", summaries: Vec<KeptShorter> = [] }
 /// `deed` has the name that a command had before, and is empty for an agent.
 @derive(std.Json)
 priv struct KeptForm { id: u64 = 0, name: str = "", model: str = "", orders: str = "", wish: str = "", deed: Vec<str> = [] }
@@ -29,13 +29,16 @@ priv fn State.forms_path(s: State) -> str { project.in_dir(s.shelf, "begun") }
 fn State.begun_ends(mut s: State) {
     s.queue_ends()
     for i in 0..s.tabs.len() { s.keep_remarks(i) }
+    s.lay_shorter_by()
     s.keep_begun(s.remarks.left)
     s.keep_forms()
 }
 /// Another folder opens, and it is said what stays with this one.
 fn State.begun_leaves(mut s: State, to: str) {
     for i in 0..s.tabs.len() { s.keep_remarks(i) }
+    s.lay_shorter_by()
     s.keep_begun(s.remarks.left)
+    s.bring_shorter([])
     let (remarks, letters) = (s.remarks.left.len(), if s.stays_in_line() { s.queue.all.len() } else { 0 })
     let all: Vec<str> = []
     if remarks > 0 { all.push(agent.count_of(remarks, "remark")) }
@@ -54,9 +57,9 @@ priv fn State.commit_begun(s: State) -> str {
 }
 priv fn State.keep_begun(mut s: State, all: Vec<Remark>) {
     if s.begun.path.is_empty() || !s.begun.read { return }
-    let out = KeptWork { commit: s.commit_begun() }
+    let out = KeptWork { commit: s.commit_begun(), summaries: s.kept_shorter() }
     for x in all { out.remarks.push(KeptRemark { rel: x.rel.clone(), line: x.line, quote: x.quote.clone(), words: x.words.clone(), about: x.about.clone() }) }
-    let some = !out.remarks.is_empty() || !out.commit.is_empty()
+    let some = !out.remarks.is_empty() || !out.commit.is_empty() || !out.summaries.is_empty()
     if some || s.begun.there { s.jobs.push(.Keep { path: s.begun.path.clone(), text: if some { std.json.encode(out) } else { "" } }) }
     s.begun.there = some
 }
@@ -73,7 +76,8 @@ fn State.heard_begun(mut s: State, path: str, words: str) -> bool {
     if s.begun.read { return true }
     s.begun.read = true
     let k = (try std.json.decode<KeptWork>(words)).ok() ?? KeptWork {}
-    s.begun.there = !k.remarks.is_empty() || !k.commit.is_empty()
+    s.begun.there = !k.remarks.is_empty() || !k.commit.is_empty() || !k.summaries.is_empty()
+    s.bring_shorter(k.summaries)
     for x in k.remarks { s.remarks.bring(Remark { rel: x.rel.clone(), line: x.line, quote: x.quote.clone(), words: x.words.clone(), about: x.about.clone(), loose: true }) }
     for i in 0..s.tabs.len() { s.remarks_home(i) }
     if s.commit_begun().is_empty() && !k.commit.is_empty() { s.git.message = k.commit.clone() }
