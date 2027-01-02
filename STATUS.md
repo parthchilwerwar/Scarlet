@@ -121,8 +121,8 @@ Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 
 - `--strip-blame` 0.79 MB: a program that stops by itself no longer names the file and the line. `blood build --help` doesn't list it, but 0.0.26 knows it.
 - What somebody can still send when Scarlet ends by itself: what it writes as its last words, which is the kind of mistake with its numbers and the places it came through. On
   Windows nobody sees them unless it was started in a command prompt with `scarlet.exe 2> trouble.txt`; each place is `scarlet.exe+0x...`, and the artifact `names` of the same run
-  on GitHub turns it into the name of a function (the workflow says how). On Linux, built with `BLOOD_KEEP_SYMS=1` before the command, the names stand there by themselves. Words of
-  the person's files are not in it. Scarlet keeps no such file itself: on Windows that needs `SetStdHandle` at the start, which has to be tried there first.
+  on GitHub turns it into the name of a function (the workflow says how). On Linux, built with `BLOOD_KEEP_SYMS=1` before the command, the names stand there by themselves. It was
+  numbers and places only wherever we saw it, but whoever sends it should read it first. Scarlet keeps no such file itself: on Windows that needs `SetStdHandle` at the start, which has to be tried there first.
 - `--opt z` instead of `s` 1.33 MB, and `--lto full` (linked as one piece) 0.35 MB more, and a part of the speed back. With `s`, linking as one piece saves only 0.03 MB.
 - Our own part of a frame is as before: scrolling 0.70 ms (0.68), typing 0.66 (0.66), jumping 0.76 (0.75), typing while a reply comes in 1.87 (2.08). Start and one picture take
   577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), a WebP
