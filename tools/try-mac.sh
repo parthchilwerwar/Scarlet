@@ -114,21 +114,28 @@ menus() {
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu bar item "File" of menu bar 1' > /dev/null 2>&1; sleep 1; look menu; keys "press escape"
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu item "Go to File" of menu 1 of menu bar item "Go" of menu bar 1' 2>&1; sleep 1; look menu-go; keys "press escape"
 }
-# Two clicks on the strip, many times and pressed for so many milliseconds: as large as the screen, in its corner, and back.
+# Two clicks on the strip, many times: as large as the screen, in its corner, and back. Pulled there by a hand before, pressed for so many
+# milliseconds, and the second half on a computer that has a lot to do.
 twice() {
   open_first || return
-  local ms i x y w h wrong=0 was
-  for ms in 0 15 40 90; do for i in 1 2 3 4; do
-    window_ "set position of window 1 to {60, 27}" > /dev/null; size_ 900 600 > /dev/null; was=$(where)
+  local ms i x y w h wrong=0 rounds=0 was load=""
+  for i in 1 2 3 4 5 6; do for ms in 0 40 90; do
+    [ "$i $ms" = "4 0" ] && { for x in 1 2 3 4 5 6; do yes > /dev/null & load="$load $!"; done; echo "now with a load"; }
+    rounds=$((rounds + 1))
+    window_ "set position of window 1 to {0, 25}" > /dev/null; window_ "set size of window 1 to {1024, 681}" > /dev/null; sleep 0.5
+    read -r _ x y w h < <(where)
+    "$hand" "drag $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) $((${x%.*} + ${w%.*} / 2 + 100)) $((${y%.*} + 46))" "sleep 800"
+    size_ 800 560 > /dev/null; was=$(where)
     for want in large back; do
       read -r _ x y w h < <(where)
-      "$hand" "click $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) 2 $ms" "sleep 1200"
+      "$hand" "click $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) 2 $ms" "sleep 1500"
       if [ $want = large ]; then case "$(where)" in *" 0 25 1024 "*) continue;; esac; else [ "$(where)" = "$was" ] && continue; fi
       wrong=$((wrong + 1)); echo "$ms ms, $i, $want: was $was, is $(where)"
-      [ $wrong -le 3 ] && { look "twice-$want"; sample "$pid" 1 -mayDie -file "$at/sample.txt" > /dev/null 2>&1; sed -n '/Call graph/,/Total number/p' "$at/sample.txt" | head -60 | cut -c1-170; echo "and then: $(where)"; }
+      [ $wrong -le 3 ] && { sample "$pid" 1 -mayDie -file "$at/sample.txt" > /dev/null 2>&1; echo "and then: $(where)"; look "twice-$want"; sed -n '/Call graph/,/Total number/p' "$at/sample.txt" | head -70 | cut -c1-170; }
     done
   done; done
-  is "two clicks on the strip: 16 times as large as the screen and back ($wrong times not)" [ $wrong = 0 ]
+  [ -n "$load" ] && { kill $load; wait $load 2> /dev/null; }
+  is "two clicks on the strip: $rounds times as large as the screen and back ($wrong times not)" [ $wrong = 0 ]
 }
 strip() {
   open_first || return
