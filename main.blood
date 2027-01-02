@@ -204,7 +204,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     defer std.sync.Channel.release(move eye3)
     let eye_news: std.sync.Channel<EyeNews> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move eye_news)
-    let notices: std.sync.Channel<Notice> = std.sync.Channel.unbounded()
+    let notices: std.sync.Channel<Telling> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move notices)
     // The number of the reply that is still wanted; 0 for none.
     let wanted = std.sync.Mutex.new(0u64)
@@ -217,7 +217,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     let door = std.sync.Mutex.new(agent.Door { to: to.clone(), key: agent.Key.new(key) })
     defer { let _ = std.sync.Mutex.into_inner(move door) }
     let env = agent.env_without_key()
-    let tools = std.sync.Shared.new_mutex(project.tools_here(["curl", "secret-tool", "notify-send"], env))
+    let tools = std.sync.Shared.new_mutex(project.tools_here(["curl", "secret-tool", "notify-send", "xdg-open", "explorer", "open"], env))
     defer std.sync.Shared.release_mutex(move tools)
     let hide = agent.key_names()
     if std.sys.Env.var_non_empty(LETTERS).is_none() { hide.push(LETTERS.clone()) }
@@ -307,7 +307,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, eye1: std.sync.Channel<EyeAsk>, eye2: std.sync.Channel<EyeAsk>, eye3: std.sync.Channel<EyeAsk>, eye_news: std.sync.Channel<EyeNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, eye1: std.sync.Channel<EyeAsk>, eye2: std.sync.Channel<EyeAsk>, eye3: std.sync.Channel<EyeAsk>, eye_news: std.sync.Channel<EyeNews>, notices: std.sync.Channel<Telling>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -570,7 +570,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 1 => { let _ = eye2.try_send(a.clone()) }
                 _ => { let _ = eye3.try_send(a.clone()) }
             } }
-            for n in std.mem.replace(mut s.notices.out, []) { let _ = notices.try_send(n) }
+            for n in std.mem.replace(mut s.notices.out, []) { let _ = notices.try_send(.Say(n)) }
+            for (path, place) in std.mem.replace(mut s.sights.outside, []) { let _ = notices.try_send(.Show { path: path.clone(), place }) }
             wanted.with { mut w => w = s.wanted() }
             titled.with { mut w => w = s.title_wanted() }
             for a in std.mem.replace(mut s.team.asks, []) { let _ = help_asks.try_send(a.clone()) }

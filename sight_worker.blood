@@ -12,7 +12,7 @@ fn eye_on(asks: std.sync.Channel<EyeAsk>, news: std.sync.Channel<EyeNews>, progr
         let a = if late.is_empty() { (try asks.recv()).ok() ?? return } else { late.remove(0) ?? return }
         match a {
             .Open { .. } => eye_opens(a, mut late, asks, news, program, most, env, window)
-            .Look { no, seq, path, at, len } => eye_tells(news, window, eye_bytes(no, seq, path, at, len))
+            .Look { .. } => eye_looks(a, news, window)
             .Do { .. } | .Close => {}
         }
         if asks.is_closed() && asks.len() == 0 { return }
@@ -49,7 +49,7 @@ priv fn eye_opens(first: EyeAsk, mut late: Vec<EyeAsk>, asks: std.sync.Channel<E
         let answer: Option<(sight.Answer, Vec<u8>)> = .None
         while why.is_empty() && answer.is_none() {
             // Whoever wants something else doesn't wait for this any more.
-            while asks.try_recv() is .Ok(a) { late.push(a) }
+            eye_takes(mut late, asks, news, window)
             if asks.is_closed() || late.any({ a => a is .Open { .. } | .Close }) { break }
             if since.elapsed_ns() > std.num.min(what.patience(), most) {
                 why = SLOW.clone()
@@ -92,7 +92,7 @@ priv fn eye_opens(first: EyeAsk, mut late: Vec<EyeAsk>, asks: std.sync.Channel<E
                     late.insert(0, a) ?? {}
                     break
                 }
-                .Look { no: n, seq: q, path: p, at, len } => eye_tells(news, window, eye_bytes(n, q, p, at, len))
+                .Look { .. } => eye_looks(a, news, window)
                 .Do { no: n, seq: q, what: w } => if n == no {
                     seq = q
                     what = w.clone()
@@ -117,6 +117,12 @@ priv fn only_wanted(mut late: Vec<EyeAsk>) {
     for i in 0..late.len() { if i >= last || late[i] is .Look { .. } { out.push(late[i].clone()) } }
     late = out
 }
+
+/// What was asked meanwhile. Bytes are there at once, whatever the thread is waiting for.
+priv fn eye_takes(mut late: Vec<EyeAsk>, asks: std.sync.Channel<EyeAsk>, news: std.sync.Channel<EyeNews>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs } {
+    while asks.try_recv() is .Ok(a) { if a is .Look { .. } { eye_looks(a, news, window) } else { late.push(a) } }
+}
+priv fn eye_looks(a: EyeAsk, news: std.sync.Channel<EyeNews>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs } { if a is .Look { no, seq, path, at, len } { eye_tells(news, window, eye_bytes(no, seq, path, at, len)) } }
 
 /// A piece of any file, however large that is.
 priv fn eye_bytes(no: u64, seq: u64, path: str, at: u64, len: u64) -> EyeNews needs { std.sys.Fs } {

@@ -34,7 +34,10 @@ fn Eyes.does(mut e: Eyes, seat: u64, a: EyeAsk) -> Option<EyeNews> needs { std.s
             let (said, load) = sight_answer(mut e.shown[seat], what, std.bytes.Bytes.new())
             if e.nos[seat] == no { .Some(EyeNews { no, seq, what: .Heard { what: said, load } }) } else { .None }
         }
-        .Look { .. } => .None
+        .Look { no, seq, path, at, len } => {
+            e.errands.push("look $at $len")
+            .Some(eye_bytes(no, seq, path, at, len))
+        }
         .Close => {
             e.errands.push("close $seat")
             e.shown[seat] = .Nothing
@@ -137,7 +140,7 @@ test "a large one fits the window at first, and is painted in pieces where it is
         assert (g.w / 2.0 - l.x - 1500.0).abs() <= 1.0
         // Over to the right, as far as it goes, and never more pieces than the place needs.
         for _ in 0u64..60 {
-            k.tells(.Sight(.Go(.Right)))
+            k.tells(.Sight(.Go(.Right, false)))
             k.look(mut e)
             assert k.covered() && k.sight().now.len() <= 30
         }
@@ -256,7 +259,7 @@ test "a picture that changes on the disk is shown anew, at the same place, and t
         k.does(.Row("big.png"))
         k.look(mut e)
         k.r.ctrl('0')
-        k.tells(.Sight(.Go(.Right)))
+        k.tells(.Sight(.Go(.Right, false)))
         k.look(mut e)
         let left = k.sight().left
         std.sys.Fs.write("/p/big.png", plain_png(3000, 1000, 9))?

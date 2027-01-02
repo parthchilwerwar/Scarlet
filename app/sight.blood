@@ -41,11 +41,17 @@ pub enum SightMsg {
     Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
     Zoom(ZoomStep)
     Fit
-    Hold { x: f32, y: f32 }
+    Hold { x: f32, y: f32, keep: bool }
     Pull { x: f32, y: f32 }
     LetGo
-    Go(SightGo)
+    Go(SightGo, bool)
     Part(u64)
+    All
+    /// What is chosen, as it was chosen, or as the one or the other.
+    Copy
+    CopyAs { text: bool }
+    /// In its own program, or where it lies.
+    Outside { place: bool }
     /// A moving one stands still, or goes on.
     Still
     Tick
@@ -54,7 +60,7 @@ pub enum SightMsg {
     Bytes
 }
 @derive(Copy, Eq, Show)
-pub enum SightGo { Up, Down, Left, Right, PageUp, PageDown, Top, Bottom }
+pub enum SightGo { Up, Down, Left, Right, PageUp, PageDown, Start, End, Top, Bottom }
 
 /// What all tabs share.
 pub struct Sights {
@@ -68,6 +74,8 @@ pub struct Sights {
     pub hung: Vec<ui.ImageId> = []
     /// Where the plane was taken hold of, and where it was then.
     pub grip: Option<(f32, f32, f64, f64)> = .None
+    /// Files that the system shall show: in their own program, or (`true`) where they lie.
+    pub outside: Vec<(str, bool)> = []
 }
 @derive(Copy, Eq, Show)
 pub struct Seat { pub tab: u64 = 0, pub used: u64 = 0 }
@@ -84,9 +92,10 @@ pub struct Sight {
     /// Its bytes are shown, and not what they mean.
     pub bytes: bool = false
     pub stand: SightStand = .Waiting
-    /// The opening that answers are awaited for; 0 before the first. `open` says that a child has it.
+    /// The opening that answers are awaited for; 0 before the first. `asked` says that a child was told to open it, and `open` that it has.
     pub no: u64 = 0
     pub seat: Option<u64> = .None
+    pub asked: bool = false
     pub open: bool = false
     /// Errands are numbered, and these are on their way.
     pub seq: u64 = 0
@@ -109,6 +118,7 @@ pub struct Sight {
     pub due: u64 = 0
     pub still: bool = false
     pub next: Option<Piece> = .None
+    pub hex: Hex = Hex {}
 }
 
 /// A piece of a part, painted at `scale` pixels of the screen for one unit.
@@ -135,7 +145,10 @@ pub struct Plane { pub z: f32, pub full: f32, pub w: f64, pub h: f64, pub rim: f
 @derive(Copy, Eq, Show)
 pub struct Lies { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
-pub fn Sight.new(kind: sight.Kind, len: u64) -> Sight { Sight { kind, len, bytes: kind.view() is .Bytes, stand: if kind.view() is .Bytes { .Ready } else { .Waiting } } }
+pub fn Sight.new(kind: sight.Kind, len: u64) -> Sight {
+    let bytes = kind.view() is .Bytes
+    Sight { kind, len, bytes, stand: if kind.is_unread() { .Broke("Pictures of this kind can't be shown here, so here are its bytes.") } else if bytes { .Ready } else { .Waiting } }
+}
 
 /// There are several of the same in it, as in an icon.
 pub fn Sight.parts_to_choose(x: Sight) -> bool { if x.info is .Some(o) { o.choice && o.parts.len() > 1 } else { false } }
@@ -361,22 +374,29 @@ fn State.tend_sight(mut s: State) {
         s.sights.seats[k] = Seat { tab: s.tabs[at].id }
         x.no = 0
     }
+    // Every opening has a number of its own.
+    if x.no == 0 {
+        s.sights.no += 1
+        x.no = s.sights.no
+        x.out = []
+        x.asked = false
+        x.open = false
+        x.hex.looks = []
+        x.hex.copying = .None
+    }
     if x.seat is .Some(k) { if s.sights.seats[k].used != s.sights.round || s.sights.round == 0 {
         s.sights.round += 1
         s.sights.seats[k].used = s.sights.round
     } }
-    if !x.bytes && x.no == 0 {
-        s.sights.no += 1
-        x.no = s.sights.no
-        x.out = []
-        x.open = false
+    if !x.bytes && !x.asked {
+        x.asked = true
         let t = s.tabs[at]
         if x.seat is .Some(k) { s.sights.asks.push((k, .Open { no: x.no, path: t.path.clone(), name: t.name.clone(), kind: x.kind, live: if t.page is .Text { .Some(t.doc.text()) } else { .None } })) }
     }
     if !x.bytes {
         x.keep_in(g)
         x.tend(g, s.clock, mut s.sights.asks)
-    }
+    } else { x.tend_bytes(s.tabs[at].path, g, mut s.sights.asks) }
     // HOOK pages, sheets: what they need besides.
     s.tabs[at].sight = .Some(x)
 }
@@ -412,7 +432,7 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
         return
     }
     let .Some(x) = std.mem.take(mut s.tabs[at].sight) else { return }
-    let (k, mid_x, mid_y) = (g.k.to_f64(), g.w / 2.0, g.h / 2.0)
+    let (k, mid_x, mid_y, bytes) = (g.k.to_f64(), g.w / 2.0, g.h / 2.0, x.view() is .Bytes)
     match m {
         .Wheel { x: px, y: py, dx, dy, zoom } => if zoom {
             if x.plane(g) is .Some(p) {
@@ -420,7 +440,7 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
                 let to = std.f32.clamp(now * std.f32.pow(2.0, 0.0 - dy / 160.0), std.f32.min(SIZES_SHOWN[0], now), std.f32.max(x.most(), now))
                 x.zoom_to(.Some(to), g, px.to_f64() * k, py.to_f64() * k)
             }
-        } else {
+        } else if bytes { x.hex.top += (dy / HEX_ROW).to_f64() } else {
             x.left += dx.to_f64() * k
             x.top += dy.to_f64() * k
         }
@@ -429,16 +449,18 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
             x.zoom_to(.Some(match way { .Larger => next_size(now, true, x.most()), .Smaller => next_size(now, false, x.most()), .Same => 1.0 }), g, mid_x, mid_y)
         }
         .Fit => x.zoom_to(.None, g, mid_x, mid_y)
-        .Hold { x: px, y: py } => {
+        .Hold { x: px, y: py, keep } => {
+            if bytes { x.hold_bytes(px, py, keep, g) }
             s.sights.grip = .Some((px, py, x.left, x.top))
             c.focus(code_id())
         }
         .Pull { x: px, y: py } => if s.sights.grip is .Some((hx, hy, left, top)) {
+            if bytes { x.pull_bytes(px, py, g) }
             x.left = left + (hx - px).to_f64() * k
             x.top = top + (hy - py).to_f64() * k
         }
         .LetGo => s.sights.grip = .None
-        .Go(way) => {
+        .Go(way, keep) => if bytes { x.go_bytes(way, keep, g) } else {
             let (step, page) = (60.0 * k, std.f64.max(g.h - 60.0 * k, 60.0 * k))
             match way {
                 .Up => x.top -= step
@@ -447,8 +469,8 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
                 .Right => x.left += step
                 .PageUp => x.top -= page
                 .PageDown => x.top += page
-                .Top => x.top = 0.0
-                .Bottom => x.top = 1.0e15
+                .Top | .Start => x.top = 0.0
+                .Bottom | .End => x.top = 1.0e15
             }
         }
         .Part(i) => if x.info is .Some(o) { if o.choice && i < o.parts.len() && i != x.part {
@@ -462,6 +484,13 @@ fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
             x.due = s.clock
         }
         .Bytes => x.bytes = !x.bytes || x.kind.view() is .Bytes || x.stand is .Broke(_)
+        .All => if bytes && x.len > 0 {
+            x.hex.mark = 0
+            x.hex.caret = x.len - 1
+        }
+        .Copy => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), x.hex.letters) }
+        .CopyAs { text: as_text } => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), as_text) }
+        .Outside { place } => if place || sight.may_open(x.kind, s.tabs[at].name) { s.sights.outside.push((s.tabs[at].path.clone(), place)) }
         .Heard(_) | .Turn | .Tick => {}
     }
     if !x.bytes { x.keep_in(g) }
@@ -507,7 +536,8 @@ fn State.heard_sight(mut s: State, move n: EyeNews) {
         .Heard { what: .Painted { w, h, wait, last }, load } => x.painted(n.seq, w, h, wait, last, move load)
         .Heard { what: .Sorry(why), .. } => if x.open { x.failed(n.seq) } else { x.broke(why) }
         // HOOK pages, sheets: .Rows, .Words, .Found, .FoundNot
-        .Heard { .. } | .Bytes { .. } => {}
+        .Heard { .. } => {}
+        .Bytes { at: from, of, data } => if x.heard_bytes(n.seq, from, of, move data) is .Some(words) { s.wishes.push(.Copy(words)) }
         .Broke(why) => x.broke(why)
     }
     s.tabs[at].sight = .Some(x)
@@ -577,8 +607,9 @@ fn State.sight_again(mut s: State, i: u64, kind: sight.Kind, len: u64) {
         x.len = len
         x.no = 0
         if x.stand is .Broke(_) {
-            x.stand = .Waiting
-            x.bytes = kind.view() is .Bytes
+            let new = Sight.new(kind, len)
+            x.stand = new.stand
+            x.bytes = new.bytes
         }
         s.tabs[i].sight = .Some(x)
         return

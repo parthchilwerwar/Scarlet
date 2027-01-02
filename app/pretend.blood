@@ -185,8 +185,9 @@ priv fn scene_of(name: str) -> State {
         }
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => {
-            s.tabs[0].page = .Binary(48_213)
-            s.tabs[0].sight = .Some(Sight.new(.Other, 48_213))
+            let some: Vec<u8> = std.bytes.of_str("SAVE2\u{0}\u{1}\u{0}Harbour at night\u{0}\u{0}\u{0}level=7;lamps=on")
+            for i in 0u64..48_170 { some.push((i * i / 7 % 256).to_u8()) }
+            pretend_sight(mut s, "harbour.save", .Other, some)
         }
         "picture" => pretend_sight(mut s, "harbour.svg", .Svg, std.bytes.of_str("<svg viewBox='0 0 1200 760'><rect x='40' y='40' width='1120' height='680' rx='90' fill='#17324a'/><circle cx='880' cy='250' r='96' fill='#ffcf7a'/><path d='M40 470C240 400 420 520 640 450S1000 420 1160 470V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0f6f8f'/><path d='M40 560C260 510 460 610 700 550S1040 540 1160 570V630a90 90 0 0 1-90 90H130a90 90 0 0 1-90-90z' fill='#0a4c68'/><path d='M360 470l40 70h250l60-70z' fill='#c23a2b'/><path d='M500 180v280M500 200l140 220H500zM486 240L390 420h96z' fill='#f5efe4' stroke='#f5efe4' stroke-width='6'/></svg>"))
         "large" => {
@@ -446,12 +447,18 @@ priv fn pretend_sight(mut s: State, name: str, kind: sight.Kind, data: Vec<u8>) 
     let (none, shown) = (ui.Cmds.new<Msg>(), Shown.Nothing)
     s.tend_sight()
     while !s.sights.asks.is_empty() { for (_, a) in std.mem.replace(mut s.sights.asks, []) {
-        let (no, seq, what, load): (u64, u64, sight.Errand, Vec<u8>) = match a {
-            .Open { no, .. } => (no, 0, .Open { path: "", name: name.clone(), kind, live: true }, data.clone())
-            .Do { no, seq, what } => (no, seq, what.clone(), [])
-            .Look { .. } | .Close => continue
+        let n = match a {
+            .Open { no, .. } => {
+                let (what, load) = sight_done(mut shown, .Open { path: "", name: name.clone(), kind, live: true }, std.bytes.Bytes.from_vec(data.clone()))
+                EyeNews { no, seq: 0, what: .Heard { what, load } }
+            }
+            .Do { no, seq, what } => {
+                let (what, load) = sight_done(mut shown, what, std.bytes.Bytes.new())
+                EyeNews { no, seq, what: .Heard { what, load } }
+            }
+            .Look { no, seq, at, len, .. } => EyeNews { no, seq, what: .Bytes { at, of: data.len(), data: data[at..std.num.min(at + len, data.len())].to_vec() } }
+            .Close => continue
         }
-        let (said, pixels) = sight_done(mut shown, what, std.bytes.Bytes.from_vec(load))
-        on(mut s, .Sight(.Heard(EyeNews { no, seq, what: .Heard { what: said, load: pixels } })), mut none)
+        on(mut s, .Sight(.Heard(n)), mut none)
     } }
 }

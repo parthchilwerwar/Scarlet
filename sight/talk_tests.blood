@@ -7,7 +7,7 @@ test "messages come back as they were, and nonsense is none" (seed: u64, mut t: 
     assert load == 9 && LENGTHS + head == b.len()
     let assert .Some(back) = plea_in(b[LENGTHS..])
     assert back.no == 7 && back.what == p.what
-    let r = Reply { no: 8, what: .Opened(Opening { line: ["12 pages"], parts: [Part { name: "1", w: 595.0, h: 842.0 }], facts: [Facts { title: "Document", rows: [("Author", "Ada")] }] }) }
+    let r = Reply { no: 8, what: .Opened(Opening { line: ["12 pages"], parts: [Part { name: "1", w: 595.0, h: 842.0 }] }) }
     let c = wrapped_reply(r, 0)
     let assert .Some(x) = reply_in(c[LENGTHS..], 0)
     assert x.what == r.what
@@ -32,6 +32,12 @@ test "a file is what its first bytes say, whatever it is called" {
         ("logo.svg", "<svg/>", .Svg), ("MZ.txt", "MZ is how a sentence may begin, and a long one at that, as this one is too", .Other), (".svg", "x", .Other), ("a.b/c", "x", .Other), ("x.ppm", "P6 1 1 255\nabc", .Ppm),
         ("book.xlsx", "PK\x03\x04aaaa", .Xlsx), ("book.ods", "PK\x03\x04aaaa", .Ods), ("a.zip", "PK\x03\x04aaaa", .Zip), ("x.rs", "qoif is a word, not a picture", .Other),
     ] { assert "$name ${kind_of(name, std.bytes.of_str(head)).name()}" == "$name ${kind.name()}" }
-    assert kind_of("x", [0x7f, 'E', 'L', 'F', 2, 1, 1]) == .Elf && kind_of("x.dll", [0, 'a', 's', 'm', 1, 0, 0, 0]) == .Wasm && kind_of("", []) == .Other
-    assert kind_of("X.class", [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65]) == .Class && kind_of("tool", [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]) == .MachO
+    // A program is a file like any other that can't be shown.
+    assert kind_of("x", [0x7f, 'E', 'L', 'F', 2, 1, 1]) == .Other && kind_of("setup.exe", ['M', 'Z', 0x90, 0, 3, 0, 0, 0]) == .Other && kind_of("", []) == .Other
+}
+
+test "only what has a harmless ending is given to the system, and nothing that runs" {
+    for name in ["a.png", "A.PDF", "b.xlsx", "c.svg"] { assert may_open(.Png, name) }
+    for name in ["a.exe", "a.bat", "a.cmd", "a.com", "a.scr", "a.ps1", "a.sh", "a.js", "a.lnk", "a.msi", "a.desktop", "a", "a.png.exe", "png"] { assert !may_open(.Png, name) }
+    assert !may_open(.Other, "a.png")
 }

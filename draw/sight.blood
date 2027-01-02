@@ -10,11 +10,13 @@ fn draw_sight(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
             v.stack("thing", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v => match x.view() {
                 .Plane => draw_plane(mut v, look, s, x, g)
                 // HOOK pages: draw_pages(mut v, look, s, t, x, g) over the plane. HOOK sheets: .Table => draw_sheets(mut v, look, s, t, x, g)
+                .Bytes => draw_bytes(mut v, look, s, x, g)
                 _ => {}
             } }
         }
         // The keyboard is where it is in every tab, and the pointer on everything that isn't a button.
         unseen(mut v, look, "keys", look.about("{}", sight_said(look, t, x, g)), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
+        holds(mut v, sight_holds(x))
         let held = s.sights.grip.is_some()
         v.on_input { move e => sight_input(e, held) }
         draw_sight_deeds(mut v, look, s, t, x, g)
@@ -24,10 +26,33 @@ fn draw_sight(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
 /// What a screen reader says about it, and the row shows: "chart.png, PNG, 1920 × 1080, 340 KB".
 priv fn sight_said(look: Look, t: Tab, x: Sight, _g: Glass) -> str { "${t.name}, ${std.text.join(sight_facts(look, x), ", ")}" }
 priv fn sight_facts(look: Look, x: Sight) -> Vec<str> {
-    let out: Vec<str> = [look.said(x.kind.name())]
+    let out: Vec<str> = []
+    if x.stand is .Broke(why) {
+        // The sentence says which kind it is, but for the one that is about many.
+        if x.kind.is_unread() { out.push(look.said(x.kind.name())) }
+        out.push(look.said(why))
+    } else { out.push(look.said(x.kind.name())) }
     if x.info is .Some(o) { for l in o.line { out.push(if has_words(l) { look.said(l) } else { l.clone() }) } }
     out.push(size_of(x.len))
+    if x.view() is .Bytes && x.len > 0 {
+        let (a, z) = x.hex.chosen()
+        let at = ""
+        push_hex(mut at, a, x.way(Glass { w: 1.0, h: 1.0, k: 1.0 }).digits)
+        out.push(look.about("at {}", at))
+        if z - a > 1 { out.push(look.about("{} bytes chosen", thousands(z - a))) }
+    }
     out
+}
+/// For a screen reader: the sixteen bytes around the chosen one, and their letters.
+priv fn sight_holds(x: Sight) -> str {
+    if !(x.view() is .Bytes) { return "" }
+    let (out, letters) = ("", "")
+    for b in x.hex.row(x.hex.caret - x.hex.caret % 16, 16, x.len) { if b is .Some(b) {
+        push_hex(mut out, b.to_u64(), 2)
+        out.push(" ")
+        letters.push(letter_of(b))
+    } }
+    "$out $letters"
 }
 
 /// Numbers stay as they are.
@@ -38,7 +63,7 @@ priv fn has_words(l: str) -> bool {
 
 priv fn draw_sight_row(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Sight, _g: Glass) {
     v.row("row", ui.Box { h: px(SIGHT_ROW), align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
-        line(mut v, look, "facts", if x.stand is .Broke(why) { look.said(why) } else { std.text.join(sight_facts(look, x), " · ") }, px(std.f32.max(s.mid_w() - 32.0 - sight_deeds_w(t, x), 40.0)), look.type_of(13.0, REGULAR, DIM), AS_IS)
+        line(mut v, look, "facts", std.text.join(sight_facts(look, x), " · "), px(std.f32.max(s.mid_w() - 32.0 - sight_deeds_w(t, x), 40.0)), look.type_of(13.0, REGULAR, DIM), AS_IS)
     }
 }
 /// Room for what can be pressed in the row.
@@ -122,6 +147,12 @@ fn sight_choices(s: State) -> Vec<Choice> {
     let .Some(x) = t.sight else { return out }
     if x.kind.view() != .Bytes && !(x.stand is .Broke(_)) { out.push(Choice { label: if x.bytes { "Show what it is" } else { "Show its bytes" }, msg: .Sight(.Bytes), sign: .Some(.Code) }) }
     if t.page is .Text { out.push(Choice { label: "Show its text", msg: .Sight(.Turn), sign: .Some(.File) }) }
+    if x.view() is .Bytes {
+        out.push(Choice { label: "Copy as hex", msg: .Sight(.CopyAs { text: false }), sign: .Some(.Copy), line: true })
+        out.push(Choice { label: "Copy as text", msg: .Sight(.CopyAs { text: true }) })
+    }
+    if sight.may_open(x.kind, t.name) { out.push(Choice { label: "Open in its own program", msg: .Sight(.Outside { place: false }), line: true }) }
+    out.push(Choice { label: "Show it in its folder", msg: .Sight(.Outside { place: true }), sign: .Some(.Folder), line: !sight.may_open(x.kind, t.name) })
     out
 }
 /// The sizes of an icon, to choose one.
@@ -135,28 +166,34 @@ fn part_choices(s: State) -> Vec<Choice> {
 
 priv fn sight_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
     let word = e.mods.cmd || e.mods.ctrl
+    let keep = e.mods.shift
     let y = e.y - SIGHT_ROW
     match e.kind {
         .Focus => .Send(.Typing(true))
         .Blur => .Send(.Typing(false))
         .Key { key, .. } if e.mods.opt => .Pass
         .Key { key, .. } => match key {
-            .Left => .Send(.Sight(.Go(.Left)))
-            .Right => .Send(.Sight(.Go(.Right)))
-            .Up => .Send(.Sight(.Go(.Up)))
-            .Down => .Send(.Sight(.Go(.Down)))
-            .PageUp => .Send(.Sight(.Go(.PageUp)))
-            .PageDown => .Send(.Sight(.Go(.PageDown)))
-            .Space => if word { .Pass } else { .Send(.Sight(.Go(if e.mods.shift { .PageUp } else { .PageDown }))) }
-            .Home => .Send(.Sight(.Go(.Top)))
-            .End => .Send(.Sight(.Go(.Bottom)))
+            .Left => .Send(.Sight(.Go(.Left, keep)))
+            .Right => .Send(.Sight(.Go(.Right, keep)))
+            .Up => .Send(.Sight(.Go(.Up, keep)))
+            .Down => .Send(.Sight(.Go(.Down, keep)))
+            .PageUp => .Send(.Sight(.Go(.PageUp, keep)))
+            .PageDown => .Send(.Sight(.Go(.PageDown, keep)))
+            .Space => if word { .Pass } else { .Send(.Sight(.Go(if keep { .PageUp } else { .PageDown }, false))) }
+            .Home => .Send(.Sight(.Go(if word { .Top } else { .Start }, keep)))
+            .End => .Send(.Sight(.Go(if word { .Bottom } else { .End }, keep)))
+            .Char { ch } if word => match ch {
+                97 => .Send(.Sight(.All))
+                99 => .Send(.Sight(.Copy))
+                _ => .Pass
+            }
             _ => .Pass
         }
         .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Sight })
-        .Down { button: .Left, clicks } => if y < 0.0 { .Pass } else if clicks == 2 { .Send(.Sight(.Fit)) } else { .Send(.Sight(.Hold { x: e.x, y })) }
+        .Down { button: .Left, clicks } => if y < 0.0 { .Pass } else if clicks == 2 { .Send(.Sight(.Fit)) } else { .Send(.Sight(.Hold { x: e.x, y, keep })) }
         .Move if held => .Send(.Sight(.Pull { x: e.x, y }))
         .Up { button: .Left } | .Cancel if held => .Send(.Sight(.LetGo))
-        .Wheel { dx, dy, .. } => .Send(.Sight(.Wheel { x: e.x, y, dx, dy, zoom: word }))
+        .Wheel { dx, dy, .. } => .Send(.Sight(if keep && dx == 0.0 { .Wheel { x: e.x, y, dx: dy, dy: 0.0, zoom: word } } else { .Wheel { x: e.x, y, dx, dy, zoom: word } }))
         _ => .Pass
     }
 }

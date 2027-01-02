@@ -13,12 +13,10 @@ pub enum Kind {
     Pdf
     Xlsx, Xls, Ods, Csv, Tsv
     Markdown
-    /// What a machine runs, or a part of it.
-    Pe, Elf, MachO, Wasm, Class, Pyc, Dex, Archive, Object
     Ttf, Otf, Woff
     Wav, Mp3, Flac, Ogg, Mp4, Mov, M4a, Mkv, Avi
     Zip, Gzip, SevenZip, Rar, Sqlite
-    /// Nothing that we know: its bytes are all there is to show.
+    /// Everything else, programs too: its bytes are all there is to show.
     Other
 }
 
@@ -29,8 +27,6 @@ pub enum View {
     Plane
     /// Rows and columns.
     Table
-    /// What is known about it, as lines.
-    Facts
     /// Headings and paragraphs, drawn by the window itself.
     Prose
     /// Offset, hex and letters.
@@ -42,8 +38,7 @@ pub fn Kind.view(k: Kind) -> View {
         .Png | .Jpeg | .Gif | .Webp | .Bmp | .Tiff | .Tga | .Qoi | .Ppm | .Ico | .Cur | .Svg | .Pdf => .Plane
         .Xlsx | .Xls | .Ods | .Csv | .Tsv => .Table
         .Markdown => .Prose
-        .Other => .Bytes
-        _ => .Facts
+        _ => .Bytes
     }
 }
 
@@ -56,8 +51,6 @@ pub fn Kind.name(k: Kind) -> str {
         .Pdf => "PDF"
         .Xlsx => "Excel", .Xls => "Excel 97", .Ods => "OpenDocument", .Csv => "CSV", .Tsv => "TSV"
         .Markdown => "Markdown"
-        .Pe => "Windows program", .Elf => "Linux program", .MachO => "macOS program", .Wasm => "WebAssembly", .Class => "Java class", .Pyc => "Python bytecode", .Dex => "Android bytecode"
-        .Archive => "Code library", .Object => "Object file"
         .Ttf => "TrueType font", .Otf => "OpenType font", .Woff => "Web font"
         .Wav => "WAV sound", .Mp3 => "MP3 sound", .Flac => "FLAC sound", .Ogg => "Ogg sound", .M4a => "AAC sound"
         .Mp4 => "MP4 film", .Mov => "QuickTime film", .Mkv => "Matroska film", .Avi => "AVI film"
@@ -69,8 +62,14 @@ pub fn Kind.name(k: Kind) -> str {
 /// Opens as text, as ever, and has another view besides.
 pub fn Kind.is_text(k: Kind) -> bool { k is .Svg | .Csv | .Tsv | .Markdown }
 
-/// The system or another program would run it, so it is never offered to be opened.
-pub fn Kind.runs(k: Kind) -> bool { k is .Pe | .Elf | .MachO | .Wasm | .Class | .Pyc | .Dex | .Archive | .Object }
+/// A picture that there is no reader for.
+pub fn Kind.is_unread(k: Kind) -> bool { k is .Avif | .Heic | .Jxl | .Jp2 | .Psd | .Raw }
+
+/// Whether the system may be asked to open it in the program that is there for it. The system goes by the ending, so that has to be one of these, whatever is inside:
+/// a picture that is called `.bat` would be run. What runs is never one of them.
+pub fn may_open(k: Kind, name: str) -> bool {
+    k != .Other && ending(name) is "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "tga" | "qoi" | "ppm" | "ico" | "cur" | "svg" | "avif" | "heic" | "heif" | "jxl" | "jp2" | "psd" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" | "pdf" | "xlsx" | "xls" | "ods" | "csv" | "tsv" | "wav" | "mp3" | "flac" | "ogg" | "oga" | "opus" | "m4a" | "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi"
+}
 
 /// The letters after the last dot, small. A file whose whole name is ".env" has none.
 pub fn ending(name: str) -> str {
@@ -123,16 +122,6 @@ pub fn kind_of(name: str, head: [u8]) -> Kind {
     if (starts(head, b"P6") || starts(head, b"P3")) && n >= 8 && is_gap(head[2]) && end is "ppm" | "pnm" { return .Ppm }
     // The beginning of a PDF may stand a little further in.
     if starts(head, b"%PDF-") || (end == "pdf" && within(head, b"%PDF-")) { return .Pdf }
-    if starts(head, ['M', 'Z']) && n >= 64 && (holds_zero(head) || end is "exe" | "dll") { return .Pe }
-    if starts(head, [0x7f, 'E', 'L', 'F']) { return .Elf }
-    if starts(head, [0xcf, 0xfa, 0xed, 0xfe]) || starts(head, [0xce, 0xfa, 0xed, 0xfe]) || starts(head, [0xfe, 0xed, 0xfa, 0xcf]) || starts(head, [0xfe, 0xed, 0xfa, 0xce]) { return .MachO }
-    // A program for several processors and a Java class begin alike. A class has its version there, which was never below 43.
-    if starts(head, [0xca, 0xfe, 0xba, 0xbe]) && n >= 8 { return if be32(head, 4) < 43 { .MachO } else { .Class } }
-    if starts(head, [0, 'a', 's', 'm']) { return .Wasm }
-    if starts(head, b"dex\n") { return .Dex }
-    if starts(head, b"!<arch>\n") { return .Archive }
-    if n >= 16 && head[2] == '\r' && head[3] == '\n' && end is "pyc" | "pyo" { return .Pyc }
-    if n >= 20 && end is "obj" | "o" && le16(head, 0) is 0x8664 | 0x14c | 0xaa64 | 0x1c4 { return .Object }
     if starts(head, [0, 1, 0, 0]) && n >= 12 && be16(head, 4) > 0 && be16(head, 4) <= 200 { return .Ttf }
     if (starts(head, b"true") || starts(head, b"ttcf")) && n >= 12 && head[4] == 0 { return .Ttf }
     if starts(head, b"OTTO") && n >= 12 && head[4] == 0 { return .Otf }
