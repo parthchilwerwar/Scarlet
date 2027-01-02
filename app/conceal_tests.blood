@@ -171,3 +171,16 @@ test "a reply that grows for long doesn't make the talk over it be laid out agai
         assert look.flows.all.with { mut all => all.list.len() } < 5_000
     }
 }
+
+test "code of every kind stands in the talk, also with letters that are longer than their small form" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("How is it built?")
+        k.reads_it("```dockerfile\nFROM \u{212a}\u{e9} as b\n```\n")
+        assert k.has_button("Copy code")
+        let d = k.r.w.slab.v.decl
+        let said: str = ""
+        for t in d.paint_texts { if t.byte_len > 0 { said.push("|${std.bytes.to_str(d.bytes[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]) ?? "?"}") } }
+        assert said.contains("|FROM") && said.contains("|\u{212a}") && said.contains("|\u{e9}") && said.contains("|as")
+    }
+}
