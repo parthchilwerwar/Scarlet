@@ -117,7 +117,7 @@ Press the microphone in the message box, or **Ctrl+Shift+M**, and say what you w
 
 ### Your colours
 
-Twelve looks, from Blood and Blue to Aurora, Sunset and Nebula, or a gradient of your own. Press **Ctrl+,** and choose **Colours**, or type `/theme aurora`. The light, the buttons and the code change together, and everything stays as easy to read.
+Blood, Blue, Emerald, Violet or Graphite. Press **Ctrl+,** and choose **Colours**, or type `/theme blue`. The light, the buttons and the code change together, and everything stays as easy to read.
 
 ![The page where you choose the colours](docs/colours.png)
 

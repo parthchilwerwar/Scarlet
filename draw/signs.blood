@@ -66,7 +66,6 @@ enum Want {
     Flat(u32)
     /// A look in small, to choose it by, and all the colours there are in a row. These two are the same in every look.
     Swatch { hues: Hues, w: u32, h: u32 }
-    Wheel { w: u32, h: u32 }
 }
 
 /// The pictures that have been drawn, and those a frame asked for in vain.
@@ -97,7 +96,6 @@ priv fn Want.drawn(x: Want, d: Dye) -> (u64, u64, Vec<u8>) {
             (DAB, DAB, dab)
         }
         .Swatch { hues, w, h } => (w.to_u64(), h.to_u64(), swatch(hues, w, h))
-        .Wheel { w, h } => (w.to_u64(), h.to_u64(), wheel(w, h))
     }
 }
 /// Draws what the last frame missed; true when there was something, so that the frame is drawn again. After another look was chosen it draws
@@ -105,7 +103,7 @@ priv fn Want.drawn(x: Want, d: Dye) -> (u64, u64, Vec<u8>) {
 fn Look.fill(mut l: Look, mut w: ui.Window) -> bool needs { ui.WindowHost } {
     let missed = l.signs.wanted.with { mut all => std.mem.replace(mut all, []) }
     if l.stale { for (k, id) in l.signs.all.entries() {
-        if k is .Swatch { .. } | .Wheel { .. } { continue }
+        if k is .Swatch { .. } { continue }
         let (wide_, high, rgba) = k.drawn(l.dye)
         l.signs.all.insert(k, w.replace_image(id, rgba, wide_, high))
     } }

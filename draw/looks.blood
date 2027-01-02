@@ -1,95 +1,46 @@
-/// The page where the person chooses the colours of the window: the looks there are, and two wheels for one of their own.
+/// The page where the person chooses the colour of the window.
 namespace scarlet
 
-const LOOK_COLS: u64 = 4
 const LOOK_GAP: f32 = 12.0
-/// The name under each, and the two rows at the foot of the page.
+/// The name under each.
 const LOOK_NAME: f32 = 26.0
-const WHEEL_H: f32 = 16.0
-const WHEEL_ROW: f32 = 40.0
-const KNOB: f32 = 22.0
 
-fn draw_looks(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32) {
-    let here = s.settings.prefs.look
-    let hues = s.hues()
+fn draw_looks(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     lines(mut v, look, "why", "The light, what is chosen and the code follow it, and everything stays as easy to read. What came in, what went out and warnings keep their colours.", look.type_of(12.5, REGULAR, FAINT))
     gap(mut v, "g", 14.0)
-    let rows = (LOOKS.len() + LOOK_COLS - 1) / LOOK_COLS
-    let wide_ = std.f32.floor((w - LOOK_GAP * (LOOK_COLS - 1).to_f32()) / LOOK_COLS.to_f32())
-    // On a low screen they are flatter, so that all of them and the wheels are there.
-    let high = std.f32.floor(std.f32.clamp((h - 50.0 - 46.0 - WHEEL_ROW * 2.0) / rows.to_f32() - LOOK_NAME - LOOK_GAP, 20.0, 88.0))
-    for r in 0..rows {
-        v.row("looks$r", ui.Box { h: px(high + LOOK_NAME + LOOK_GAP), gap: LOOK_GAP }) { v =>
-            for i in r * LOOK_COLS..std.num.min((r + 1) * LOOK_COLS, LOOKS.len()) {
-                let (id, name, of) = LOOKS[i]
-                let on = id == here
-                v.col("look$i", ui.Box { w: px(wide_), h: px(high + LOOK_NAME) }) { v =>
-                    v.on_click(.Look(.Choose(id.clone())))
-                    v.stack("in", ui.Box { w: px(wide_), h: px(high) }) { v =>
-                        let of_ = look.signs.get(.Swatch { hues: of, w: std.f32.round(wide_ * look.k).to_u32(), h: std.f32.round(high * look.k).to_u32() })
-                        if !of_.is_none() { v.image("i", ui.Size { w: wide_, h: high }, of_) }
-                        v.rect("rim", ui.Box { w: px(wide_), h: px(high), style: v.style(ui.Style { radius: 10.0, bg: .Some(clear()), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { white(0.95) } else { white(0.14) }) }) })
-                    }
-                    v.row("name", ui.Box { h: px(LOOK_NAME), gap: 5.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { v =>
-                        line(mut v, look, "n", name, .Fill, look.type_of(12.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
-                        if on { sign(mut v, look, "c", .Check, 16.0, 13.0, BRIGHT) }
-                    }
+    let wide_ = std.f32.floor((w - LOOK_GAP * (LOOKS.len() - 1).to_f32()) / LOOKS.len().to_f32())
+    let high = std.f32.floor(wide_ * 0.72)
+    v.row("looks", ui.Box { h: px(high + LOOK_NAME), gap: LOOK_GAP }) { v =>
+        for i in 0..LOOKS.len() {
+            let (id, name, of) = LOOKS[i]
+            let on = id == s.settings.prefs.look
+            v.col("look$i", ui.Box { w: px(wide_), h: px(high + LOOK_NAME) }) { v =>
+                v.on_click(.Look(.Choose(id.clone())))
+                v.stack("in", ui.Box { w: px(wide_), h: px(high) }) { v =>
+                    let of_ = look.signs.get(.Swatch { hues: of, w: std.f32.round(wide_ * look.k).to_u32(), h: std.f32.round(high * look.k).to_u32() })
+                    if !of_.is_none() { v.image("i", ui.Size { w: wide_, h: high }, of_) }
+                    v.rect("rim", ui.Box { w: px(wide_), h: px(high), style: v.style(ui.Style { radius: 10.0, bg: .Some(clear()), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { white(0.95) } else { white(0.14) }) }) })
                 }
-                v.describe_radio(on)
-                called_out(mut v, look, name)
+                v.row("name", ui.Box { h: px(LOOK_NAME), gap: 5.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { v =>
+                    line(mut v, look, "n", name, .Fill, look.type_of(12.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+                    if on { sign(mut v, look, "c", .Check, 16.0, 13.0, BRIGHT) }
+                }
             }
+            v.describe_radio(on)
+            called_out(mut v, look, name)
         }
     }
-    named(mut v, look, "Your own")
-    wheel_row(mut v, look, s, "top", "From", hues.top, false, w)
-    wheel_row(mut v, look, s, "low", "Into", hues.low, true, w)
 }
-
-priv const WHEEL_NAME: f32 = 56.0
-/// All colours in a row, with a ring where this one is. It is pressed, pulled, and moved with the arrow keys.
-priv fn wheel_row(mut v: ui.View<Msg>, look: Look, s: State, name: str, label: str, deg: u32, second: bool, w: f32) {
-    let long = std.f32.floor(w - WHEEL_NAME)
-    v.row(name, ui.Box { h: px(WHEEL_ROW), align: .Center }) { v =>
-        line(mut v, look, "t", label, px(WHEEL_NAME), look.type_of(13.0, REGULAR, TEXT))
-        v.stack("wheel", ui.Box { w: px(long), h: px(KNOB + 2.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(clear()) }) }) { v =>
-            v.col("strip", ui.Box { h: .Fill, justify: .Center }) { v =>
-                let all = look.signs.get(.Wheel { w: std.f32.round(long * look.k).to_u32(), h: std.f32.round(WHEEL_H * look.k).to_u32() })
-                if !all.is_none() { v.image("i", ui.Size { w: long, h: WHEEL_H }, all) }
-            }
-            let at = std.f32.clamp(deg.to_f32() / 360.0 * long - KNOB * 0.5, 0.0, long - KNOB)
-            v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
-                let of = if second { ui.Color.from_rgb(look.dye.second, 1.0) } else { look.ink(BRIGHT) }
-                v.rect("k", ui.Box { w: px(KNOB), h: px(KNOB), style: v.style(ui.Style { corners: .Circle, bg: .Some(of), border_w: 3.0, border: .Some(look.ink(0xffffff)), shadow_blur: 8.0, shadow_dy: 1.0, shadow_alpha: 0.5 }) })
-            }
-        }
-        // After its end, so that it is the wheel that listens and not the knob on it.
-        let held = s.hue_held == .Some(second)
-        v.on_input { move e => match e.kind {
-            .Down { button: .Left, .. } => .Send(.Look(.Hold { second, deg: deg_at(e) }))
-            .Move if held => .Send(.Look(.Pull { deg: deg_at(e) }))
-            .Up { button: .Left } | .Cancel if held => .Send(.Look(.Let))
-            .Key { key, .. } if !(e.mods.cmd || e.mods.ctrl || e.mods.opt) => match key {
-                .Right | .Up => .Send(.Look(.Turn { second, by: 5 }))
-                .Left | .Down => .Send(.Look(.Turn { second, by: -5 }))
-                _ => .Pass
-            }
-            _ => .Pass
-        } }
-        called_out(mut v, look, label)
-        v.describe_range(deg.to_f32(), 0.0, 359.0, true, true)
-    }
-}
-priv fn deg_at(e: ui.InputEvent) -> u32 { std.num.min((std.f32.clamp(e.x / std.f32.max(e.rect.w, 1.0), 0.0, 1.0) * 360.0).to_u32(), 359) }
 
 /// The edge of a box `w` by `h` with round corners: how much of the pixel lies in it.
 priv fn inside_round(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     let (dx, dy) = (std.f32.max(std.f32.abs(x - w * 0.5) - w * 0.5 + r, 0.0), std.f32.max(std.f32.abs(y - h * 0.5) - h * 0.5 + r, 0.0))
     std.f32.clamp(r - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
 }
-/// A look in small: its first colour falls from one corner, goes over into the second one and dies away in the ground.
+/// A look in small: its colour falls from one corner and dies away in the ground.
 fn swatch(of: Hues, w: u32, h: u32) -> Vec<u8> {
     let d = Dye.new(of)
-    let stops = [(0.0f32, d.of(BRIGHT)), (0.42, d.second), (0.78, d.glow), (1.0, d.of(BACK))]
+    let stops = [(0.0f32, d.of(BRIGHT)), (0.42, d.of(BLOOD)), (0.78, d.of(WASH)), (1.0, d.of(BACK))]
     let (fw, fh) = (w.to_f32(), h.to_f32())
     let out: Vec<u8> = []
     for y in 0..h { for x in 0..w {
@@ -107,19 +58,6 @@ fn swatch(of: Hues, w: u32, h: u32) -> Vec<u8> {
         let b = 52.9829189 * (a - std.f32.floor(a))
         for n in 0u64..3 { out.push(std.f32.min(rgb[n] + b - std.f32.floor(b), 255.0).to_u8()) }
         out.push((inside_round(px_, py, fw, fh, std.f32.min(fh * 0.5, 10.0 * fw / 160.0)) * 255.0).to_u8())
-    } }
-    out
-}
-/// Every hue, as bright as the others: each as the knob on it would show it.
-fn wheel(w: u32, h: u32) -> Vec<u8> {
-    let (fw, fh) = (w.to_f32(), h.to_f32())
-    let row: Vec<u32> = []
-    for x in 0..w { row.push(turned(BRIGHT, x * 360 / std.num.max(w, 1), 100)) }
-    let out: Vec<u8> = []
-    for y in 0..h { for x in 0..w {
-        let c = row[x.to_u64()]
-        for by in [16u32, 8, 0] { out.push(part(c, by).to_u8()) }
-        out.push((inside_round(x.to_f32() + 0.5, y.to_f32() + 0.5, fw, fh, fh * 0.5) * 255.0).to_u8())
     } }
     out
 }

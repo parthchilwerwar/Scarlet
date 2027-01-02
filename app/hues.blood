@@ -3,84 +3,34 @@
 /// of its own (what came in, what went out, warnings, errors) keeps its colour, and so does plain white.
 namespace scarlet
 
-/// The light at the top and what it fades into, in degrees on the wheel of colours, and how strong all colours are, in percent.
+/// The colour of a look: where it stands on the wheel of colours, in degrees, and how strong all colours are, in percent.
 @derive(Copy, Eq, Hash, Show)
-pub struct Hues { pub top: u32 = RED, pub low: u32 = RED, pub much: u32 = 100 }
+pub struct Hues { pub hue: u32 = RED, pub much: u32 = 100 }
 /// Where Blood stands on the wheel.
 const RED: u32 = 20
 pub fn Hues.is_blood(h: Hues) -> bool { h == (Hues {}) }
 
-/// The looks there are: the word in the settings, the name on the screen, and the colours. The first one is how Scarlet was born.
-pub const LOOKS: [(str, str, Hues); 12] = [
+/// The looks there are, each of one colour: the word in the settings, the name on the screen, and the colour. The first one is how Scarlet was born.
+pub const LOOKS: [(str, str, Hues); 5] = [
     ("", "Blood", Hues {})
-    ("ember", "Ember", Hues { top: 48, low: 14 })
-    ("sunset", "Sunset", Hues { top: 52, low: 350 })
-    ("gold", "Gold", Hues { top: 84, low: 62 })
-    ("emerald", "Emerald", Hues { top: 158, low: 170 })
-    ("aurora", "Aurora", Hues { top: 166, low: 300 })
-    ("lagoon", "Lagoon", Hues { top: 198, low: 158 })
-    ("blue", "Blue", Hues { top: 262, low: 258 })
-    ("nebula", "Nebula", Hues { top: 310, low: 250 })
-    ("violet", "Violet", Hues { top: 298, low: 292 })
-    ("rose", "Rose", Hues { top: 354, low: 330 })
-    ("graphite", "Graphite", Hues { top: 262, low: 262, much: 8 })
+    ("blue", "Blue", Hues { hue: 262 })
+    ("emerald", "Emerald", Hues { hue: 160 })
+    ("violet", "Violet", Hues { hue: 298 })
+    ("graphite", "Graphite", Hues { hue: 262, much: 8 })
 ]
-/// The person's own look in the settings: "own 210 300".
-const OWN: str = "own "
-fn own_look(top: u32, low: u32) -> str { "$OWN${top % 360} ${low % 360}" }
-/// The colours of a look by its word. One that nobody knows is Blood.
+/// The colour of a look by its word. One that nobody knows is Blood.
 pub fn hues_of(look: str) -> Hues {
     for (id, _, h) in LOOKS { if id == look { return h } }
-    if !look.starts_with(OWN) { return Hues {} }
-    let two: Vec<u32> = []
-    for x in look[OWN.len()..].clone().split(" ") {
-        let n = std.num.parse_u64(x) ?? 360
-        if n >= 360 { return Hues {} }
-        two.push(n.to_u32())
-    }
-    if two.len() == 2 { Hues { top: two[0], low: two[1] } } else { Hues {} }
-}
-/// What a look is called, in our words.
-pub fn look_name(look: str) -> str {
-    for (id, name, _) in LOOKS { if id == look { return name.clone() } }
-    if hues_of(look).is_blood() { LOOKS[0].1.clone() } else { "Your own" }
+    Hues {}
 }
 pub fn State.hues(s: State) -> Hues { hues_of(s.settings.prefs.look) }
 
-pub enum LookMsg {
-    /// One of `LOOKS`, by its word.
-    Choose(str)
-    /// The person presses on the wheel of the first or the second colour, moves there, and lets go.
-    Hold { second: bool, deg: u32 }
-    Pull { deg: u32 }
-    Let
-    /// So many degrees further, by a key.
-    Turn { second: bool, by: i32 }
-}
+/// Somebody chose one of `LOOKS`, by its word.
+pub enum LookMsg { Choose(str) }
 fn State.on_look(mut s: State, m: LookMsg) {
-    match m {
-        .Choose(id) => s.wears(id, true)
-        .Hold { second, deg } => {
-            s.hue_held = .Some(second)
-            s.hue_to(second, deg, false)
-        }
-        .Pull { deg } => if s.hue_held is .Some(second) { s.hue_to(second, deg, false) }
-        // Only now it is written down.
-        .Let => if std.mem.take(mut s.hue_held).is_some() { s.keep_settings() }
-        .Turn { second, by } => {
-            let h = s.hues()
-            s.hue_to(second, ((if second { h.low } else { h.top }).to_i32() + by + 360).to_u32(), true)
-        }
-    }
-}
-/// One of the two colours of the person's own look. The other one stays as it is at the moment, in whatever look.
-priv fn State.hue_to(mut s: State, second: bool, deg: u32, keep: bool) {
-    let h = s.hues()
-    s.wears(if second { own_look(h.top, deg) } else { own_look(deg, h.low) }, keep)
-}
-priv fn State.wears(mut s: State, look: str, keep: bool) {
-    if look != s.settings.prefs.look { s.settings.prefs = Prefs { look: look.clone(), ..s.settings.prefs.clone() } } else if !keep { return }
-    if keep { s.keep_settings() }
+    let .Choose(look) = m
+    if look != s.settings.prefs.look { s.settings.prefs = Prefs { look: look.clone(), ..s.settings.prefs.clone() } }
+    s.keep_settings()
 }
 /// The look that comes after this one in the list, for the command that changes it without the page.
 fn State.next_look(s: State) -> str {
@@ -88,16 +38,16 @@ fn State.next_look(s: State) -> str {
     LOOKS[0].0.clone()
 }
 
-/// What a colour is for: the window, code, or code that shows the second colour of the look.
+/// What a colour is for.
 @derive(Copy, Eq)
-enum Wears { Window, Code, Second }
+enum Wears { Window, Code }
 /// Everything that turns with the look. `hues_tests` finds a colour that is written in `draw/` and stands neither here nor in `KEEPS`.
 const TINTED: [(u32, Wears); 27] = [
     (BACK, .Window), (SIDE, .Window), (RAISED, .Window), (PILL, .Window), (0x050304, .Window), (0x2b2224, .Window), (0x2e282a, .Window), (0x3a3235, .Window), (0x443c3f, .Window)
     (TEXT, .Window), (DIM, .Window), (FAINT, .Window), (NUMBERS, .Window), (0x524a4d, .Window), (0x6b6062, .Window), (0x5f5558, .Window), (0x9f9194, .Window)
     (BLOOD, .Window), (BRIGHT, .Window), (WASH, .Window), (0xb80d24, .Window), (PALE, .Window)
     // Words of the language, functions, fields; then types and what stands in quotes.
-    (0xff5068, .Code), (0xff8a96, .Code), (0xe6cfd2, .Code), (0xffd7c2, .Second), (0xf2b8a0, .Second)
+    (0xff5068, .Code), (0xff8a96, .Code), (0xe6cfd2, .Code), (0xffd7c2, .Code), (0xf2b8a0, .Code)
 ]
 /// Code keeps so much of its colours in a look that has hardly any: it is read by them.
 const CODE_LEAST: u32 = 45
@@ -107,18 +57,12 @@ const KEEPS: [u32; 10] = [0xffffff, 0x000000, ADDED, GONE, AMBER, GRAVE, 0x9085e
 /// The colours of one look, each beside the one that is written in the program. Empty for Blood.
 pub struct Dye {
     pub hues: Hues = Hues {}
-    /// What the light fades into.
-    pub glow: u32 = WASH
-    /// The second colour where it is seen by itself, as bright as `BRIGHT` is.
-    pub second: u32 = BRIGHT
     priv of: Map<u32, u32> = Map.new()
 }
 pub fn Dye.new(h: Hues) -> Dye {
     let d = Dye { hues: h }
     if h.is_blood() { return d }
-    for (rgb, part) in TINTED { d.of.insert(rgb, turned(rgb, if part is .Second { h.low } else { h.top }, if part is .Window { h.much } else { std.num.max(h.much, CODE_LEAST) })) }
-    d.glow = turned(WASH, h.low, h.much)
-    d.second = turned(BRIGHT, h.low, h.much)
+    for (rgb, part) in TINTED { d.of.insert(rgb, turned(rgb, h.hue, if part is .Window { h.much } else { std.num.max(h.much, CODE_LEAST) })) }
     d
 }
 /// The colour that stands for this one.
