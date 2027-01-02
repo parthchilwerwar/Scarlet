@@ -358,12 +358,14 @@ test "the name before the caret is found without reading the whole line" (seed: 
     let (i, begin) = (0u64, 0u64)
     while i < line.len() {
         // Not at each letter: for Blood's own machine, which runs this on Windows, that is too much.
-        if t.pick(50) == 0 || i - begin == 127 || i - begin == 128 { assert b.word_begin(from + i) == from + begin }
+        let look = t.pick(50) == 0 || i - begin == 127 || i - begin == 128
+        assert !look || b.word_begin(from + i) == from + begin
         let n = after(line, i)
         let c = std.text.decode_char(line, i).c
         if !(c == '_' || c == '$' || std.text.is_alphanumeric(c)) { begin = n }
         i = n
     }
+    assert b.word_begin(from + line.len()) == from + begin
 }
 
 test "a key at the end of a very long line copies little" {
