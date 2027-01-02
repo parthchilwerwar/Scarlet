@@ -26,6 +26,21 @@ pub fn bench_text_enter_and_undo(mut b: std.perf.Bencher) -> u64 {
     d.rev()
 }
 
+/// The same where long lines go on in the next row, in 40 MB with two million lines.
+pub fn bench_text_wrapped_enter(mut b: std.perf.Bencher) -> u64 { enter_in_many(mut b, 80) }
+pub fn bench_text_unwrapped_enter(mut b: std.perf.Bencher) -> u64 { enter_in_many(mut b, 0) }
+priv fn enter_in_many(mut b: std.perf.Bencher, cols: u64) -> u64 {
+    let d = Doc.new("let value = other(1)\n".repeat(2_000_000))
+    d.wrap_at(cols)
+    let _ = d.count_on(std.u64.MAX)
+    d.place(d.buf.line_end(3), false)
+    while b.step() {
+        d.newline()
+        let _ = d.undo_once()
+    }
+    d.rows_all()
+}
+
 /// The sixty lines a window shows.
 pub fn bench_text_read_screen(mut b: std.perf.Bencher) -> u64 {
     let d = Doc.new(big_file())

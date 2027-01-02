@@ -368,6 +368,10 @@ fn Doc.patch_rows(mut d: Doc, all: Vec<Recount>, edits: Vec<Edit>) {
         let _ = d.count_line(line)
         return
     }
+    if all.len() == 1 {
+        d.patch_place(all[0])
+        return
+    }
     let was = std.mem.replace(mut d.wrap.rows, [])
     let long = std.mem.replace(mut d.wrap.long, [])
     let (at, k, news, guessed) = (0u64, 0u64, 0u64, 0u64)
@@ -404,6 +408,43 @@ fn Doc.patch_rows(mut d: Doc, all: Vec<Recount>, edits: Vec<Edit>) {
     d.wrap.guessed = guessed
     for l in touched { let _ = d.count_here(l) }
     d.sum_rows(all[0].from)
+}
+/// The same for one place, as with every Enter: what lies behind it only moves, and nobody goes through it.
+priv fn Doc.patch_place(mut d: Doc, p: Recount) {
+    let (old, len) = (p.to - p.from + 1, d.wrap.rows.len())
+    let (gone, came) = (0u64, 0u64)
+    for i in p.from..p.to + 1 {
+        gone += d.rows_in(i)
+        if d.wrap.rows[i] & GUESS != 0 { d.wrap.guessed -= 1 }
+    }
+    d.wrap.long.retain { x => x.line < p.from || x.line > p.to }
+    for k in d.long_from(p.from)..d.wrap.long.len() { d.wrap.long[k].line = d.wrap.long[k].line + p.now - old }
+    for _ in old..p.now { d.wrap.rows.push(0) }
+    if p.now != old { d.wrap.rows.copy_within(p.from + p.now, p.to + 1, len - p.to - 1) }
+    d.wrap.rows.truncate(len + p.now - old)
+    for i in p.from..p.from + p.now { d.wrap.rows[i] = if p.now == old { d.wrap.rows[i] | GUESS } else { GUESS | 1 } }
+    d.wrap.guessed += p.now
+    for i in p.from..p.from + std.num.min(p.now, 400) { let _ = d.count_here(i) }
+    for i in p.from..p.from + p.now { came += d.rows_in(i) }
+    // Of the sums behind it each has more or fewer lines before it now, and only these are counted.
+    let (moved, rows) = (if p.now > old { p.now - old } else { old - p.now }, d.wrap.rows.len())
+    let (first, last) = ((p.from + std.num.max(p.now, old)) / RUN + 1, std.num.min(len, rows) / RUN)
+    if moved >= RUN || first > last {
+        d.sum_rows(p.from)
+        return
+    }
+    for k in first..last + 1 {
+        let at = k * RUN
+        let n: u64 = 0
+        for i in if p.now > old { at..at + moved } else { at - moved..at } { n += d.rows_in(i) }
+        d.wrap.tops[k] = if p.now > old { d.wrap.tops[k] + came - gone - n } else { d.wrap.tops[k] + n + came - gone }
+    }
+    for k in p.from / RUN + 1..first {
+        let n = d.wrap.tops[k - 1]
+        for i in (k - 1) * RUN..k * RUN { n += d.rows_in(i) }
+        d.wrap.tops[k] = n
+    }
+    d.sum_rows(last * RUN)
 }
 priv fn Doc.guess_line(mut d: Doc, line: u64) {
     if d.wrap.rows[line] & GUESS != 0 { return }

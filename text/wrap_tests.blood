@@ -127,6 +127,37 @@ test "after any edits the rows are those of the text counted anew" (seed: u64, m
     is_right(d)
 }
 
+test "in a text of many lines the sums are right after each edit, wherever it is and however many lines come or go" (seed: u64, mut t: std.Tape) {
+    let words: str = ""
+    for _ in 0u64..RUN * 2 + t.pick(RUN * 2) { words.push(["\n", "a\n", "a long line of words\n", "one two\n"][t.pick(4)]) }
+    let d = Doc.new(words)
+    d.wrap_at(6)
+    let _ = d.count_on(t.pick(9000))
+    for _ in 0u64..16 {
+        let many = [1u64, 1, 2, 5, RUN - 1, RUN, RUN + 9][t.pick(7)]
+        let at = d.buf.line_start(t.pick(d.buf.lines()))
+        d.place(at, false)
+        match t.pick(4) {
+            0 => d.newline()
+            1 => {
+                d.place(d.buf.line_start(std.num.min(d.buf.line_of(at) + many, d.buf.lines() - 1)), true)
+                d.insert(["", "x", "y and more of it\nz"][t.pick(3)], .Other)
+            }
+            2 => d.insert("one more line\n".repeat(many), .Other)
+            _ => { let _ = d.undo_once() }
+        }
+        let (tops, sum, guessed): (Vec<u64>, u64, u64) = ([0], 0, 0)
+        for l in 0..d.wrap.rows.len() {
+            sum += d.rows_in(l)
+            if d.wrap.rows[l] & GUESS != 0 { guessed += 1 }
+            if (l + 1) % RUN == 0 || l + 1 == d.wrap.rows.len() { tops.push(sum) }
+        }
+        assert d.wrap.rows.len() == d.buf.lines() && guessed == d.wrap.guessed && tops == d.wrap.tops
+    }
+    assert d.count_on(std.u64.MAX)
+    for l in 0..d.buf.lines() { assert d.rows_in(l) == d.cut_up(l).len() + 1 }
+}
+
 test "in a very long line only the rows at an edit are worked out, and all of them are right" (seed: u64, mut t: std.Tape) {
     let long = signs_of(mut t, 500, false)
     let d = Doc.new("first\n  $long\nlast $long")
