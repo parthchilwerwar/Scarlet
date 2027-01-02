@@ -62,3 +62,36 @@ test "a list that is longer than the window is high shows all of it, with the wh
         assert r.s.at == n - 2 && r.s.menu.is_none()
     }
 }
+
+test "with a list over the panel open, typing and Ctrl+L go to the box" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        k.replies(1)
+        k.keys('l')
+        k.type_in("half")
+        for models in [false, true] {
+            if models { k.tells(.Chat(.Models)) } else { k.presses("Earlier chats") }
+            assert k.r.s.menu.is_some()
+            k.type_in(" a")
+            assert k.r.s.menu.is_none() && k.r.w.focused() == ask_id()
+            k.type_in("b")
+            if models { k.tells(.Chat(.Models)) } else { k.presses("Earlier chats") }
+            k.keys('l')
+            assert k.r.s.menu.is_none() && k.r.w.focused() == ask_id()
+            k.type_in("c")
+            if models { k.tells(.Chat(.Models)) } else { k.presses("Earlier chats") }
+            k.r.hit(.Escape)
+            assert k.r.s.menu.is_none()
+            k.type_in("d")
+        }
+        assert k.r.s.chat.words.text() == "half abcd abcd" && k.text() == "one\ntwo\nthree\n"
+        // The keys of the list are as before.
+        k.presses("Earlier chats")
+        k.r.hit(.Enter)
+        k.r.hit(.Down)
+        assert k.r.s.menu is .Some(m) && m.at == .Some(0)
+        k.r.hit(.Enter)
+        assert k.r.s.menu.is_none() && k.r.s.chat.words.text() == "half abcd abcd"
+    }
+}

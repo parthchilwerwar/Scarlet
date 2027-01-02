@@ -85,6 +85,8 @@ pub enum ChatMsg {
     Go
     Leave
     Writing(bool)
+    /// Somebody begins to write while a list lies over the box: the list goes.
+    Type(str)
     /// The caret to a byte of what is being written, or to the letter nearest to `x` in a row of it.
     Put(u64, bool)
     PutWord(u64)
@@ -265,6 +267,10 @@ fn State.on_chat(mut s: State, move m: ChatMsg, mut c: ui.Cmds<Msg>) {
             c.focus(ask_id())
         }
         .Leave => c.focus(code_id())
+        .Type(x) => {
+            on(mut s, .Chat(.Go), mut c)
+            s.write_ask(.Typed(x))
+        }
         .Writing(on) => {
             s.chat.writing = on
             if on { s.home = .Ask }
