@@ -43,6 +43,8 @@ start() { # start NAME PATH [VARIABLE=VALUE...]
   local name=$1 path=$2; shift 2
   local env=(--env "APPDATA=$APPDATA"); for x in "$@"; do env+=(--env "$x"); done
   before=$(pgrep -x Scarlet | tr '\n' ' ')
+  # Over the three round buttons it would bring up macOS's own little window, which takes the keys.
+  "$hand" "move 5 400"
   # Not this shell's: `open` hands on what is in its environment.
   env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -n "${env[@]}" --stderr "$pictures/errors-$name.txt" "$app" --args "$path"
   until_ 20 newcomer || { say 1 "Scarlet starts"; return 1; }
@@ -293,7 +295,7 @@ close() {
   keys "press escape" "sleep 500"
   # By its red button, and by the sign in the Dock or the end of the session, which ask in this way.
   local x y; read -r _ x y _ _ < <(where)
-  keys "click $((${x%.*} + 21)) $((${y%.*} + 22))" "sleep 1200"; look asks-button
+  keys "click $((${x%.*} + 21)) $((${y%.*} + 22))" "move 5 400" "sleep 1200"; look asks-button
   is "so does the red button" says "Don't save"; keys "press escape" "sleep 500"
   osascript -e 'tell application "Scarlet" to quit' 2>&1; sleep 1.2; look asks-dock
   is "and so does the Dock" says "Don't save"; is "nothing is lost" runs "$pid"
