@@ -34,7 +34,20 @@ Blood 0.0.26 (5e39bf1d) · Clang 19.1.1 · wgpu-native v29.0.1.1 · Ubuntu 24.04
 | F. Three reviews | 51 findings; all repaired but one, which stays as it is and is told below (Commands: a key in a variable). 455 tests | each finding has a test |
 
 ### Version 2.0, early beta
-Built on the branch `v2` in six parts, each with its own tests, then put together. TESTS
+Built on the branch `v2` in six parts, each with its own tests, then put together. After that six bug hunts and two reviews by somebody who hadn't written the code.
+**912 tests**, all passing on Linux and on GitHub's Windows, and all 69 steps of `tools/try-windows.ps1` in the real window there: https://github.com/parthchilwerwar/Scarlet/actions/runs/53251087160.
+
+Load test with the finished version (`tools/load.py`, with everything it does, also the chat): the answer to one key, and the memory at the start, at most, and after closing all.
+
+| Project | Files | Deeds | Middle | 95 of 100 | Longest | Memory |
+|---|---|---|---|---|---|---|
+| Linux kernel | 98,477 | 847 in 10 min | 20 ms | 33 ms | 172 ms | 89, 151, 130 MB |
+| PHP | 29,440 | 226 | 21 ms | 34 ms | 59 ms | 87, 129, 99 MB |
+| VS Code | 21,778 | 344 | 22 ms | 34 ms | 91 ms | 88, 119, 96 MB |
+| WordPress | 5,362 | 210 | 20 ms | 30 ms | 63 ms | 86, 111, 91 MB |
+| A messy folder (`tools/messy.py`) | 3,050 | 214 | 22 ms | 44 ms | 415 ms | 77, 172, 100 MB |
+
+No crash, and every project was the same afterwards. The 415 ms is one line of 5 MB, see "Known and left as it is".
 
 | Part | What came | Good to know |
 |---|---|---|
@@ -58,10 +71,18 @@ Built on the branch `v2` in six parts, each with its own tests, then put togethe
 - `tools/try-windows.ps1` puts its pictures into the log too (`jpg:NAME:...`, base64), for whoever can read the log but can't fetch files.
 
 ## Next
-1. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No real service has been asked by 1.5 yet.
-2. Claude Code with the person's own login, on Windows.
-3. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
-4. Prices and models in `agent/providers.blood` are of 30 December 2026. They are renewed by hand.
+1. A person tries 2.0 on a PC with Windows. Then, with the person's yes: `main`, a release, the website.
+2. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No service on the internet has been asked yet.
+3. Claude Code and OpenCode with the person's own login, on Windows.
+4. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
+5. Speech to text: possible as a download of its own, so that the program stays under 10 MB. Waits for the person's yes, for it would be the first part that isn't Blood's own.
+6. Prices and models in `agent/providers.blood` are of 30 December 2026. They are renewed by hand.
+
+Known and left as it is:
+- A line of 1 MB in front of somebody costs 6.5 ms for each picture at its far end. A file that is one line of 5 MB takes 0.4 s to open while long lines go on in the next row, once.
+- Opening the Linux kernel reads 0.6 s longer beside the window than 1.5 did, for the map of the project, and again with each new chat. The first Ctrl+P there waits for the list of names.
+- On Linux a command of the agent goes on if Scarlet itself is killed. On Windows it ends, too.
+- Files whose names aren't UTF-8 don't show. A file with only CR as line ends is one line. Marks of a search stop at the 20,000th place. Git with a split or sparse index shows nothing.
 
 ## Release size
 | After prompt | Program | Fonts |
@@ -80,7 +101,7 @@ Built on the branch `v2` in six parts, each with its own tests, then put togethe
 | Without `ui.desktop` | 7.16 MB; on Windows 7.34 MB | 0.49 MB |
 | 0.1 as it was before 1.5 | 7.25 MB | 0.49 MB |
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
-| **2.0**, built with `--opt s` | **8.30 MB; on Windows 8.59 MB**, all files of the zip 9.32 MB | 0.49 MB |
+| **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
@@ -432,6 +453,12 @@ From 2.0:
 - The title of a commit has a number of its own (`titled`), so it and the chat don't stop each other.
 - After something was taken from the picker: `s.go_home(mut c)`, or the keyboard is nowhere.
 - `tools/key-check.sh` presses at fixed places: who moves the Git panel changes them.
+- A tab is there before its file is read. What is typed, cut, pasted or undone until then waits in the tab (`keep_early`) and is done by `do_early`. Who fills a tab in another way
+  (a change of the agent or of a guest, `/rewind`) calls `fill_first` and then `do_early`, or those keys are lost. Closing and quitting ask `waits_early` first.
+- A held Ctrl+Z comes as `.UndoOn` and not as `.Undo`: it never goes past the stop that stands before a change from the disk.
+- An answer that comes late (`Msg.comes_late`: a file that was read, a place from the language server) must not take the keyboard from where somebody writes: ask `is_elsewhere`.
+- `/compact` only shows a summary that is there already; `.Anew` writes it again. Both are tasks of their own for the limit.
+- What `run_slash` does can call `on` again, and that tends the queue: make the queue rest before, not after.
 
 ## Not tested
 - On Windows: saving over a file that another program holds.
@@ -439,7 +466,7 @@ From 2.0:
   the scaling of a second screen, `--speed`.
 - A real screen reader. Only what it would be given was read.
 - A change of the scale while the program runs: the toolkit reads it once on Linux.
-- **Any real AI service**: 1.5 was only ever asked against `tools/fake-ai.py`, on Windows too, there through its own `curl.exe`. Its answers are written from the services'
+- **Any real AI service on the internet**: small models at home were asked for real (Qwen3.5 4B and 9B, Granite 4.2 8B behind llama.cpp). All others only as `tools/fake-ai.py`, on Windows too, there through its own `curl.exe`. Its answers are written from the services'
   documents; OpenAI's couldn't be reached from here. Where the reading is wrong, both are wrong.
 - Whether a real model starts helpers at the right moments, how good its plans are, how many real bugs the checker finds.
 - Claude Code with a real login. Codex, Gemini CLI, Copilot, OpenCode, Cursor CLI and goose were never started.
@@ -448,7 +475,8 @@ From 2.0:
 - curl before 8.2 with a long chat.
 - Terminals and Git on Windows: ending what a shell started, line ends, no black window flashing up. The question before
   pasting several lines into a terminal was not looked at.
-- Git in very large repositories: a look at one with 100,000 files was not timed. It runs beside the window, so it can only be late.
+- `git-lfs`, and a lock that another Git left behind, can hold a commit or a switch for up to ten minutes.
+- Two windows on the same folder share the file of waiting messages: one message might show in both.
 - Language servers on Windows: npm's `.cmd` files go through `cmd.exe` there, without a window; that path was only read, never run.
-- Language servers in large projects, and with `node_modules` in them.
+- Real language servers in very large projects: in the kernel only a made-up one that knows thousands of names was asked.
 - Text composition was tested with made-up events only, not with a real input method.
