@@ -3,7 +3,7 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder keys close cold finder names documents large sights keyboards speech"}
+parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder window keys close cold finder names documents large sights keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
@@ -53,7 +53,7 @@ newcomer() { for p in $(pgrep -x Scarlet); do case " $before" in *" $p "*) ;; *)
 quit() { # quit NAME: by ⌘Q
   keys "press cmd+q" "sleep 1500"
   if until_ 10 no runs "$pid"; then say 0 "⌘Q ends it"; else look "left-$1"; say 1 "⌘Q ends it"; kill -9 "$pid"; fi
-  cat "$pictures/errors-$1.txt"
+  cat "$pictures/errors-$1.txt" 2> /dev/null
 }
 of_ai() { AI_PORT=$1; shift; env "$@" python3 "$tools/fake-ai.py" "$AI_PORT" > "$at/ai-$AI_PORT.txt" 2>&1 & ai=$!; until_ 10 has "$at/ai-$AI_PORT.txt" http; }
 
@@ -277,6 +277,14 @@ folder() {
   # The Finder's way: dropped on the sign, or "Open with".
   open -a "$app" "$one"; sleep 2.5; look from-finder
   is "a folder that the Finder gives us is opened" until_ 5 has "$APPDATA/Scarlet/last" "/first folder"
+}
+# The second one has a sign and a window of its own, and the first one goes on.
+window() {
+  open_first || return
+  local first=$pid; before=$(pgrep -x Scarlet | tr '\n' ' ')
+  keys "press cmd+shift+n"
+  if until_ 20 newcomer && until_ 30 where > /dev/null; then sleep 2; look new-window; say 0 "⇧⌘N opens a second window"; quit none; else say 1 "⇧⌘N opens a second window"; fi
+  pid=$first; is "and the first one is still there" runs "$pid"
 }
 close() {
   open_first || return

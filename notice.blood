@@ -9,7 +9,8 @@ shareable extern service WinNotice { fn flash() -> i32 = "scarlet_notice_flash" 
 const NOTICE_NS: u64 = 3_000_000_000
 
 /// What the thread has to do: say something, or have the system show a file, in its own program or where it lies. `sight.may_open` was asked before.
-pub enum Telling { Say(Notice), Show { path: str, place: bool } }
+/// `Another`: a second Scarlet, on a Mac.
+pub enum Telling { Say(Notice), Show { path: str, place: bool }, Another }
 
 /// The thread that tells. `env` is what the program gets to see: `env_without_key`.
 fn notice_on(notices: std.sync.Channel<Telling>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, MacSystem, std.sys.Process, std.sys.Fs } {
@@ -18,8 +19,14 @@ fn notice_on(notices: std.sync.Channel<Telling>, tools: std.sync.Shared<std.sync
         match n {
             .Say(n) => give_notice(n, tools, env)
             .Show { path, place } => show_outside(path, place, tools, env)
+            .Another => send_out("open", ["-n", app_of(std.sys.Process.self_path() ?? "")], tools, env)
         }
     }
+}
+/// The app that a program on a Mac lies in: "/Applications/Scarlet.app".
+fn app_of(program: str) -> str {
+    let inside = "/Contents/MacOS/Scarlet"
+    if program.ends_with(".app$inside") { program[0..program.len() - inside.len()].clone() } else { program.clone() }
 }
 /// The program is given the path as one piece and is not waited for.
 fn show_outside(path: str, place: bool, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
@@ -28,6 +35,9 @@ fn show_outside(path: str, place: bool, tools: std.sync.Shared<std.sync.Mutex<pr
         .MacOs => ("open", if place { ["-R", path.clone()] } else { [path.clone()] })
         _ => ("xdg-open", [if place { (project.dir_of(path) ?? path.clone()) } else { path.clone() }])
     }
+    send_out(name, move args, tools, env)
+}
+priv fn send_out(name: str, move args: Vec<str>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
     let .Some(tool) = tools.with_mutex({ mut t => t.clone() }).place(name) else { return }
     let cmd = std.sys.command(tool)
     cmd.args = args
