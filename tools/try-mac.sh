@@ -3,7 +3,7 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip lights terminal code agent hands folder keys close finder names keyboards speech"}
+parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder keys close finder names keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
@@ -34,6 +34,7 @@ where() { "$hand" "window $pid" 2> /dev/null; }
 # A command to the window by the system: to this one, for there may be two with that name.
 window_() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to $1" 2>&1; }
 size_() { window_ "set size of window 1 to {$1, $2}"; sleep 1; }
+says() { "$hand" "names $pid" | grep -qF -- "$1"; }            # what a screen reader finds
 menu_() { window_ "click menu item \"$2\" of menu 1 of menu bar item \"$1\" of menu bar 1" > /dev/null; sleep 1; }
 # The strip over the files, letter for letter.
 strip_as() { local x y; read -r _ x y _ _ < <(where); screencapture -x -t bmp -R "${x%.*},$((${y%.*} + 2)),150,36" "$at/$1.bmp"; }
@@ -112,6 +113,10 @@ strip() {
   echo "from $x $y to $x2 $y2"
   is "the window is pulled by its strip" [ "$y2" != "$y" ]
   keys "press cmd+b" "sleep 600"; look no-files; keys "press cmd+b" "sleep 400"
+  "$hand" "click $((${x2%.*} + ${w%.*} / 2 + 60)) $((${y2%.*} + 6)) 2" "sleep 1500"; read -r _ x y w3 h3 < <(where)
+  echo "after two clicks: $x $y $w3 $h3"; is "two clicks on the strip make it as large as the screen" [ "$w3 $h3" != "$w $h" ]; look two-clicks
+  "$hand" "click $((${x%.*} + ${w3%.*} / 2 + 60)) $((${y%.*} + 6)) 2" "sleep 1500"; read -r _ x y w3 h3 < <(where)
+  is "and two more as it was: $x $y $w3 $h3" [ "$w3 $h3" = "$w $h" ]
   "$hand" "move 400 500"; strip_as strip-before
   keys "press ctrl+cmd+f" "sleep 3000"; look full-screen
   read -r _ _ _ w3 h3 < <(where); echo "full: $w3 $h3, before: $w $h"
@@ -152,10 +157,57 @@ terminal() {
   is "⌘V pastes into it" until_ 5 test -e "$one/by-paste.txt"
   keys "press cmd+j" "sleep 400" "press cmd+j" "sleep 400" "type echo j > by-j.txt" "press enter"
   is "⌘J hides the terminals and brings them back" until_ 5 test -e "$one/by-j.txt"
-  keys "press cmd+j" "press cmd+=" "press cmd+=" "sleep 500"; look larger
-  keys "press cmd+-" "press cmd+-" "press cmd+-" "sleep 500"; look smaller
-  keys "press cmd+0" "sleep 500"; look usual
-  rm -f "$one"/by-*.txt
+  keys "press cmd+j"; rm -f "$one"/by-*.txt
+}
+zoom() {
+  open_first || return
+  local was; was=$(where)
+  keys "press cmd+p" "type main" "sleep 500" "press enter" "sleep 800" "press cmd+=" "press cmd+=" "sleep 800"; look larger
+  is "⌘= makes the letters larger, and the window stays as it was: $(where)" [ "$(where)" = "$was" ]
+  # The third line, as it is drawn at 120 percent.
+  local x y; read -r _ x y _ _ <<< "$was"
+  keys "click $((${x%.*} + 800)) $((${y%.*} + 78 + 53))" "press cmd+right" "type Z" "press cmd+s" "sleep 600"
+  is "and a click goes where it is seen" until_ 5 has "$one/src/main.rs" "- 1 {Z"
+  keys "press cmd+-" "press cmd+-" "press cmd+-" "sleep 800"; look smaller
+  is "⌘- makes them smaller, and the window stays: $(where)" [ "$(where)" = "$was" ]
+  keys "press cmd+0" "sleep 800"; look usual
+  is "⌘0 is the usual size, and the window stays: $(where)" [ "$(where)" = "$was" ]
+  git -C "$one" checkout -q src/main.rs; sleep 1
+}
+wheel() {
+  open_first || return
+  local x y w h; read -r _ x y w h < <(where)
+  seq -f 'line %g' 1 500 > "$one/long.txt"; sleep 1
+  keys "press cmd+p" "type long" "sleep 500" "press enter" "sleep 800" "move $((${x%.*} + 420)) $((${y%.*} + 300))" "wheel -5" "wheel -5" "wheel -5" "sleep 800"; look wheel
+  keys "click $((${x%.*} + 420)) $((${y%.*} + 200))" "press cmd+left" "type W" "press cmd+s" "sleep 600"
+  echo "after the wheel: $(grep -n W "$one/long.txt")"
+  is "the wheel moves the text" [ "$(grep -n W "$one/long.txt" | cut -d: -f1)" -gt 12 ]
+  keys "pull -600" "sleep 1200"; look two-fingers
+  keys "click $((${x%.*} + 420)) $((${y%.*} + 200))" "press cmd+left" "type T" "press cmd+s" "sleep 600"
+  echo "after two fingers: $(grep -n T "$one/long.txt")"
+  is "two fingers move it too" [ "$(grep -n T "$one/long.txt" | cut -d: -f1)" -gt "$(($(grep -n W "$one/long.txt" | cut -d: -f1) + 10))" ]
+  keys "press cmd+w" "sleep 500"; rm -f "$one/long.txt"
+}
+# What others do in the folder, while the window is open.
+outside() {
+  open_first || return
+  printf new > "$one/brand new.txt"
+  is "a file that somebody else makes comes into the list" until_ 6 says "brand new.txt"
+  mv "$one/brand new.txt" "$one/renamed.txt"
+  is "and has its new name" until_ 6 says "renamed.txt"
+  keys "press cmd+p" "type renamed" "sleep 500" "press enter" "sleep 800"; look renamed
+  printf 'new words' > "$one/renamed.txt"; sleep 2
+  keys "press cmd+down" "type !" "press cmd+s" "sleep 600"
+  is "what others wrote into an open file is there" until_ 5 file_is "$one/renamed.txt" "new words!"
+  keys "type mine"; printf theirs > "$one/renamed.txt"; sleep 2; keys "press cmd+s" "sleep 800"; look both-changed
+  is "what both changed isn't written over without a question" file_is "$one/renamed.txt" theirs
+  keys "press escape" "sleep 300"; rm "$one/renamed.txt"; sleep 2; look taken-away
+  keys "press cmd+w" "sleep 800"; look close-taken-away; keys "press escape" "sleep 300"
+  "$hand" "names $pid" | grep -i "renamed\|save\|close" | head -12
+  # While nobody looks: the sign in the Dock jumps when the agent has ended.
+  keys "press cmd+l" "type Fix the loop" "press enter"; osascript -e 'tell application "Finder" to activate'; sleep 4; look jumps
+  osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
+  command_ "Reject all changes" 800; command_ "New chat" 800
 }
 code() {
   open_first || return
@@ -177,7 +229,8 @@ agent() {
   local first="${rust/len() - 1/len()}"
   is "one accepted change, saved, is in the file, and only that" until_ 5 file_is "$one/src/main.rs" "$first"
   echo "after the first:"; xxd "$one/src/main.rs"
-  keys "press f7" "sleep 300" "press cmd+opt+y" "sleep 500" "press cmd+s" "sleep 1000"
+  # The next change is chosen already.
+  keys "press cmd+opt+y" "sleep 500" "press cmd+s" "sleep 1000"
   local line=$'    println!("{} files", files.len());\n    Ok(())'
   is "and with the second both are" until_ 5 file_is "$one/src/main.rs" "${first/    Ok(())/$line}"
   echo "after the second:"; xxd "$one/src/main.rs"; look both
@@ -266,14 +319,17 @@ finder() {
   local me was kept="$APPDATA" mine="$HOME/added by me"; me=$(id -un); was=$(dscl . -read "/Users/$me" UserShell | awk '{ print $2 }')
   mkdir -p "$mine" "$HOME/added-later"; printf '#!/bin/sh\necho mine\n' > "$mine/only-mine"; printf '#!/bin/sh\necho later\n' > "$HOME/added-later/only-later"; chmod +x "$mine/only-mine" "$HOME/added-later/only-later"
   for f in .zprofile .zshrc; do [ -e "$HOME/$f" ] && cp "$HOME/$f" "$at/$f"; done
-  printf '%s\n' 'export PATH="$HOME/added by me:$PATH"' > "$HOME/.zprofile"; printf '%s\n' 'echo "welcome, this is .zshrc"' 'export PATH="$PATH:$HOME/added-later"' > "$HOME/.zshrc"
+  # The first line is the one that Homebrew asks for.
+  printf '%s\n' 'eval "$(/opt/homebrew/bin/brew shellenv)"' 'export PATH="$HOME/added by me:$PATH"' > "$HOME/.zprofile"; printf '%s\n' 'echo "welcome, this is .zshrc"' 'export PATH="$PATH:$HOME/added-later"' > "$HOME/.zshrc"
   sudo dscl . -create "/Users/$me" UserShell /bin/zsh
   [ "$pid" != 0 ] && runs "$pid" && quit first
   export APPDATA="$at/app-finder"
-  if start finder "$one" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
+  # Through a link, which a language server has to get along with.
+  ln -s "$one" "$at/linked"
+  if start finder "$at/linked" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
     echo "PATH as it is kept: $(cat "$APPDATA/Scarlet/path")"
     keys "press cmd+j" "sleep 3000" "type (ps -o command= -p \$\$; which only-mine only-later git node tsc rust-analyzer; only-mine) > by-zsh.txt 2>&1" "press enter" "sleep 1000"; look zsh; cat "$one/by-zsh.txt"
-    is "the terminal is zsh, as a login shell" has "$one/by-zsh.txt" "-zsh"
+    is "the terminal is zsh, as a login shell" has "$one/by-zsh.txt" "zsh -l"
     for f in only-mine only-later /opt/homebrew/bin/git /opt/homebrew/bin/node /opt/homebrew/bin/tsc; do is "$f is found in the terminal" has "$one/by-zsh.txt" "$f"; done
     keys "press cmd+j" "press cmd+p" "type hey" "sleep 500" "press enter" "sleep 1500"; look server-asks
     "$hand" "on $pid =Start"; sleep 6; look server
@@ -302,11 +358,16 @@ names() {
   export APPDATA="$at/app-names"
   if start names "$three" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
     look names
+    is "the list has the name with its dots" says "Grüße.txt"
+    keys "press ctrl+shift+g" "sleep 1500"; look names-nothing
+    is "what nobody changed is not changed for Git" no says "Grüße.txt"
+    keys "press ctrl+shift+g" "sleep 300"
     keys "press cmd+p" "type grüße" "sleep 600"; look names-found
     keys "press enter" "sleep 800" "type x" "press cmd+s" "sleep 1500"; look names-changed
     is "a name with its dots apart is found, opened and saved" file_is "$three/"$'Gru\xcc\x88\xc3\x9fe.txt' xone
     is "and there is no second file with that name" [ "$(ls "$three" | wc -l)" -eq 3 ]
     keys "press ctrl+shift+g" "sleep 1500"; look names-git
+    is "and then it is" says "Grüße.txt"
     keys "press cmd+l" "type @grü" "sleep 800"; look names-mention
     keys "press escape" "press cmd+a" "press backspace"
     quit names

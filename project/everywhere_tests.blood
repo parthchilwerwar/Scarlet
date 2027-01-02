@@ -39,3 +39,54 @@ test "what the person leaves out of all repositories is left out here, too" {
         }?
     }
 }
+
+test "a name whose marks are stored apart is the one that Git has, as on a Mac both are the same file" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("names") { d =>
+            let (p, apart): (str, str) = (std.sys.Fs.resolve(d)?, "Gru\u{308}\u{df}e.txt")
+            let name = if std.os.target() is .MacOs { "Gr\u{fc}\u{df}e.txt" } else { apart.clone() }
+            let u = "U\u{308}bungen"
+            for (f, t) in [(apart.clone(), "one\n"), ("$u/cafe\u{301}.txt", "two\n"), ("plain.txt", "three\n")] { lay("$p/$f", std.bytes.of_str(t))? }
+            for args in ["init -q", "add -A", "-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm all"] {
+                let c = std.sys.command("git")
+                c.cwd = p.clone()
+                for x in args.split(" ") { c.args.push(x.clone()) }
+                let _ = std.sys.Process.run(c)?
+            }
+            let known = std.sync.Shared.new_mutex(("", ""))
+            defer std.sync.Shared.release_mutex(move known)
+            provide { OwnIgnores([], known.share()) } {
+                let seen: Vec<str> = []
+                assert walk(p, { => true }) { rel, path =>
+                    assert std.sys.Fs.exists(path) ?? false
+                    seen.push(rel.clone())
+                    true
+                }
+                seen.sort()
+                let want = [name.clone(), if std.os.target() is .MacOs { "\u{dc}bungen/caf\u{e9}.txt" } else { "$u/cafe\u{301}.txt" }, "plain.txt"]
+                want.sort()
+                assert seen == want
+                assert state_of(p).map({ move x => x.changes.len() }) == .Some(0)
+                assert standing(p, name) is .File
+                assert std.sys.Fs.resolve("$p/$apart")? == "$p/$name"
+                // Written anew it stays the same file.
+                std.sys.Fs.write_atomic("$p/$name", std.bytes.of_str("one more\n"))?
+                assert std.sys.Fs.list(p)?.len() == 4 && std.sys.Fs.read_text("$p/$apart")? == "one more\n"
+                assert state_of(p).map({ move x => x.changes.map({ c => c.rel.clone() }) }) == .Some([name.clone()])
+            }
+        }?
+    }
+}
+
+/// A disk that takes two names for the same, as a Mac does.
+priv layer AlikeToIt: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat(path.replace("\u{fc}", "u\u{308}"))? }
+    ..
+}
+test "names are turned only where the disk takes both for the same" {
+    provide { std.sys.MemFs } {
+        for f in ["fu\u{308}r", "plain"] { lay("/p/$f", std.bytes.of_str("x"))? }
+        assert named_one_way("/p", std.sys.Fs.list("/p")?).map({ e => e.name.clone() }) == ["fu\u{308}r", "plain"]
+        provide { AlikeToIt } { assert named_one_way("/p", std.sys.Fs.list("/p")?).map({ e => e.name.clone() }) == ["f\u{fc}r", "plain"] }
+    }
+}

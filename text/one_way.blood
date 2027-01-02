@@ -1,0 +1,55 @@
+/// Letters with marks can be written in two ways: "ü" as one character, or as "u" and two dots after it. A Mac takes both for the same name, keeps the
+/// one that it was given, and its own programs write the second; Git's list has the first.
+namespace scarlet.text
+
+/// `s` with each letter and its marks as one character, where there is one for them (Unicode's form C, for what stands in the usual order).
+pub fn in_one_way(s: str) -> str {
+    let some = false
+    for c in s.chars() { if c >= 0x300 && joins(c) { some = true } }
+    if !some { return s.clone() }
+    let out: Vec<std.text.Char> = []
+    // The last one that isn't a mark, and the class of what came after it.
+    let at: Option<u64> = .None
+    let last: u8 = 0
+    for c in s.chars() {
+        let class = class_of(c)
+        if at is .Some(i) { if (i + 1 == out.len() || (last != 0 && last < class)) { if together(out[i], c) is .Some(one) {
+            out[i] = one
+            continue
+        } } }
+        if class == 0 { at = .Some(out.len()) }
+        last = class
+        out.push(c)
+    }
+    let t = ""
+    for c in out { t.push_char(c) }
+    t
+}
+
+/// Whether it may become one with what stands before it. Most of what is written is decided by the first look.
+priv fn joins(c: u32) -> bool {
+    if (c >= 0x370 && c < 0x653) || (c >= 0x3100 && c < 0x11000) { return false }
+    if c >= 0x1161 && c <= 0x11c2 { return true }
+    for (m, _, _) in MARKS { if m == c { return true } }
+    false
+}
+priv fn class_of(c: u32) -> u8 {
+    if c < 0x300 { return 0 }
+    for (m, class, _) in MARKS { if m == c { return class } }
+    0
+}
+priv fn together(a: std.text.Char, b: std.text.Char) -> Option<std.text.Char> {
+    // The signs of Korean are counted out.
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 { return std.text.Char.check(0xac00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28) }
+    if a >= 0xac00 && a < 0xd7a4 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b < 0x11c3 { return std.text.Char.check(a + (b - 0x11a7)) }
+    for (m, _, all) in MARKS { if m == b {
+        let from = false
+        let n: u64 = 0
+        for c in all.chars() {
+            if from { return .Some(c) }
+            from = n % 2 == 0 && c == a
+            n += 1
+        }
+    } }
+    .None
+}

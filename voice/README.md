@@ -44,6 +44,8 @@ fetch it again), `language` (the file doesn't have it) or `other`.
 - The microphone opens before the speech file is loaded, so `text` can come a moment after `listening`, but no word is lost.
 - Newer versions of Windows ask the person when a program opens the microphone for the first time, and they will see the name of this program, not
   Scarlet's. It waits up to 30 s for Windows to open it; everywhere else 5 s.
+- macOS asks, too, and in the name of whoever started this program: "Scarlet" would like to use the microphone, with the sentence from its `Info.plist`.
+  It waits up to 120 s for the answer. A "no" can be taken back under System Settings, Privacy & Security, Microphone.
 
 ## Build and try
 
@@ -56,12 +58,13 @@ voice/test.sh PROGRAM FILES                   the real program: sound files, a p
 python3 -I voice/list-models.py --unpack      makes models.json again
 ```
 
-`test.sh` also takes the Windows program if Wine is there. `.github/workflows/voice.yml` builds and tries it on a real Windows.
+`test.sh` also takes the Windows program if Wine is there. `.github/workflows/voice.yml` builds and tries it on a real Windows and on a real Mac. Nobody
+presses "Allow" there, so the microphone of a Mac is tried by `tools/try-mac.sh`, in Scarlet's window.
 
 | File | Holds |
 |---|---|
 | `src/main.rs` | the four threads, the lines in and out, every way to end |
-| `src/mic/` | the microphone: PulseAudio or ALSA, looked for while it runs; `waveIn` on Windows |
+| `src/mic/` | the microphone: PulseAudio or ALSA, looked for while it runs; `waveIn` on Windows, an audio queue on a Mac |
 | `src/sound.rs` | what was heard and isn't recognised yet, and the level |
 | `src/resample.rs`, `src/wav.rs` | any rate to 16,000 a second; sound files |
 | `src/text.rs`, `src/json.rs` | words to text, names to words; the little JSON |

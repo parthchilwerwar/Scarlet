@@ -141,6 +141,14 @@ For Windows 10 and 11, 64-bit. Download, unpack, start.
 On the first start Windows asks you to confirm a program that is new to it: choose **More info**, then **Run anyway**.
 `SHA256SUMS.txt` in the zip has the checksum of every file.
 
+### Mac
+
+For macOS 15 and later, on a Mac with one of Apple's own processors (M1 and newer).
+
+Open the newest successful run of the [Mac build](https://github.com/parthchilwerwar/Scarlet/actions/workflows/macos.yml?query=is%3Asuccess), download
+`scarlet-mac-arm64` under **Artifacts**, signed in to GitHub, and pull Scarlet from the disk image in it into **Applications**.
+On the first start macOS says that it can't check who made it: open **System Settings**, **Privacy & Security**, and press **Open Anyway** beside Scarlet.
+
 ### Linux
 
 Built from source on Ubuntu 24.04, x86-64. The first command gets Blood, Clang, the graphics library and the fonts. It also prints an
@@ -182,12 +190,13 @@ A guest is your own program and follows its own rules, which the panel says at t
 - **Secrets stay with you.** `.env`, key files and everything Git ignores stay on your computer, unless you attach them yourself with `@`.
 - **Your voice stays here.** Speech becomes text on your computer, and the microphone is on only while you see it.
 - **The agent has one place to look:** the project you opened. It writes and runs only what you said yes to.
-- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, Linux in the keyring when `secret-tool` is there. Scarlet never hands it to the commands that its agent runs.
+- **Your key is kept apart from your projects.** Windows holds it in its Credential Manager, a Mac in its Keychain, Linux in the keyring when `secret-tool` is there. Scarlet never hands it to the commands that its agent runs.
 - **A project speaks only when you let it.** Its instructions count after your yes, and Scarlet's own rules always come first.
 
 ## Keyboard shortcuts
 
-**Ctrl+Shift+P** lists every command with its keys. These are the ones to know first:
+**Ctrl+Shift+P** lists every command with its keys. On a Mac press **⌘** instead of Ctrl and **⌥** instead of Alt: ⌘P, ⇧⌘P, ⌘L. The few that are others
+there stand [below](#on-a-mac). These are the ones to know first:
 
 | Keys | What they do |
 |---|---|
@@ -240,6 +249,25 @@ A guest is your own program and follows its own rules, which the panel says at t
 
 </details>
 
+<details id="on-a-mac">
+<summary><b>What is different on a Mac</b></summary>
+
+| Keys on a Mac | What they do |
+|---|---|
+| ⌃`` ` `` or ⌘J, ⌃⇧`` ` `` | Terminals, a new one |
+| ⌘G, ⇧⌘G | Find next, find previous |
+| ⌥⌘F | Replace in the file |
+| ⌃G | Go to a line |
+| ⌃⇧G | Git changes |
+| ⇧⌘Z | Redo |
+| ⌃⇧F, ⌃⇧H | Format the file, what this is |
+| ⌃Tab, ⌃⇧Tab, ⌃Space | Next tab, previous tab, completion |
+| ⌘ and ⌥ with arrows and ⌫ | The line and the word, as in every program of a Mac |
+
+In the terminal ⌃ belongs to the program there, so ⌃C ends it. ⌘C copies, ⌘V pastes, ⌘F finds and ⌘K clears.
+
+</details>
+
 ## Language servers
 
 Scarlet works with the ones you already have, and finds them by itself:
@@ -250,14 +278,14 @@ Scarlet works with the ones you already have, and finds them by itself:
 | TypeScript, JavaScript | `npm install -g typescript` (version 7 or later) |
 | Python | `npm install -g pyright`, and `pip install ruff` for formatting |
 | Go | `go install golang.org/x/tools/gopls@latest` |
-| C, C++ | `sudo apt install clangd`, or on Windows `winget install -e --id LLVM.clangd` |
+| C, C++ | `sudo apt install clangd`, on Windows `winget install -e --id LLVM.clangd`, on a Mac `brew install llvm` and its folder in your PATH |
 
 A language server can run code from the folder it works in, so the first start in each folder is your decision: Scarlet asks you.
 
 ## How it is built
 
 Scarlet is one native program, about 57,000 lines of Blood, a third of them tests. It draws its own window with the graphics card, through Direct3D 12 on
-Windows and Vulkan on Linux.
+Windows, Vulkan on Linux and Metal on a Mac.
 
 | Part | Built with |
 |---|---|
@@ -267,6 +295,7 @@ Windows and Vulkan on Linux.
 | Git, terminals, watching files | Blood's `git`, `pty`, `ui.terminal` and `watch` |
 | Replies in Markdown, language servers, guests | Blood's `md` and `jsonrpc` |
 | Folder window, key store and notices on Windows | A few small C files that call Windows itself |
+| The same and the menus on a Mac | A few small Objective-C and C files that call macOS itself |
 
 The code is in layers, and each may only use the ones above it:
 

@@ -1,6 +1,6 @@
 // mac-hand STEP...: a hand for `tools/try-mac.sh`. It presses keys and the mouse as a person would, through the system and not
 // through the program that is tried.      clang -O2 -Wall -framework ApplicationServices -framework Carbon -o mac-hand tools/mac-hand.c
-//   "press cmd+shift+p"  "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"
+//   "press cmd+shift+p"  "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "pull DY [DX]": two fingers
 //   "sleep MS"     "keyboard com.apple.keylayout.German"
 //   "window PID"   says where the largest window of that program is: its number, X, Y, width, height
 //   "on PID TEXT"  clicks in the middle of what a screen reader finds with that in its name ("=TEXT": that is its name); "names PID" says all that it finds
@@ -75,16 +75,25 @@ static void click(double x, double y, int times) {
     mouse(kCGEventMouseMoved, x, y, kCGMouseButtonLeft, 0);
     for (int j = 1; j <= times; j++) { mouse(kCGEventLeftMouseDown, x, y, kCGMouseButtonLeft, j); mouse(kCGEventLeftMouseUp, x, y, kCGMouseButtonLeft, j); }
 }
-// Chooses another keyboard, as in the menu at the top of the screen.
+// Chooses another keyboard, as in the menu at the top of the screen. One that is a part of another program for writing needs that, too.
 static int keyboard(const char *name) {
+    CFArrayRef every = TISCreateInputSourceList(NULL, true);
+    for (CFIndex i = 0; every != NULL && i < CFArrayGetCount(every); i++) {
+        TISInputSourceRef s = (TISInputSourceRef)CFArrayGetValueAtIndex(every, i);
+        char one[300] = "";
+        CFStringGetCString(TISGetInputSourceProperty(s, kTISPropertyInputSourceID), one, sizeof one, kCFStringEncodingUTF8);
+        if (strncmp(name, one, strlen(one)) == 0) { OSStatus e = TISEnableInputSource(s); printf("%s: %d\n", one, (int)e); }
+    }
+    usleep(500000);
     CFStringRef id = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
     const void *k[] = {kTISPropertyInputSourceID}, *v[] = {id};
     CFDictionaryRef want = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFArrayRef all = TISCreateInputSourceList(want, true);
     if (all == NULL || CFArrayGetCount(all) == 0) return 0;
     TISInputSourceRef s = (TISInputSourceRef)CFArrayGetValueAtIndex(all, 0);
-    TISEnableInputSource(s);
-    return TISSelectInputSource(s) == noErr;
+    OSStatus e = TISSelectInputSource(s);
+    if (e != noErr) printf("%s can't be chosen: %d\n", name, (int)e);
+    return e == noErr;
 }
 static CFTypeRef part_of(AXUIElementRef e, CFStringRef what) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, what, &v) == kAXErrorSuccess ? v : NULL; }
 static int words_of(AXUIElementRef e, CFStringRef what, char *out, size_t n) {
@@ -169,6 +178,14 @@ int main(int n, char **v) {
         } else if (sscanf(v[i], "wheel %lf %lf", &a, &b) >= 1) {
             CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, (int32_t)a, (int32_t)b);
             post(e);
+        } else if (sscanf(v[i], "pull %lf %lf", &a, &b) >= 1) {
+            // Begins, goes on, ends: as the system tells it of a trackpad.
+            for (int j = 0; j <= 10; j++) {
+                CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, j == 10 ? 0 : (int32_t)(a / 10), j == 10 ? 0 : (int32_t)(b / 10));
+                CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
+                CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, j == 0 ? 1 : j == 10 ? 4 : 2);
+                post(e);
+            }
         } else ok = 0;
         if (!ok) { fprintf(stderr, "mac-hand: %s\n", v[i]); return 1; }
     }

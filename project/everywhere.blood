@@ -12,7 +12,34 @@ pub layer OwnIgnores(move env: Vec<str>, move known: std.sync.Shared<std.sync.Mu
         if !path.starts_with(EVERYWHERE) { return std.sys.Fs.read_link(path)? }
         ignores_for(path[EVERYWHERE.len()..].clone(), env, known)
     }
+    /// On a Mac every name is given in one way, as Git does it. Otherwise a file that wasn't touched would be a new one and a missing one to Git, and
+    /// nobody would find it by typing its name.
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let all = std.sys.Fs.list(dir)?
+        if std.os.target() is .MacOs { named_one_way(dir, all) } else { all }
+    }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        let out = std.sys.Fs.resolve(path)?
+        if std.os.target() is .MacOs { one_way_if_there(out) } else { out }
+    }
     ..
+}
+
+/// The names that a folder holds, in one way.
+fn named_one_way(dir: str, move all: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let had: std.Set<str> = std.Set.new()
+    for i in 0..all.len() {
+        let one = scarlet.text.in_one_way(all[i].name)
+        if one == all[i].name { continue }
+        if had.is_empty() { for e in all { had.insert(e.name.clone()) } }
+        if !had.contains(one) { all[i].name = title_of(one_way_if_there(in_dir(dir, all[i].name))) }
+    }
+    all
+}
+/// A disk of another system may tell the two ways apart. Then a name stays as it is there.
+priv fn one_way_if_there(path: str) -> str needs { std.sys.Fs } {
+    let one = scarlet.text.in_one_way(path)
+    if one == path || (try std.sys.Fs.lstat(one)).ok().is_none() { path.clone() } else { one }
 }
 
 /// Git's settings that are read here: the person's two files, or the one that the environment names, and what is set for the computer and for this repository.

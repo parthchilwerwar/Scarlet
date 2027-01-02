@@ -102,6 +102,12 @@ fn whole_of(was: ui.Size, w: f32, h: f32, zoom: u32) -> ui.Size {
 /// content, so that is undone: what shrinks it comes first, for what grows it beyond the screen would be cut.
 fn zoom_window(mut w: ui.Window, was: u32, to: u32, whole: ui.Size) needs { ui.WindowHost } {
     let k = to.to_f32() / 100.0
+    // On a Mac the toolkit leaves a window as large as it is, and tells the new size itself.
+    if std.os.target() is .MacOs {
+        let _ = w.set_ui_scale(to.to_u64() * 10)
+        let _ = w.set_min_size(WINDOW_MIN.w / k, WINDOW_MIN.h / k)
+        return
+    }
     let (pw, ph) = (std.f32.round(whole.w / k).to_u32(), std.f32.round(whole.h / k).to_u32())
     if to < was { let _ = w.set_ui_scale(to.to_u64() * 10) } else { let _ = w.set_min_size(WINDOW_MIN.w / k, WINDOW_MIN.h / k) }
     w.set_logical_size(pw, ph)

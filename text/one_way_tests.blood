@@ -1,0 +1,36 @@
+namespace scarlet.text
+
+test "a letter and its marks become one character, as Unicode has it, and nothing else changes" {
+    // Taken from Python's `unicodedata`.
+    for (apart, one) in [
+        ("Gru\u{308}\u{df}e.txt", "Gr\u{fc}\u{df}e.txt")
+        ("U\u{308}bung", "\u{dc}bung")
+        ("cafe\u{301}", "caf\u{e9}")
+        ("Vie\u{323}\u{302}t Nam", "Vi\u{1ec7}t Nam")
+        ("A\u{30a}ngstro\u{308}m", "\u{c5}ngstr\u{f6}m")
+        ("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} \u{1111}\u{1161}\u{110b}\u{1175}\u{11af}.txt", "\u{d55c}\u{ae00} \u{d30c}\u{c77c}.txt")
+        ("\u{30ab}\u{3099}\u{30a4}\u{30c8}\u{3099}", "\u{30ac}\u{30a4}\u{30c9}")
+        ("\u{3a9}\u{3bc}\u{3b5}\u{301}\u{3b3}\u{3b1} \u{3c9}\u{314}\u{342}\u{345}", "\u{3a9}\u{3bc}\u{3ad}\u{3b3}\u{3b1} \u{1fa7}")
+        ("\u{438}\u{306} \u{435}\u{308}", "\u{439} \u{451}")
+        ("s\u{323}\u{307}", "\u{1e69}")
+        ("nai\u{308}ve e\u{301}\u{301}", "na\u{ef}ve \u{e9}\u{301}")
+    ] { assert in_one_way(apart) == one && in_one_way(one) == one }
+    for x in ["", "plain.txt", "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}", "\u{1f44b}\u{1f3fd}", "\u{915}\u{93c}", "\u{4f60}\u{597d}", "a\u{305}\u{301}", "\u{301}a", "\u{d55c}\u{ae00}", "\u{2018}e\u{2019}"] { assert in_one_way(x) == x }
+    // Each of them, one by one.
+    let n: u64 = 0
+    for (mark, _, all) in MARKS {
+        let before: Option<std.text.Char> = .None
+        for c in all.chars() {
+            if before is .Some(a) {
+                let (apart, one) = ("", "")
+                apart.push_char(a)
+                apart.push_char(std.text.Char(mark))
+                one.push_char(c)
+                assert in_one_way(apart) == one
+                before = .None
+                n += 1
+            } else { before = .Some(c) }
+        }
+    }
+    assert n == 941
+}
