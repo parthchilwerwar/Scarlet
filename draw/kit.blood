@@ -266,7 +266,11 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
                 v.key(ch('l'), ui.Mods { cmd: true }, .Chat(.Go))
                 v.stack("keys", ui.Box { h: px(1.0) }) { v =>
                     unseen(mut v, "b", "Type to write to the agent", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
-                    v.on_input { move e => if e.kind is .Text { text } { .Send(.Chat(.Type(text.clone()))) } else { .Pass } }
+                    v.on_input { move e => match e.kind {
+                        .Text { text } => .Send(.Chat(.Type(text.clone())))
+                        .Key { key: .Space, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => .Send(.Chat(.Type(" ")))
+                        _ => .Pass
+                    } }
                 }
             } }
             for i in first..end {
