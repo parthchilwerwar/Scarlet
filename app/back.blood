@@ -157,6 +157,8 @@ fn State.heard_way(mut s: State, path: str, words: str) -> bool {
     if s.back_dir().is_empty() || path != project.in_dir(s.back_dir(), "way") { return false }
     if s.back_to.read { return true }
     s.back_to.read = true
+    // What happened while it was read has to be written with it.
+    if !s.back_to.legs.is_empty() { s.back_to.changed = true }
     let t = (try std.json.decode<Trail>(words)).ok() ?? return true
     if t.scarlet != 1 { return true }
     let now = std.mem.replace(mut s.back_to.legs, t.legs.clone())
@@ -268,7 +270,8 @@ fn State.tend_back(mut s: State) {
             s.add_turn(Turned { rel: rel.clone(), act: if new { "came" } else { "text" }, was: a, now: b, mute })
         }
     }
-    if !s.back_to.changed { return }
+    // As long as the old way isn't read, writing the new one would be the end of it.
+    if !s.back_to.changed || !s.back_to.read { return }
     s.back_to.changed = false
     let first = s.back_to.legs.len() == 1
     let old = s.thin_back()

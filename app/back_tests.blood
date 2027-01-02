@@ -201,6 +201,31 @@ test "the way is kept beside the chats, without secrets, and is there after a ne
     }
 }
 
+test "a change that is accepted right after a new start, before the old way is read, leaves it whole" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        let before = all_files()
+        k.round("Tidy up", [read("c.rs"), edit("c.rs", "c2\n", "C2\n"), del_file("old.rs")])
+        for last in ["c4", "c5"] {
+            let s = State { shelf: "/home/app" }
+            s.chat.service.model = "m"
+            k = Desk { r: rig(move s), d: project.Disk {} }
+            k.does(.Open("/p"))
+            // The disk is slow: nothing is known of the way yet.
+            k.r.s.back_to = Back {}
+            k.round("And $last", [read("c.rs"), edit("c.rs", "$last\n", "${last.upper()}\n")])
+        }
+        assert on_disk("/p/c.rs") == "c1\nC2\nc3\nC4\nC5\n"
+        let s = State { shelf: "/home/app" }
+        k = Desk { r: rig(move s), d: project.Disk {} }
+        k.does(.Open("/p"))
+        k.back_at("Tidy up")
+        assert k.would() == "c.rs: +3 −3\nold.rs: comes back\n"
+        k.goes(.Do(.Both))
+        assert all_files() == before
+    }
+}
+
 test "the list goes by keys, says what commands did, and waits for a busy agent" {
     provide { std.sys.MemFs } {
         let k = back_desk()?

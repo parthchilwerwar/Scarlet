@@ -66,6 +66,20 @@ test "another branch is chosen from the list, and what is open changes with it" 
             g.settle()
             assert g.note() == "" && g.branches() == "none"
             assert g.branch() == "main" && g.k.text() == "one\ntwo\nthree\nfour\n" && !g.k.r.s.tabs.any({ t => t.gone })
+            // Enter before the list is there waits for it, and no longer when another one is chosen meanwhile.
+            g.k.r.ctrl_shift('b')
+            g.k.r.hit(.Enter)
+            assert g.branches() == "Asking Git"
+            g.settle()
+            assert g.branches() == "none" && g.branch() == "other"
+            g.k.r.ctrl_shift('b')
+            g.k.r.hit(.Enter)
+            g.k.r.hit(.Down)
+            g.settle()
+            assert g.branches() == "other main*"
+            g.k.r.hit(.Enter)
+            g.settle()
+            assert g.branch() == "main"
             // What isn't saved would be lost, or would hide what is new.
             g.k.type_in("zero ")
             g.k.r.ctrl_shift('b')

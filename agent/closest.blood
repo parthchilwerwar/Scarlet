@@ -170,7 +170,7 @@ priv struct Slips { words: Vec<(str, str)> = [], ends: Vec<u64> = [] }
 priv fn slips_in(o: Vec<Line>, l: Vec<Line>, at: u64, text: str) -> Option<Slips> {
     let out = Slips {}
     let small = std.text.ascii_lower_str(text)
-    let (sure, rows) = (0u64, 0u64)
+    let (sure, rows, most) = (0u64, 0u64, 1 + o.len() / 8)
     for k in 0..o.len() {
         let (a, b) = (o[k].key.clone(), l[at + k].key.clone())
         if a == b {
@@ -178,6 +178,7 @@ priv fn slips_in(o: Vec<Line>, l: Vec<Line>, at: u64, text: str) -> Option<Slips
             continue
         }
         rows += 1
+        if rows > most { return .None }
         let (x, y) = (tokens_of(a), tokens_of(b))
         if x.len() + 1 == y.len() && is_end(y[y.len() - 1]) {
             let _ = y.pop() ?? ""
@@ -192,12 +193,15 @@ priv fn slips_in(o: Vec<Line>, l: Vec<Line>, at: u64, text: str) -> Option<Slips
                 sure += x[i].len()
                 continue
             }
-            if !is_slip(x[i], y[i], small) { return .None }
+            // For each of them the whole text is looked through.
+            if out.words.len() >= SLIPS_MOST || !is_slip(x[i], y[i], small) { return .None }
             if !out.words.any({ w => w.0 == x[i] }) { out.words.push((x[i].clone(), y[i].clone())) }
         }
     }
-    if rows > 1 + o.len() / 8 || sure < 16 { .None } else { .Some(out) }
+    if sure < 16 { .None } else { .Some(out) }
 }
+/// More words than these are no slips of the pen.
+const SLIPS_MOST: u64 = 20
 
 /// The place in `text` that `old` means, and what comes there when `new` was meant to stand for it. Both have "\n" only, and `old` is
 /// not in the text letter for letter.
@@ -426,6 +430,14 @@ priv fn righted(line: str, slips: Vec<(str, str)>) -> str {
     out
 }
 
+/// The different words and signs of a line that count.
+priv fn signs_of_row(key: str, counts: |str| -> bool) -> std.Map<str, bool> {
+    let out: std.Map<str, bool> = std.Map.new()
+    for w in tokens_of(key) { if counts(w) { let _ = out.put(w.clone(), true) } }
+    out
+}
+/// Of a longer line this much tells where it stands.
+const LOOKED_AT: u64 = 1000
 /// So much of the file is shown to a model that got it wrong.
 const SHOWN_LINES: u64 = 40
 const SHOWN_MOST: u64 = 3000
@@ -436,17 +448,9 @@ priv fn shown(text: str, l: Vec<Line>, o: Vec<Line>) -> std.Result<Place, Refusa
     if words.is_empty() { return .Err(.Missing) }
     let m = std.num.min(o.len(), l.len())
     let hits: Vec<u64> = []
-    for r in l {
-        let seen: Vec<str> = []
-        for w in tokens_of(r.key) { if words.contains_str(w) && !seen.contains(w) { seen.push(w.clone()) } }
-        hits.push(seen.len())
-    }
+    for r in l { hits.push(signs_of_row(r.key, { w => words.contains_str(w) }).len()) }
     let all: u64 = 0
-    for r in o {
-        let seen: Vec<str> = []
-        for w in tokens_of(r.key) { if w.len() > 1 && !seen.contains(w) { seen.push(w.clone()) } }
-        all += seen.len()
-    }
+    for r in o { all += signs_of_row(r.key, { w => w.len() > 1 }).len() }
     let (now, best, at) = (0u64, 0u64, 0u64)
     for i in 0..l.len() {
         now += hits[i]
@@ -458,13 +462,14 @@ priv fn shown(text: str, l: Vec<Line>, o: Vec<Line>) -> std.Result<Place, Refusa
     }
     if best * 2 <= all { return .Err(.Missing) }
     // Of the places around it the one where the same words are in the same lines.
-    let (near, here) = (at, 0u64)
-    for i in near - std.num.min(near, std.num.min(m, 50))..std.num.min(near + std.num.min(m, 50) + 1, l.len() - m + 1) {
+    let (near, here, side, high) = (at, 0u64, std.num.min(m, 50), std.num.min(m, SHOWN_LINES))
+    let (from, to) = (near - std.num.min(near, side), std.num.min(near + side + 1, l.len() - m + 1))
+    let (mine, have): (Vec<Vec<str>>, Vec<std.Map<str, bool>>) = ([], [])
+    for k in 0..high { mine.push(tokens_of(o[k].key[0..o[k].key.floor_char_boundary(LOOKED_AT)])) }
+    for i in from..to - 1 + high { have.push(signs_of_row(l[i].key, { _w => true })) }
+    for i in from..to {
         let n: u64 = 0
-        for k in 0..std.num.min(m, SHOWN_LINES) {
-            let have = tokens_of(l[i + k].key)
-            for w in tokens_of(o[k].key) { if have.contains(w) { n += 1 } }
-        }
+        for k in 0..high { for w in mine[k] { if have[i - from + k].contains_str(w) { n += 1 } } }
         if n > here {
             here = n
             at = i

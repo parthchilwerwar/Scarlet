@@ -113,8 +113,8 @@ test "about many files the same is said as about each, and every folder is liste
                 std.sys.Fs.make_dir_all("$d/${folder_of(f)}")?
                 std.sys.Fs.write("$d/$f", std.bytes.of_str(t))?
             }
-            std.sys.Fs.symlink("in", "$d/way")?
-            std.sys.Fs.symlink("a", "$d/link")?
+            // Windows doesn't let everybody make links.
+            let linked = (try std.sys.Fs.symlink("in", "$d/way")).ok().is_some() && (try std.sys.Fs.symlink("a", "$d/link")).ok().is_some()
             let all = ["in/a", "in/own", "in/b.log", "in/deep/c", "in/deep", "B", "a", "b", "ab", "ä", "å", "a/x", "gone/x", "gone/y", "new/y", "new/y.log", "way/a", "link", ".git/config", "in/.GIT", "", "in/", "../x"]
             let n = std.sync.Shared.new_mutex(0u64)
             defer std.sync.Shared.release_mutex(move n)
@@ -127,7 +127,7 @@ test "about many files the same is said as about each, and every folder is liste
                     for x in all { many.push(v.standing(x)) }
                 }
             }
-            assert one == many && one[0] is .File && one[1] is .Hidden && one[4] is .Folder && one[16] is .Link
+            assert one == many && one[0] is .File && one[1] is .Hidden && one[4] is .Folder && (!linked || one[16] is .Link)
             // The folder itself, `in`, `in/deep` and `gone`.
             let count: u64 = n.with_mutex { mut x => x }
             assert count <= 6

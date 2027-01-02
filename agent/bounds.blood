@@ -26,7 +26,13 @@ pub fn asks_in_words(text: str) -> bool {
     if call.is_empty() {
         // Nothing but JSON, perhaps in a fence, with a name and what goes with it.
         call = t.clone()
-        if t.starts_with("```") { call = t[(try std.text.find(t, "\n")).ok() ?? 0..t.len() - 3].trim().clone() }
+        if t.starts_with("```") {
+            let from = (try std.text.find(t, "\n")).ok() ?? return false
+            // Small models forget the end of the fence.
+            let to = if t.ends_with("```") { t.len() - 3 } else { t.len() }
+            if from > to { return false }
+            call = t[from..to].trim().clone()
+        }
         if !(call.starts_with("{") || call.starts_with("[")) || !(call.contains("\"arguments\"") || call.contains("\"parameters\"")) { return false }
     }
     TOOLS.any({ n => call.contains("\"$n\"") || call.contains("=$n>") || call.contains("[TOOL_CALLS]$n") || call.contains("call:$n") })

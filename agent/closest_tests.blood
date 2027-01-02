@@ -108,6 +108,12 @@ test "the search doesn't take long, whatever it is given" {
     for i in 0u64..10_000 { rows.push("    case ${i * 7919 % 10_007}: return first_value_of(table, ${i * 31 % 97});\n") }
     let odd = rows[0..2000].clone().replace("first_value_of", "first_valeu_of")
     assert replaced(rows, odd, "x") is .Err(_)
+    // A bundle of a few lines that are very long, with many words, and a long piece of it that is wrong in many places.
+    let words: str = ""
+    for i in 0u64..37_000 { words.push("w${i * 7919 % 40_009}=f(${i % 89});") }
+    let bundle = "$words\n$words\nend()\n"
+    assert bundle.len() > 900_000 && bundle.len() < 1_000_000
+    assert replaced(bundle, "${words[0..200_000].clone().replace("f(7)", "g(8)")}\nend()", "x") is .Err(_) && replaced(bundle, words[300_000..400_000].clone().replace("w1", "v1"), "x") is .Err(_) && replaced(bundle, words.replace(";w3", ";\nw3"), "x") is .Err(_)
     // A file that is larger still: only what is there letter for letter.
     let huge = "let a = 1\n".repeat(120_000)
     assert replaced("${huge}let counter = 2\n", "let  counter = 2", "let counter = 3") == .Err(.Missing) && replaced("${huge}let counter = 2\n", "let counter = 2", "let counter = 3") is .Ok(_)

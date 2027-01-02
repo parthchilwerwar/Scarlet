@@ -33,6 +33,8 @@ priv fn Pair.stands_in(p: Pair, at: str, mut e: Eye) -> str needs { std.sys.Fs, 
     let .Some(r) = e.state("${p.dir}/$at", p.env) else { return "none" }
     "${r.branch}${if r.alone { " alone" } else { "" }}${if r.halfway is .Some(h) { " ${"$h".replace("Halfway.", "")}" } else { "" }}${if r.away is .Some(a) { " ${a.name} +${a.ahead} -${a.behind}${if a.gone { " gone" } else { "" }}" } else { "" }}${if r.target is .Some(t) { " > ${t.remote}${if t.new { " new" } else { "" }}${if t.ahead == (if r.away is .Some(a) { a.ahead } else { 0 }) { "" } else { " +${t.ahead}" }}" } else if !r.remote.is_empty() { " ? ${r.remote}" } else { "" }}"
 }
+/// As it is written in a command and in Git's settings: there `\` stands for something else.
+fn slashed(path: str) -> str { path.replace("\\", "/") }
 priv fn pair(dir: str) -> Pair needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let env: Vec<str> = []
     for (k, v) in std.sys.Env.vars() { if !k.is_empty() && !k.starts_with("GIT_") && !k.starts_with("LC_") && k != "LANG" { env.push("$k=$v") } }
@@ -332,7 +334,7 @@ test "a repository that is only looked at runs nothing of its own" {
         std.r#test.with_temp_dir("branches") { dir =>
             let p = pair(dir)?
             // It says that it holds only a part, a piece is missing, and a program of its own is set to fetch it.
-            for (k, v) in [("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.uploadpack", "touch $dir/ran; false"), ("remote.origin.url", "../far.git"), ("core.fsmonitor", "touch $dir/ran"), ("core.pager", "touch $dir/ran"), ("protocol.file.allow", "always"), ("attr.tree", "refs/remotes/origin/main")] { p.git("a", ["config", k.clone(), v.clone()]) }
+            for (k, v) in [("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.uploadpack", "touch ${slashed(dir)}/ran; false"), ("remote.origin.url", "../far.git"), ("core.fsmonitor", "touch ${slashed(dir)}/ran"), ("core.pager", "touch ${slashed(dir)}/ran"), ("protocol.file.allow", "always"), ("attr.tree", "refs/remotes/origin/main")] { p.git("a", ["config", k.clone(), v.clone()]) }
             p.puts("a/.git/refs/remotes/origin/main", "${"1".repeat(40)}\n")?
             p.puts("a/one.txt", "one\r\n")?
             let e = Eye.new()
@@ -345,7 +347,7 @@ test "a repository that is only looked at runs nothing of its own" {
             p.git("a", ["update-index", "--fsmonitor"])
             p.git("a", ["status"])
             std.sys.Fs.remove("$dir/ran")?
-            for (k, v) in [("fetch.bundleURI", "https://127.0.0.1:1/x"), ("http.sslCert", "none"), ("http.sslCertPasswordProtected", "true"), ("credential.helper", "!touch $dir/ran; false"), ("core.askPass", "touch $dir/ran")] { p.git("a", ["config", k.clone(), v.clone()]) }
+            for (k, v) in [("fetch.bundleURI", "https://127.0.0.1:1/x"), ("http.sslCert", "none"), ("http.sslCertPasswordProtected", "true"), ("credential.helper", "!touch ${slashed(dir)}/ran; false"), ("core.askPass", "touch ${slashed(dir)}/ran")] { p.git("a", ["config", k.clone(), v.clone()]) }
             p.puts("a/.gitattributes", "* text=auto\n")?
             e = Eye.new()
             let _ = p.stands(mut e)
@@ -365,7 +367,7 @@ test "a folder that is a repository without a .git is left alone: it can lie in 
             p.git("a", ["init", "-q", "--bare", "sub"])
             p.git("a/sub", ["config", "core.bare", "false"])
             p.git("a/sub", ["config", "core.worktree", "."])
-            p.git("a/sub", ["config", "filter.x.clean", "touch $dir/ran; cat"])
+            p.git("a/sub", ["config", "filter.x.clean", "touch ${slashed(dir)}/ran; cat"])
             p.puts("a/sub/.gitattributes", "*.txt filter=x\n")?
             p.puts("a/sub/new.txt", "new\n")?
             for d in [Deed.Stage(["new.txt"]), Deed.Unstage(["new.txt"]), Deed.Commit("x")] { assert act("$dir/a/sub", d, p.env) == BARE }
@@ -384,7 +386,7 @@ test "a program that a repository names for finding changes is not run, also whe
             // Of this file only Git can say whether it changed: it was turned on its way in.
             p.puts("a/one.txt", "one\r\n")?
             p.git("a", ["-c", "core.autocrlf=true", "add", "one.txt"])
-            p.git("a", ["config", "core.fsmonitor", "touch $dir/ran"])
+            p.git("a", ["config", "core.fsmonitor", "touch ${slashed(dir)}/ran"])
             assert !std.sys.Fs.exists("$dir/ran")?
             let e = Eye.new()
             let all = e.answer(.Look { no: 1, root: p.a(), sure: true }, p.env)
