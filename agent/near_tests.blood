@@ -26,6 +26,23 @@ test "silence after the connection is not the same as no connection" {
     }? }
 }
 
+test "the last words of curl are waited for, also on a busy computer" {
+    // A shell that plays curl: its output ends at once, and only later it says why.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        for (words, quiet) in [("Operation too slow. Less than 1 bytes/sec transferred the last 600 seconds", true), ("Connection timed out after 20000 milliseconds", false)] {
+            let cmd = std.sys.command("/bin/sh")
+            cmd.args = ["-c", "exec 1>&-; sleep 0.3; echo 'curl: (28) $words' >&2; exit 28"]
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            let out = std.bytes.Bytes.new()
+            let n = (try child.read_stdout_some(mut out)).ok()
+            let gone = ended_how(move child)
+            assert n is .Some(0)
+            if quiet { assert gone is .Quiet } else { assert gone is .Lost(28) }
+        }
+    }
+}
+
 test "each way to fail says what happened" {
     let none = ""
     for (gone, t) in [(Gone.Lost(6), Trouble.NoHost), (.Lost(7), .NoServer), (.Lost(28), .Mute), (.Quiet, .Quiet(10)), (.Lost(52), .Hung), (.Lost(56), .Hung), (.Ended, .Hung), (.Lost(60), .NotSafe), (.Lost(3), .BadUrl), (.Lost(23), .Odd(23)), (.Lost(1), .Server(0, "What came back is not a reply."))] {
