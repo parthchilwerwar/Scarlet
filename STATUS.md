@@ -109,6 +109,7 @@ Known and left as it is:
 | The same with speech, built for size | **6.34 MB; on Windows 6.74 MB** (9.13 before), all files of the zip 7.48 MB (9.88) | 0.49 MB |
 | The same with thinner fonts | 6.33 MB; on Windows 6.74 MB, all files of the zip **7.36 MB** (run 53288980420: 932 tests, 73 steps in the window, letters as before) | **0.36 MB** |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
+| with pictures, Markdown beside its text and bytes | on Windows 7.28 MB, all files of the zip **7.90 MB** (run 53295151120: 974 tests, 85 steps in the window, pictures counted on the screen) | 0.36 MB |
 
 **Files that aren't text** (the frame, the child, pictures and bytes, without PDF, tables and the Markdown preview) cost 470 KB: 6,335,568 bytes at af228f5, 6,805,472 at 66d171b.
 What each format takes of that was measured in a small program with the picture engine alone (687,480 bytes), built with the same flags (`--release --opt z --lto full
