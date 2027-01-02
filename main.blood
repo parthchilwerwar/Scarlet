@@ -275,7 +275,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -315,6 +315,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     let own: Vec<u64> = []
     // Turns since the last picture.
     let quiet = 0u64
+    // When memory was given back last, and whether anything was painted since.
+    let (given, worked) = (0u64, false)
     // The project whose Git is looked at, while the window is in front.
     let watching = 0u64
     // Opening the window takes ten times as long as reading the files that were open. So they are read meanwhile, and its first picture shows them,
@@ -372,6 +374,12 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         if real && !std.os.windows() {
             let painted = spent.with { mut n => std.mem.replace(mut n, 0) }
             quiet = if painted > 0 { 0 } else { quiet + 1 }
+            if painted > 0 { worked = true }
+            if worked && quiet > 2 && ui.WindowHost.now_ns() - given > GIVE_BACK_NS {
+                give_back()
+                given = ui.WindowHost.now_ns()
+                worked = false
+            }
             r.set_idle_wait_ms(match quiet { 0 => 8, 1 => 30, 2 => 120, _ => ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         // For the speed in the status bar: the next turn paints the letter, and comes back at once instead of waiting.
