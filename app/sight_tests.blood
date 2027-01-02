@@ -1,0 +1,287 @@
+/// Files that aren't text, from the tree to the pieces on the screen. The engines are the ones that the child has; the threads are played here.
+namespace scarlet
+
+/// The threads and their children. The window's part, which takes the pixels, is played too.
+struct Eyes { priv shown: Vec<Shown>, priv nos: Vec<u64>, priv ids: u32, priv gone: Vec<u32>, priv errands: Vec<str> }
+fn Eyes.new() -> Eyes { Eyes { shown: [.Nothing, .Nothing, .Nothing], nos: [0, 0, 0], ids: 0, gone: [], errands: [] } }
+
+/// Does all that was asked, and hangs the pixels.
+fn Desk.look(mut k: Desk, mut e: Eyes) needs { std.sys.Fs } {
+    for _ in 0u64..200 {
+        let asks = std.mem.replace(mut k.r.s.sights.asks, [])
+        if asks.is_empty() {
+            e.hang(mut k.r.s)
+            break
+        }
+        for (seat, a) in asks { if e.does(seat, a) is .Some(n) { k.tells(.Sight(.Heard(n))) } }
+        e.hang(mut k.r.s)
+        k.tells(.Sight(.Tick))
+        e.hang(mut k.r.s)
+    }
+    k.r.show()
+}
+fn Eyes.does(mut e: Eyes, seat: u64, a: EyeAsk) -> Option<EyeNews> needs { std.sys.Fs } {
+    match a {
+        .Open { no, path, name, kind, live } => {
+            e.errands.push("open $name")
+            e.nos[seat] = no
+            let load = std.bytes.Bytes.from_vec(if live is .Some(t) { std.bytes.of_str(t) } else { [] })
+            let (what, _) = sight_answer(mut e.shown[seat], .Open { path: path.clone(), name: name.clone(), kind, live: live.is_some() }, move load)
+            .Some(EyeNews { no, seq: 0, what: .Heard { what, load: [] } })
+        }
+        .Do { no, seq, what } => {
+            if what is .Paint { part, x, y, frame, .. } { e.errands.push("paint $part $x,$y $frame") }
+            let (said, load) = sight_answer(mut e.shown[seat], what, std.bytes.Bytes.new())
+            if e.nos[seat] == no { .Some(EyeNews { no, seq, what: .Heard { what: said, load } }) } else { .None }
+        }
+        .Look { .. } => .None
+        .Close => {
+            e.errands.push("close $seat")
+            e.shown[seat] = .Nothing
+            .None
+        }
+    }
+}
+fn Eyes.hang(mut e: Eyes, mut s: State) {
+    for i in 0..s.tabs.len() { if std.mem.take(mut s.tabs[i].sight) is .Some(x) {
+        for j in 0..x.now.len() { e.hang_one(mut x.now[j], mut s.sights.hung) }
+        if std.mem.take(mut x.next) is .Some(q) {
+            e.hang_one(mut q, mut s.sights.hung)
+            x.next = .Some(q)
+        }
+        s.tabs[i].sight = .Some(x)
+    } }
+    for id in s.let_go() { e.gone.push(id.raw) }
+}
+
+priv fn Eyes.hang_one(mut e: Eyes, mut q: Piece, mut hung: Vec<ui.ImageId>) {
+    if q.rgba.is_empty() { return }
+    assert q.rgba.len() == (q.w * q.h).to_u64() * 4
+    e.ids += 1
+    q.id = .Some(ui.ImageId { raw: e.ids })
+    q.rgba = []
+    hung.push(ui.ImageId { raw: e.ids })
+}
+
+fn plain_png(w: u32, h: u32, shade: u8 = 200) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h { for x in 0..w { out.push_bytes([(x % 256).to_u8(), (y % 256).to_u8(), shade, 255]) } }
+    image.png_encode(image.Image { w, h, pixels: out }) ?? []
+}
+/// A folder with pictures in it, open.
+priv fn gallery() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.write("/p/a.png", plain_png(300, 200))?
+    std.sys.Fs.write("/p/big.png", plain_png(3000, 1000))?
+    std.sys.Fs.write("/p/c.png", plain_png(50, 50))?
+    std.sys.Fs.write("/p/d.png", plain_png(60, 50))?
+    std.sys.Fs.write("/p/bad.png", std.bytes.of_str("\u{89}PNG nothing"))?
+    std.sys.Fs.write("/p/x.png", plain_png(40, 40)[0..60].to_vec())?
+    std.sys.Fs.write("/p/logo.svg", std.bytes.of_str("<svg width='10' height='10'><rect width='10' height='10'/></svg>"))?
+    std.sys.Fs.write("/p/a.rs", std.bytes.of_str("one\n"))?
+    let k = Desk { r: rig(State {}), d: project.Disk {} }
+    k.does(.Open("/p"))
+    k
+}
+fn Desk.sight(k: Desk) -> Sight { k.r.s.tabs[k.r.s.at].sight.clone() ?? Sight.new(.Other, 0) }
+priv fn Desk.plane(k: Desk) -> Plane { k.sight().plane(k.r.s.glass()) ?? Plane { z: 0.0, full: 1.0, w: 0.0, h: 0.0, rim: 0.0, gap: 0.0 } }
+
+test "a picture is opened from the tree, as large as it is, and painted in one piece" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("a.png"))
+        assert k.tab().page is .Binary(_) && k.tab().shows_sight() && k.sight().stand is .Waiting
+        k.look(mut e)
+        assert k.sight().stand is .Ready && k.plane().percent() == 100 && k.sight().now.len() == 1 && k.sight().whole
+        assert k.sight().now[0].w == 300 && k.sight().now[0].id.is_some()
+        // It lies in the middle.
+        let (g, l) = (k.r.s.glass(), k.sight().lies(k.plane(), k.r.s.glass(), 0))
+        assert l.x == std.f64.floor((g.w - 300.0) / 2.0) && l.y == std.f64.floor((g.h - 200.0) / 2.0)
+        // Keys don't write into it, and nothing is asked for twice.
+        k.type_in("x")
+        k.look(mut e)
+        assert !k.tab().is_unsaved() && e.errands == ["open a.png", "paint 0 0,0 0"]
+    }
+}
+
+/// Whether what can be seen of the chosen part is covered by pieces of the size that is shown, each exactly where it belongs.
+priv fn Desk.covered(k: Desk) -> bool {
+    let (x, p, g) = (k.sight(), k.plane(), k.r.s.glass())
+    let (a, z) = x.seen_parts(p, g)
+    let (all, sum) = (0.0f64, 0.0f64)
+    for i in a..z {
+        let l = x.lies(p, g, i)
+        all += (std.f64.min(l.x + l.w, g.w) - std.f64.max(l.x, 0.0)) * (std.f64.min(l.y + l.h, g.h) - std.f64.max(l.y, 0.0))
+        for q in x.now { if q.part.to_u64() == i && q.id.is_some() && q.scale == p.z {
+            let (x0, y0) = (l.x + q.x.to_f64(), l.y + q.y.to_f64())
+            let (w, h) = (std.f64.min(x0 + q.w.to_f64(), g.w) - std.f64.max(x0, 0.0), std.f64.min(y0 + q.h.to_f64(), g.h) - std.f64.max(y0, 0.0))
+            if w > 0.0 && h > 0.0 { sum += w * h }
+        } }
+    }
+    all > 0.0 && (all - sum).abs() < 0.5
+}
+
+test "a large one fits the window at first, and is painted in pieces where it is looked at" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("big.png"))
+        k.look(mut e)
+        let fits = k.plane()
+        assert fits.w <= k.r.s.glass().w && fits.percent() < 30 && k.covered()
+        // As large as it is: the middle stays the middle, and the pieces of the size before are let go of.
+        k.r.ctrl('0')
+        assert k.r.s.zoom() == 100 && !k.sight().old.is_empty()
+        k.look(mut e)
+        assert k.plane().percent() == 100 && k.covered() && k.sight().old.is_empty() && e.gone.len() >= 1
+        let (g, l) = (k.r.s.glass(), k.sight().lies(k.plane(), k.r.s.glass(), 0))
+        assert (g.w / 2.0 - l.x - 1500.0).abs() <= 1.0
+        // Over to the right, as far as it goes, and never more pieces than the place needs.
+        for _ in 0u64..60 {
+            k.tells(.Sight(.Go(.Right)))
+            k.look(mut e)
+            assert k.covered() && k.sight().now.len() <= 30
+        }
+        assert k.sight().left == k.plane().w - g.w
+        assert k.r.s.sights.hung.len() == k.sight().now.len()
+    }
+}
+
+/// What of the picture is at this place, in its own pixels.
+priv fn Desk.under(k: Desk, x: f64, y: f64) -> (f64, f64) {
+    let (p, l) = (k.plane(), k.sight().lies(k.plane(), k.r.s.glass(), 0))
+    ((x - l.x) / p.z.to_f64(), (y - l.y) / p.z.to_f64())
+}
+
+test "the wheel with Ctrl makes larger what is under the pointer, and the place there stays" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("big.png"))
+        k.look(mut e)
+        k.tells(.Sight(.Zoom(.Same)))
+        let g = k.r.s.glass()
+        let before = k.under(200.0, 150.0)
+        for dy in [-40.0f32, -40.0, 40.0, -120.0] {
+            k.tells(.Sight(.Wheel { x: 200.0, y: 150.0, dx: 0.0, dy, zoom: true }))
+            k.look(mut e)
+            let now = k.under(200.0, 150.0)
+            assert (now.0 - before.0).abs() < 1.5 && (now.1 - before.1).abs() < 1.5 && k.covered()
+        }
+        assert k.plane().percent() > 150
+        k.tells(.Sight(.Fit))
+        assert k.sight().zoom.is_none()
+        // Never larger than 32 times, never away.
+        for _ in 0u64..40 { k.tells(.Sight(.Zoom(.Larger))) }
+        assert k.plane().percent() == 3200
+        for _ in 0u64..40 { k.tells(.Sight(.Zoom(.Smaller))) }
+        assert k.plane().percent() == 2
+    }
+}
+
+test "it is pulled with the mouse, and the wheel moves it" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("big.png"))
+        k.look(mut e)
+        k.r.ctrl('0')
+        k.look(mut e)
+        let (x, top) = (k.sight().left, k.sight().top)
+        let (mid, y) = (k.r.s.width_of(.Files) + 300.0, 400.0f32)
+        k.r.turn(.Move { x: mid, y })
+        k.r.turn(.Down { x: mid, y })
+        k.r.turn(.Move { x: mid - 50.0, y: y - 30.0 })
+        k.r.turn(.Up { x: mid - 50.0, y: y - 30.0 })
+        assert k.sight().left == x + 50.0 && k.sight().top == top + 30.0 && k.r.s.sights.grip.is_none()
+        k.r.turn(.Move { x: mid, y })
+        assert k.sight().left == x + 50.0
+    }
+}
+
+test "what came too late, or for a tab that is closed, is dropped, and its pictures are let go of" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("a.png"))
+        k.look(mut e)
+        let no = k.sight().no
+        k.tells(.Sight(.Heard(EyeNews { no: no + 7, seq: 0, what: .Broke("Somebody else's") })))
+        k.tells(.Sight(.Heard(EyeNews { no, seq: 99, what: .Heard { what: .Painted { w: 1, h: 1, wait: 0, last: false }, load: [1, 2, 3, 4] } })))
+        assert k.sight().stand is .Ready && k.sight().now.len() == 1
+        k.does(.CloseTab(k.r.s.tabs[k.r.s.at].id))
+        k.look(mut e)
+        assert k.r.s.tabs.is_empty() && k.r.s.sights.seats == [Seat {}, Seat {}, Seat {}]
+        assert e.gone.len() == 1
+        assert e.errands[e.errands.len() - 1] == "close 0"
+        k.tells(.Sight(.Heard(EyeNews { no, seq: 1, what: .Broke("late") })))
+    }
+}
+
+test "three tabs keep their children, and the one that was looked at longest ago gives its place away" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        for name in ["a.png", "big.png", "c.png"] {
+            k.does(.Row(name.clone()))
+            k.look(mut e)
+        }
+        k.tells(.Tab(0))
+        k.look(mut e)
+        assert !e.errands.contains("close 1")
+        k.does(.Row("d.png"))
+        k.look(mut e)
+        // It was the second one, and what it showed is still there when somebody comes back.
+        k.does(.Row("big.png"))
+        assert !k.sight().now.is_empty() && k.sight().now[0].id.is_some()
+        k.look(mut e)
+        assert k.covered() && e.errands.filter({ x => x == "open big.png" }).len() == 2
+    }
+}
+
+test "a file that can't be shown says why in one sentence, and shows its bytes" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("x.png"))
+        k.look(mut e)
+        assert k.sight().stand == .Broke("This PNG is damaged or cut off, so it can't be shown.")
+        assert k.sight().view() is .Bytes
+        // And when its child ends while it is shown.
+        k.does(.Row("a.png"))
+        k.look(mut e)
+        k.tells(.Sight(.Heard(EyeNews { no: k.sight().no, seq: 9, what: .Broke(ENDED.clone()) })))
+        k.look(mut e)
+        assert k.sight().stand == .Broke(ENDED.clone()) && k.sight().view() is .Bytes && k.r.s.sights.hung.is_empty()
+    }
+}
+
+test "a picture that changes on the disk is shown anew, at the same place, and the one before stays until then" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("big.png"))
+        k.look(mut e)
+        k.r.ctrl('0')
+        k.tells(.Sight(.Go(.Right)))
+        k.look(mut e)
+        let left = k.sight().left
+        std.sys.Fs.write("/p/big.png", plain_png(3000, 1000, 9))?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["big.png"], gone: [] }))
+        assert !k.sight().now.is_empty() && k.r.s.sights.asks.len() == 1
+        k.look(mut e)
+        assert k.sight().left == left && k.covered() && k.sight().old.is_empty() && e.errands.filter({ x => x == "open big.png" }).len() == 2
+    }
+}
+
+test "the text of a drawing can be looked at as a drawing, as it stands in the tab" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("logo.svg"))
+        assert k.tab().page is .Text && !k.tab().shows_sight()
+        k.r.s.tabs[k.r.s.at].doc = text.Doc.new("<svg width='77' height='10'><rect width='10' height='10'/></svg>")
+        k.tells(.Sight(.Turn))
+        k.look(mut e)
+        assert k.tab().shows_sight() && k.sight().stand == .Ready
+        assert k.sight().now[0].w == 77
+        k.type_in("x")
+        assert !k.text().contains("x<")
+        k.tells(.Sight(.Turn))
+        k.look(mut e)
+        k.type_in("x")
+        assert !k.tab().shows_sight() && k.text().starts_with("x<svg") && k.r.s.sights.hung.is_empty()
+    }
+}

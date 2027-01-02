@@ -1,0 +1,189 @@
+/// What a file is, from its first bytes and its name. The bytes count more: a picture that is called `.txt` is still a picture.
+namespace scarlet.sight
+
+/// So much of the beginning `kind_of` wants to see. Less is fine for a file that has no more.
+pub const HEAD: u64 = 1024
+
+@derive(Copy, Eq, Show, bind.Pack)
+pub enum Kind {
+    Png, Jpeg, Gif, Webp, Bmp, Tiff, Tga, Qoi, Ppm, Ico, Cur
+    Svg
+    /// Pictures that we know and can't show.
+    Avif, Heic, Jxl, Jp2, Psd, Raw
+    Pdf
+    Xlsx, Xls, Ods, Csv, Tsv
+    Markdown
+    /// What a machine runs, or a part of it.
+    Pe, Elf, MachO, Wasm, Class, Pyc, Dex, Archive, Object
+    Ttf, Otf, Woff
+    Wav, Mp3, Flac, Ogg, Mp4, Mov, M4a, Mkv, Avi
+    Zip, Gzip, SevenZip, Rar, Sqlite
+    /// Nothing that we know: its bytes are all there is to show.
+    Other
+}
+
+/// How a kind is shown.
+@derive(Copy, Eq, Show, bind.Pack)
+pub enum View {
+    /// Parts one below the other on a ground that is pulled and zoomed: pictures, pages.
+    Plane
+    /// Rows and columns.
+    Table
+    /// What is known about it, as lines.
+    Facts
+    /// Headings and paragraphs, drawn by the window itself.
+    Prose
+    /// Offset, hex and letters.
+    Bytes
+}
+
+pub fn Kind.view(k: Kind) -> View {
+    match k {
+        .Png | .Jpeg | .Gif | .Webp | .Bmp | .Tiff | .Tga | .Qoi | .Ppm | .Ico | .Cur | .Svg | .Pdf => .Plane
+        .Xlsx | .Xls | .Ods | .Csv | .Tsv => .Table
+        .Markdown => .Prose
+        .Other => .Bytes
+        _ => .Facts
+    }
+}
+
+/// As people call it.
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Png => "PNG", .Jpeg => "JPEG", .Gif => "GIF", .Webp => "WebP", .Bmp => "BMP", .Tiff => "TIFF", .Tga => "TGA", .Qoi => "QOI", .Ppm => "PPM", .Ico => "Icon", .Cur => "Cursor"
+        .Svg => "SVG"
+        .Avif => "AVIF", .Heic => "HEIC", .Jxl => "JPEG XL", .Jp2 => "JPEG 2000", .Psd => "Photoshop", .Raw => "Camera raw"
+        .Pdf => "PDF"
+        .Xlsx => "Excel", .Xls => "Excel 97", .Ods => "OpenDocument", .Csv => "CSV", .Tsv => "TSV"
+        .Markdown => "Markdown"
+        .Pe => "Windows program", .Elf => "Linux program", .MachO => "macOS program", .Wasm => "WebAssembly", .Class => "Java class", .Pyc => "Python bytecode", .Dex => "Android bytecode"
+        .Archive => "Code library", .Object => "Object file"
+        .Ttf => "TrueType font", .Otf => "OpenType font", .Woff => "Web font"
+        .Wav => "WAV sound", .Mp3 => "MP3 sound", .Flac => "FLAC sound", .Ogg => "Ogg sound", .M4a => "AAC sound"
+        .Mp4 => "MP4 film", .Mov => "QuickTime film", .Mkv => "Matroska film", .Avi => "AVI film"
+        .Zip => "ZIP archive", .Gzip => "Gzip", .SevenZip => "7-Zip archive", .Rar => "RAR archive", .Sqlite => "SQLite database"
+        .Other => "File"
+    }
+}
+
+/// Opens as text, as ever, and has another view besides.
+pub fn Kind.is_text(k: Kind) -> bool { k is .Svg | .Csv | .Tsv | .Markdown }
+
+/// The system or another program would run it, so it is never offered to be opened.
+pub fn Kind.runs(k: Kind) -> bool { k is .Pe | .Elf | .MachO | .Wasm | .Class | .Pyc | .Dex | .Archive | .Object }
+
+/// The letters after the last dot, small. A file whose whole name is ".env" has none.
+pub fn ending(name: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() { match name.byte(i) {
+        '.' => if i > 0 { dot = .Some(i) }
+        '/' | '\\' => dot = .None
+        _ => {}
+    } }
+    if dot is .Some(d) { std.text.ascii_lower_str(name[d + 1..].clone()) } else { "" }
+}
+
+/// What can be told from the name alone. Only for files that are text, and for those that don't say themselves what they are.
+pub fn kind_named(name: str) -> Kind {
+    match ending(name) {
+        "svg" => .Svg
+        "csv" => .Csv
+        "tsv" | "tab" => .Tsv
+        "md" | "markdown" | "mdown" | "mkd" => .Markdown
+        _ => .Other
+    }
+}
+
+/// What a file is. `head` is its beginning, `HEAD` bytes of it if it has so many. What is text answers by its name alone.
+pub fn kind_of(name: str, head: [u8]) -> Kind {
+    let end = ending(name)
+    let n = head.len()
+    if starts(head, [0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n']) { return .Png }
+    if starts(head, [0xff, 0xd8, 0xff]) { return .Jpeg }
+    if starts(head, b"GIF87a") || starts(head, b"GIF89a") { return .Gif }
+    if starts(head, b"RIFF") && n >= 12 {
+        if has(head, 8, b"WEBP") { return .Webp }
+        if has(head, 8, b"WAVE") { return .Wav }
+        if has(head, 8, b"AVI ") { return .Avi }
+    }
+    // Two letters alone could be the beginning of any text, so the size of the header after them has to be a known one, too.
+    if starts(head, b"BM") && n >= 18 && (le32(head, 14) is 12 | 40 | 52 | 56 | 64 | 108 | 124) { return .Bmp }
+    if starts(head, [0, 0, 1, 0]) && n >= 22 && le16(head, 4) > 0 { return .Ico }
+    if starts(head, [0, 0, 2, 0]) && n >= 22 && le16(head, 4) > 0 && end != "tga" { return .Cur }
+    if starts(head, b"qoif") && n >= 14 && (head[12] is 3 | 4) && head[13] < 2 { return .Qoi }
+    if starts(head, [0, 0, 0, 12, 'J', 'X', 'L', ' ']) || (starts(head, [0xff, 0x0a]) && end == "jxl") { return .Jxl }
+    if starts(head, [0, 0, 0, 12, 'j', 'P', ' ', ' ']) || starts(head, [0xff, 0x4f, 0xff, 0x51]) { return .Jp2 }
+    if starts(head, b"8BPS") && n >= 6 && head[4] == 0 { return .Psd }
+    if starts(head, [0xfd, '7', 'z', 'X', 'Z']) { return .Other }
+    // Raw pictures of cameras are TIFF inside. Only their names tell them apart, or what the maker wrote behind the head.
+    if starts(head, ['I', 'I', 42, 0]) || starts(head, ['M', 'M', 0, 42]) {
+        return if end is "cr2" | "nef" | "arw" | "dng" | "pef" | "srw" | "nrw" | "sr2" | "3fr" | "erf" | "kdc" | "dcr" | "mos" | "iiq" || has(head, 8, b"CR") { .Raw } else { .Tiff }
+    }
+    if starts(head, b"FUJIFILMCCD-RAW") || starts(head, ['I', 'I', 'U', 0]) || starts(head, b"IIRO") || starts(head, b"IIRS") || (end is "cr3" | "x3f" && n >= 12) { return .Raw }
+    if (starts(head, b"P6") || starts(head, b"P3")) && n >= 8 && is_gap(head[2]) && end is "ppm" | "pnm" { return .Ppm }
+    // The beginning of a PDF may stand a little further in.
+    if starts(head, b"%PDF-") || (end == "pdf" && within(head, b"%PDF-")) { return .Pdf }
+    if starts(head, ['M', 'Z']) && n >= 64 && (holds_zero(head) || end is "exe" | "dll") { return .Pe }
+    if starts(head, [0x7f, 'E', 'L', 'F']) { return .Elf }
+    if starts(head, [0xcf, 0xfa, 0xed, 0xfe]) || starts(head, [0xce, 0xfa, 0xed, 0xfe]) || starts(head, [0xfe, 0xed, 0xfa, 0xcf]) || starts(head, [0xfe, 0xed, 0xfa, 0xce]) { return .MachO }
+    // A program for several processors and a Java class begin alike. A class has its version there, which was never below 43.
+    if starts(head, [0xca, 0xfe, 0xba, 0xbe]) && n >= 8 { return if be32(head, 4) < 43 { .MachO } else { .Class } }
+    if starts(head, [0, 'a', 's', 'm']) { return .Wasm }
+    if starts(head, b"dex\n") { return .Dex }
+    if starts(head, b"!<arch>\n") { return .Archive }
+    if n >= 16 && head[2] == '\r' && head[3] == '\n' && end is "pyc" | "pyo" { return .Pyc }
+    if n >= 20 && end is "obj" | "o" && le16(head, 0) is 0x8664 | 0x14c | 0xaa64 | 0x1c4 { return .Object }
+    if starts(head, [0, 1, 0, 0]) && n >= 12 && be16(head, 4) > 0 && be16(head, 4) <= 200 { return .Ttf }
+    if (starts(head, b"true") || starts(head, b"ttcf")) && n >= 12 && head[4] == 0 { return .Ttf }
+    if starts(head, b"OTTO") && n >= 12 && head[4] == 0 { return .Otf }
+    if (starts(head, b"wOFF") || starts(head, b"wOF2")) && holds_zero(head) { return .Woff }
+    if starts(head, b"ID3") && n >= 10 && head[3] < 16 { return .Mp3 }
+    if starts(head, b"fLaC") && n >= 8 { return .Flac }
+    if starts(head, ['O', 'g', 'g', 'S', 0]) { return .Ogg }
+    if n >= 12 && has(head, 4, b"ftyp") { return film_of(head, end) }
+    if n >= 12 && (has(head, 4, b"moov") || has(head, 4, b"mdat") || has(head, 4, b"wide")) && head[0] == 0 { return .Mov }
+    if starts(head, [0x1a, 0x45, 0xdf, 0xa3]) { return .Mkv }
+    if starts(head, ['P', 'K', 3, 4]) || starts(head, ['P', 'K', 5, 6]) {
+        return match end { "xlsx" | "xlsm" | "xltx" | "xltm" => .Xlsx, "ods" => .Ods, _ => .Zip }
+    }
+    if starts(head, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) { return if end is "xls" | "xlt" | "xla" { .Xls } else { .Other } }
+    if starts(head, [0x1f, 0x8b, 8]) { return .Gzip }
+    if starts(head, ['7', 'z', 0xbc, 0xaf, 0x27, 0x1c]) { return .SevenZip }
+    if starts(head, ['R', 'a', 'r', '!', 0x1a, 7]) { return .Rar }
+    if starts(head, b"SQLite format 3") { return .Sqlite }
+    // The sound of an MP3 begins without a word when nothing was written about it.
+    if n >= 4 && end == "mp3" && head[0] == 0xff && head[1] & 0xe0 == 0xe0 { return .Mp3 }
+    // Most files of this kind say nothing about themselves in the beginning. So it is the name, and a head that could be one.
+    if end == "tga" && n >= 18 && head[1] < 2 && (head[2] is 1 | 2 | 3 | 9 | 10 | 11) && (head[16] is 8 | 15 | 16 | 24 | 32) { return .Tga }
+    kind_named(name)
+}
+
+/// The film, sound or picture in a box of the MPEG family, which all begin alike: the first brand says which.
+priv fn film_of(head: [u8], end: str) -> Kind {
+    if has(head, 8, b"avif") || has(head, 8, b"avis") { return .Avif }
+    for b in [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"] { if has(head, 8, b) { return if end == "avif" { .Avif } else { .Heic } } }
+    if has(head, 8, b"crx ") { return .Raw }
+    if has(head, 8, b"qt  ") { return .Mov }
+    if has(head, 8, b"M4A ") || has(head, 8, b"M4B ") || end is "m4a" | "m4b" { return .M4a }
+    .Mp4
+}
+
+fn starts(head: [u8], with: [u8]) -> bool { has(head, 0, with) }
+fn has(head: [u8], at: u64, what: [u8]) -> bool { at <= head.len() && what.len() <= head.len() - at && std.bytes.eq(head[at..at + what.len()], what) }
+priv fn within(head: [u8], what: [u8]) -> bool {
+    for i in 0..head.len() { if has(head, i, what) { return true } }
+    false
+}
+priv fn holds_zero(head: [u8]) -> bool {
+    for b in head { if b == 0 { return true } }
+    false
+}
+priv fn is_gap(b: u8) -> bool { b is ' ' | '\n' | '\r' | '\t' | '#' }
+
+// Numbers in files, each 0 where the file has ended before.
+fn le16(d: [u8], at: u64) -> u64 { if at <= d.len() && d.len() - at >= 2 { d[at].to_u64() | (d[at + 1].to_u64() << 8) } else { 0 } }
+fn le32(d: [u8], at: u64) -> u64 { le16(d, at) | (if at < d.len() { le16(d, at + 2) << 16 } else { 0 }) }
+fn le64(d: [u8], at: u64) -> u64 { le32(d, at) | (if at < d.len() { le32(d, at + 4) << 32 } else { 0 }) }
+fn be16(d: [u8], at: u64) -> u64 { if at <= d.len() && d.len() - at >= 2 { (d[at].to_u64() << 8) | d[at + 1].to_u64() } else { 0 } }
+fn be32(d: [u8], at: u64) -> u64 { (be16(d, at) << 16) | (if at < d.len() { be16(d, at + 2) } else { 0 }) }
+fn be64(d: [u8], at: u64) -> u64 { (be32(d, at) << 32) | (if at < d.len() { be32(d, at + 4) } else { 0 }) }

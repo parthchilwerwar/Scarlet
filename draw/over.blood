@@ -42,6 +42,8 @@ fn choices(s: State, of: MenuOf) -> Vec<Choice> {
         .Far => far_choices(s)
         .Tongues => tongue_choices(s)
         .Heard => heard_choices(s)
+        .Sight => sight_choices(s)
+        .Parts => part_choices(s)
         .Text => {
             let out: Vec<Choice> = [
                 Choice { label: "Undo", msg: .Undo, sign: .Some(.Undo) }, Choice { label: "Redo", msg: .Redo }
@@ -142,13 +144,14 @@ fn draw_note(mut v: ui.View<Msg>, look: Look, s: State, n: Note) {
 /// The open tab: its text, or why there is none.
 fn draw_page(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     match t.page {
+        .Text if t.shows_sight() => draw_sight(mut v, look, s, t)
         .Text | .Large(_) => draw_editor(mut v, look, s, t)
         // Who types already isn't made to wait.
         .Waiting => v.stack("code", ui.Box { h: .Fill }) { v =>
             unseen(mut v, look, "keys", look.about("Code editor, {}", t.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
             v.on_input { move e => code_input(e, false, false) }
         }
-        .Binary(len) => empty(mut v, look, "code", s.mid_w(), .Info, look.said("This is not a text file"), look.filled("{} is {} of something else, so it is not shown here.", [t.name.clone(), size_of(len)]), { _v => }, false, AS_IS)
+        .Binary(_) => draw_sight(mut v, look, s, t)
         .Failed(why) => empty(mut v, look, "code", s.mid_w(), .Warning, look.about("{} can't be shown", t.name), look.said(why), { _v => }, false, AS_IS)
     }
 }

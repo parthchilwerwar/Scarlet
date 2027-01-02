@@ -1,0 +1,134 @@
+/// The window's side of looking at files that aren't text: a few threads, each with one child (`scarlet --sight`) for one tab. What a child does wrong, be it that
+/// it ends, hangs or talks nonsense, comes back as one sentence. Bytes are read here, without a child, so they are there whatever happened to it.
+namespace scarlet
+
+/// How often a thread that waits for an answer looks whether that is still wanted.
+const EYE_LOOK_NS: u64 = 25_000_000
+
+fn eye_on(asks: std.sync.Channel<EyeAsk>, news: std.sync.Channel<EyeNews>, program: Vec<str>, most: u64, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    // What was asked meanwhile, in the order it came.
+    let late: Vec<EyeAsk> = []
+    loop {
+        let a = if late.is_empty() { (try asks.recv()).ok() ?? return } else { late.remove(0) ?? return }
+        match a {
+            .Open { .. } => eye_opens(a, mut late, asks, news, program, most, env, window)
+            .Look { no, seq, path, at, len } => eye_tells(news, window, eye_bytes(no, seq, path, at, len))
+            .Do { .. } | .Close => {}
+        }
+        if asks.is_closed() && asks.len() == 0 { return }
+    }
+}
+priv fn eye_tells(news: std.sync.Channel<EyeNews>, window: std.sync.Mutex<u64>, move n: EyeNews) needs { Bell } {
+    let _ = news.try_send(move n)
+    wake(window)
+}
+
+/// One file, until something else is asked, which is the first in `late` then. The child lives as long.
+priv fn eye_opens(first: EyeAsk, mut late: Vec<EyeAsk>, asks: std.sync.Channel<EyeAsk>, news: std.sync.Channel<EyeNews>, program: Vec<str>, most: u64, env: Vec<str>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Open { no, path, name, kind, live } = first else { return }
+    let cmd = std.sys.command(program[0])
+    cmd.args = program[1..].to_vec()
+    cmd.env = .Some(env.clone())
+    let child = match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })) {
+        .Ok(c) => c
+        .Err(std.sys.IoError { kind, .. }) => {
+            eye_tells(news, window, EyeNews { no, seq: 0, what: .Broke(project.why(kind)) })
+            return
+        }
+    }
+    let held = std.bytes.Bytes.new()
+    let (seq, what, load): (u64, sight.Errand, Vec<u8>) = (0, .Open { path: path.clone(), name: name.clone(), kind, live: live.is_some() }, if live is .Some(t) { std.bytes.of_str(t) } else { [] })
+    loop {
+        // One errand at a time.
+        let since = std.time.Timer.start()
+        let sent = (try {
+            child.write_all(sight.wrapped_plea(sight.Plea { no: seq, what: what.clone() }, load.len()))?
+            child.write_all(load)?
+        }).ok().is_some()
+        let why = if sent { "" } else { ENDED.clone() }
+        let answer: Option<(sight.Answer, Vec<u8>)> = .None
+        while why.is_empty() && answer.is_none() {
+            // Whoever wants something else doesn't wait for this any more.
+            while asks.try_recv() is .Ok(a) { late.push(a) }
+            if asks.is_closed() || late.any({ a => a is .Open { .. } | .Close }) { break }
+            if since.elapsed_ns() > std.num.min(what.patience(), most) {
+                why = SLOW.clone()
+                break
+            }
+            try {
+                if child.read_stdout_within(mut held, EYE_LOOK_NS)? == 0 { why = ENDED.clone() }
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => {}
+                std.sys.IoError { .. } => why = ENDED.clone()
+            }
+            if held.len() < sight.LENGTHS { continue }
+            let .Some((head, pixels)) = sight.lengths(held.view_of()) else {
+                why = ENDED.clone()
+                break
+            }
+            let all = sight.LENGTHS + head + pixels
+            if held.len() < all { continue }
+            let r = sight.reply_in(held.view_of()[sight.LENGTHS..sight.LENGTHS + head], pixels)
+            if r is .Some(x) { if x.no == seq && held.len() == all {
+                answer = .Some((x.what.clone(), held.view_of()[sight.LENGTHS + head..all].to_vec()))
+                held = std.bytes.Bytes.new()
+            } }
+            if answer.is_none() { why = ENDED.clone() } else { why = "" }
+        }
+        if !why.is_empty() {
+            eye_tells(news, window, EyeNews { no, seq, what: .Broke(why) })
+            break
+        }
+        let .Some((x, pixels)) = std.mem.take(mut answer) else {
+            break
+        }
+        eye_tells(news, window, EyeNews { no, seq, what: .Heard { what: x, load: pixels } })
+        // The next one, in the order they came.
+        let go_on = false
+        loop {
+            let a = if late.is_empty() { match (try asks.recv()).ok() { .Some(a) => a, .None => break } } else { late.remove(0) ?? break }
+            match a {
+                .Open { .. } | .Close => {
+                    late.insert(0, a) ?? {}
+                    break
+                }
+                .Look { no: n, seq: q, path: p, at, len } => eye_tells(news, window, eye_bytes(n, q, p, at, len))
+                .Do { no: n, seq: q, what: w } => if n == no {
+                    seq = q
+                    what = w.clone()
+                    load = []
+                    go_on = true
+                    break
+                }
+            }
+        }
+        if !go_on { break }
+    }
+    child.abort()
+    only_wanted(mut late)
+}
+const ENDED: str = "Reading this file made its reader stop, so here are its bytes."
+const SLOW: str = "Reading this file took too long, so here are its bytes."
+/// Of several files that were asked for meanwhile only the last one is still wanted, with what was asked about it. Bytes are wanted in any case.
+priv fn only_wanted(mut late: Vec<EyeAsk>) {
+    let last = 0u64
+    for i in 0..late.len() { if late[i] is .Open { .. } | .Close { last = i } }
+    let out: Vec<EyeAsk> = []
+    for i in 0..late.len() { if i >= last || late[i] is .Look { .. } { out.push(late[i].clone()) } }
+    late = out
+}
+
+/// A piece of any file, however large that is.
+priv fn eye_bytes(no: u64, seq: u64, path: str, at: u64, len: u64) -> EyeNews needs { std.sys.Fs } {
+    let got = std.bytes.Bytes.new()
+    let of = 0u64
+    let why = try {
+        of = std.sys.Fs.stat(path)?.len
+        let fd = std.sys.Fs.open(path, .Read)?
+        let r = try { while got.len() < len { if std.sys.Fs.read_at(fd, at + got.len(), len - got.len(), mut got)? == 0 { break } } }
+        std.sys.Fs.close_quiet(move fd)
+        r?
+        ""
+    } catch { std.sys.IoError { kind, .. } => project.why(kind) }
+    if why.is_empty() { EyeNews { no, seq, what: .Bytes { at, of, data: got.view_of().to_vec() } } } else { EyeNews { no, seq, what: .Broke(why) } }
+}

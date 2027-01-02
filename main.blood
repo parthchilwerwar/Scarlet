@@ -195,6 +195,15 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     defer std.sync.Channel.release(move ear_asks)
     let ear_news: std.sync.Channel<EarNews> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move ear_news)
+    // One for each of `SEATS`.
+    let eye1: std.sync.Channel<EyeAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move eye1)
+    let eye2: std.sync.Channel<EyeAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move eye2)
+    let eye3: std.sync.Channel<EyeAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move eye3)
+    let eye_news: std.sync.Channel<EyeNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move eye_news)
     let notices: std.sync.Channel<Notice> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move notices)
     // The number of the reply that is still wanted; 0 for none.
@@ -216,6 +225,8 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     let (shells, home) = (shells_here(env), home_dir())
     let window = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move window) }
+    // The program that looks into files that aren't text is this one again.
+    let eye: Vec<str> = [std.sys.Process.self_path() ?? "scarlet", SIGHT.clone()]
     let out: u8 = 0
     scope {
         let disk = fork { disk_on(jobs, news, watched, window) }
@@ -229,6 +240,9 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         let h4 = fork { provide { agent.Curl(env.clone(), tools.share()), Vault(tools.share(), env.clone()) } { help_on(help_asks, help_news, door, wanted, titled, window) } }
         let host = fork { provide { Vault(tools.share(), env.clone()) } { guest_on(guest_asks, guest_news, door, env, home, window) } }
         let ear = fork { provide { agent.CurlParcels(env.clone(), tools.share()) } { ear_on(ear_asks, ear_news, env, window) } }
+        let e1 = fork { eye_on(eye1, eye_news, eye, std.u64.MAX, env, window) }
+        let e2 = fork { eye_on(eye2, eye_news, eye, std.u64.MAX, env, window) }
+        let e3 = fork { eye_on(eye3, eye_news, eye, std.u64.MAX, env, window) }
         let teller = fork { notice_on(notices, tools, env) }
         let runner = fork { shells_on(shell_asks, shell_news, shells, home, hide, window) }
         let keeper = fork { git_on(git_asks, git_news, env, window) }
@@ -239,7 +253,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         let for_go = fork { provide { project.Programs(env.clone(), home.clone()) } { serve_on(3, go, lang_news, window) } }
         let for_cc = fork { provide { project.Programs(env.clone(), home.clone()) } { serve_on(4, cc, lang_news, window) } }
         let for_zig = fork { provide { project.Programs(env.clone(), home.clone()) } { serve_on(5, zig, lang_news, window) } }
-        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, shell_asks, shell_news, git_asks, far_asks, git_news, ts, py, rs, go, cc, zig, lang_news, run_asks, run_news, help_asks, help_news, guest_asks, guest_news, ear_asks, ear_news, notices, wanted, titled, tools, window)
+        out = window_loop(how, to, jobs, news, asks, answers, questions, replies, shell_asks, shell_news, git_asks, far_asks, git_news, ts, py, rs, go, cc, zig, lang_news, run_asks, run_news, help_asks, help_news, guest_asks, guest_news, ear_asks, ear_news, eye1, eye2, eye3, eye_news, notices, wanted, titled, tools, window)
         window.with { mut w => w = 0 }
         wanted.with { mut w => w = 0 }
         titled.with { mut w => w = 0 }
@@ -251,6 +265,9 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         std.sync.Channel.close(help_asks)
         std.sync.Channel.close(guest_asks)
         std.sync.Channel.close(ear_asks)
+        std.sync.Channel.close(eye1)
+        std.sync.Channel.close(eye2)
+        std.sync.Channel.close(eye3)
         std.sync.Channel.close(notices)
         std.sync.Channel.close(ts)
         std.sync.Channel.close(py)
@@ -267,6 +284,9 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
         let _ = eyes.join()
         let _ = speaker.join()
         let _ = ear.join()
+        let _ = e1.join()
+        let _ = e2.join()
+        let _ = e3.join()
         let _ = teller.join()
         let _ = runner.join()
         let _ = keeper.join()
@@ -287,7 +307,7 @@ fn run(how: Start) -> u8 needs { ui.WindowHost, Bell, WinKeys, WinFolder, WinMet
     out
 }
 
-fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job>, news: std.sync.Channel<project.News>, asks: std.sync.Channel<project.Ask>, answers: std.sync.Channel<project.Answer>, questions: std.sync.Channel<agent.Ask>, replies: std.sync.Channel<agent.News>, shell_asks: std.sync.Channel<ShellAsk>, shell_news: std.sync.Channel<ShellNews>, git_asks: std.sync.Channel<project.GitAsk>, far_asks: std.sync.Channel<project.GitAsk>, git_news: std.sync.Channel<project.GitNews>, ts: std.sync.Channel<(u64, project.LangAsk)>, py: std.sync.Channel<(u64, project.LangAsk)>, rs: std.sync.Channel<(u64, project.LangAsk)>, go: std.sync.Channel<(u64, project.LangAsk)>, cc: std.sync.Channel<(u64, project.LangAsk)>, zig: std.sync.Channel<(u64, project.LangAsk)>, lang_news: std.sync.Channel<(u64, u64, project.LangNews)>, run_asks: std.sync.Channel<RunAsk>, run_news: std.sync.Channel<RunNews>, help_asks: std.sync.Channel<HelpAsk>, help_news: std.sync.Channel<HelpNews>, guest_asks: std.sync.Channel<GuestAsk>, guest_news: std.sync.Channel<GuestNews>, ear_asks: std.sync.Channel<EarAsk>, ear_news: std.sync.Channel<EarNews>, eye1: std.sync.Channel<EyeAsk>, eye2: std.sync.Channel<EyeAsk>, eye3: std.sync.Channel<EyeAsk>, eye_news: std.sync.Channel<EyeNews>, notices: std.sync.Channel<Notice>, wanted: std.sync.Mutex<u64>, titled: std.sync.Mutex<u64>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, shared: std.sync.Mutex<u64>) -> u8 needs { ui.WindowHost, WinFolder, WinMeter, LinuxMemory, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let real = how.shot.is_empty() && !how.speed
     let shot = !how.shot.is_empty()
     let r = if shot || how.speed { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
@@ -413,6 +433,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 if s.shell_due() is .Some(due) { sh.at("shell", due, .Shell(.Tick)) }
                 if s.serve.rest != 0 { sh.at("rest", s.serve.rest, .Serve(.Rested)) }
                 if s.card is .Some(k) { if k.due != 0 { sh.at("card", k.due, .Card(.Ready(k.n))) } }
+                if s.sight_due() is .Some(due) { sh.at("sight", due, .Sight(.Tick)) }
                 if s.hold.is_some() { sh.every("pull", std.time.millis(40), .PullOn) }
             },
             { _id, s, mut v =>
@@ -505,6 +526,10 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                 let .Some(n) = try_recv(ear_news) else { break }
                 let _ = r.send(mut s, ui.app.MAIN, .Ear(.Heard(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
             }
+            loop {
+                let .Some(n) = try_recv(eye_news) else { break }
+                let _ = r.send(mut s, ui.app.MAIN, .Sight(.Heard(n))) { mut s, move m, mut c => on(mut s, move m, mut c) }
+            }
             // What programs print is read for a while in every frame, so that a loud one can't stop the window.
             let since = std.time.Timer.start()
             loop {
@@ -540,6 +565,11 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             for a in std.mem.replace(mut s.runs.asks, []) { let _ = run_asks.try_send(a.clone()) }
             for a in std.mem.replace(mut s.guest.asks, []) { let _ = guest_asks.try_send(a.clone()) }
             for a in std.mem.replace(mut s.ear.asks, []) { let _ = ear_asks.try_send(a.clone()) }
+            for (k, a) in std.mem.replace(mut s.sights.asks, []) { match k {
+                0 => { let _ = eye1.try_send(a.clone()) }
+                1 => { let _ = eye2.try_send(a.clone()) }
+                _ => { let _ = eye3.try_send(a.clone()) }
+            } }
             for n in std.mem.replace(mut s.notices.out, []) { let _ = notices.try_send(n) }
             wanted.with { mut w => w = s.wanted() }
             titled.with { mut w => w = s.title_wanted() }
@@ -580,7 +610,9 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             zoomed = s.zoom()
             r.invalidate(ui.app.MAIN)
         }
+        let fresh = false
         let _ = r.with_window(ui.app.MAIN) { mut w =>
+            fresh = s.hang(mut w)
             if look.fill(mut w) { turns = std.num.min(turns, if real { first - 1 } else { 6 }) }
             let over = s.edge.is_some() || s.held.is_some()
             if over != pulled {
@@ -592,6 +624,8 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             if s.typing && s.has_tab() { let _ = w.set_ime_cursor(ui.ImeCursor.at(s.caret_rect(), 0, 0)) }
             if s.chat.writing { let _ = w.set_ime_cursor(ui.ImeCursor.at(look.spot.with { mut r => r }, 0, 0)) }
         }
+        // Now that it can be shown, what lay there before can go.
+        if fresh { let _ = r.send(mut s, ui.app.MAIN, .Sight(.Tick)) { mut s, move m, mut c => on(mut s, move m, mut c) } }
         if turns < first { r.invalidate(ui.app.MAIN) } else if shot {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(how.shot) }
@@ -608,11 +642,17 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
     0
 }
 
+/// How this program is started as the one that reads files for the window.
+const SIGHT: str = "--sight"
+
 pub fn main() -> u8 {
+    // Before anything of the window: this one has none.
+    let given = provide { std.sys.Host } { std.os.args() }
+    if given.len() == 1 && given[0] == SIGHT { return provide { std.sys.Host } { sight_child() } }
     provide { ui.WindowHost, Bell, WinKeys, WinFolder, WinMeter, LinuxMemory, WinNotice, std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
         // Who reads files of a project has to know, too, what the person leaves out of all of them.
         let ignores = std.sync.Shared.new_mutex(("", ""))
         defer std.sync.Shared.release_mutex(move ignores)
-        provide { project.OwnIgnores(agent.env_without_key(), ignores.share()) } { run(start_of(std.os.args())) }
+        provide { project.OwnIgnores(agent.env_without_key(), ignores.share()) } { run(start_of(given)) }
     }
 }

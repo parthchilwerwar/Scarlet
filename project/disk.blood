@@ -18,7 +18,7 @@ pub enum Content {
     /// So large that only its beginning is here, and the stamp tells the length of all and what the beginning is.
     Large { text: str, len: u64, stamp: Stamp, coding: Coding = .Utf8 }
     /// Not text.
-    Binary { len: u64, stamp: Stamp }
+    Binary { len: u64, stamp: Stamp, kind: scarlet.sight.Kind }
     Gone
     Failed(str)
 }
@@ -523,12 +523,15 @@ pub fn content_of(path: str, wish: Option<Coding> = .None) -> Content needs { st
             if best.is_none() || got is .Some((_, c)) && c.takes_all() { best = got }
             if best is .Some((_, c)) { if c.takes_all() { break } }
         }
-        let .Some((text, coding)) = best else { return .Binary { len: st.len, stamp } }
+        let .Some((text, coding)) = best else { return .Binary { len: st.len, stamp, kind: scarlet.sight.kind_of(name_of(path), head[0..std.num.min(scarlet.sight.HEAD, head.len())]) } }
         return .Large { text, len: st.len, stamp, coding }
     }
     let all = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Gone } else { .Failed(why(kind)) } }
     let stamp = stamp_of(all)
-    let .Some((text, coding)) = text_in(all, wish) else { return .Binary { len: all.len(), stamp } }
+    // Some of what isn't text looks like it: a PDF may have only letters in it. Who asks for a way to read the letters gets them.
+    let kind = scarlet.sight.kind_of(name_of(path), all[0..std.num.min(scarlet.sight.HEAD, all.len())])
+    if wish.is_none() && kind != .Other && !kind.is_text() { return .Binary { len: all.len(), stamp, kind } }
+    let .Some((text, coding)) = text_in(all, wish) else { return .Binary { len: all.len(), stamp, kind } }
     .Text { stamp, text, coding }
 }
 priv fn first_of(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
