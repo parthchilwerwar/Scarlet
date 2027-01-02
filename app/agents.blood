@@ -5,6 +5,8 @@ pub struct Answerer {
     pub name: str
     /// Its model, or what is missing and how to get it, in few words.
     pub stand: str
+    /// That is the name of a model.
+    pub as_is: bool = false
     pub on: bool = false
     pub msg: Msg
 }
@@ -12,9 +14,9 @@ pub struct Answerer {
 pub fn State.answerers(s: State) -> Vec<Answerer> {
     let now = s.chat.talk.guest
     let model = s.model()
-    let out: Vec<Answerer> = [Answerer { name: "Scarlet", stand: if s.settings.lost { "Needs a model" } else if model.is_empty() { "Reads and proposes" } else { model }, on: now.is_empty(), msg: .Crew(.Take(0)) }]
-    for (id, name) in s.guests_named() { out.push(Answerer { name: name.clone(), stand: s.guest_stand(id), on: now == id, msg: .Guest(.Take(id.clone())) }) }
-    if !s.guest.own.is_empty() { out.push(Answerer { name: project.command_name(s.guest.own), stand: if now == "own" && !s.guest_model().is_empty() { s.guest_model() } else { "Your own command" }, on: now == "own", msg: .Guest(.Take("own")) }) }
+    let out: Vec<Answerer> = [Answerer { name: "Scarlet", stand: if s.settings.lost { "Needs a model" } else if model.is_empty() { "Reads and proposes" } else { model.clone() }, as_is: !s.settings.lost && !model.is_empty(), on: now.is_empty(), msg: .Crew(.Take(0)) }]
+    for (id, name) in s.guests_named() { out.push(Answerer { name: name.clone(), stand: s.guest_stand(id), as_is: now == id && !s.guest_model().is_empty(), on: now == id, msg: .Guest(.Take(id.clone())) }) }
+    if !s.guest.own.is_empty() { out.push(Answerer { name: project.command_name(s.guest.own), stand: if now == "own" && !s.guest_model().is_empty() { s.guest_model() } else { "Your own command" }, as_is: now == "own" && !s.guest_model().is_empty(), on: now == "own", msg: .Guest(.Take("own")) }) }
     out.sort_by { a, b => a.name.lower().cmp(b.name.lower()) }
     out
 }

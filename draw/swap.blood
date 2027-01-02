@@ -14,18 +14,20 @@ priv fn draw_swap_row(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
 /// How much would change, and the button that does it.
 priv fn draw_swap_foot(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
     v.row("foot", ui.Box { h: px(SWAP_FOOT), gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
-        line(mut v, "t", swap_told(p), .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.text.is_empty() { AMBER } else { FAINT }))
+        line(mut v, look, "t", swap_said(p, { x => look.said(x) }), .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.text.is_empty() { AMBER } else { FAINT }), AS_IS)
         let busy = s.is_sweeping()
         pill(mut v, look, "go", if busy { "Still replacing" } else if p.can_swap() { "Replace ${thousands(p.ticked)}" } else { "Replace" }, .Basic(.Sweep(.Go)), .None, if p.can_swap() && !busy { .Main } else { .Resting })
     }
 }
-fn swap_told(p: Picker) -> str {
-    if p.text.is_empty() { return "Every place is shown before anything changes. What Git ignores isn't searched." }
-    if p.old { return "Searching" }
-    if p.busy { return "${thousands(p.places)} places so far, still searching" }
-    if p.items.is_empty() { return "Not found in this project." }
-    let all = "${if p.ticked < p.places { "${thousands(p.ticked)} of " } else { "" }}${thousands(p.places)} ${if p.places == 1 { "place" } else { "places" }} in ${thousands(p.found.len())} ${if p.found.len() == 1 { "file" } else { "files" }}"
-    if p.full { "The first $all. Replace these, then search again." } else { "$all. Enter leaves one out." }
+fn swap_told(p: Picker) -> str { swap_said(p, { x => x.clone() }) }
+/// `say` looks up words of ours: how many there are is a sentence of its own.
+priv fn swap_said(p: Picker, say: (str) -> str) -> str {
+    if p.text.is_empty() { return say("Every place is shown before anything changes. What Git ignores isn't searched.") }
+    if p.old { return say("Searching") }
+    if p.busy { return say("${thousands(p.places)} places so far, still searching") }
+    if p.items.is_empty() { return say("Not found in this project.") }
+    let all = say("${if p.ticked < p.places { "${thousands(p.ticked)} of " } else { "" }}${thousands(p.places)} ${if p.places == 1 { "place" } else { "places" }} in ${thousands(p.found.len())} ${if p.found.len() == 1 { "file" } else { "files" }}")
+    if p.full { project.unmarked(say(project.with_marks("The first {}. Replace these, then search again.")), [all]) } else { "$all. ${say("Enter leaves one out.")}" }
 }
 
 /// The box before a place or a file: whether it is replaced.
@@ -45,7 +47,7 @@ priv fn draw_tick(mut v: ui.View<Msg>, look: Look, p: Picker, x: Item, on: bool)
 const SWAP_SHOWN: u64 = 80
 
 /// A line with the old words struck out and the new ones behind them.
-priv fn draw_swapped(mut v: ui.View<Msg>, h: project.Place, with: str, w: f32, on: bool) {
+priv fn draw_swapped(mut v: ui.View<Msg>, look: Look, h: project.Place, with: str, w: f32, on: bool) {
     let font = ui.Font.sized(13.0, MONO)
     let full = ink(0xffffff)
     let x: f32 = 0.0
@@ -70,7 +72,8 @@ const LEFT_SHOWN: u64 = 4
 priv fn draw_sweep(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(w) = s.basics.sweep else { return }
     if !w.shown && !w.busy() { return }
-    let (what, why) = w.told()
+    let told = w.told()
+    let (what, why) = (look.said(told.0), look.said(told.1))
     let wide_ = std.f32.min(400.0, s.mid_w() - 32.0)
     let names = if w.busy() { 0u64 } else { std.num.min(w.left.len(), LEFT_SHOWN) }
     let button = w.busy() || s.can_sweep_back()
@@ -84,13 +87,13 @@ priv fn draw_sweep(mut v: ui.View<Msg>, look: Look, s: State) {
             let fine = w.busy() || (w.left.is_empty() && !w.stopped)
             sign(mut v, look, "i", if w.busy() { .Search } else if fine { .Check } else { .Warning }, 20.0, 17.0, if w.busy() { DIM } else if fine { ADDED } else { AMBER })
             v.col("t", ui.Box { gap: 3.0 }) { v =>
-                line(mut v, "a", what, .Fill, type_of(13.0, HALF, TEXT))
-                if !why.is_empty() { lines(mut v, "b", why, words) }
-                for i in 0..names { line(mut v, "left$i", "${w.left[i].0}: ${w.left[i].1}", .Fill, type_of(12.0, REGULAR, FAINT)) }
-                if w.left.len() > names && names > 0 { line(mut v, "more", "and ${thousands(w.left.len() - names)} more", .Fill, type_of(12.0, REGULAR, FAINT)) }
+                line(mut v, look, "a", what, .Fill, type_of(13.0, HALF, TEXT), AS_IS)
+                if !why.is_empty() { lines(mut v, look, "b", why, words, AS_IS) }
+                for i in 0..names { line(mut v, look, "left$i", "${w.left[i].0}: ${if project.is_ours(w.left[i].1) { look.said(w.left[i].1) } else { w.left[i].1.clone() }}", .Fill, type_of(12.0, REGULAR, FAINT), AS_IS) }
+                if w.left.len() > names && names > 0 { line(mut v, look, "more", "and ${thousands(w.left.len() - names)} more", .Fill, type_of(12.0, REGULAR, FAINT)) }
                 if button {
                     gap(mut v, "g", 4.0)
-                    if w.busy() { tiny(mut v, "stop", "Stop", "", .Basic(.Sweep(.Stop))) } else { tiny(mut v, "back", if w.undoes { "Replace again" } else { "Take it all back" }, "", .Basic(.Sweep(.Back))) }
+                    if w.busy() { tiny(mut v, look, "stop", "Stop", "", .Basic(.Sweep(.Stop))) } else { tiny(mut v, look, "back", if w.undoes { "Replace again" } else { "Take it all back" }, "", .Basic(.Sweep(.Back))) }
                 }
             }
             if !w.busy() { icon(mut v, look, "x", .Close, "Close", .Basic(.Sweep(.Hide)), 24.0, 12.0) }

@@ -1,0 +1,267 @@
+/// The words of another language, in the window.
+namespace scarlet
+
+/// A language with this in front of everything and `after` behind it, made from the list that translators get.
+fn made_up_tongue(before: str, after: str) -> project.Tongue needs { std.sys.Fs } {
+    let (out, n) = ("# name: Zett\n", 0u64)
+    for l in (std.sys.Fs.read_text("words/template.txt") ?? "").split("\n") { if !l.starts_with("#") && l.ends_with(" = ") {
+        let ours = l[0..l.len() - 3]
+        out.push("$ours = $before$ours$after\n")
+        n += 1
+    } }
+    assert n > 1_500
+    let t = project.tongue_in("zz", out) ?? project.Tongue.english()
+    assert t.len() == n && t.bad.is_empty()
+    t
+}
+/// Each sentence with a third more letters than in English: most languages need that, and this one has words of eight letters in it.
+fn longer_tongue() -> project.Tongue needs { std.sys.Fs } {
+    let out = "# name: Long\n"
+    for l in (std.sys.Fs.read_text("words/template.txt") ?? "").split("\n") { if !l.starts_with("#") && l.ends_with(" = ") {
+        let ours = l[0..l.len() - 3]
+        out.push("$ours = $ours${if ours.len() > 24 { " " } else { "" }}${"overlong".repeat(ours.len() / 24 + 1)[0..(ours.len() + 2) / 3]}\n")
+    } }
+    project.tongue_in("long", out) ?? project.Tongue.english()
+}
+fn State.talks(mut s: State, t: project.Tongue) {
+    s.speech.tongue = t.clone()
+    s.speech.n += 1
+}
+/// What was looked up of late and isn't in the list word for word.
+fn Look.asked(l: Look) -> Vec<str> { l.told.with { mut t => t.new.keys() } }
+/// What is looked up on this screen and isn't in the list word for word.
+fn asked_on(move s: State, t: project.Tongue) -> Vec<str> {
+    let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+    s.talks(t)
+    let look = Look.new()
+    defer look.close()
+    look.heed(s)
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    look.asked()
+}
+
+/// Every picture there is, the ones without a name of their own in the list for screen readers too.
+priv fn pictures() -> Vec<str> {
+    let out = screens()
+    for x in ["delete", "clash", "binary", "large", "pick", "hint", "table", "refused", "growing", "quicker", "guests", "guest", "guest-asks", "guest-edit", "guest-trust", "guest-get", "guest-login", "guest-mode", "guest-own", "lore", "picker"] { if !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+/// A word that is in the list and on none of our buttons here. Everything that isn't ours is called so.
+priv const TRAP: str = "Redo"
+
+/// A window in which a person, their project, a model, a guest and Git call everything like one of our words.
+priv fn trapped(name: str) -> State {
+    let s = pretend(name)
+    s.folder = TRAP
+    for i in 0..s.tabs.len() { s.tabs[i].name = TRAP }
+    for i in 0..s.tree.rows.len() { s.tree.rows[i].name = TRAP }
+    for i in 0..s.names.len() { s.names[i] = TRAP }
+    if s.git.now is .Some(r) {
+        let r = r.clone()
+        r.branch = TRAP
+        r.remote = TRAP
+        for i in 0..r.changes.len() { r.changes[i].rel = TRAP }
+        s.git.now = .Some(r)
+    }
+    s.git.message = TRAP
+    s.chat.service.model = TRAP
+    s.chat.service.name = TRAP
+    for i in 0..s.queue.all.len() { s.queue.all[i].words = TRAP }
+    for i in 0..s.crew.all.len() { s.crew.all[i].name = TRAP }
+    let t = s.chat.talk.clone()
+    t.title = TRAP
+    for i in 0..t.said.len() {
+        t.said[i].text = TRAP
+        for k in 0..t.said[i].extras.len() { t.said[i].extras[k].name = TRAP }
+        for k in 0..t.said[i].steps.len() {
+            let x = t.said[i].steps[k].clone()
+            if x.name == "run_command" {
+                x.args = "{\"command\":\"$TRAP\"}"
+                x.did = "Ran ${agent.in_marks(TRAP)} in 3.2 s: exit code 101"
+            }
+            if x.name == "read_file" {
+                x.args = "{\"path\":\"$TRAP\"}"
+                x.did = "Read $TRAP"
+            }
+            if x.name.starts_with("guest:") { x.did = TRAP }
+            t.said[i].steps[k] = x
+        }
+    }
+    if !t.said.is_empty() { s.put_talk(t) }
+    s
+}
+
+/// Everything a screen reader finds in a window that is new.
+priv fn voice_of(s: State) -> Vec<str> {
+    let r = rig(s.clone())
+    let out: Vec<str> = []
+    for x in r.w.a11y.update.nodes { out.push(r.w.a11y.speak(x.id)) }
+    out
+}
+/// Opens the menu with the languages and takes the one with this name.
+priv fn Desk.speaks_now(mut k: Desk, name: str) needs { std.sys.Fs } {
+    k.tells(.Speech(.Menu { x: 300.0, y: 300.0 }))
+    k.settle()
+    let all = tongue_choices(k.r.s)
+    let n: Option<u64> = for i in 0..all.len() { if all[i].label == name { break .Some(i) } } else { .None }
+    let assert .Some(i) = n
+    k.tells(all[i].msg.clone())
+    k.settle()
+}
+
+test "a language is chosen in the settings, counts at once, is there again after a start, and goes back to English" {
+    provide { std.sys.MemFs } {
+        let k = set_desk()?
+        // A project can bring no language.
+        std.sys.Fs.make_dir_all("/p/words")?
+        std.sys.write_text("/p/words/xx.txt", "Settings = of the project")?
+        k.sets(.Open)
+        k.sets(.Show(.Editor))
+        let english = voice_of(k.r.s)
+        assert english.contains("Language: English, button")
+        // The same menu comes from the row and from the list of commands, for who has no mouse.
+        let ways: Vec<Msg> = [.Speech(.Menu { x: 300.0, y: 300.0 })]
+        for x in commands(k.r.s) { if x.name == "Choose the language" { ways.push(x.msg.clone()) } }
+        assert ways.len() == 2
+        for m in ways {
+            k.tells(m.clone())
+            k.settle()
+            assert voice_of(k.r.s).any({ x => x.contains("No other language is here") })
+            k.r.hit(.Escape)
+            assert k.r.s.menu.is_none()
+        }
+        std.sys.Fs.make_dir_all("/home/app/words")?
+        std.sys.write_text("/home/app/words/zz.txt", "# name: Zett\nLanguage = Sprak\nEditor = Ed\nModels = Mods\nMake everything larger = Larg\n{} models = {}x\nClose the settings = Cloz")?
+        k.speaks_now("Zett")
+        let now = voice_of(k.r.s)
+        assert k.r.s.speech.tongue.id == "zz" && now.contains("Sprak: Zett, button") && now.contains("Cloz, button")
+        assert !now.contains("Language: English, button") && !now.contains("Close the settings, button")
+        // What the list doesn't have stays English, and nothing else changed: as many things as before.
+        assert now.len() == english.len()
+        assert settings_text(k.r.s.shelf).contains("\"lang\": \"zz\"")
+        // The next start is in that language from its first picture on.
+        let next = State { shelf: "/home/app" }
+        next.recall(settings_text(k.r.s.shelf), FromEnv {})
+        next.speak_first("")
+        assert next.speech.tongue.id == "zz"
+        // Choosing it again reads it anew.
+        std.sys.write_text("/home/app/words/zz.txt", "# name: Zett\nLanguage = Spraaak")?
+        k.speaks_now("Zett")
+        assert voice_of(k.r.s).contains("Spraaak: Zett, button")
+        k.speaks_now("English")
+        assert voice_of(k.r.s) == english && k.r.s.settings.prefs.lang.is_empty()
+        // Without its file it is English, and only the settings say why.
+        k.speaks_now("Zett")
+        std.sys.Fs.remove("/home/app/words/zz.txt")?
+        let late = State { shelf: "/home/app" }
+        late.recall(settings_text(k.r.s.shelf), FromEnv {})
+        late.speak_first("")
+        assert late.speech.tongue.id.is_empty() && late.note.is_none() && late.speech.why == "Its file isn't there any more: zz.txt."
+    }
+}
+
+test "the list of commands knows each by its English and by its other name" {
+    provide { std.sys.Host } {
+        let t = project.tongue_in("zz", "Save all = Opslaan alles\nRun a command = Xyz\nClose tab = Tabblad dicht\nEdit {} = Bewerk {}") ?? project.Tongue.english()
+        let s = pretend("pick")
+        s.talks(t)
+        let c = ui.Cmds.new<Msg>()
+        on(mut s, .Pick(.Open(.Commands)), mut c)
+        for (words, name) in [("save all", "Opslaan alles"), ("opslaan", "Opslaan alles"), ("tabblad", "Tabblad dicht"), ("close tab", "Tabblad dicht"), ("xyzzy", "")] {
+            on(mut s, .Pick(.Text(words.clone())), mut c)
+            let first: str = if s.pick is .Some(p) { if p.items.is_empty() { "" } else { p.told[0].clone() } } else { "no list" }
+            assert first == name
+        }
+    }
+}
+
+test "what isn't ours is never looked up, whatever it is called" {
+    // Nothing is in this language, so all that is looked up is found among what it doesn't know.
+    let none = project.tongue_in("zz", "Nobody says this. = x") ?? project.Tongue.english()
+    let trap = project.tongue_in("zz", "$TRAP = ¤¤¤") ?? project.Tongue.english()
+    for name in pictures() {
+        let asked = asked_on(trapped(name), none)
+        assert name == "bare" || asked.len() > 10
+        for x in asked { assert trap.said(x) == x }
+    }
+}
+
+test "names, commands, chats and branches that are words of the list stay to the letter" {
+    provide { std.sys.Host } {
+        let t = made_up_tongue("<", ">")
+        for (name, whole) in [("git", "Redo, list item"), ("chat", "Redo"), ("ran", "Redo"), ("queue", "Redo")] {
+            let s = trapped(name)
+            s.talks(t)
+            let all = voice_of(s)
+            assert all.any({ x => x.contains(whole) }) && !all.any({ x => x.contains("<Redo>") })
+            // Ours are in it.
+            assert all.any({ x => x.contains("<") })
+        }
+        let s = pretend("git")
+        s.tree.put("src", [project.Entry { name: "Save" }])
+        on(mut s, .Files(.Delete("src/Save")), mut ui.Cmds.new<Msg>())
+        s.talks(t)
+        assert voice_of(s).any({ x => x.contains("<Delete Save?>") })
+    }
+}
+
+/// What stands outside of the signs that the made-up language puts around everything.
+priv fn outside(words: str) -> str {
+    let (out, deep) = ("", 0u64)
+    for c in words.chars() { if c == '<' { deep += 1 } else if c == '>' && deep > 0 { deep -= 1 } else if deep == 0 { out.push(std.text.from_scalar(c)) } }
+    out.trim().clone()
+}
+test "every sentence in the pictures is in the list for translators, which tools/words.py writes" {
+    provide { std.sys.Host } {
+        let t = made_up_tongue("<", ">")
+        for name in pictures() { for x in asked_on(pretend(name), t) {
+            // Numbers, prices, units and names of encodings; and what only the made-up windows say.
+            let left = outside(t.said(x))
+            let said = left.contains(" ") || left.len() > 8
+            if said && !left.ends_with(" in") && !left.ends_with(" out") && !left.ends_with(" s") && left != "Ran cargo test" && left != "my-agent --acp" { assert "$name: $x" == "" }
+        } }
+    }
+}
+
+test "in a language that needs a third more room nothing leaves its place or covers anything else" {
+    provide { std.sys.Host } {
+        let t = longer_tongue()
+        for name in pictures() { for (w, h) in [(1280.0f32, 800.0f32), (900.0, 600.0)] {
+            let s = pretend(name)
+            s.w = w
+            s.h = h
+            let plain = faults_on(s)
+            s.talks(t)
+            let long = faults_on(s)
+            for x in long.1 { if !plain.1.contains(x) { assert "$name, $w: $x" == "" } }
+            assert long.0 == plain.0
+        } }
+    }
+}
+/// How many things cover another one, and what is cut off where nothing says so or stands over the edge of its button.
+priv fn faults_on(s: State) -> (u64, Vec<str>) {
+    let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+    let look = Look.new()
+    defer look.close()
+    look.heed(s)
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    let (n, out) = (0u64, Vec<str>.new())
+    for f in ui.lint_layout(w, ui.LayoutLintConfig {}) { match f.rule {
+        .SiblingOverlap => n += 1
+        .ClipSlice | .CanvasOverflow => out.push("${f.detail} at ${f.rect.x}, ${f.rect.y}")
+        // A line that is longer than its box ends with "…".
+        .ContentOverflow => if !f.detail.starts_with("single-line text") { out.push("${f.detail} at ${f.rect.x}, ${f.rect.y}") }
+        _ => {}
+    } }
+    // A button is as wide as its words, unless what is beside it presses it together.
+    let (d, at) = (w.slab.v.decl, w.slab.laid.target)
+    for i in 1..d.id.len() { if d.text_len[i] > 0 && d.parent[i] != ui.NO_NODE { if d.w[i] is .Fixed { .. } {
+        let p = d.parent[i].to_u64()
+        if d.w[p] is .Hug { if at[i].x < at[p].x - 1.0 || at[i].x + at[i].w > at[p].x + at[p].w + 1.0 {
+            out.push("${std.text.from_utf8_lossy(d.bytes[d.text_at[i].to_u64()..(d.text_at[i] + d.text_len[i]).to_u64()])} stands over the edge of its button at ${at[p].x}, ${at[p].y}")
+        } }
+    } } }
+    (n, out)
+}

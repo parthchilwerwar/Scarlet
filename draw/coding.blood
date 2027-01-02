@@ -3,16 +3,16 @@ namespace scarlet
 
 const CODING_W: f32 = 300.0
 
-fn draw_coding(mut v: ui.View<Msg>, s: State, t: Tab) {
+fn draw_coding(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     if t.path.is_empty() { return }
     let hot = v.hover_within(v.scope_id().child("coding"))
     let name = t.coding.name().0
     v.row("coding", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(coding_menu(s, .Coding))
-        word(mut v, "n", name, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+        word(mut v, look, "n", name, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
     }
-    v.describe_label("Encoding")
-    holds(mut v, name)
+    called_out(mut v, look, "Encoding")
+    also(mut v, look, 0u8, name)
     tip(mut v, "Encoding", hot)
 }
 
@@ -38,10 +38,10 @@ fn codings_choices(s: State, save: bool) -> Vec<Choice> {
     }
     out
 }
-/// The question before anything is lost: its title, its words, and what the two buttons say.
-fn unfit_words(s: State, tab: u64, at: u64) -> (str, str, str, str) {
-    let .Some(i) = s.tab_of(tab) else { return ("Save it?", "", "Save", "") }
+/// The question before anything is lost: its title and its words as they are read, and what the two buttons say.
+fn unfit_words(look: Look, s: State, tab: u64, at: u64) -> (str, str, str, str) {
+    let .Some(i) = s.tab_of(tab) else { return (look.said("Save it?"), "", "Save", "") }
     let t = s.tabs[i]
     let name = t.coding.name().0
-    ("${t.name} can't hold “${t.letter(at)}”", "It is written in $name, which doesn't have this letter. As UTF-8 it takes every letter, but an old program may read it wrong. Nothing is saved yet.", "Save as UTF-8", "Show the letter")
+    (look.filled("{} can't hold “{}”", [t.name.clone(), t.letter(at)]), look.about("It is written in {}, which doesn't have this letter. As UTF-8 it takes every letter, but an old program may read it wrong. Nothing is saved yet.", name), "Save as UTF-8", "Show the letter")
 }

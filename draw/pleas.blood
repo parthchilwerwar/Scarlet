@@ -11,8 +11,9 @@ priv fn cut_h(rows: u64, hidden: u64, row: f32) -> f32 { (rows - hidden).to_f32(
 priv const MORE_ROW: f32 = 20.0
 priv const WAYS_ROW: f32 = 36.0
 
-/// What of the card has a place in this window. The code comes first (`State.card_rows`), then the answers, and the words get the rest.
+/// What of the card has a place in this window, and its words as they are read. The code comes first (`State.card_rows`), then the answers, and the words get the rest.
 priv struct CardPlan {
+    said: str = ""
     words: Vec<(u64, u64)> = []
     words_hidden: u64 = 0
     ways: Vec<PleaWay> = []
@@ -21,19 +22,20 @@ priv struct CardPlan {
     left: u64 = 0
     h: f32 = 0.0
 }
-priv fn card_plan(mut v: ui.View<Msg>, s: State, w: f32) -> CardPlan {
+priv fn card_plan(mut v: ui.View<Msg>, look: Look, s: State, w: f32) -> CardPlan {
     let .Some(k) = s.card else { return CardPlan {} }
     let room = w - 24.0 - 24.0
-    let words = if k.plea.words.is_empty() { [] } else { rows_of(mut v, k.plea.words, room, card_words_font()) }
+    let said = look.said_of(k.plea.words, k.plea.theirs)
+    let words = if said.is_empty() { [] } else { rows_of(mut v, said, room, card_words_font()) }
     let code = if k.rows.is_empty() { 0.0f32 } else { cut_h(k.rows.len(), s.card_hides(), CARD_CODE_ROW) + 14.0 + 8.0 }
-    let others = ask_h(mut v, s, w) + queue_h(s) + changed_h(s) + guest_plan_h(s) + check_h(mut v, s, w)
+    let others = ask_h(mut v, look, s, w) + queue_h(s) + changed_h(s) + guest_plan_h(s) + check_h(mut v, look, s, w)
     let free = s.h - 42.0 - others - 12.0 - 12.0 - 22.0 - 8.0 - code
     let least = if words.is_empty() { 0.0f32 } else { cut_h(std.num.min(words.len(), 3), if words.len() > 3 { 1 } else { 0 }, CARD_WORDS_ROW) + 6.0 }
     let most = std.f32.max((free - least) / WAYS_ROW, 2.0).to_u64()
     let ways = s.card_ways()
     let (rows, left, hidden, answers): (Vec<(u64, u64)>, u64, u64, f32) = ([], k.plea.left, 0, 0.0)
     loop {
-        rows = choice_rows(mut v, ways, room)
+        rows = choice_rows(mut v, look, ways, room)
         // An answer that says yes and has no place is left out rather than put over the edge of the window.
         while rows.len() > most || (left > 0 && rows.len() + 1 > most) {
             let i = ways.len()
@@ -41,7 +43,7 @@ priv fn card_plan(mut v: ui.View<Msg>, s: State, w: f32) -> CardPlan {
             if i == 0 { break }
             let _ = ways.remove(i - 1) ?? break
             left += 1
-            rows = choice_rows(mut v, ways, room)
+            rows = choice_rows(mut v, look, ways, room)
         }
         answers = rows.len().to_f32() * WAYS_ROW + (if left > 0 { MORE_ROW } else { 0.0 })
         let fit = std.num.clamp(((free - answers - 6.0 - MORE_ROW) / CARD_WORDS_ROW).to_u64(), 1, CARD_ROWS)
@@ -57,13 +59,13 @@ priv fn card_plan(mut v: ui.View<Msg>, s: State, w: f32) -> CardPlan {
         ways.push(PleaWay { name: "Read all of it", msg: .Card(.All(true)), safe: true })
     }
     let h = 12.0 + 12.0 + 22.0 + code + (if words.is_empty() { 0.0 } else { cut_h(words.len(), hidden, CARD_WORDS_ROW) + 6.0 }) + answers + 8.0
-    CardPlan { words, words_hidden: hidden, ways, rows, left, h }
+    CardPlan { said, words, words_hidden: hidden, ways, rows, left, h }
 }
-priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u64, u64)> {
+priv fn choice_rows(mut v: ui.View<Msg>, look: Look, cs: Vec<PleaWay>, room: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (from, x) = (0u64, 0.0f32)
     for i in 0..cs.len() {
-        let w = std.f32.min(wide(mut v, cs[i].name, type_of(13.0, HALF, TEXT)) + 30.0, room)
+        let w = std.f32.min(wide(mut v, look, cs[i].name, type_of(13.0, HALF, TEXT), cs[i].as_is) + 30.0, room)
         if x > 0.0 && x + w > room {
             out.push((from, i))
             from = i
@@ -75,18 +77,18 @@ priv fn choice_rows(mut v: ui.View<Msg>, cs: Vec<PleaWay>, room: f32) -> Vec<(u6
     out
 }
 
-fn plea_h(mut v: ui.View<Msg>, s: State, w: f32) -> f32 { card_plan(mut v, s, w).h }
+fn plea_h(mut v: ui.View<Msg>, look: Look, s: State, w: f32) -> f32 { card_plan(mut v, look, s, w).h }
 
 fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let .Some(k) = s.card else { return }
     let c = k.plea
-    let p = card_plan(mut v, s, w)
+    let p = card_plan(mut v, look, s, w)
     let room = w - 24.0 - 24.0
     v.col("card-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
         v.col("card", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(BLOOD, 0.6)) }) }) { v =>
             v.row("head", ui.Box { h: px(22.0), gap: 8.0, align: .Center }) { v =>
                 sign(mut v, look, "i", c.sign, 16.0, 14.0, AMBER)
-                line(mut v, "t", c.title, px(room - 26.0), type_of(13.0, HALF, TEXT))
+                line(mut v, look, "t", look.said_of(c.title, c.theirs), px(room - 26.0), type_of(13.0, HALF, TEXT), AS_IS)
             }
             if !k.rows.is_empty() {
                 let hidden = s.card_hides()
@@ -94,36 +96,37 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 gap(mut v, "g", 4.0)
                 v.stack("code", ui.Box { h: px(cut_h(k.rows.len(), hidden, CARD_CODE_ROW) + 14.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
                     for i in 0..n { exact_row(mut v, c.code[k.rows[i].0..k.rows[i].1], 10.0, 7.0 + i.to_f32() * CARD_CODE_ROW, room - 20.0, CARD_CODE_ROW, TEXT) }
-                    if hidden > 0 { note_more(mut v, more_rows(hidden), 10.0, 7.0 + n.to_f32() * CARD_CODE_ROW, room) }
-                    v.describe(0u8, "${c.code[0..k.rows[n - 1].1]}${if hidden > 0 { "\n${more_rows(hidden)}" } else { "" }}")
+                    if hidden > 0 { note_more(mut v, look, more_rows(hidden), 10.0, 7.0 + n.to_f32() * CARD_CODE_ROW, room) }
+                    v.describe(0u8, "${c.code[0..k.rows[n - 1].1]}${if hidden > 0 { "\n${look.said(more_rows(hidden))}" } else { "" }}")
                 }
                 gap(mut v, "g2", 4.0)
             }
             if !p.words.is_empty() {
                 let n = p.words.len() - p.words_hidden
                 v.stack("words", ui.Box { h: px(cut_h(p.words.len(), p.words_hidden, CARD_WORDS_ROW) + 6.0) }) { v =>
-                    for i in 0..n { let _ = v.paint_text(c.words[p.words[i].0..p.words[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
-                    if p.words_hidden > 0 { note_more(mut v, more_rows(p.words_hidden), 0.0, 2.0 + n.to_f32() * CARD_WORDS_ROW, room) }
-                    holds(mut v, c.words)
+                    for i in 0..n { let _ = v.paint_text(p.said[p.words[i].0..p.words[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
+                    if p.words_hidden > 0 { note_more(mut v, look, more_rows(p.words_hidden), 0.0, 2.0 + n.to_f32() * CARD_WORDS_ROW, room) }
+                    holds(mut v, p.said)
                 }
             }
             for (a, z) in p.rows {
                 v.row_ix(a, ui.Box { h: px(WAYS_ROW), gap: 6.0, align: .Center }) { v => for i in a..z {
                     let x = p.ways[i]
-                    let name = fitting(mut v, x.name, room - 30.0, ui.Font.sized(13.0, HALF))
-                    pill(mut v, look, "c$i", name, x.msg.clone(), .None, if k.due != 0 && !x.safe { .Resting } else if x.main { .Main } else { .Plain })
-                    if name != x.name {
-                        v.describe_label(x.name)
-                        tip(mut v, x.name, v.hover_within(v.scope_id().child("c$i")))
+                    let own = if x.as_is { x.name.clone() } else { look.said(x.name) }
+                    let name = fitting(mut v, own, room - 30.0, ui.Font.sized(13.0, HALF))
+                    pill(mut v, look, "c$i", name, x.msg.clone(), .None, if k.due != 0 && !x.safe { .Resting } else if x.main { .Main } else { .Plain }, AS_IS)
+                    if name != own {
+                        v.describe_label(own)
+                        tip(mut v, own, v.hover_within(v.scope_id().child("c$i")), AS_IS)
                     }
                 } }
             }
-            if p.left > 0 { v.stack("left", ui.Box { h: px(MORE_ROW) }) { v => note_more(mut v, "${agent.count_of(p.left, "more answer")} in a taller window", 0.0, 0.0, room) } }
+            if p.left > 0 { v.stack("left", ui.Box { h: px(MORE_ROW) }) { v => note_more(mut v, look, "${agent.count_of(p.left, "more answer")} in a taller window", 0.0, 0.0, room) } }
         }
     }
 }
-priv fn note_more(mut v: ui.View<Msg>, words: str, x: f32, y: f32, room: f32) {
-    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y, w: room, h: MORE_ROW }, color: ink(AMBER), font: card_words_font() })
+priv fn note_more(mut v: ui.View<Msg>, look: Look, words: str, x: f32, y: f32, room: f32) {
+    let _ = v.paint_text(look.said(words), ui.PaintText { at: ui.Rect { x, y, w: room, h: MORE_ROW }, color: ink(AMBER), font: card_words_font() })
 }
 priv fn more_rows(n: u64) -> str { "and ${agent.count_of(n, "more line")}" }
 

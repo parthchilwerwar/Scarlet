@@ -21,6 +21,8 @@ pub struct Shorter {
     /// It is the one that counts already, opened again.
     pub old: bool = false
     pub trouble: Option<(str, str)> = .None
+    /// What in that isn't ours.
+    pub theirs: Vec<str> = []
     /// It was said that it waits while the chat got too long.
     priv told: bool = false
     /// The service said what it took.
@@ -72,6 +74,7 @@ priv fn State.ask_shorter(mut s: State, move b: Shorter) {
     b.reply = ""
     b.counted = false
     b.trouble = .None
+    b.theirs = []
     s.chat.reads = agent.Pace {}
     s.chat.waits = 0
     let wish = agent.summary_wish(b.parts[b.at], b.so_far, b.keep, agent.summary_words(agent.room_for(s.in_use())))
@@ -153,6 +156,7 @@ priv fn State.end_shorter(mut s: State, end: agent.End) {
         s.end_reply(why)
         return
     }
+    b.theirs = trouble_theirs(if why is .Failed(t) { .Some(t.clone()) } else { .None }, s.chat.service)
     b.trouble = .Some(match why { .Failed(.Missed) => ("No summary came back", "The model answered with nothing that could be used. Try again, or choose another model."), .Failed(t) => t.words(s.chat.service), _ => ("", "") })
     s.room.brief = .Some(b)
 }
@@ -257,7 +261,7 @@ fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
     match m {
         .Compact(words) => {
             if s.has_guest() {
-                s.tell("${s.guest_called()} keeps its own memory", "It makes a long chat shorter by itself, by its own rules.")
+                s.tell("${s.guest_called()} keeps its own memory", "It makes a long chat shorter by itself, by its own rules.", [s.guest_called()])
                 return
             }
             // One that is there already is shown first. From its page it is written once more, with other words about what has to stay.

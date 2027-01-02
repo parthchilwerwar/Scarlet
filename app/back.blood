@@ -35,9 +35,10 @@ pub struct Leg {
 @derive(std.Json)
 struct Trail { scarlet: u64, legs: Vec<Leg> }
 
-/// A place that can be gone back to: before this message, or before this leg. `leg`: the first one that is undone.
+/// A place that can be gone back to: before this message, or before this leg. `leg`: the first one that is undone. `file`: what it
+/// is about is the name of a file.
 @derive(Eq, Show)
-pub struct Moment { pub leg: u64, pub said: Option<u64>, pub name: str, pub about: str }
+pub struct Moment { pub leg: u64, pub said: Option<u64>, pub name: str, pub about: str, pub file: bool = false }
 
 /// What going back does to one file.
 @derive(Eq, Show)
@@ -355,7 +356,7 @@ pub fn State.moments(s: State) -> Vec<Moment> {
         for f in l.files { if !names.contains(f.rel) { names.push(f.rel.clone()) } }
         if names.is_empty() && l.cut.is_empty() { continue }
         let what = if names.is_empty() { "the chat" } else if names.len() == 1 { project.name_of(names[0]) } else { agent.count_of(names.len(), "file") }
-        out.push(Moment { leg: k, said: .None, name: if l.back { "You went back" } else { "You accepted changes" }, about: what })
+        out.push(Moment { leg: k, said: .None, name: if l.back { "You went back" } else { "You accepted changes" }, about: what, file: names.len() == 1 })
     }
     for m in 0..out.len() { if out[m].said.is_some() {
         let n: u64 = 0
@@ -667,18 +668,18 @@ priv fn Tab.goes_with_chat(t: Tab) -> bool { t.guest == 0 && t.is_proposed() && 
 priv fn State.back_words(s: State) -> str {
     let out: str = ""
     let waits = s.goes_unanswered()
-    if !waits.is_empty() { out.push("Changes that wait for your Accept. They go with the chat, and don't come back:\n") }
+    if !waits.is_empty() { out.push("${s.said("Changes that wait for your Accept. They go with the chat, and don't come back:")}\n") }
     for x in waits { out.push("  $x\n") }
     if !waits.is_empty() && !s.back_to.plan.is_empty() { out.push("\n") }
     for t in s.back_to.plan {
-        out.push("${t.rel}: ${t.words()}\n")
+        out.push("${t.rel}: ${s.said_of(t.words(), [t.to.clone()])}\n")
         if !t.lost.is_empty() {
-            out.push("  Your own lines that would go with it${if t.pick { "" } else { ". It is left as it is until you tick it" }}:\n")
+            out.push("  ${s.said("Your own lines that would go with it${if t.pick { "" } else { ". It is left as it is until you tick it" }}:")}\n")
             for l in t.lost { for r in l.trim_end().split("\n") { out.push("  | $r\n") } }
         }
     }
     let ran = s.ran_since()
-    if !ran.is_empty() { out.push("\nCommands that ran since. What they did stays:\n") }
+    if !ran.is_empty() { out.push("\n${s.said("Commands that ran since. What they did stays:")}\n") }
     for x in ran { out.push("  $x\n") }
     out
 }

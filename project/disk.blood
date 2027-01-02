@@ -71,6 +71,9 @@ pub enum Job {
     Bring { no: u64, rel: str, dir: str, key: str, mode: u32 = 0 }
     Thin { dir: str, end: str, own: str, names: Vec<str> }
     Fetch { path: str }
+    /// The words of a language, and which languages there are. Neither is looked for in a project.
+    Speak { dirs: [str; 2], id: str }
+    Tongues([str; 2])
     /// Other words in some files of the open folder.
     Rewrite { no: u64, all: Vec<Rewrite> }
     /// Other words in several files of the open folder: in all of them or in none.
@@ -108,6 +111,9 @@ pub enum News {
     Shared { path: str, text: str }
     NotShared { path: str }
     Fetched { path: str, text: str }
+    /// The words, or why there are none.
+    Spoken { id: str, tongue: std.Result<Tongue, str> }
+    Tongues(Vec<(str, str)>)
     Rewritten { no: u64, all: Vec<Rewritten> }
     /// `back` takes it back. `why` nothing was done, or "".
     Mended { no: u64, q: u64, back: Vec<Mending>, why: str }
@@ -265,6 +271,8 @@ pub fn Disk.work(mut d: Disk, move j: Job) -> Vec<News> needs { std.sys.Fs } {
             []
         }
         .Fetch { path } => [News.Fetched { text: std.sys.Fs.read_text(path) ?? "", path }]
+        .Speak { dirs, id } => [News.Spoken { tongue: tongue_from(dirs, id), id }]
+        .Tongues(dirs) => [News.Tongues(tongues_in(dirs))]
         .Rewrite { no, all } => {
             let out: Vec<Rewritten> = []
             for r in all { out.push(if no == d.no { rewrite(d.root, r) } else { .Left { rel: r.rel.clone(), why: "Another folder was opened." } }) }

@@ -8,19 +8,24 @@ priv fn told_lines(s: State) -> Vec<str> {
     if s.git.title.on { out.push(s.git.title.now.clone()) } else if !s.git.title.told.is_empty() { for l in s.git.title.told.split("\n") { out.push(l.clone()) } }
     out
 }
+/// A title that the model wrote stays as it is.
+priv fn told_said(look: Look, words: str) -> str {
+    let ours = "The model had: "
+    if words.starts_with(ours) { look.about("The model had: {}", words[ours.len()..].clone()) } else { look.said(words) }
+}
 fn told_h(s: State) -> f32 {
     let n = told_lines(s).len()
     if n == 0 { 0.0 } else { n.to_f32() * TOLD_ROW + 6.0 }
 }
-fn draw_title_told(mut v: ui.View<Msg>, s: State) {
+fn draw_title_told(mut v: ui.View<Msg>, look: Look, s: State) {
     let all = told_lines(s)
     if all.is_empty() { return }
     let hot = v.hover_within(v.scope_id().child("told"))
     v.col("told", ui.Box { h: px(all.len().to_f32() * TOLD_ROW) }) { v =>
-        for i in 0..all.len() { v.row_ix(i, ui.Box { h: px(TOLD_ROW), align: .Center }) { v => line(mut v, "t", all[i], .Fill, type_of(12.0, REGULAR, FAINT)) } }
+        for i in 0..all.len() { v.row_ix(i, ui.Box { h: px(TOLD_ROW), align: .Center }) { v => line(mut v, look, "t", told_said(look, all[i]), .Fill, type_of(12.0, REGULAR, FAINT), AS_IS) } }
     }
     // What didn't fit in, and what it means.
-    tip(mut v, if s.git.title.on { s.git.title.now.clone() } else if s.git.title.told.contains("left out") { "Left out: what may hold a secret, or what Git ignores" } else { all[all.len() - 1].clone() }, hot)
+    tip(mut v, if s.git.title.on { look.said(s.git.title.now) } else if s.git.title.told.contains("left out") { look.said("Left out: what may hold a secret, or what Git ignores") } else { told_said(look, all[all.len() - 1]) }, hot, AS_IS)
 }
 
 /// Says where the staged changes go before they do, and why it can't be when it can't.
@@ -30,12 +35,12 @@ fn draw_writer(mut v: ui.View<Msg>, look: Look, s: State) {
         return
     }
     let why = s.no_title()
-    let label = if why is .Some((what, _)) { what } else { "Write it with ${if s.chat.service.model.is_empty() { "the model" } else { s.chat.service.model.clone() }}: the staged changes go to ${s.chat.service.called()}" }
+    let label = if why is .Some((what, _)) { look.said_with(what, s.guest_called()) } else { look.filled("Write it with {}: the staged changes go to {}", [if s.chat.service.model.is_empty() { look.said("the model") } else { s.chat.service.model.clone() }, called_said(look, s.chat.service)]) }
     let hot = v.hover_within(v.scope_id().child("write"))
     v.stack("write", ui.Box { w: px(26.0), h: px(26.0) }) { v =>
-        unseen(mut v, "b", "Write the commit message", ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, .Git(.Title(.Write)))
+        unseen(mut v, look, "b", "Write the commit message", ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, .Git(.Title(.Write)))
         holds(mut v, label)
-        tip(mut v, label, hot)
+        tip(mut v, label, hot, AS_IS)
         sign(mut v, look, "i", .Spark, 26.0, 14.0, if why.is_some() { FAINT } else if hot { TEXT } else { DIM })
         v.decorative()
     }

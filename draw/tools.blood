@@ -5,13 +5,13 @@ priv const TOOL_ROW: f32 = 34.0
 
 fn draw_tools_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
     if s.root.is_empty() {
-        lines(mut v, "none", "No folder is open. Open one to choose what the agent may use in it.", type_of(13.0, REGULAR, FAINT))
+        lines(mut v, look, "none", "No folder is open. Open one to choose what the agent may use in it.", type_of(13.0, REGULAR, FAINT))
         return
     }
     let only = s.only_looks_here()
-    switch_row(mut v, "only", "The agent only looks in ${s.folder}, and changes and runs nothing", only, .Room(.Tools(.OnlyLook(!only))))
+    switch_row(mut v, look, "only", look.about("The agent only looks in {}, and changes and runs nothing", s.folder), only, .Room(.Tools(.OnlyLook(!only))), AS_IS)
     gap(mut v, "g", 4.0)
-    lines(mut v, "says", if s.has_guest() { "${s.guest_called()} follows its own rules. What you choose here holds for Scarlet's own agent, for agents you made, and for helpers." } else { "Every change still waits for your Accept and every command for your yes. A helper can't ask you, so it goes without what is set to Ask. As long as files are listed and read without a question, a map of the project goes along with each chat." }, type_of(12.5, REGULAR, FAINT))
+    lines(mut v, look, "says", if s.has_guest() { look.about("{} follows its own rules. What you choose here holds for Scarlet's own agent, for agents you made, and for helpers.", s.guest_called()) } else { "Every change still waits for your Accept and every command for your yes. A helper can't ask you, so it goes without what is set to Ask. As long as files are listed and read without a question, a map of the project goes along with each chat." }, type_of(12.5, REGULAR, FAINT))
     gap(mut v, "g2", 8.0)
     let n = TOOL_ROWS.len()
     let fit = std.num.min(std.num.max(((h - 36.0 - 67.0 - 26.0) / TOOL_ROW).to_u64(), 3), n)
@@ -21,17 +21,17 @@ fn draw_tools_settings(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
         let (name, label, looks) = TOOL_ROWS[i].clone()
         let way = s.way_of(name)
         v.row(name, ui.Box { h: px(TOOL_ROW), gap: 12.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
-            line(mut v, "t", label, .Fill, type_of(13.0, REGULAR, if way is .Off { FAINT } else { TEXT }))
-            if !looks && only { word(mut v, "off", "Off", type_of(12.5, MEDIUM, FAINT)) } else {
+            line(mut v, look, "t", label, .Fill, type_of(13.0, REGULAR, if way is .Off { FAINT } else { TEXT }))
+            if !looks && only { word(mut v, look, "off", "Off", type_of(12.5, MEDIUM, FAINT)) } else {
                 let ways: Vec<(ToolWay, str)> = if looks { [(.Always, "Always"), (.Ask, "Ask"), (.Off, "Off")] } else { [(.Ask, "Ask"), (.Off, "Off")] }
                 v.row("ways", ui.Box { w: .Hug, h: px(28.0), gap: 2.0, align: .Center, pad: ui.Insets.all(2.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.06)) }) }) { v =>
                     for (x, words) in ways {
                         let on = x == way
                         v.row(words, ui.Box { w: .Hug, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { white(0.16) } else { clear() }), hover_bg: .Some(white(if on { 0.18 } else { 0.08 })) }) }) { v =>
                             v.on_click(.Room(.Tools(.Set(name.clone(), x))))
-                            word(mut v, "t", words, type_of(12.0, MEDIUM, if on { TEXT } else { DIM }))
+                            word(mut v, look, "t", words, type_of(12.0, MEDIUM, if on { TEXT } else { DIM }))
                         }
-                        v.describe_label("$label: $words")
+                        v.describe_label("${look.said(label)}: ${look.said(words)}")
                         v.describe_radio(on)
                     }
                 }

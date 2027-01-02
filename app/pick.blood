@@ -28,6 +28,8 @@ pub struct Picker {
     pub case: bool = false
     pub word: bool = false
     pub items: Vec<Item> = []
+    /// The commands as they are read in another language, one for each of `items`; empty with English.
+    pub told: Vec<str> = []
     /// The line that was written behind a file's name.
     pub to: Option<LineCol> = .None
     /// The chosen one, and how far the list is scrolled.
@@ -69,7 +71,10 @@ pub enum PickMsg {
 }
 
 /// Something that can be done, by its name.
-pub struct Command { pub name: str, pub msg: Msg }
+/// `part`: what of the name isn't ours, as somebody's command or the name of a guest; or with `known` a part that is looked up by itself.
+pub struct Command { pub name: str, pub part: str = "", pub known: bool = false, pub msg: Msg }
+/// Its name as it is read.
+fn State.command_said(s: State, x: Command) -> str { project.unmarked(s.said(project.marked(x.name, [x.part.clone()])), [if x.known { s.said(x.part) } else { x.part.clone() }]) }
 
 pub fn commands(s: State) -> Vec<Command> {
     let out: Vec<Command> = [
@@ -99,13 +104,14 @@ pub fn commands(s: State) -> Vec<Command> {
         Command { name: "Settings", msg: .Settings(.Open) }
         Command { name: if s.settings.prefs.speed { "Hide the speed" } else { "Show the speed" }, msg: .Speed(.Turn) }
         Command { name: "Choose which tools the agent may use", msg: .Settings(.Show(.Tools)) }
+        Command { name: "Choose the language", msg: .Speech(.Menu { x: s.w * 0.5 - 118.0, y: 80.0 }) }
         Command { name: "Limit what a task may cost", msg: .Settings(.Show(.Limits)) }
         Command { name: "Quit", msg: .Files(.Leave) }
     ]
     if s.lore_allowed() is .Some(yes) { out.push(Command { name: if yes { "Don't follow this project's instructions" } else { "Follow this project's instructions" }, msg: .Guest(.Lore(!yes)) }) }
     for x in s.guest_commands() { out.push(x.clone()) }
     if !s.has_guest() { out.push(Command { name: if s.team.plan { "Don't plan first" } else { "Plan first" }, msg: .Team(.Plan) }) }
-    if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", msg: .Crew(.Edit(p.id)) }) } }
+    if s.who() is .Some(p) { if !p.project { out.push(Command { name: "Edit ${p.name}", part: p.name.clone(), msg: .Crew(.Edit(p.id)) }) } }
     if s.can_sweep_back() { if s.basics.sweep is .Some(w) { out.push(Command { name: if w.undoes { "Replace in the project again" } else { "Take back the replacement in the project" }, msg: .Basic(.Sweep(.Back)) }) } }
     out.push(Command { name: if s.settings.prefs.wrap { "Long lines stay in one row" } else { "Long lines go on in the next row" }, msg: .Basic(.Wrap) })
     for (name, way) in [("Make everything larger", ZoomStep.Larger), ("Make everything smaller", ZoomStep.Smaller), ("Everything in its usual size", ZoomStep.Same)] { out.push(Command { name: name.clone(), msg: .Basic(.Zoom(way)) }) }
@@ -126,7 +132,7 @@ pub fn commands(s: State) -> Vec<Command> {
             if changed == 0 { for (name, way) in [("Next change", Way.Ahead), ("Previous change", Way.Back)] { out.push(Command { name: name.clone(), msg: .Review(.Go(way)) }) } }
         } }
     }
-    for x in s.listed_ways() { out.push(Command { name: x.name.clone(), msg: x.msg.clone() }) }
+    for x in s.listed_ways() { out.push(Command { name: x.name.clone(), part: x.own.clone(), known: !x.as_is, msg: x.msg.clone() }) }
     if s.chat.busy { out.push(Command { name: "Stop the reply", msg: .Chat(.Stop) }) }
     for x in s.slash_commands() { out.push(x.clone()) }
     for x in s.queue_commands() { out.push(x.clone()) }
@@ -392,11 +398,25 @@ fn State.ranked(mut s: State) {
         }
         .Commands => {
             p.items = []
-            let names: Vec<str> = []
-            for x in commands(s) { names.push(x.name.clone()) }
-            if p.text.trim().is_empty() { for n in names { p.items.push(.Command(n.clone())) } } else {
+            p.told = []
+            let (names, told) = (Vec.new<str>(), Vec.new<str>())
+            let foreign = !s.speech.tongue.id.is_empty()
+            for x in commands(s) {
+                names.push(x.name.clone())
+                if foreign { told.push(s.command_said(x)) }
+            }
+            let order: Vec<u64> = []
+            if p.text.trim().is_empty() { for i in 0..names.len() { order.push(i) } } else {
                 let m = fuzzy.Matcher.new(.Smart)
-                for x in m.rank_lines(p.text, names, 0, .Fuzzy) { p.items.push(.Command(names[x.index].clone())) }
+                // In another language a command is found by both of its names.
+                let n = names.len()
+                let all = names.clone()
+                for x in told { all.push(x.clone()) }
+                for x in m.rank_lines(p.text, all, 0, .Fuzzy) { if !foreign || !order.contains(x.index % n) { order.push(x.index % n) } }
+            }
+            for i in order {
+                p.items.push(.Command(names[i].clone()))
+                if foreign { p.told.push(told[i].clone()) }
             }
         }
         .Words => {

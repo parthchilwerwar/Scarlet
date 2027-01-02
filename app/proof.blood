@@ -6,7 +6,12 @@ namespace scarlet
 @derive(Copy, Eq, Show)
 pub enum Weighs { Good, Mind, Told }
 @derive(Eq, Show)
-pub struct Proof { pub rows: Vec<(Weighs, str)> = [], pub more: Vec<(Weighs, str)> = [] }
+pub struct Proof {
+    pub rows: Vec<(Weighs, str)> = []
+    pub more: Vec<(Weighs, str)> = []
+    /// What of it isn't ours: the files and the commands.
+    pub theirs: Vec<str> = []
+}
 
 pub struct Proofs {
     pub now: Option<Proof> = .None
@@ -171,6 +176,8 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
     let names: Vec<str> = []
     for f in all {
         names.push(f.rel.clone())
+        out.theirs.push(f.rel.clone())
+        out.theirs.push(f.from.clone())
         if !agent.is_plain(f.rel) { code = true }
         let (a, b) = (0u64, 0u64)
         if s.lines_turned(if f.came { "" } else { f.was }, if f.went { "" } else { f.now }, f.came, f.went) is .Some((x, y)) {
@@ -203,11 +210,13 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
         if s.mark_seen(rel).is_none() && t.fate is .Stays { continue }
         let (a, b) = t.counts()
         waits.push(rel.clone())
+        out.theirs.push(rel.clone())
         if !agent.is_plain(rel) { code = true }
         out.more.push((.Told, "$rel: proposed${lines_words(a, b)}, waits for your answer"))
     } }
     let denied: Vec<str> = []
     for (said, rel) in s.proof.denied { if said > from && !denied.contains(rel) { denied.push(rel.clone()) } }
+    out.theirs.append_cloned(denied)
     for rel in denied { out.more.push((.Told, "$rel: ${if names.contains(rel) || waits.contains(rel) { "some of it " } else { "" }}turned down")) }
     // The commands, and the last one of them that ran tests.
     let (nth, ran, bad) = (0u64, 0u64, 0u64)
@@ -218,6 +227,7 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
         ran += 1
         if !good { bad += 1 }
         let .Run { command, .. } = t.want() else { continue }
+        out.theirs.push(agent.in_marks(command))
         out.more.push((if good { .Told } else { .Mind }, "${t.did}${if good { ": $how" } else { "" }}"))
         if agent.tests_in(command) is .Some(x) { last = .Some((nth, command, x, good, how, t.result.clone())) }
     } } }
@@ -250,7 +260,10 @@ priv fn State.proof_now(mut s: State) -> Option<Proof> {
             if f.grave is .Wrong { wrong += 1 } else { careful += 1 }
             here += 1
         }
-        if here > 0 { where_.push(rel.clone()) }
+        if here > 0 {
+            where_.push(rel.clone())
+            out.theirs.push(project.name_of(rel))
+        }
     } } }
     if !where_.is_empty() { out.rows.push((.Mind, "${counted_faults(wrong, careful)} in ${few_named(where_)}")) }
     if !names.is_empty() { out.more.push((.Told, if looked == 0 { "No language server looked at the changed files" } else { "Language servers looked at $looked of ${agent.count_of(names.len(), "changed file")}: ${counted_faults(wrong, careful)}" })) }
@@ -265,12 +278,14 @@ priv fn State.guest_proof(s: State) -> Option<Proof> {
     let (names, more, less) = (Vec<str>.new(), 0u64, 0u64)
     for (said, rel, _, a, b) in s.proof.allowed { if said > from {
         if !names.contains(rel) { names.push(rel.clone()) }
+        out.theirs.push(rel.clone())
         more += a
         less += b
         out.more.push((.Told, "$rel:${lines_words(a, b)}, you said yes"))
     } }
     if names.is_empty() { return .None }
     out.rows.push((.Told, "You let it change ${agent.count_of(names.len(), "file")}${lines_words(more, less)}"))
+    out.theirs.push(s.guest_called())
     out.rows.push((.Told, "What ${s.guest_called()} did by itself, and whether tests ran, Scarlet can't see"))
     .Some(out)
 }

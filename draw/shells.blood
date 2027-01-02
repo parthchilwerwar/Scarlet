@@ -10,8 +10,8 @@ fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
             let (many, st) = (s.shells.all.len(), type_of(12.5, MEDIUM, TEXT))
             let (names, short): (Vec<f32>, Vec<f32>) = ([], [])
             for x in s.shells.all {
-                names.push(64.0 + wide(mut v, tab_name(x, many, true), st))
-                short.push(64.0 + wide(mut v, tab_name(x, many, false), st))
+                names.push(64.0 + wide(mut v, look, tab_name(x, many, true), st, AS_IS))
+                short.push(64.0 + wide(mut v, look, tab_name(x, many, false), st, AS_IS))
             }
             // The two buttons stand there always.
             let (named, from, to) = tabs_that_fit(names, short, s.mid_w() - 16.0 - 60.0, 44.0, s.shells.at)
@@ -21,7 +21,7 @@ fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
                 v.row_ix(x.id, ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: row_style(mut v, on) }) { v =>
                     v.on_click(.Shell(.Show(x.id)))
                     sign(mut v, look, "i", if x.over { .Warning } else { .Terminal }, 16.0, 14.0, if x.over { AMBER } else if on { TEXT } else { FAINT })
-                    word(mut v, "n", tab_name(x, many, named), type_of(12.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+                    word(mut v, look, "n", tab_name(x, many, named), type_of(12.5, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), AS_IS)
                     icon(mut v, look, "c", .Close, "End this terminal", .Shell(.End(x.id)), 22.0, 11.0)
                 }
             }
@@ -29,7 +29,7 @@ fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
                 let (next, rest) = (s.shells.all[if to < many { to } else { from - 1 }].id, many - (to - from))
                 v.row("more", ui.Box { w: px(40.0), h: px(26.0), align: .Center, justify: .Center, style: row_style(mut v, false) }) { v =>
                     v.on_click(.Shell(.Show(next)))
-                    word(mut v, "n", "+$rest", type_of(12.5, MEDIUM, DIM))
+                    word(mut v, look, "n", "+$rest", type_of(12.5, MEDIUM, DIM), AS_IS)
                 }
             }
             icon(mut v, look, "new", .Plus, "New terminal", .Shell(.New), 26.0, 14.0)
@@ -41,7 +41,7 @@ fn draw_shells(mut v: ui.View<Msg>, look: Look, s: State) {
             let x = s.shells.all[s.shells.at]
             ui.terminal.view_pane(x.pane, mut v)
             if x.pane.overlay is .Find(f) { own_sign(mut v, look, s.mid_w(), f.query.len()) }
-            unseen(mut v, "keys", "Terminal ${x.name}", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+            unseen(mut v, look, "keys", look.about("Terminal {}", x.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
             // Only somebody who holds a button, or a program that asked for it, wants to know every move.
             let follows = !(x.pane.drag is .None) || !(x.pane.term.modes().mouse_tracking is .None)
             v.on_input { move e => shell_input(e, follows) }

@@ -410,6 +410,11 @@ From 2.0:
 - A `priv` field seals `X {}` outside its namespace, and `blood test` then refuses hundreds of tests and can still end with 0: read the "refused" count.
 - Blood refuses to build with a link anywhere in the folder, also in `out/`. `blood lint` ends with 1 on warnings, too.
 - `Eye.answer` and `act_far` take `gone` (the window is closed); tests use `act`, the program `act_near`. Commits go through `run_git_long`, which has no terminal.
+- After changing any words on the screen run `python3 tools/words.py`, otherwise a test fails. The functions of the kit look words up unless the last parameter is `AS_IS`; a direct
+  `v.describe` or `v.paint_text` in `draw/` is painted as it is. A sentence with somebody else's name in it needs `look.about`, `filled`, `said_with`, `said_of`, or the field `theirs`
+  (`Note`, `Plea`); in a `Command` it is `part`. An error that is all ours must begin like one in `OURS` (`project/words.blood`), or it counts as another program's and stays English.
+- No language is shipped yet. With the first one `words` has to be added to the `Copy-Item` line in `.github/workflows/windows.yml`.
+- Linux shows Chinese, Japanese and Hindi in the interface as boxes when its font "DejaVu Sans" has none: Blood takes one font for all that is missing.
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

@@ -14,37 +14,45 @@ priv fn name_keys(mut v: ui.View<Msg>, p: Picker) {
     v.on_key(ch('b'), both, .Git(.Far(.Open)))
 }
 
-priv fn hint_of_names(p: Picker) -> (Sign, str) {
+priv fn hint_of_names(look: Look, p: Picker) -> (Sign, str) {
     match p.kind {
-        .Uses => (.Search, if p.more.what.is_empty() { "Uses" } else { "Uses of ${brief_name(p.more.what)}" })
-        .Names => (.Code, "Go to a name in this file")
-        .All => (.Code, "Go to a name in the project")
-        _ => (.Pencil, "New name for ${brief_name(p.more.what)}")
+        .Uses => (.Search, if p.more.what.is_empty() { look.said("Uses") } else { look.about("Uses of {}", brief_name(p.more.what)) })
+        .Names => (.Code, look.said("Go to a name in this file"))
+        .All => (.Code, look.said("Go to a name in the project"))
+        _ => (.Pencil, look.about("New name for {}", brief_name(p.more.what)))
     }
 }
 priv fn brief_name(x: str) -> str { if x.len() > 40 { "${x[0..x.floor_char_boundary(40)]}…" } else { x.clone() } }
 
-/// What the list doesn't say itself.
-priv fn told_of_names(p: Picker) -> str {
-    let places = "${agent.count_of(p.places, "place")} in ${agent.count_of(p.found.len(), "file")}"
-    let beyond = if p.more.beyond == 0 { "" } else { "${agent.count_of(p.more.beyond, "place")} outside of this folder" }
-    if !p.more.why.is_empty() { return p.more.why.clone() }
+/// What the list doesn't say itself, as it is read.
+priv fn told_of_names(p: Picker, say: (str) -> str) -> str {
+    if !p.more.why.is_empty() { return if project.is_ours(p.more.why) { say(p.more.why) } else { p.more.why.clone() } }
+    let places = say("${agent.count_of(p.places, "place")} in ${agent.count_of(p.found.len(), "file")}")
+    let beyond = if p.more.beyond == 0 { "" } else { say("${agent.count_of(p.more.beyond, "place")} outside of this folder") }
+    let partly = say(p.more.partly)
     match p.kind {
-        .Uses => if p.busy { "Looking for all uses" } else if p.more.all.is_empty() { if beyond.is_empty() { "It is used nowhere." } else { "Only $beyond." } } else if p.items.is_empty() { "None of them goes with this." } else { "$places${if beyond.is_empty() { "" } else { ", and $beyond" }}${if p.more.partly.is_empty() { "" } else { ". ${p.more.partly}" }}" }
+        .Uses => if !p.busy && !p.more.all.is_empty() && !p.items.is_empty() { return "${if beyond.is_empty() { places } else { woven(say, "{}, and {}", [places, beyond]) }}${if partly.is_empty() { "" } else { ". $partly" }}" } else if !p.busy && p.more.all.is_empty() && !beyond.is_empty() { return woven(say, "Only {}.", [beyond]) }
+        .Rename => if p.more.step is .Seen { return "${woven(say, "{} would change.", [places])}${if partly.is_empty() { "" } else { " $partly" }}" }
+        _ => {}
+    }
+    say(match p.kind {
+        .Uses => if p.busy { "Looking for all uses" } else if p.more.all.is_empty() { "It is used nowhere." } else { "None of them goes with this." }
         .Names => if p.busy { "Asking the server" } else if p.more.names.is_empty() { "The server knows no names in this file." } else if p.items.is_empty() { "Nothing here has a name like that." } else { "" }
         .All => if p.text.trim().is_empty() { "Write a part of the name." } else if p.busy { "Asking the server" } else if p.items.is_empty() { "Nothing in the project has a name like that." } else { "" }
         _ => match p.more.step {
             .Writing => if p.text.is_empty() { "Write the new name, or press Tab to change the old one." } else if p.text.trim() == p.more.what { "This is the old name." } else { "Enter shows what it changes. Nothing is done yet." }
             .Asking => "Looking what it changes"
-            .Seen => if p.more.partly.is_empty() { "$places would change." } else { "$places would change. ${p.more.partly}" }
-            .Doing => "Renaming"
+            _ => "Renaming"
         }
-    }
+    })
 }
+
+/// `Look.filled` with any way to say a sentence.
+priv fn woven(say: (str) -> str, ours: str, holes: [str]) -> str { project.unmarked(say(project.with_marks(ours)), holes) }
 
 priv fn draw_rename_foot(mut v: ui.View<Msg>, look: Look, p: Picker, told: str) {
     v.row("foot", ui.Box { h: px(RENAME_FOOT), gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
-        line(mut v, "t", told, .Fill, type_of(12.0, REGULAR, if !p.more.why.is_empty() || (!p.more.partly.is_empty() && p.more.step is .Seen) { AMBER } else { DIM }))
+        line(mut v, look, "t", told, .Fill, type_of(12.0, REGULAR, if !p.more.why.is_empty() || (!p.more.partly.is_empty() && p.more.step is .Seen) { AMBER } else { DIM }), AS_IS)
         let ready = !p.busy && !p.text.trim().is_empty() && p.text.trim() != p.more.what
         let seen = p.more.step is .Seen | .Doing
         pill(mut v, look, "go", if seen { "Rename" } else { "Show what changes" }, .Pick(.Take), .None, if ready { .Main } else { .Resting })
@@ -69,11 +77,12 @@ priv fn place_called(p: Picker, x: project.Symbol, root: str) -> str {
     let rel = if p.kind is .All { project.rel_of(root, x.path) ?? x.path.clone() } else { "" }
     if x.within.is_empty() { rel } else if rel.is_empty() { x.within.clone() } else { "${x.within}, $rel" }
 }
-priv fn name_said(p: Picker, x: project.Symbol, root: str) -> str {
+priv fn name_said(look: Look, p: Picker, x: project.Symbol, root: str) -> str {
     let at = place_called(p, x, root)
-    "${x.name}, ${kind_called(x.kind).0}${if at.is_empty() { "" } else { " in $at" }}, line ${x.at.line + 1}"
+    let (kind, place) = (look.said(kind_called(x.kind).0), look.said("line ${x.at.line + 1}"))
+    "${x.name}, ${if at.is_empty() { kind } else { look.filled("{} in {}", [kind, at]) }}, $place"
 }
-priv fn draw_name(mut v: ui.View<Msg>, p: Picker, x: project.Symbol, root: str, w: f32, fg: u32, faint: u32) {
+priv fn draw_name(mut v: ui.View<Msg>, look: Look, p: Picker, x: project.Symbol, root: str, w: f32, fg: u32, faint: u32) {
     let on = faint != FAINT
     // With nothing written the list shows what lies in what.
     let nested = p.kind is .Names && p.text.trim().is_empty()
@@ -83,10 +92,10 @@ priv fn draw_name(mut v: ui.View<Msg>, p: Picker, x: project.Symbol, root: str, 
     v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
     let st = ui.Style { color: .Some(ink(fg)), font: ui.Font.sized(13.0, MONO) }
     let room = w - deep - 26.0 - 60.0
-    let own = std.f32.min(wide(mut v, x.name, st), room)
-    line(mut v, "n", x.name, px(own), st)
+    let own = std.f32.min(wide(mut v, look, x.name, st, AS_IS), room)
+    line(mut v, look, "n", x.name, px(own), st, AS_IS)
     let at = if nested { "" } else { place_called(p, x, root) }
-    if !at.is_empty() && room - own > 50.0 { line(mut v, "d", at, px(std.f32.min(wide(mut v, at, type_of(12.5, REGULAR, faint)), room - own - 8.0)), type_of(12.5, REGULAR, faint)) }
+    if !at.is_empty() && room - own > 50.0 { line(mut v, look, "d", at, px(std.f32.min(wide(mut v, look, at, type_of(12.5, REGULAR, faint), AS_IS), room - own - 8.0)), type_of(12.5, REGULAR, faint), AS_IS) }
     v.space()
-    word(mut v, "l", "${x.at.line + 1}", type_of(12.0, MEDIUM, faint))
+    word(mut v, look, "l", "${x.at.line + 1}", type_of(12.0, MEDIUM, faint))
 }

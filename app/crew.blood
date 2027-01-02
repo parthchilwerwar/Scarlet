@@ -21,6 +21,8 @@ pub struct Form {
     pub writing: bool = false
     /// Why that didn't work.
     pub trouble: str = ""
+    /// What in that isn't ours.
+    pub theirs: Vec<str> = []
     /// It is for a command of the person's own, which had this name before; "" for a new one.
     pub deed: Option<str> = .None
     /// How it was when the form was opened.
@@ -198,7 +200,10 @@ priv fn State.stop_writing(mut s: State) {
 fn State.agent_written(mut s: State, r: agent.Report) {
     let .Some(f) = std.mem.take(mut s.crew.form) else { return }
     f.writing = false
-    if r.trouble.is_some() { f.trouble = trouble_words(r.trouble, s.chat.service) } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
+    if r.trouble.is_some() {
+        f.trouble = trouble_words(r.trouble, s.chat.service)
+        f.theirs = trouble_theirs(r.trouble, s.chat.service)
+    } else if agent.agent_in(r.text) is .Some((name, orders)) { f.take(name, orders) } else { f.trouble = "What came back is no agent. Say it in other words, or try another model." }
     s.crew.form = .Some(f)
 }
 /// The instructions from before can be had back with Ctrl+Z.

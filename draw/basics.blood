@@ -19,20 +19,20 @@ priv fn draw_line_box(mut v: ui.View<Msg>, look: Look, s: State, b: LineBox) {
                 v.on_key(.Enter, ui.Mods {}, .Basic(.LineTake))
                 v.on_key(.Escape, ui.Mods {}, .Basic(.Close))
             }) { move t => .Basic(.LineText(t)) }
-            if !told.is_empty() { word(mut v, "n", told, type_of(12.0, REGULAR, if b.words.trim().is_empty() { DIM } else { AMBER })) }
+            if !told.is_empty() { word(mut v, look, "n", told, type_of(12.0, REGULAR, if b.words.trim().is_empty() { DIM } else { AMBER })) }
             icon(mut v, look, "x", .Close, "Close", .Basic(.Close), 26.0, 14.0)
         }
     }
 }
 
 /// Where the caret is, in the status bar. A press goes to another line.
-fn draw_position(mut v: ui.View<Msg>, words: str) {
+fn draw_position(mut v: ui.View<Msg>, look: Look, words: str) {
     let hot = v.hover_within(v.scope_id().child("at"))
     v.row("at", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(.Basic(.LineOpen))
-        word(mut v, "t", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+        word(mut v, look, "t", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
     }
-    v.describe_label("Go to line, $words")
+    v.describe_label("${look.said("Go to line")}, ${look.said(words)}")
     tip(mut v, "Go to line", hot)
 }
 
@@ -50,13 +50,13 @@ fn zoom_keys() -> Vec<(ui.KeyIn, ui.Mods, Msg)> {
 /// How large everything in the window is, on the page of settings.
 fn size_row(mut v: ui.View<Msg>, look: Look, s: State) {
     v.row("zoom", ui.Box { h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
-        line(mut v, "t", "Size of everything", .Fill, type_of(13.0, REGULAR, TEXT))
+        line(mut v, look, "t", "Size of everything", .Fill, type_of(13.0, REGULAR, TEXT))
         icon(mut v, look, "less", .Minus, "Smaller", .Basic(.Zoom(.Smaller)), 28.0, 14.0)
         v.row("now", ui.Box { w: px(46.0), h: px(26.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 7.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
             v.on_click(.Basic(.Zoom(.Same)))
-            word(mut v, "n", "${s.zoom()}%", type_of(13.0, MEDIUM, TEXT))
+            word(mut v, look, "n", "${s.zoom()}%", type_of(13.0, MEDIUM, TEXT))
         }
-        v.describe_label("${s.zoom()} percent, back to 100")
+        called_out(mut v, look, "${s.zoom()} percent, back to 100")
         icon(mut v, look, "more", .Plus, "Larger", .Basic(.Zoom(.Larger)), 28.0, 14.0)
     }
 }

@@ -236,7 +236,7 @@ priv fn State.set_aside(mut s: State, json: str) -> str {
     let new = s.settings_words()
     s.jobs.push(.Hold { path: project.in_dir(s.shelf, name), what: "The damaged settings file", text: .Some(json.clone()) })
     s.jobs.push(.Hold { path: Shared.Settings.path(s.shelf), what: "This setting", text: .Some(new.clone()) })
-    s.tell("Your settings could not be read", "The file is damaged. Scarlet ${if s.settings.mine.is_empty() { "starts with fresh settings" } else { "goes on with the settings of this window" }}, and keeps the old file as $name in ${s.shelf}.")
+    s.tell("Your settings could not be read", "The file is damaged. Scarlet ${if s.settings.mine.is_empty() { "starts with fresh settings" } else { "goes on with the settings of this window" }}, and keeps the old file as $name in ${s.shelf}.", [name.clone(), s.shelf.clone()])
     new
 }
 fn State.settings_words(s: State) -> str { std.json.encode_pretty(Saved { at: s.settings.at, services: s.settings.mine.clone(), effort: s.settings.effort.clone(), start: s.settings.start, prefs: s.settings.prefs.clone() }) }
@@ -282,7 +282,7 @@ priv fn State.choose_another(mut s: State, named: u64) {
         return
     }
     s.settings.at = if s.owned(named).is_some() { named } else { s.settings.mine[0].id }
-    if s.settings.guest.is_none() { s.tell("Another service answers", "The one that was chosen ${if s.settings.unread > 0 { "can't be read by this version of Scarlet" } else { "is not set up any more" }}. From now on ${called(s.base())} answers.") }
+    if s.settings.guest.is_none() { s.tell("Another service answers", "The one that was chosen ${if s.settings.unread > 0 { "can't be read by this version of Scarlet" } else { "is not set up any more" }}. From now on ${called(s.base())} answers.", [called(s.base())]) }
 }
 /// Nobody is left who was chosen: whatever answers on this computer does.
 priv fn State.nobody(mut s: State) {
@@ -518,6 +518,13 @@ pub fn verdict(t: agent.Trial, to: agent.Service) -> Verdict {
         }
     }
     Verdict { what, why }
+}
+
+/// What in those words isn't ours.
+fn trial_theirs(t: agent.Trial, to: agent.Service) -> Vec<str> {
+    let out = trouble_theirs(if t is .Bad(x) { .Some(x.clone()) } else { .None }, to)
+    if agent.maker_of(to.url) is .Some(m) { out.push(m.home.clone()) }
+    out
 }
 
 // The page

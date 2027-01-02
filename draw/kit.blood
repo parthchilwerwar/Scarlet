@@ -41,14 +41,83 @@ pub linear struct Look {
     k: f32 = 1.0
     /// The window is so low that what is only for show has no room.
     low: bool = false
+    /// The window speaks another language than English: this one, which was the state's `heard`-th.
+    foreign: bool = false
+    tongue: project.Tongue = project.Tongue.english()
+    heard: u64 = 0
+    told: std.sync.Mutex<Told>
 }
-pub fn Look.new() -> Look { Look { signs: Signs.new(), flows: Flows.new(), spot: std.sync.Mutex.new(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } }
+pub fn Look.new() -> Look { Look { signs: Signs.new(), flows: Flows.new(), spot: std.sync.Mutex.new(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }), told: std.sync.Mutex.new(Told {}) } }
 pub fn Look.close(move l: Look) {
-    let Look { signs, flows, spot, .. } = move l
+    let Look { signs, flows, spot, told, .. } = move l
     Signs.close(move signs)
     Flows.close(move flows)
     let _ = std.sync.Mutex.into_inner(move spot)
+    let _ = std.sync.Mutex.into_inner(move told)
 }
+
+// The words on the screen. Everything that is painted, measured or told to a screen reader goes through here, and is looked up in the language of
+// the window. Nothing else in the program knows of it.
+
+/// What the person, a project, another program or a model wrote: names, paths, commands, code, messages. It is shown as it is and never looked up,
+/// not even when it happens to be a word of ours.
+const AS_IS: bool = true
+
+/// What was made of sentences that aren't there word for word, or "" where nothing of them is known: those of late, and those before them.
+priv struct Told { new: Map<str, str> = Map.new(), old: Map<str, str> = Map.new() }
+priv const TOLD_MOST: u64 = 1_000
+
+/// Before a frame: the language of the state, when it is another one than last time.
+pub fn Look.heed(mut l: Look, s: State) {
+    if l.heard == s.speech.n { return }
+    l.heard = s.speech.n
+    l.tongue = s.speech.tongue.clone()
+    l.foreign = !l.tongue.id.is_empty()
+    l.told.with { mut t => t = Told {} }
+}
+/// These words of ours as they are read.
+fn Look.said(l: Look, words: str) -> str {
+    if !l.foreign || words.is_empty() { return words.clone() }
+    if l.tongue.exactly(words) is .Some(x) { return x }
+    if words.len() > project.SAID_MOST { return words.clone() }
+    l.told.with { mut t =>
+        let had = t.new.get_cloned_str(words)
+        let x: str = if had is .Some(y) { y.clone() } else {
+            let y = t.old.get_cloned_str(words) ?? l.tongue.by_parts(words) ?? ""
+            if t.new.len() >= TOLD_MOST { t.old = std.mem.replace(mut t.new, Map.new()) }
+            t.new.insert(words.clone(), y.clone())
+            y
+        }
+        if x.is_empty() { words.clone() } else { x }
+    }
+}
+/// A sentence of ours about something of theirs: "Delete {}?" with a name in it. Whatever stands in there, it can't make another sentence of this.
+fn Look.filled(l: Look, ours: str, holes: [str]) -> str { if l.foreign { project.unmarked(l.said(project.with_marks(ours)), holes) } else { project.with_holes(ours, holes) } }
+/// The same with a sentence that is finished already and has these words of theirs in it.
+fn Look.said_of(l: Look, words: str, theirs: [str]) -> str { if l.foreign && !project.has_mark(words) { project.unmarked(l.said(project.marked(words, theirs)), theirs) } else { words.clone() } }
+/// Both with one word of theirs only.
+fn Look.about(l: Look, ours: str, it: str) -> str { l.filled(ours, [it.clone()]) }
+fn Look.said_with(l: Look, words: str, it: str) -> str { l.said_of(words, [it.clone()]) }
+/// Several of ours one after the other, without the empty ones.
+fn Look.each(l: Look, words: [str]) -> str {
+    let out = ""
+    for x in words { if !x.is_empty() {
+        if !out.is_empty() { out.push(", ") }
+        out.push(l.said(x))
+    } }
+    out
+}
+/// The same for what we put together with " · " between its parts: each of them is looked up by itself.
+fn Look.dotted(l: Look, words: str, theirs: [str]) -> str {
+    if !l.foreign || project.has_mark(words) { return words.clone() }
+    let out: Vec<str> = []
+    for x in project.marked(words, theirs).split(" · ") { out.push(l.said(x)) }
+    project.unmarked(std.text.join(out, " · "), theirs)
+}
+/// The words of a box just closed that screen readers say, where they aren't those in it.
+fn called_out(mut v: ui.View<Msg>, look: Look, words: str, as_is: bool = false) { if look.foreign && !as_is { v.describe_label(look.said(words)) } else { v.describe_label(words) } }
+/// The same for what they say after those.
+fn also(mut v: ui.View<Msg>, look: Look, flags: u8, words: str, as_is: bool = false) { if look.foreign && !as_is { v.describe(flags, look.said(words)) } else { v.describe(flags, words) } }
 /// The nearest length that is a whole number of pixels.
 fn Look.snap(l: Look, x: f32) -> f32 { std.f32.round(x * l.k) / l.k }
 
@@ -56,13 +125,26 @@ fn Look.snap(l: Look, x: f32) -> f32 { std.f32.round(x * l.k) / l.k }
 fn in_field(x: f32, h: f32, size: f32) -> ui.Insets { ui.Insets.xy(x, std.f32.round((h - size * 1.25) * 0.5)) }
 
 /// Text on one line, cut with an ellipsis where it doesn't fit.
-fn line(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, st: ui.Style) {
+fn line(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: ui.Sizing, st: ui.Style, as_is: bool = false) {
+    if look.foreign && !as_is {
+        line(mut v, look, key, look.said(words), w, st, AS_IS)
+        return
+    }
     v.text_box(key, words, w, px(std.f32.ceil(st.font.size_pt * 1.42)), v.style(st))
 }
 
 /// The same, as wide as its words. (Text that hugs its measured width can break in two for a fraction of a point.)
-fn word(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { line(mut v, key, words, px(wide(mut v, words, st)), st) }
-fn wide(mut v: ui.View<Msg>, words: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(words, st.font)) + 2.0 }
+fn word(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) {
+    if look.foreign && !as_is {
+        word(mut v, look, key, look.said(words), st, AS_IS)
+        return
+    }
+    line(mut v, look, key, words, px(wide(mut v, look, words, st, AS_IS)), st, AS_IS)
+}
+fn wide(mut v: ui.View<Msg>, look: Look, words: str, st: ui.Style, as_is: bool = false) -> f32 {
+    if look.foreign && !as_is { return wide(mut v, look, look.said(words), st, AS_IS) }
+    std.f32.ceil(v.measure_text(words, st.font)) + 2.0
+}
 
 /// Titles: of a panel, of a question or a form, of an empty panel, of the empty window. They are quiet: a little larger than the interface, no more.
 const PANEL_PT: f32 = 17.0
@@ -70,20 +152,16 @@ const FORM_PT: f32 = 20.0
 const EMPTY_PT: f32 = 21.0
 const START_PT: f32 = 28.0
 
-fn title(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, size: f32 = PANEL_PT) { line(mut v, key, words, w, type_of(size, TITLES, TEXT)) }
+fn title(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: ui.Sizing, size: f32 = PANEL_PT, as_is: bool = false) { line(mut v, look, key, words, w, type_of(size, TITLES, TEXT), as_is) }
 
 /// Several lines of text.
-fn lines(mut v: ui.View<Msg>, key: str, words: str, st: ui.Style) { v.text_box(key, words, .Fill, .Hug, v.style(st)) }
+fn lines(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) { if look.foreign && !as_is { v.text_box(key, look.said(words), .Fill, .Hug, v.style(st)) } else { v.text_box(key, words, .Fill, .Hug, v.style(st)) } }
 
 /// Several lines, each in the middle of `room`. (The toolkit puts broken lines at the left, whatever the font says.)
-fn centered(mut v: ui.View<Msg>, key: str, words: str, room: f32, st: ui.Style) {
-    let rows: Vec<str> = [""]
-    for w in words.split(" ") {
-        let last = rows.len() - 1
-        let longer = if rows[last].is_empty() { w.clone() } else { "${rows[last]} $w" }
-        if !rows[last].is_empty() && wide(mut v, longer, st) > room { rows.push(w.clone()) } else { rows[last] = longer }
-    }
-    v.col(key, ui.Box { align: .Center }) { v => for i in 0..rows.len() { v.row_ix(i, ui.Box { w: .Hug }) { v => word(mut v, "l", rows[i], st) } } }
+fn centered(mut v: ui.View<Msg>, look: Look, key: str, words: str, room: f32, st: ui.Style, as_is: bool = false) {
+    let all = if as_is { words.clone() } else { look.said(words) }
+    let rows = rows_of(mut v, all, room - 2.0, st.font)
+    v.col(key, ui.Box { align: .Center }) { v => for i in 0..rows.len() { v.row_ix(i, ui.Box { w: .Hug }) { v => word(mut v, look, "l", all[rows[i].0..rows[i].1].trim(), st, AS_IS) } } }
 }
 
 /// One of our signs, `size` points large in the middle of a square of `box`.
@@ -100,27 +178,32 @@ fn sign(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, box: f32, size: f
 }
 
 /// The words of a button that shows none, for screen readers.
-fn unseen(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, move msg: Msg) {
+fn unseen(mut v: ui.View<Msg>, look: Look, key: str, label: str, st: ui.Style, move msg: Msg, as_is: bool = false) {
+    if look.foreign && !as_is {
+        unseen(mut v, look, key, look.said(label), st, msg, AS_IS)
+        return
+    }
     v.button_box(key, label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero(), ..st }), msg)
 }
 
 /// A button that is only a sign. `on` while what it switches is on.
-fn icon(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, label: str, move msg: Msg, box: f32 = 28.0, size: f32 = 16.0, on: bool = false) {
+fn icon(mut v: ui.View<Msg>, look: Look, key: str, what: Sign, label: str, move msg: Msg, box: f32 = 28.0, size: f32 = 16.0, on: bool = false, as_is: bool = false) {
     let hot = v.hover_within(v.scope_id().child(key))
     v.stack(key, ui.Box { w: px(box), h: px(box) }) { v =>
-        unseen(mut v, "b", label, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, msg)
+        unseen(mut v, look, "b", label, ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }, msg, as_is)
         // On the button itself: whatever listens is a stop for the Tab key.
-        tip(mut v, label, hot)
+        tip(mut v, label, hot, as_is)
         sign(mut v, look, "i", what, box, size, if on { if hot { BRIGHT } else { BLOOD } } else if hot { TEXT } else { DIM })
         v.decorative()
     }
 }
 
-/// Has the node just closed say its name when the pointer rests on it. `hot` spares the messages once that is known.
-fn tip(mut v: ui.View<Msg>, label: str, hot: bool) {
+/// Has the node just closed say its name when the pointer rests on it. `hot` spares the messages once that is known. The name travels in English and
+/// is looked up when it is drawn.
+fn tip(mut v: ui.View<Msg>, label: str, hot: bool, as_is: bool = false) {
     // The wheel over a button turns the list around it.
     v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move e => match e.kind {
-        .Move => if hot { .Pass } else { .Send(.TipOver { label: label.clone(), x: e.rect.x + e.rect.w * 0.5, top: e.rect.y, bottom: e.rect.y + e.rect.h }) }
+        .Move => if hot { .Pass } else { .Send(.TipOver { label: label.clone(), as_is, x: e.rect.x + e.rect.w * 0.5, top: e.rect.y, bottom: e.rect.y + e.rect.h }) }
         .Leave => .Send(.TipOut { label: label.clone(), x: e.rect.x + e.rect.w * 0.5, top: e.rect.y })
         _ => .Pass
     } }
@@ -130,8 +213,10 @@ fn tip(mut v: ui.View<Msg>, label: str, hot: bool) {
 @derive(Copy, Eq)
 pub enum Weight { Main, Plain, Resting }
 
+/// The words in a button. In another language they may be longer than the row has room for: then they end with "…", and a screen reader says all.
+fn label_in(mut v: ui.View<Msg>, look: Look, key: str, words: str, st: ui.Style, as_is: bool = false) { if look.foreign { line(mut v, look, key, words, .Fill, st, as_is) } else { word(mut v, look, key, words, st, as_is) } }
 /// A button with words in it.
-fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, move msg: Msg, what: Option<Sign> = .None, weight: Weight = .Plain) {
+fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, move msg: Msg, what: Option<Sign> = .None, weight: Weight = .Plain, as_is: bool = false) {
     let strong = weight is .Main
     let ready = !(weight is .Resting)
     let fg = if !ready { FAINT } else if strong { 0xffffffu32 } else { TEXT }
@@ -144,16 +229,16 @@ fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, move msg: Msg, wh
     v.row(key, ui.Box { w: .Hug, h: px(32.0), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(15.0, 0.0), style: st }) { v =>
         if ready { v.on_click(msg) }
         if what is .Some(x) { sign(mut v, look, "i", x, 16.0, 14.0, fg) }
-        word(mut v, "t", label, type_of(13.0, HALF, fg))
+        label_in(mut v, look, "t", label, type_of(13.0, HALF, fg), as_is)
     }
-    v.describe_label(label)
+    called_out(mut v, look, label, as_is)
     if !ready { v.describe(ui.DISABLED, "") }
 }
 
 /// For screen readers: whether the row just closed is the chosen one, and what only its colour or a letter says.
-fn chosen(mut v: ui.View<Msg>, on: bool, more: str = "") { v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, more) }
+fn chosen(mut v: ui.View<Msg>, look: Look, on: bool, more: str = "", as_is: bool = false) { also(mut v, look, if on { ui.SELECTED } else { ui.SELECTABLE }, more, as_is) }
 
-/// For screen readers: what is written in the box just closed. Of a long text only the beginning.
+/// For screen readers: what the person wrote in the box just closed, as it is. Of a long text only the beginning.
 fn holds(mut v: ui.View<Msg>, words: str) { v.describe(0u8, words[0..words.floor_char_boundary(1_000)]) }
 
 /// The look of a row that can be chosen.
@@ -162,10 +247,10 @@ fn row_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
 }
 
 /// A field to write in. `on_keys` gives it keys of its own with `View.on_key`, which only the field itself can have.
-fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what: Option<Sign>, on_keys: (mut ui.View<Msg>) -> (), send: (move str) -> Msg) {
+fn field(mut v: ui.View<Msg>, look: Look, key: str, label: str, value: str, what: Option<Sign>, on_keys: (mut ui.View<Msg>) -> (), send: (move str) -> Msg, as_is: bool = false) {
     v.row(key, ui.Box { h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
         if what is .Some(x) { sign(mut v, look, "i", x, 18.0, 14.0, FAINT) }
-        v.field("f", label, value, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
+        v.field("f", if as_is { label.clone() } else { look.said(label) }, value, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
         on_keys(mut v)
     }
 }
@@ -174,7 +259,7 @@ fn held_field(mut v: ui.View<Msg>, look: Look, key: str, label: str, f: ui.TextF
     v.row(key, ui.Box { h: px(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.08)) }) }) { v =>
         if what is .Some(x) { sign(mut v, look, "i", x, 18.0, 14.0, FAINT) }
         let value = f.value
-        v.text_field("f", label, f, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
+        v.text_field("f", look.said(label), f, ui.FieldSpec { h: px(32.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if value.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(4.0, 32.0, 13.0), font: ui.Font.sized(13.0, REGULAR) }) }, send)
         on_keys(mut v)
     }
 }
@@ -200,16 +285,16 @@ fn float(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (m
 
 /// Behind anything that waits for an answer: a press there takes it away. When something else lies over it, `on` is false:
 /// then that one has the word.
-fn behind(mut v: ui.View<Msg>, dark: f32, key: str = "behind", on: bool = true) {
+fn behind(mut v: ui.View<Msg>, look: Look, dark: f32, key: str = "behind", on: bool = true) {
     v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ink(0x050304, dark)) }) }) { v =>
         if !on { return }
-        unseen(mut v, "b", "Close", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Close)
+        unseen(mut v, look, "b", "Close", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Close)
         v.key(.Escape, ui.Mods {}, .Close)
     }
 }
 
-/// One line of a menu.
-struct Choice { label: str, msg: Msg, sign: Option<Sign> = .None, line: bool = false, grave: bool = false, keys: str = "", quiet: bool = false }
+/// One line of a menu. `as_is`: its label isn't ours, as the name of a file, so it isn't looked up and has no keys.
+struct Choice { label: str, as_is: bool = false, msg: Msg, sign: Option<Sign> = .None, line: bool = false, grave: bool = false, keys: str = "", quiet: bool = false }
 
 const MENU_W: f32 = 236.0
 
@@ -251,7 +336,7 @@ priv fn seen_lines(items: Vec<Choice>, from: u64, at: Option<u64>, room: f32) ->
 
 /// `at`: the line that the arrow keys went to. Enter takes it. `from`: the first one that is seen when not all of them fit.
 fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<Choice>, at: Option<u64>, from: u64, w: f32 = MENU_W) {
-    behind(mut v, 0.0)
+    behind(mut v, look, 0.0)
     // What hangs from the bar at the top stays under it, for a second press on the same button takes no line then.
     let (first, end, high) = seen_lines(items, from, at, s.h - 28.0 - if y0 <= TABS_H { y0 - 8.0 } else { 0.0 })
     let h = high + 12.0
@@ -265,7 +350,7 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
             if s.menu is .Some(m) { if m.is_by_the_box() {
                 v.key(ch('l'), ui.Mods { cmd: true }, .Chat(.Go))
                 v.stack("keys", ui.Box { h: px(1.0) }) { v =>
-                    unseen(mut v, "b", "Type to write to the agent", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
+                    unseen(mut v, look, "b", "Type to write to the agent", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus)
                     v.on_input { move e => match e.kind {
                         .Text { text } => .Send(.Chat(.Type(text.clone())))
                         .Key { key: .Space, .. } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => .Send(.Chat(.Type(" ")))
@@ -280,9 +365,9 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
                 v.row_ix(i, ui.Box { h: px(30.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if here { white(0.1) } else { clear() }), hover_bg: .Some(if c.quiet { clear() } else { white(0.1) }) }) }) { v =>
                     if !c.quiet { v.on_click(c.msg.clone()) }
                     if c.sign is .Some(x) { sign(mut v, look, "i", x, 18.0, 15.0, if c.grave { BRIGHT } else { DIM }) } else if signed { v.spacer("i", px(18.0), px(18.0)) }
-                    line(mut v, "t", c.label, .Fill, type_of(if c.quiet { 12.0 } else { 13.0 }, REGULAR, if c.quiet { FAINT } else { TEXT }))
-                    let k = if c.keys.is_empty() { key_of(c.label) } else { c.keys.clone() }
-                    if !k.is_empty() { word(mut v, "k", k, type_of(12.0, REGULAR, FAINT)) }
+                    line(mut v, look, "t", c.label, .Fill, type_of(if c.quiet { 12.0 } else { 13.0 }, REGULAR, if c.quiet { FAINT } else { TEXT }), c.as_is)
+                    let k = if c.keys.is_empty() && !c.as_is { key_of(c.label) } else { c.keys.clone() }
+                    if !k.is_empty() { word(mut v, look, "k", k, type_of(12.0, REGULAR, FAINT)) }
                 }
                 if here { v.describe(ui.SELECTED, "") }
             }
@@ -297,14 +382,14 @@ fn menu(mut v: ui.View<Msg>, look: Look, s: State, x0: f32, y0: f32, items: Vec<
 }
 
 /// What to show where there is nothing yet: a sign, a few words and what can be done. It is `bare` without the sign.
-fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> (), bare: bool = false) {
+fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name: str, words: str, body: (mut ui.View<Msg>) -> (), bare: bool = false, as_is: bool = false) {
     v.col(key, ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { v =>
         if !look.low && !bare {
             v.col("s", ui.Box { w: px(44.0), h: px(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(white(0.07)) }) }) { v => sign(mut v, look, "i", what, 22.0, 20.0, DIM) }
             gap(mut v, "g", 4.0)
         }
-        centered(mut v, "t", name, room - 32.0, type_of(if room > 420.0 { START_PT } else { EMPTY_PT }, TITLES, TEXT))
-        centered(mut v, "w", words, room - 40.0, type_of(13.0, REGULAR, FAINT))
+        centered(mut v, look, "t", name, room - 32.0, type_of(if room > 420.0 { START_PT } else { EMPTY_PT }, TITLES, TEXT), as_is)
+        centered(mut v, look, "w", words, room - 40.0, type_of(13.0, REGULAR, FAINT), as_is)
         gap(mut v, "g2", 6.0)
         body(mut v)
     }
@@ -312,17 +397,17 @@ fn empty(mut v: ui.View<Msg>, look: Look, key: str, room: f32, what: Sign, name:
 
 fn draw_tip(mut v: ui.View<Msg>, look: Look, s: State) {
     if !s.tip.shown || s.tip.label.is_empty() { return }
-    let keys = key_of(s.tip.label)
+    let keys = if s.tip.as_is { "" } else { key_of(s.tip.label) }
     let st = type_of(12.0, MEDIUM, TEXT)
-    let w = wide(mut v, s.tip.label, st) + 20.0 + (if keys.is_empty() { 0.0 } else { wide(mut v, keys, st) + 10.0 })
+    let w = wide(mut v, look, s.tip.label, st, s.tip.as_is) + 20.0 + (if keys.is_empty() { 0.0 } else { wide(mut v, look, keys, st) + 10.0 })
     let h: f32 = 28.0
     let x = look.snap(std.f32.clamp(s.tip.x - w * 0.5, 6.0, s.w - w - 6.0))
     let y = look.snap(if s.tip.bottom + h + 10.0 < s.h { s.tip.bottom + 6.0 } else { s.tip.top - h - 6.0 })
     v.col("tip", ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
         v.decorative()
         v.row("p", ui.Box { w: px(w), h: px(h), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x2b2224)), border_w: 1.0, border: .Some(white(0.12)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.5 }) }) { v =>
-            word(mut v, "t", s.tip.label, st)
-            if !keys.is_empty() { word(mut v, "k", keys, type_of(12.0, MEDIUM, DIM)) }
+            word(mut v, look, "t", s.tip.label, st, s.tip.as_is)
+            if !keys.is_empty() { word(mut v, look, "k", keys, type_of(12.0, MEDIUM, DIM)) }
         }
     }
 }

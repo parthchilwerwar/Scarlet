@@ -42,6 +42,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Back(x) => s.on_back(move x, mut c)
         .Basic(x) => s.on_basic(move x, mut c)
         .Speed(x) => s.on_speed(move x, mut c)
+        .Speech(x) => s.on_speech(x, mut c)
         .Card(x) => s.on_card(x)
         other => s.on_rest(other, mut c)
     }
@@ -50,7 +51,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         s.tabs[i].follow()
         if s.tabs[i].guest != 0 { s.tabs[i].dropped = 0 }
         if s.tabs[i].dropped > 0 {
-            s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.")
+            s.tell(if s.tabs[i].dropped == 1 { "A proposed change was dropped" } else { "${s.tabs[i].dropped} proposed changes were dropped" }, "The lines in ${s.tabs[i].name} that it was about have changed. Ask the agent again if you still want it.", [s.tabs[i].name.clone()])
             s.note_dropped(i, s.tabs[i].dropped)
             s.tabs[i].dropped = 0
             // What the person wrote in a new file is theirs.
@@ -78,6 +79,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     s.tend_room()
     s.tend_queue(mut c)
     s.tend_notices()
+    s.tend_speech()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -116,10 +118,10 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             if side.is_none() { s.go_home(mut c) }
         }
         .EdgeTo { x, y } => s.pull(x, y)
-        .TipOver { label, x, top, bottom } => {
+        .TipOver { label, as_is, x, top, bottom } => {
             if s.tip.label == label { return }
             let n = s.tip.n + 1
-            s.tip = Tip { label: label.clone(), x, top, bottom, n }
+            s.tip = Tip { label: label.clone(), as_is, x, top, bottom, n }
             c.after(std.time.millis(450), .TipNow(n))
         }
         // What it says may have changed under the pointer, so its place counts too.

@@ -13,7 +13,7 @@ fn draw_spotted(mut v: ui.View<Msg>, look: Look, all: Vec<Spotted>) {
 }
 
 /// A line under each problem, and behind the text what it is. Answers the signs that are still to be drawn.
-fn draw_faults(mut v: ui.View<Msg>, t: Tab, first: u64, end: u64, w: f32) -> Vec<Spotted> {
+fn draw_faults(mut v: ui.View<Msg>, look: Look, t: Tab, first: u64, end: u64, w: f32) -> Vec<Spotted> {
     let out: Vec<Spotted> = []
     let b = t.doc.buf
     if t.faults.is_empty() || first >= end { return out }
@@ -77,16 +77,16 @@ fn draw_counted(mut v: ui.View<Msg>, look: Look, t: Tab) {
         for (key, n, g, what) in [("w", wrong, project.Grave.Wrong, Sign.Wrong), ("c", careful, project.Grave.Careful, Sign.Warning)] {
             if n == 0 { continue }
             sign(mut v, look, key, what, 14.0, 12.0, tint(g))
-            word(mut v, "$key-n", "$n", type_of(12.0, MEDIUM, if hot { TEXT } else { DIM }))
+            word(mut v, look, "$key-n", "$n", type_of(12.0, MEDIUM, if hot { TEXT } else { DIM }))
         }
     }
-    v.describe_label("Next problem")
-    holds(mut v, "${agent.count_of(wrong, "error")}, ${agent.count_of(careful, "warning")}")
+    called_out(mut v, look, "Next problem")
+    also(mut v, look, 0u8, "${agent.count_of(wrong, "error")}, ${agent.count_of(careful, "warning")}")
     tip(mut v, "Next problem", hot)
 }
 
-/// How the server for the open file does: in a sentence, in a word, or only its name.
-fn State.server_words(s: State, brief: u64) -> Option<(str, Option<Sign>)> {
+/// How the server for the open file does, as it is read: in a sentence, in a word, or only the name of its language.
+fn State.server_words(s: State, look: Look, brief: u64) -> Option<(str, Option<Sign>)> {
     let .Some(k) = s.server_here() else { return .None }
     let name = project.lang_name(LANGS[k])
     let (words, what): (str, Option<Sign>) = match s.serve.all[k].stand {
@@ -98,16 +98,16 @@ fn State.server_words(s: State, brief: u64) -> Option<(str, Option<Sign>)> {
         .Again(n) => (if brief > 0 { "$name: again" } else { "$name starts again, $n of 3" }, .Some(.Warning))
         .Broken(_) => (if brief > 0 { "$name: ended" } else { "$name has ended" }, .Some(.Warning))
     }
-    .Some((if brief > 1 { name } else { words }, what))
+    .Some((if brief > 1 || words == name { name } else { look.said(words) }, what))
 }
 /// It opens a menu with what can be done about it.
 fn draw_server(mut v: ui.View<Msg>, look: Look, s: State, brief: u64) {
-    let .Some((words, what)) = s.server_words(brief) else { return }
+    let .Some((words, what)) = s.server_words(look, brief) else { return }
     let hot = v.hover_within(v.scope_id().child("server"))
     v.row("server", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(.MenuOpen { x: s.width_of(.Files) + s.mid_w() - SERVER_W - 8.0, y: s.h, of: .Server })
         if what is .Some(i) { sign(mut v, look, "i", i, 14.0, 12.0, if i is .Warning { AMBER } else if hot { TEXT } else { DIM }) }
-        word(mut v, "n", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }))
+        word(mut v, look, "n", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }), AS_IS)
     }
     tip(mut v, "Language server", hot)
 }
@@ -121,11 +121,11 @@ fn server_choices(s: State) -> Vec<Choice> {
     match x.stand {
         .Missing => [
             Choice { label: "No server for $name is installed. In a terminal:", msg: .Nothing, quiet: true }
-            Choice { label: project.how_to_get(LANGS[k]), msg: .Serve(.CopyHow), sign: .Some(.Copy) }
+            Choice { label: project.how_to_get(LANGS[k]), as_is: true, msg: .Serve(.CopyHow), sign: .Some(.Copy) }
             Choice { label: "Look again", msg: .Serve(.Again), sign: .Some(.Refresh), line: true }
         ]
         .Off | .There => [Choice { label: "A server can run code that is in this folder.", msg: .Nothing, quiet: true }, start]
-        .Broken(why) => [Choice { label: why.clone(), msg: .Nothing, quiet: true }, start, Choice { label: project.how_to_get(LANGS[k]), msg: .Serve(.CopyHow), sign: .Some(.Copy), line: true }]
+        .Broken(why) => [Choice { label: why.clone(), as_is: !project.is_ours(why), msg: .Nothing, quiet: true }, start, Choice { label: project.how_to_get(LANGS[k]), as_is: true, msg: .Serve(.CopyHow), sign: .Some(.Copy), line: true }]
         _ => [
             Choice { label: "Start it again", msg: .Serve(.Start), sign: .Some(.Refresh) }
             Choice { label: "Stop it, and ask before the next time", msg: .Serve(.Stop), sign: .Some(.Stop) }
@@ -136,7 +136,7 @@ fn server_choices(s: State) -> Vec<Choice> {
 /// The question before a server is started in a folder for the first time.
 fn draw_starting(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(l) = s.asks_to_start() else { return }
-    foot_card(mut v, look, s, "starting", .Info, DIM, "Start the server for ${project.lang_name(l)}? It can run code that is in this folder.", 210.0) { v =>
+    foot_card(mut v, look, s, "starting", .Info, DIM, look.about("Start the server for {}? It can run code that is in this folder.", project.lang_name(l)), 210.0) { v =>
         pill(mut v, look, "no", "Not here", .Serve(.Leave))
         pill(mut v, look, "yes", "Start", .Serve(.Start), .None, .Main)
     }
@@ -162,7 +162,7 @@ priv fn kind_of(n: u64) -> (str, u32) {
     }
 }
 
-fn draw_offers(mut v: ui.View<Msg>, s: State, t: Tab, l: Offered) {
+fn draw_offers(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, l: Offered) {
     let begun = t.spot_of(l.start)
     let row = begun.y
     if row < 0.0 - CODE_ROW * 0.5 || row > s.code_h() { return }
@@ -186,18 +186,18 @@ fn draw_offers(mut v: ui.View<Msg>, s: State, t: Tab, l: Offered) {
                     let (letter, rgb) = kind_of(o.kind)
                     v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
                     let st = ui.Style { color: .Some(ink(if on { 0xffffff } else { TEXT })), font: ui.Font.sized(13.0, MONO) }
-                    let own = std.f32.min(wide(mut v, o.label, st), w - 60.0)
-                    line(mut v, "n", o.label, px(own), st)
+                    let own = std.f32.min(wide(mut v, look, o.label, st, AS_IS), w - 60.0)
+                    line(mut v, look, "n", o.label, px(own), st, AS_IS)
                     // What it is, as far as there is room.
                     if !o.more.is_empty() && w - own > 130.0 {
                         v.space()
                         let faint = type_of(12.0, REGULAR, if on { 0xffd9de } else { FAINT })
                         let more = o.more.replace("\n", " ")
-                        line(mut v, "m", more, px(std.f32.min(wide(mut v, more, faint), w - own - 80.0)), faint)
+                        line(mut v, look, "m", more, px(std.f32.min(wide(mut v, look, more, faint, AS_IS), w - own - 80.0)), faint, AS_IS)
                     }
                 }
                 v.describe_label(o.label)
-                chosen(mut v, on, o.more)
+                chosen(mut v, look, on, o.more, AS_IS)
             }
         }
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Serve(.Roll(dy))) } else { .Pass } }

@@ -210,7 +210,7 @@ fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str)
         let names: str = ""
         for i in 0..std.num.min(w.open.len(), 3) { names.push("${if i == 0 { "" } else { ", " }}${w.open[i].rel}") }
         if w.open.len() > 3 { names.push(" and ${w.open.len() - 3} more") }
-        s.tell("The ${if w.undoes { "old" } else { "new" }} name is in some files only", "${w.bar} These have it and could not be put back: $names. $why")
+        s.tell("The ${if w.undoes { "old" } else { "new" }} name is in some files only", "${w.bar} These have it and could not be put back: $names. $why", [names])
         // Once what is in the way is gone, it can be tried again.
         s.serve.renamed = if w.undoes { .None } else { .Some(Renamed { no: s.no, old: w.old, to: w.to, back: w.open }) }
         s.look_git()
@@ -259,7 +259,7 @@ fn State.mended(mut s: State, q: u64, move back: Vec<project.Mending>, why: str)
     let open = 0u64
     for m in back { if s.tab_for(m.rel) is .Some(i) { if s.tabs[i].is_unsaved() { open += 1 } } }
     let unsaved = if open == 0 { "" } else if back.len() == 1 { " It is not saved yet." } else if open == 1 { " The one that is open is not saved yet." } else { " The $open that are open are not saved yet." }
-    s.note = .Some(Note { what: if w.undoes { "${w.to} is ${w.old} again" } else { "${w.old} is now ${w.to}" }, why: "${agent.count_of(places, "place")} in ${agent.count_of(back.len(), "file")}.$unsaved", fine: true, undo: !w.undoes })
+    s.note = .Some(Note { what: if w.undoes { "${w.to} is ${w.old} again" } else { "${w.old} is now ${w.to}" }, why: "${agent.count_of(places, "place")} in ${agent.count_of(back.len(), "file")}.$unsaved", fine: true, undo: !w.undoes, theirs: [w.old.clone(), w.to.clone()] })
     s.serve.renamed = if w.undoes { .None } else { .Some(Renamed { no: s.no, old: w.old, to: w.to, back }) }
     s.look_git()
     s.wake()

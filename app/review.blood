@@ -34,6 +34,8 @@ pub struct Quick {
     pub no: u64 = 0
     pub reply: str = ""
     pub trouble: Option<(str, str)> = .None
+    /// What in that isn't ours.
+    pub theirs: Vec<str> = []
     /// It was asked once more with less around the lines, for a model that can't read so much.
     pub anew: bool = false
 }
@@ -182,7 +184,7 @@ priv fn State.review_does(mut s: State, m: ReviewMsg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         } else {
             // The key that takes one change after the other deletes no file.
-            if yes && s.tabs[s.at].fate is .Goes { s.tell("${s.tabs[s.at].name} is still there", "To delete it, press “Delete the file” under its text.") } else { s.settle_fate(s.at, yes) }
+            if yes && s.tabs[s.at].fate is .Goes { s.tell("${s.tabs[s.at].name} is still there", "To delete it, press “Delete the file” under its text.", [s.tabs[s.at].name.clone()]) } else { s.settle_fate(s.at, yes) }
             c.focus(code_id())
         } }
         .File { id, yes } => if s.tab_of(id) is .Some(i) {
@@ -384,7 +386,7 @@ fn State.on_quick(mut s: State, move m: QuickMsg, mut c: ui.Cmds<Msg>) {
             s.pick = .None
             let rel = project.rel_of(s.root, s.tabs[i].path) ?? s.tabs[i].name.clone()
             if s.is_kept_back(i, rel) {
-                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.")
+                s.tell("$rel is not sent", "It may hold secrets, or Git leaves it out. Add it to a chat if the agent should see it.", [rel.clone()])
                 return
             }
             let span = s.tabs[i].lines_chosen()
@@ -489,7 +491,10 @@ fn State.heard_quick(mut s: State, n: agent.News) -> bool {
                 .Whole => {
                     if s.take_lines(i, mut q) { return true }
                 }
-                .Failed(t) => q.trouble = .Some(t.words(s.chat.service))
+                .Failed(t) => {
+                    q.trouble = .Some(t.words(s.chat.service))
+                    q.theirs = trouble_theirs(.Some(t.clone()), s.chat.service)
+                }
                 _ => {}
             }
         } else { mine = false }

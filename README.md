@@ -326,6 +326,11 @@ or send a change:
 3. Run `blood check`, `blood lint` and `blood test`.
 4. Open a pull request that says what it changes and why.
 
+**Translations are welcome.** Copy [`words/template.txt`](words/template.txt), which has every sentence of Scarlet, to `words/de.txt` or whatever your
+language is called. Give it a name in the second line (`# name: Deutsch`) and write your words behind each ` = `. `python3 tools/words.py words/de.txt`
+says what is missing. To see it, put the file into a folder `words` beside the program or in Scarlet's own folder, which the settings name under
+**About**, and choose it there under **Editor**. Names, commands and code always stay as they are.
+
 ### Contributors
 
 - [**parthchilwerwar**](https://github.com/parthchilwerwar), creator of Scarlet
