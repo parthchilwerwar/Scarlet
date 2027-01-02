@@ -159,6 +159,38 @@ jobs:
           path: dist/Scarlet
           if-no-files-found: error
 
+      # A release that ends by itself says only where in the program that was, as "scarlet.exe+0x12ab34", and only if somebody started it in a
+      # command prompt with "scarlet.exe 2> trouble.txt". The names of these places are kept beside the zip, not in it. To look one up:
+      #   llvm-symbolizer --relative-address --obj=scarlet.exe 0x12ab34        with the two files of "names" in one folder
+      - name: Names of the places in the program
+        id: names
+        if: ${{ !inputs.compare }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          BLOOD_KEEP_SYMS: "1"
+        run: |
+          New-Item -ItemType Directory -Force names | Out-Null
+          blood build --release --opt z --lto full --strip-blame -o names\scarlet.exe scarlet.main
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # They are of use only if the code is the same to the last byte.
+          foreach ($x in "scarlet.exe", "names\scarlet.exe") {
+            llvm-objcopy -O binary --only-section=.text $x "$x.text"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          $same = (Get-FileHash scarlet.exe.text).Hash -eq (Get-FileHash names\scarlet.exe.text).Hash
+          Remove-Item scarlet.exe.text, names\scarlet.exe.text
+          "Names fit the program: $same" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if (-not $same) { exit 1 }
+
+      - name: Keep these names
+        if: ${{ !inputs.compare && steps.names.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: names
+          path: names
+          if-no-files-found: ignore
+
       # Drawn by the processor, so the numbers say little about a PC with a graphics card. What counts is one beside the other.
       - name: How long a picture takes
         if: ${{ !cancelled() && !inputs.compare }}
