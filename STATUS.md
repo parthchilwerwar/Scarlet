@@ -57,6 +57,8 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 | Editor | go to a line, replace in the file and the project, several cursors, size, long lines that go on, files that aren't UTF-8, colours for HTML, CSS, Markdown, YAML, TOML | `text/many.blood`, `text/wrap.blood`, `text/coding.blood`, `project/swap.blood`, `tint/` |
 | Colours | five looks of one colour each (Blood, Blue, Emerald, Violet, Graphite); `/theme`, `Choose the colours`, `Next colours`. Everything that is red in Blood turns, as bright as before. Terminals take it on. Drawing isn't slower. There were twelve, some of two colours, and two wheels for one's own: the person found two colours bad and wanted five | `app/hues.blood`, `draw/looks.blood`, `draw/light.blood` |
 | Code and Git | all uses, another name everywhere, names of the file and the project, Go, C, C++ and Zig; branches, pull, push; the title of a commit | `app/uses.blood`, `names.blood`, `branches.blood`, `project/mending.blood` |
+| Speech | the microphone beside the message box, `Ctrl+Shift+M`, `/voice`; words appear while one speaks and wait there; 94 languages and variants, each group about 35 MB, fetched when the person asks for it in the settings under `Speech` | `voice/` is a program of its own (Rust, TinyASR, 1.4 MB, its protocol in `voice/README.md`); `ear_worker.blood`, `app/ear.blood`, `app/packs.blood` (written by `tools/packs.py`), `draw/ear.blood` |
+| One list | how it works (Agent, Plan) and who answers are one list beside the message box; also while an answer comes, then for the next message | `crew_choices` in `draw/crew.blood` |
 | Speed | less memory, fewer pictures, a meter in the status bar; on Windows one painting for each picture instead of two | `app/meter.blood`, `native/window_windows.c` |
 
 ## Windows
@@ -76,7 +78,7 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 2. A try with a real key: a task with several steps with Claude, with an OpenAI model behind Responses, and with DeepSeek or Gemini. No service on the internet has been asked yet.
 3. Claude Code and OpenCode with the person's own login, on Windows.
 4. The zip on a person's PC with a graphics card: two screens, Hindi with the system's keyboard, `--speed`, and `tools/compare-windows.ps1` once more there.
-5. Speech to text: possible as a download of its own, so that the program stays under 10 MB. Waits for the person's yes, for it would be the first part that isn't Blood's own.
+5. The listening program lies in the repository, at one fixed commit. With many users an asset of a public release is a better home; that needs the person's yes.
 6. Prices and models in `agent/providers.blood` are of 30 December 2026. They are renewed by hand.
 
 Known and left as it is:
@@ -325,6 +327,9 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - Tab goes to the next button everywhere but in text. The arrow keys in menus are ours (`next_choice`).
 
 ## Traps
+- **Git for Windows turns arguments that begin with `/` into paths of its own folder**: `git sparse-checkout set /src/` asked for `C:/Program Files/Git/src/`. Such things go over standard input.
+- `Decoder.push_bounded` of `std.compress.gzip` takes the whole chunk, also when what comes out reaches the limit. What is left is drawn out with empty chunks; giving the chunk again adds it twice.
+- What starts a pretend program in a test with `read` needs `read -r`, or it eats each backslash of the JSON.
 - **Windows joins signs when the font has lists for it, Linux doesn't.** Geist Mono joins 66 pairs (`--`, `->`, `!=` ...) into one sign that is one letter wide. A command
   then isn't shown letter for letter, and what follows is left of the caret. So the lists are taken out of our copy: run `tools/mono-font.py` after every new version of
   the font. A test looks at it.
@@ -463,6 +468,7 @@ From 2.0:
 - What `run_slash` does can call `on` again, and that tends the queue: make the queue rest before, not after.
 
 ## Not tested
+- Speech with a real microphone and a real Windows computer of a person: what the system asks for, and whether a virus scanner dislikes the small unsigned program that is fetched. Here sound files played through a pretend microphone, in the real window on Linux.
 - On Windows: saving over a file that another program holds.
 - Windows on a PC of a person, with a graphics card. By hand there: typing Hindi with the system's keyboard, colour emoji (नमस्ते was seen joined, 👋 in one colour),
   the scaling of a second screen, `--speed`.
