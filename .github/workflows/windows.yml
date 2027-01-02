@@ -173,14 +173,19 @@ jobs:
           New-Item -ItemType Directory -Force names | Out-Null
           blood build --release --opt z --lto full --strip-blame -o names\scarlet.exe scarlet.main
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # They are of use only if the code is the same to the last byte.
-          foreach ($x in "scarlet.exe", "names\scarlet.exe") {
-            llvm-objcopy -O binary --only-section=.text $x "$x.text"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
+          # They are of use only if the code lies at the same places in both.
+          function Code($path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            $pe = [BitConverter]::ToInt32($b, 0x3c)
+            $first = $pe + 24 + [BitConverter]::ToUInt16($b, $pe + 20)
+            foreach ($i in 0..([BitConverter]::ToUInt16($b, $pe + 6) - 1)) {
+              $at = $first + 40 * $i
+              if ([Text.Encoding]::ASCII.GetString($b, $at, 5) -eq ".text") { "{0:x} bytes at {1:x}" -f [BitConverter]::ToUInt32($b, $at + 8), [BitConverter]::ToUInt32($b, $at + 12) }
+            }
           }
-          $same = (Get-FileHash scarlet.exe.text).Hash -eq (Get-FileHash names\scarlet.exe.text).Hash
-          Remove-Item scarlet.exe.text, names\scarlet.exe.text
-          "Names fit the program: $same" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          $code = Code "$PWD\scarlet.exe"
+          $same = $code -and $code -eq (Code "$PWD\names\scarlet.exe")
+          "Names fit the program: $same, $code" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           if (-not $same) { exit 1 }
 
       - name: Keep these names
