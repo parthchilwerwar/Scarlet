@@ -1,4 +1,5 @@
 // The Keychain of a Mac, for one secret by its name. Nothing is kept here, and copies are wiped. From any thread.
+#define __STDC_WANT_LIB_EXT1__ 1  // for memset_s
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <string.h>

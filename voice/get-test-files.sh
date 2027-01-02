@@ -5,6 +5,8 @@
 set -euo pipefail
 mkdir -p "$1"
 cd "$1"
+# A Mac has another name for it.
+command -v sha256sum > /dev/null || sha256sum() { shasum -a 256 "$@"; }
 models=https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models
 clips=https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/542437c29cc5273cfd29e25c77696f2b349badd7
 

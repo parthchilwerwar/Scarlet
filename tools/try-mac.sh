@@ -2,7 +2,7 @@
 # Drives the real window on a Mac with keys and the mouse, as a person would, and looks at what is on the disk afterwards. For the workflow's
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
-app=$(cd "$1" && pwd); mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
+app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
 parts=${*:-"first menus strip code agent hands folder keys close"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)

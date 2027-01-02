@@ -30,12 +30,14 @@ PARTS = [
     ("What the model reads", "draw/room draw/budget app/room app/budget app/shorter agent/summary"),
     ("Other agents on this computer", "draw/guest app/guest project/guests project/acp"),
     ("Settings", "draw/settings draw/tools draw/keys app/settings app/tools app/keys agent/providers agent/service project/words"),
+    ("The bar at the top of a Mac's screen", "app/mac"),
     ("Everything else", ""),
 ]
 # These show nothing, or only what was made up for a picture, or what is code and the output of programs.
 SILENT = "app/pretend_scenes app/pretend app/pretend_hands app/scenes app/team_scenes app/room_scenes app/guest_view app/output app/packs draw/flow"
 # The layers below say most of their words to models, servers and other programs. Of these files only these functions say something to the person.
 ONLY = {
+    "app/mac": "BAR",
     "agent/filled": "Sort.name shares_of", "agent/helper": "help helper_name", "agent/looks": "look", "agent/providers": "MAKERS", "agent/risk": "weigh",
     "agent/service": "Service.called", "agent/steps": "Step.refuse short_name Refusal.words Want.doing place_words", "agent/summary": "SUMMARY_NAME",
     "agent/talk": "how_to_get Trouble.words", "agent/wire": "laid_out Reader.end", "project/acp": "*", "project/back": "*", "project/disk": "*",

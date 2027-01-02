@@ -70,3 +70,58 @@ jobs:
           name: scarlet-voice-windows-x86_64
           path: voice/out/scarlet-voice-windows-x86_64.exe
           if-no-files-found: error
+
+  mac:
+    name: Build and try on a Mac
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: voice
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Sources of TinyASR, one fixed commit
+        run: ./get-tinyasr.sh
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build
+        env:
+          # As Scarlet itself.
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          rustc --version
+          cargo build --release --locked
+          mkdir -p out
+          cp target/release/scarlet-voice out/scarlet-voice-macos-arm64
+          codesign --verify --strict --verbose=2 out/scarlet-voice-macos-arm64
+          otool -L out/scarlet-voice-macos-arm64
+          gzip -9nk out/scarlet-voice-macos-arm64
+          { echo '```'; wc -c out/*; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Speech files for English and a clip, from fixed revisions and checked by SHA-256
+        run: ./get-test-files.sh "$RUNNER_TEMP/files"
+
+      - name: Try it
+        timeout-minutes: 15
+        run: |
+          system_profiler SPAudioDataType
+          python3 -I test.py out/scarlet-voice-macos-arm64 "$RUNNER_TEMP/files" --no-microphone
+
+      # For whoever can read the log, but not fetch files. It is checked with its SHA-256 before it goes into `bin`.
+      - name: The program, in the log
+        if: ${{ !cancelled() }}
+        run: |
+          shasum -a 256 out/scarlet-voice-macos-arm64.gz out/scarlet-voice-macos-arm64
+          base64 -i out/scarlet-voice-macos-arm64.gz -b 3000 > out/packed.txt
+          awk -v all="$(awk 'END { print NR }' out/packed.txt)" '{ printf "gz:%d/%d:%s\n", NR, all, $0 }' out/packed.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scarlet-voice-macos-arm64
+          path: voice/out/scarlet-voice-macos-arm64
+          if-no-files-found: error

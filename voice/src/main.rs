@@ -26,8 +26,9 @@ use text::Text;
 const TICK: Duration = Duration::from_millis(85);
 /// A microphone that gives nothing for so long is none.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// Newer versions of Windows ask the person before a program may listen, and opening the microphone may wait for the answer.
-const PATIENCE_TO_OPEN: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 5 });
+/// Newer versions of Windows ask the person before a program may listen, and opening the microphone may wait for the answer. macOS asks too, and there
+/// `mic::mac` itself knows how long that may take.
+const PATIENCE_TO_OPEN: Duration = Duration::from_secs(if cfg!(windows) { 30 } else if cfg!(target_os = "macos") { 130 } else { 5 });
 /// What was said just before "stop" is still on its way through the system.
 const REST: Duration = Duration::from_millis(120);
 /// So much sound without a new word, and nobody is speaking any more.

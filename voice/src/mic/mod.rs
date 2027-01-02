@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod windows;
 
@@ -43,10 +45,12 @@ pub fn listen(sound: &Sound, news: &Sender<News>) -> Result<(), Trouble> {
     return linux::listen(sound, news);
     #[cfg(windows)]
     return windows::listen(sound, news);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return mac::listen(sound, news);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (sound, news);
-        Err(Trouble::new("no-microphone", "Speech works on Windows and Linux only so far."))
+        Err(Trouble::new("no-microphone", "Speech works on Windows, Linux and a Mac only so far."))
     }
 }
 
@@ -67,13 +71,13 @@ impl<'a> Feed<'a> {
     }
 
     /// The microphone is open, and sound has to come soon.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn open(&self) {
         let _ = self.news.send(News::Open);
     }
 
     /// Takes 16 bit samples. False: it is over, close the microphone.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn put(&mut self, pcm: &[i16]) -> bool {
         self.one.clear();
         self.one.extend(pcm.chunks_exact(self.channels).map(|f| f.iter().map(|&s| f32::from(s)).sum::<f32>() / (self.channels as f32 * 32_768.0)));
@@ -131,10 +135,10 @@ pub fn play(file: &Path, slowly: bool, sound: &Sound, news: &Sender<News>) -> Re
 }
 
 /// How much is read at once: 50 ms. Little enough for a lively level and a short way from the mouth to the text.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const fn piece(rate: u32) -> usize {
     rate as usize / 20
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const WANTED: u32 = RATE as u32;
