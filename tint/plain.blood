@@ -492,10 +492,11 @@ fn Scribe.make(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
 }
 /// What is put in where it stands: `$(NAME)`, `${NAME}`, `$@` and its like. Not in comments.
 priv fn filled_in(b: [u8], mut out: Vec<syntax.Span>) {
+    let places: Vec<(u64, u64)> = []
     let i: u64 = 0
     while i < b.len() {
         i = std.bytes.find_byte(b, i, b.len(), '$')
-        if i + 1 >= b.len() { return }
+        if i + 1 >= b.len() { break }
         let c = b[i + 1]
         let end = i + 2
         if c == '(' || c == '{' {
@@ -512,10 +513,11 @@ priv fn filled_in(b: [u8], mut out: Vec<syntax.Span>) {
             continue
         }
         let last = out[out.len() - 1]
-        if last.tone is .Comment && last.start <= i { return }
-        over(mut out, i, end, .Type)
+        if last.tone is .Comment && last.start <= i { break }
+        places.push((i, end))
         i = end
     }
+    over(mut out, places, .Type)
 }
 
 fn Scribe.docker(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
@@ -553,5 +555,5 @@ fn Scribe.docker(mut r: Scribe, l: str, mut out: Vec<syntax.Span>) {
     r.hold = if end > 0 && b[end - 1] == '\\' { 1 } else { 0 }
     if r.hold == 0 && r.code.state() is .Normal { r.code = syntax.start("") }
     // `FROM image AS name`
-    if has_at(b, 0, "FROM ") { if (try l.lower().rfind(" as ")).ok() is .Some(x) { over(mut out, x + 1, x + 3, .Keyword) } }
+    if has_at(b, 0, "FROM ") { if (try std.text.ascii_lower_str(l).rfind(" as ")).ok() is .Some(x) { over(mut out, [(x + 1, x + 3)], .Keyword) } }
 }

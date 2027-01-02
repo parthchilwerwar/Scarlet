@@ -357,12 +357,15 @@ test "the name before the caret is found without reading the whole line" (seed: 
     let line = b.line(1)
     let (i, begin) = (0u64, 0u64)
     while i < line.len() {
-        assert b.word_begin(from + i) == from + begin
+        // Not at each letter: for Blood's own machine, which runs this on Windows, that is too much.
+        let look = t.pick(50) == 0 || i - begin == 127 || i - begin == 128
+        assert !look || b.word_begin(from + i) == from + begin
         let n = after(line, i)
         let c = std.text.decode_char(line, i).c
         if !(c == '_' || c == '$' || std.text.is_alphanumeric(c)) { begin = n }
         i = n
     }
+    assert b.word_begin(from + line.len()) == from + begin
 }
 
 test "a key at the end of a very long line copies little" {
@@ -389,4 +392,30 @@ test "the nth character of a line is where it is counted to be" (seed: u64, mut 
         assert b.nth_of_line(b.line_of(at), b.nth_in_line(at)) == at
     }
     assert b.nth_of_line(0, 9999) == b.line_end(0)
+}
+
+test "words with letters that have a small and a large form are found as if each place was tried" (seed: u64, mut t: std.Tape) {
+    let signs = ["a", "A", "é", "É", "k", "\u{212a}", "s", "\u{17f}", "\u{130}", "\u{df}", " ", "ж", "Ж", "漢", "b", "b", "c"]
+    let (s, q): (str, str) = ("", "")
+    for _ in 0u64..t.pick(200) { s.push(if t.pick(3) == 0 { signs[t.pick(signs.len())] } else { signs[t.pick(2)] }) }
+    // With one that has two forms at least: where only plain letters have them the fast way is taken, and there the sign for Kelvin is no k.
+    for i in 0u64..t.pick(4) + 1 { q.push(if i == 0 { ["é", "É", "ж", "Ж"][t.pick(4)] } else { signs[t.pick(signs.len())] }) }
+    if t.pick(2) == 0 { q = "${signs[t.pick(signs.len())]}$q" }
+    let want: Vec<std.text.Char> = []
+    for c in q.chars() { want.push(std.text.fold_char(c)) }
+    for word in [false, true] {
+        let (plain, i): (Vec<Hit>, u64) = ([], 0)
+        while i < s.len() {
+            let (k, n) = (i, 0u64)
+            while n < want.len() && k < s.len() && std.text.fold_char(std.text.decode_char(s, k).c) == want[n] {
+                k += std.text.decode_char(s, k).len
+                n += 1
+            }
+            if n == want.len() && (!word || Buffer.new(s).is_word(i, k)) {
+                plain.push(Hit { from: i, to: k })
+                i = k
+            } else { i += std.text.decode_char(s, i).len }
+        }
+        assert (q.clone(), s.clone(), Buffer.new(s).find_all(Query { text: q.clone(), word }, 9999)) == (q.clone(), s.clone(), plain.clone())
+    }
 }

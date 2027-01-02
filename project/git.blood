@@ -91,8 +91,8 @@ pub struct Eye {
 
 pub fn Eye.new() -> Eye { Eye {} }
 
-/// `env` is what the installed program gets to see.
-pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// `env` is what the installed program gets to see. `gone`: whether the window is closed.
+pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>, gone: () -> bool) -> Vec<GitNews> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move a {
         .Look { no, root, sure } => {
             let now = signs_of(root, e.refs)
@@ -106,10 +106,10 @@ pub fn Eye.answer(mut e: Eye, move a: GitAsk, env: Vec<str>) -> Vec<GitNews> nee
             [GitNews.Marks { no, tab, rev, known: old.is_some(), marks: marks_between(old ?? "", text) }]
         }
         .Do { no, root, deed } => {
-            let (why, said) = if deed.is_far() { match act_far(root, deed, env, { => false }) {
+            let (why, said) = if deed.is_far() { match act_far(root, deed, env, { => false }, gone) {
                 .Ok(said) => ("", said.clone())
                 .Err(why) => (why.clone(), "")
-            } } else { (act(root, deed, env), "") }
+            } } else { (act_near(root, deed, env, gone), "") }
             e.seen = signs_of(root, e.refs)
             [GitNews.Done { no, deed, why, said }, GitNews.Stands { no, now: e.state(root, env) }]
         }
@@ -170,7 +170,7 @@ priv fn set_at(r: git.Repo, refs: Vec<str>) -> str needs { std.sys.Fs } {
 /// A few things that change whenever Git does something: where HEAD is, what it holds, and when the index was written.
 priv fn signs_of(root: str, refs: Vec<str>) -> str needs { std.sys.Fs } {
     let .Some(r) = repository(root) else { return "none" }
-    let out = "at ${head_of(r)} ${std.sys.Fs.read_text(in_dir(r.git_dir, "HEAD")) ?? ""}"
+    let out = "at ${head_of(r)} ${small_words(in_dir(r.git_dir, "HEAD"))}"
     if (try std.sys.Fs.lstat(r.index_path())).ok() is .Some(x) { out.push(" ${x.len} ${x.modified.ns}") }
     if halfway_in(r) is .Some(x) { out.push(" $x") }
     out.push(set_at(r, refs))
@@ -241,7 +241,7 @@ priv fn state_in(r: git.Repo, all: Vec<git.status.Entry>, ends: Endings) -> Repo
         out.changes.truncate(CHANGES_MOST)
     }
     if std.sys.Fs.exists(in_dir(r.git_dir, "MERGE_HEAD")) ?? false {
-        for l in (std.sys.Fs.read_text(in_dir(r.git_dir, "MERGE_MSG")) ?? "").split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
+        for l in small_words(in_dir(r.git_dir, "MERGE_MSG")).split("\n") { if !l.trim().is_empty() && !l.starts_with("#") {
             out.words = std.text.trim(l)
             break
         } }
@@ -300,14 +300,15 @@ fn marks_between(old: str, new: str) -> Vec<Mark> {
 }
 
 /// Has the installed Git do it. Answers what went wrong, in its words; "" when nothing did.
-fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+fn act_near(root: str, deed: Deed, env: Vec<str>, gone: () -> bool, rest: u64 = COMMIT_REST_NS) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if deed is .Stage(rels) { for x in rels { if unsettled(root, x) { return "${name_of(x)} still has the marks of the conflict in it: <<<<<<< and >>>>>>>. Settle them first." } } }
     let first = false
     if repository(root) is .Some(r) {
         if in_a_bare_one(root, r) { return BARE }
         first = head_of(r).is_empty()
     }
-    for args in words_for(deed, first) { if ask_git(root, args, env) is .Err(why) { return if why.is_empty() { "It ended without a word." } else { why.clone() } } }
+    // Only a commit has hooks, and these can be silent for ever.
+    for args in words_for(deed, first) { if (if deed is .Commit(_) { run_git_long(root, args, env, { => false }, gone, rest) } else { ask_git(root, args, env) }) is .Err(why) { return if why.is_empty() { "It ended without a word." } else { why.clone() } } }
     ""
 }
 

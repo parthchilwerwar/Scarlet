@@ -1,20 +1,129 @@
 namespace scarlet.project
 
+test "a place on another computer is known by its name" {
+    for x in ["//server/share", "\\\\server\\share", " \"\\\\\\\\server\\\\x\"", "\\\\?\\UNC\\server\\share", "/\\server/x", "//./UNC/server/share", "\\\\.\\UNC\\server\\share", "\\??\\UNC\\server\\share", "//?/GLOBALROOT/Device/Mup/server/share", "//./C:/../UNC/server/share", "//?/"] {
+        assert (x.clone(), is_far(x)) == (x.clone(), true)
+    }
+    for x in ["", "/", "/home/a", "C:\\a", "C:/a", "../a", "\\\\?\\C:\\a", "//./c:/a", "\\??\\C:\\a", "//?/C:", "a//b"] { assert (x.clone(), is_far(x)) == (x.clone(), false) }
+}
+
+/// Files of a made-up project, as they come with one from a stranger.
+priv fn lies(files: Vec<(str, str)>, root: str) -> bool fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        for x in ["/p/src", "/p/sub"] { std.sys.Fs.make_dir_all(x)? }
+        for (path, words) in files {
+            if dir_of(path) is .Some(d) { std.sys.Fs.make_dir_all(d)? }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(words))?
+        }
+        leads_far(root)
+    }
+}
+
 test "a repository that leads to another computer is known before anything there is touched" {
-    for x in ["//server/share", "\\\\server\\share", " \"\\\\\\\\server\\\\x\"", "\\\\?\\UNC\\server\\share", "/\\server/x"] { assert is_far(x) }
-    for x in ["", "/", "/home/a", "C:\\a", "C:/a", "../a", "\\\\?\\C:\\a", "a//b"] { assert !is_far(x) }
     for (path, words, far) in [
         ("/p/.git", "gitdir: //server/x\n", true), ("/p/.git", "gitdir: ../q/.git/worktrees/p\n", false), ("/p/.git/commondir", "\\\\server\\x\n", true), ("/p/.git/commondir", "../..\n", false)
         ("/p/.git/config", "[core]\n\tbare = false\n[include]\n\tpath = //server/x\n", true), ("/p/.git/config", "[core]\n\tworktree = \\\\\\\\server\\\\x\n", true)
         ("/p/.git/config", "[remote \"origin\"]\n\turl = //server/x.git\n\tpushurl = //server/y.git\n", false), ("/p/.git/config.worktree", "[core] excludesFile = \"//server/x\"\n", true)
         ("/p/.git/objects/info/alternates", "/home/b/objects\n//server/objects\n", true), ("/p/.git/HEAD", "ref: //server\n", false)
+        // As Git reads it, and not line by line.
+        ("/p/.git/config", "[includeIf \"hasconfig:remote.*.url:**\"] path = //server/x\n", true), ("/p/.git/config", "[remote \"o\"] url = a\n[include]path=//server/x", true)
+        ("/p/.git/config", "[include]\n\tpath = \\\n//server/x\n", true), ("/p/.git/config", "[include]\r\n\tpath = /\\\r\n/server/x\r\n", true), ("/p/.git/config", "[include]\n\tpath = /\"/server\"/x\n", true)
+        ("/p/.git/config", "[include]\n\tpath = //./UNC/server/share/x\n", true), ("/p/.git/config", "[include]\n\tpath = \"~x/y\"\n", true)
+        ("/p/.git/config", "[core]\n\t# path = //server/x\n\tbare = false ; = //server\n[alias]\n\tx = \"!f() { echo a = //b; }; f\"\n[url \"//server/a\"]\n\tinsteadOf = //server/b\n", false)
+        ("/p/.git/config", "[include\n\tpath = x\n", true), ("/p/.git/objects/info/alternates", "\"\\057\\057server/objects\"\n", true)
+        // It looks like the inside of a repository.
+        ("/p/src/.git", "", false)
     ] {
-        provide { std.sys.MemFs } {
-            std.sys.Fs.make_dir_all("/p/src")?
-            if dir_of(path) is .Some(d) { std.sys.Fs.make_dir_all(d)? }
-            std.sys.Fs.write_atomic(path, std.bytes.of_str(words))?
-            assert leads_far("/p/src") == far && leads_far("/p") == far
-        }
+        for root in ["/p/src", "/p"] { if lies([(path.clone(), words.clone())], root)? != far { assert "$root, $path: $words" == "far: $far" } }
     }
-    provide { std.sys.MemFs } { assert !leads_far("/nothing/here") }
+    // What is brought in counts, too, and what that brings in.
+    let into = "[include]\n\tpath = ../.gitconfig\n"
+    assert !lies([("/p/.git/config", into.clone())], "/p")? && !lies([("/p/.git/config", into.clone()), ("/p/.gitconfig", "[core]\n\tautocrlf = true\n[include]\n\tpath = src/more\n"), ("/p/src/more", "[user]\n\tname = A\n")], "/p")?
+    assert lies([("/p/.git/config", into.clone()), ("/p/.gitconfig", "[include]\n\tpath = src/more\n"), ("/p/src/more", "[include]\n\tpath = //server/x\n")], "/p")?
+    assert lies([("/p/.git/config", "[include]\n\tpath = config\n")], "/p")? && lies([("/p/.git/config", "[include]\n\tpath = ~/x\n")], "/p")?
+    assert lies([("/p/.git/objects/info/alternates", "../../src/o\n"), ("/p/src/o/info/alternates", "//server/o\n")], "/p")? && !lies([("/p/.git/objects/info/alternates", "../../src/o\n")], "/p")?
+    // Too much to read is not nothing.
+    assert lies([("/p/.git/config", "[include]\n\tpath = //server/x\n${" ".repeat(RULES_MOST)}")], "/p")?
+    // Git goes on upwards when it doesn't like the first one, and takes a folder of the project for a repository that has these files in it.
+    assert lies([("/p/sub/.git/x", ""), ("/p/.git", "gitdir: //server/x\n")], "/p/sub")?
+    assert lies([("/p/.git/config", ""), ("/p/sub/HEAD", "ref: refs/heads/main\n"), ("/p/sub/commondir", "//server/x\n")], "/p/sub")?
+    assert !lies([("/p/HEAD", "ref"), ("/p/config", "a = b")], "/p/sub")? && !lies([], "/nothing/here")?
+}
+
+test "a link that leads to another computer is known without following it" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("reach") { d =>
+            for x in ["p/.git/refs/heads", "p/src", "q"] { std.sys.Fs.make_dir_all("$d/$x")? }
+            lay("$d/q/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
+            // On this system "//tmp" is a place, so somebody who followed the link would find something. Windows doesn't let everybody make links.
+            if (try std.sys.Fs.symlink("/$d/q", "$d/p/far")).is_err() { return }
+            for (to, name) in [("q", "p/src/near"), ("../q", "p/near"), ("p/far", "over"), ("../over/x", "p/two"), ("round", "p/round"), ("none", "p/nothing")] { std.sys.Fs.symlink(to, "$d/$name")? }
+            for (rel, far) in [("p", false), ("p/near", false), ("p/near/HEAD", false), ("p/far", true), ("p/far/HEAD", true), ("over", true), ("p/two", true), ("p/two/a/b", true), ("p/round", true), ("p/nothing", false), ("p/none/at/all", false), ("p/near/../src/near", false)] {
+                if is_led_far("$d/$rel") != far || is_led_far("$d/$rel", d.len()) != far { assert rel == "far: $far" }
+            }
+            assert !leads_far("$d/p")
+            // In Git's own folder, and with a settings file or `.git` itself.
+            std.sys.Fs.symlink("../../../far", "$d/p/.git/refs/heads/main")?
+            assert leads_far("$d/p") && leads_far("$d/p/src")
+            std.sys.Fs.remove("$d/p/.git/refs/heads/main")?
+            lay("$d/p/.git/config", std.bytes.of_str("[include]\n\tpath = ../far/HEAD\n"))?
+            assert leads_far("$d/p")
+            std.sys.Fs.symlink("p/far", "$d/.git")?
+            lay("$d/p/.git/config", [])?
+            assert leads_far("$d/p")
+        }?
+    }
+}
+
+test "showing a folder follows no link to another computer, and takes no rules from there" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("showing") { d =>
+            for (f, t) in [("q/in/a.txt", "a"), ("q/rules", "*.txt\n"), ("p/b.txt", "b"), ("p/sub/c.txt", "c")] { lay("$d/$f", std.bytes.of_str(t))? }
+            // On this system "//tmp" is a place, so what is found there tells that somebody went.
+            if (try std.sys.Fs.symlink("/$d/q/in", "$d/p/far")).is_err() { return }
+            for (to, name) in [("../q/in", "near"), ("/$d/q/rules", ".gitignore"), ("../../q/rules", "sub/.gitignore")] { std.sys.Fs.symlink(to, "$d/p/$name")? }
+            for windows in [true, false] {
+                let k = Disk { windows }
+                let seen: str = ""
+                for n in k.work(.Open { no: 1, path: "$d/p" }) { if n is .Opened { entries, .. } { for e in entries { if e.link || !e.dir { seen.push("${e.name} ${if e.dir { "folder" } else { "file" }}${if e.ignored { " out" } else { "" }}, ") } } } }
+                assert seen == if windows { ".gitignore file, b.txt file, far file, near folder, " } else { ".gitignore file, b.txt file out, far folder, near folder, " }
+                // What was a folder before, and a near one.
+                assert k.list("sub")?.any({ e => e.name == "c.txt" && e.ignored }) && k.list("near")?.len() == 1 && (try k.list("far")).is_err() == windows
+                assert k.place_of("far/a.txt").led.is_empty() == windows && k.place_of("near/a.txt").led == "$d/q/in/a.txt"
+            }
+        }?
+    }
+}
+
+test "the person's own folder is known where Git can't mean another one" {
+    assert sure_home(["HOME=/h", "HOMEDRIVE=H:", "HOMEPATH=\\"]) == "/h" && sure_home(["HOMEDRIVE=C:", "HOMEPATH=\\a", "USERPROFILE=C:\\a"]) == "C:\\a" && sure_home(["HOMEDRIVE=H:", "HOMEPATH=\\", "USERPROFILE=C:\\a"]) == ""
+}
+
+test "settings are read as Git reads them" {
+    let parts: Vec<str> = ["[a]", "[a", "]", "[include]", "[includeIf \"x\"]", "[a.b]", "[a \"b\\\"c\"]", "[ a]", "[]", "[ \"x\"]", "[include.b]", "k", "path", "K-1", "1k", " = ", "=", "x", "//s/x", "\"", "\\\"", "\\\\", "\\", "\\n", "\\b", "\\q", "#", ";", " ", "\t", "\n", "\n", "\n", "\r\n", "\r", "é", "\u{feff}"]
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("settings") { d =>
+            let rng = std.rand.seeded(7)
+            for _ in 0..300 {
+                let words = if rng.below(4) == 0 { "" } else { "[a]\n" }
+                for _ in 0..rng.below(12) { words.push(parts[rng.below(parts.len())]) }
+                lay("$d/c", std.bytes.of_str(words))?
+                let c = std.sys.command("git")
+                c.args = ["config", "--file", "$d/c", "--null", "--list"]
+                let told: Option<str> = try { .Some(std.sys.Process.run(c)?.stdout) } catch { std.sys.Nonzero { .. } => .None, _ => ? }
+                let want: Option<Vec<(str, str)>> = told.map({ move t =>
+                    let all: Vec<(str, str)> = []
+                    for x in t.split("\0") { if !x.is_empty() {
+                        let cut = std.bytes.find_byte(x, 0, x.len(), '\n')
+                        let key = x[0..cut].clone()
+                        let dot = key.rfind(".") ?? std.u64.MAX
+                        all.push((if dot > key.len() { ".$key" } else { "${key.split(".")[0]}.${key[dot + 1..]}" }, if cut < x.len() { x[cut + 1..].clone() } else { "" }))
+                    } }
+                    all
+                })
+                let got = settings_in(words)
+                if got != want { assert "$words -> ${std.text.show(got)}" == std.text.show(want) }
+            }
+        }?
+    }
 }

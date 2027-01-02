@@ -53,9 +53,9 @@ pub fn knows_only_open(path: str) -> bool needs { std.sys.Fs } {
     if !(lang_of(name_of(path)) is .Some(.C)) { return false }
     let at = dir_of(path)
     while at is .Some(d) {
-        for x in ["compile_commands.json", "build/compile_commands.json"] { if std.sys.Fs.exists(in_dir(d, x)) ?? false { return false } }
+        for x in ["compile_commands.json", "build/compile_commands.json"] { if !leads_away(d, x) && (std.sys.Fs.exists(in_dir(d, x)) ?? false) { return false } }
         // Here the person says where it is.
-        if (std.sys.Fs.read_text(in_dir(d, ".clangd")) ?? "").contains("CompilationDatabase") { return false }
+        if !leads_away(d, ".clangd") && small_words(in_dir(d, ".clangd")).contains("CompilationDatabase") { return false }
         at = dir_of(d)
     }
     true

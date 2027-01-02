@@ -404,6 +404,12 @@ From 2.0:
 - What the person began and didn't finish lies in the files `waiting` and `begun`, beside the chats of a folder and in the app's own folder. Call `begun_done` or `form_done` when such a thing is finished, or it comes back.
 - `rest_queue(true)` marks messages that Retry may wake, `rest_queue()` those that wait for the person.
 - In the real window Space comes as a key and not as text, which a test with typed text misses. `tools/drive.sh` ends the program with a signal, so nothing is kept: to close it as a person does, send `WM_DELETE_WINDOW` (`tools/close-window.py`).
+- `project/reach.blood` decides whether a path of a project leads to another computer. Ask it before a link of a project is followed or Git is started there; what can't be judged counts as far.
+- `Fs.stat` tells about a link itself: use `led_to` first. Files of a project are read with a limit and only when they are ordinary files (`.clangd` can be a pipe).
+- Places found in `.lower()` of a text don't fit the text: some letters change their length. Lower only ASCII there.
+- A `priv` field seals `X {}` outside its namespace, and `blood test` then refuses hundreds of tests and can still end with 0: read the "refused" count.
+- Blood refuses to build with a link anywhere in the folder, also in `out/`. `blood lint` ends with 1 on warnings, too.
+- `Eye.answer` and `act_far` take `gone` (the window is closed); tests use `act`, the program `act_near`. Commits go through `run_git_long`, which has no terminal.
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

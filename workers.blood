@@ -66,7 +66,7 @@ fn watch_on(inbox: std.sync.Channel<(u64, str)>, news: std.sync.Channel<project.
 }
 /// Until another folder is opened.
 priv fn watch_folder(no: u64, root: str, inbox: std.sync.Channel<(u64, str)>, news: std.sync.Channel<project.News>, window: std.sync.Mutex<u64>) needs { Bell, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
-    let w = watch.Watch.open(watch.Config { ignore: [".git", "node_modules", "target"], coalesce_ms: BURST_MS, gitignore: true, ..watch.Config.new() })?
+    let w = watch.Watch.open(watch.Config { ignore: [".git", "node_modules", "target"], coalesce_ms: BURST_MS, gitignore: !project.rules_lead_away(root), ..watch.Config.new() })?
     defer w.close()
     if w.attach(root).is_none() { return }
     let out: Vec<watch.Event> = []
@@ -303,7 +303,7 @@ fn git_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<project
             continue
         } }
         let told = false
-        for n in eye.answer(a, env) {
+        for n in eye.answer(a, env, { => asks.is_closed() }) {
             told = true
             let _ = news.try_send(n.clone())
         }
@@ -323,7 +323,7 @@ fn git_far_on(asks: std.sync.Channel<project.GitAsk>, news: std.sync.Channel<pro
             if !deed.can_stop() { return false }
             if asks.try_recv() is .Ok(x) { next = .Some(x) }
             next.is_some() || asks.is_closed()
-        }) {
+        }, { => asks.is_closed() }) {
             .Ok(said) => ("", said.clone())
             .Err(why) => (why.clone(), "")
         }

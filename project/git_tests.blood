@@ -1,6 +1,8 @@
 /// Git, in real repositories that the installed program makes in a temporary folder.
 namespace scarlet.project
 
+/// Done while the window is open.
+fn act(root: str, deed: Deed, env: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { act_near(root, deed, env, { => false }) }
 priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let c = std.sys.command("git")
     c.cwd = dir.clone()
@@ -153,10 +155,10 @@ test "changed, staged and changed again, deleted; a folder inside a repository; 
             assert told(state_of(d)) == "main: M. [a].txt MM a.txt D. gone.txt .M in/deep/c.txt .N in/new.txt"
             assert act(d, .Unstage(["[a].txt", "gone.txt", "a.txt"]), who()) == ""
             assert told(state_of(d)) == "main: .M [a].txt .M a.txt .D gone.txt .M in/deep/c.txt .N in/new.txt"
-            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).len() == 1
-            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who()).is_empty()
+            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who(), { => false }).len() == 1
+            assert e.answer(.Look { no: 1, root: d.clone(), sure: false }, who(), { => false }).is_empty()
             run_git(d, ["checkout", "-q", "-b", "side/way"])?
-            let news = e.answer(.Look { no: 1, root: d.clone(), sure: false }, who())
+            let news = e.answer(.Look { no: 1, root: d.clone(), sure: false }, who(), { => false })
             assert news.len() == 1
             if news[0] is .Stands { now, .. } { assert told(now).starts_with("side/way: ") } else { assert false }
             // Not on a branch at all.
@@ -197,7 +199,7 @@ test "a file that isn't UTF-8 is compared letter by letter with what was committ
             let e = Eye {}
             assert e.at_commit(d, "a.txt", .Western) == .Some("a\nfür\n") && e.at_commit(d, "a.txt") == .Some("a\nfür\n")
             assert e.at_commit(d, "b.txt", .Cyrillic) == .Some("Пр\n") && e.at_commit(d, "b.txt", .Western) == .Some("Ïð\n")
-            let news = e.answer(.Marks { no: 1, root: d.clone(), tab: 1, rev: 1, rel: "b.txt", text: "Пр\nx\n", coding: .Cyrillic }, who())
+            let news = e.answer(.Marks { no: 1, root: d.clone(), tab: 1, rev: 1, rel: "b.txt", text: "Пр\nx\n", coding: .Cyrillic }, who(), { => false })
             let assert .Marks { known: true, marks, .. } = news[0]
             assert marks == [Mark { from: 1, to: 2, gone: "" }]
         }?

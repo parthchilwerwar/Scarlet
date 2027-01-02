@@ -242,6 +242,12 @@ test "nobody else may look into the folder where Scarlet keeps its things, also 
             std.sys.Fs.write(project.in_dir(old, "last"), std.bytes.of_str("x"))?
             project.keep_private(old)
             assert std.sys.Fs.stat(old)?.mode.to_u32() & 0o777 == 0o700 && std.sys.Fs.read_text(project.in_dir(old, "last"))? == "x"
+            // Somebody keeps it on another disk, and a link leads there.
+            let far = project.in_dir(dir, "far")
+            std.sys.Fs.create_dir_mode(far, 0o755)?
+            std.sys.Fs.symlink(far, project.in_dir(dir, "link"))?
+            project.keep_private(project.in_dir(dir, "link"))
+            assert std.sys.Fs.stat(far)?.mode.to_u32() & 0o777 == 0o700 && std.sys.Fs.lstat(project.in_dir(dir, "link"))?.kind is .Symlink
             project.keep_private("")
         }?
     }

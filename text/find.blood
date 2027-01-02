@@ -40,7 +40,7 @@ pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0, to: u64 = 
                 stop = k + q.text.len()
             }
             if k >= end - start || start + k >= to { break }
-            if q.word && !b.is_word(start + k, start + stop) {
+            if q.word && (k > 0 && is_plain_letter(s.byte(k - 1)) || stop < s.len() && is_plain_letter(s.byte(stop)) || !b.is_word(start + k, start + stop)) {
                 at = k + std.text.decode_char(s, k).len
                 continue
             }
@@ -55,7 +55,19 @@ pub fn Buffer.find_all(b: Buffer, q: Query, most: u64, from: u64 = 0, to: u64 = 
 /// The first place before `until` where the letters of `want` follow each other, large or small.
 priv fn fold_from(s: str, want: Vec<std.text.Char>, from: u64, until: u64) -> Option<Hit> {
     let i = from
+    let b: [u8] = s
+    // So many letters stand before the first one that isn't a plain one. Plain ones never fold to it, so wherever no others are, nothing has to be read.
+    let lead = std.slice.find_index(want) { c => c >= 128 }
+    let other = from
     while i < until {
+        if lead is .Some(n) {
+            if other <= i { other = std.bytes.find_non_ascii(b, i, b.len()) }
+            if other == b.len() { return .None }
+            if other > i + n {
+                i = other - n
+                continue
+            }
+        }
         let (k, n) = (i, 0u64)
         while n < want.len() && k < s.len() {
             let c = std.text.decode_char(s, k)
@@ -69,13 +81,15 @@ priv fn fold_from(s: str, want: Vec<std.text.Char>, from: u64, until: u64) -> Op
     .None
 }
 
-priv fn Buffer.is_word(b: Buffer, from: u64, to: u64) -> bool {
+fn Buffer.is_word(b: Buffer, from: u64, to: u64) -> bool {
     let (l, r) = (b.snap(if from > 4 { from - 4 } else { 0 }), b.snap(std.num.min(to + 4, b.len())))
     let before = b.slice(l, from)
     let behind = b.slice(to, r)
     let ok = before.is_empty() || !is_letter(std.text.decode_char(before, before.floor_char_boundary(before.len() - 1)).c)
     ok && (behind.is_empty() || !is_letter(std.text.decode_char(behind, 0).c))
 }
+/// A letter of ASCII, or what counts as one. Most words that stand within another one are told by that alone.
+priv fn is_plain_letter(x: u8) -> bool { x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= '0' && x <= '9' || x == '_' }
 priv fn is_letter(c: std.text.Char) -> bool { c == '_' || std.text.is_alphanumeric(c) }
 
 /// The first hit at or after `at`, or the very first; `back` for the last one before it, or the very last.

@@ -82,7 +82,7 @@ test "Makefiles and Dockerfiles" {
 
 test "no text stops it, every line is covered, and what is known is the same each time" (seed: u64, mut t: std.Tape) {
     let names = ["a.html", "a.xml", "a.php", "a.css", "a.scss", "a.md", "a.yml", "a.toml", "a.ini", "Makefile", "Dockerfile", "a.vue"]
-    let bits = ["<", ">", "</", "/>", "<!--", "-->", "<script>", "</script>", "<style>", "</style>", "<?php ", "?>", "<%", "%>", "=", "\"", "'", "`", "```", "~~~", "*", "**", "_", "[", "]", "(", ")", "{", "}", ":", ";", ",", "#", "# ", "//", "/*", "*/", "- ", "|", "\\", "\n", "\n", "\n\t", "\n  ", "$$", "$$(", "$${", "@", "&", "&amp;", "!", "é", "👩‍💻", "漢", "a", "b c", "url(", "12.5px", "---", "\n---\n", "\"\"\"", "%", "RUN ", "x: |", "\r", " ", "~", "+", ".", "http://", "\0", "FROM a AS b", "<<EOF", "EOF"]
+    let bits = ["<", ">", "</", "/>", "<!--", "-->", "<script>", "</script>", "<style>", "</style>", "<?php ", "?>", "<%", "%>", "=", "\"", "'", "`", "```", "~~~", "*", "**", "_", "[", "]", "(", ")", "{", "}", ":", ";", ",", "#", "# ", "//", "/*", "*/", "- ", "|", "\\", "\n", "\n", "\n\t", "\n  ", "$$", "$$(", "$${", "@", "&", "&amp;", "!", "é", "👩‍💻", "漢", "a", "b c", "url(", "12.5px", "---", "\n---\n", "\"\"\"", "%", "RUN ", "x: |", "\r", " ", "~", "+", ".", "http://", "\0", "FROM a AS b", "FROM \u{212a}", " as ", "\u{130}", "$$a", "$$@", "<<EOF", "EOF"]
     let text: str = ""
     for _ in 0..t.pick(160) { text.push(bits[t.pick(bits.len())]) }
     let name = names[t.pick(names.len())]
@@ -104,7 +104,7 @@ test "no text stops it, every line is covered, and what is known is the same eac
 
 test "a line full of openings takes no longer than others" {
     provide { std.sys.Host } {
-        for (name, bit) in [("a.md", "["), ("a.md", "*a"), ("a.md", "`"), ("a.md", "<a"), ("a.html", "<"), ("a.html", "&a"), ("a.html", "</"), ("a.css", "a:"), ("a.css", "{a"), ("a.css", "a[\""), ("a.yml", "{a: "), ("a.yml", "a: \""), ("a.toml", "["), ("a.toml", "'"), ("Makefile", "$$("), ("Dockerfile", "$$(")] {
+        for (name, bit) in [("a.md", "["), ("a.md", "*a"), ("a.md", "`"), ("a.md", "<a"), ("a.html", "<"), ("a.html", "&a"), ("a.html", "</"), ("a.css", "a:"), ("a.css", "{a"), ("a.css", "a[\""), ("a.yml", "{a: "), ("a.yml", "a: \""), ("a.toml", "["), ("a.toml", "'"), ("Makefile", "$$("), ("Makefile", "$$a"), ("Dockerfile", "$$(")] {
             let l: str = ""
             while l.len() + bit.len() <= PLAIN_FROM { l.push(bit) }
             let r = Scribe.new(name)
@@ -113,5 +113,41 @@ test "a line full of openings takes no longer than others" {
             for _ in 0u64..20 { lex(mut r, l, mut spans) }
             assert w.elapsed_ns() < 3_000_000_000
         }
+    }
+}
+
+test "a letter that is longer than its small form moves nothing, and no piece ends within a letter" {
+    assert shown("Dockerfile", "FROM K\u{212a}\u{e9} as b") == "k<FROM> K\u{212a}\u{e9} k<as> b"
+    assert shown("Dockerfile", "FROM \u{212a}\u{130}\u{e9} As \u{212a}") == "k<FROM> \u{212a}\u{130}\u{e9} k<As> \u{212a}"
+}
+
+test "many places coloured at once look as if each was coloured by itself" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(60)
+    let (spans, places): (Vec<syntax.Span>, Vec<(u64, u64)>) = ([], [])
+    let at: u64 = 0
+    while at < n {
+        let to = at + 1 + t.pick(6)
+        spans.push(syntax.Span { start: at, end: std.num.min(to, n), tone: [syntax.Tone.Plain, .Comment, .Type, .Keyword][t.pick(4)] })
+        at = to
+    }
+    at = t.pick(5)
+    while at < n {
+        let to = std.num.min(at + 1 + t.pick(9), n)
+        places.push((at, to))
+        at = to + t.pick(6)
+    }
+    let (one, all): (Vec<syntax.Span>, Vec<syntax.Span>) = ([], spans.clone())
+    for s in spans { put(mut one, s.end, s.tone) }
+    for (from, to) in places { one_over(mut one, from, to) }
+    over(mut all, places, .Type)
+    assert places.is_empty() || one == all
+}
+/// The plain way: each place by itself.
+priv fn one_over(mut out: Vec<syntax.Span>, from: u64, to: u64) {
+    let all = std.mem.replace(mut out, [])
+    for s in all {
+        put(mut out, std.num.min(s.end, std.num.max(from, s.start)), s.tone)
+        if s.end > from { put(mut out, std.num.min(s.end, std.num.max(to, s.start)), .Type) }
+        put(mut out, s.end, s.tone)
     }
 }

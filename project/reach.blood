@@ -1,52 +1,243 @@
-/// Which repository a folder belongs to, and whether it leads to another computer.
+/// What leads to another computer, and which repository a folder belongs to. Windows logs in by itself wherever a way leads, so a look at a place on
+/// another computer tells that one who works here. What a project says by itself is never followed there, and what can't be judged for certain counts
+/// as leading there. Where the open folder itself is on another computer the person went there, and nothing of this is asked.
 namespace scarlet.project
 
-/// The repository around `root`. On Windows a look into a folder of another computer tells that one who is logged in here. So a repository that leads
-/// there counts as none, unless the open folder itself is there.
+/// The repository around `root`. One that leads to another computer counts as none.
 pub fn repository(root: str) -> Option<git.Repo> needs { std.sys.Fs } {
     if std.os.windows() && !is_far(root) && leads_far(root) { return .None }
     (try git.discover(root)).ok()
 }
 
-/// Whether Windows would ask another computer for this place.
+/// Whether Windows would ask another computer for this place. Written in the system's own way it is near only as a place on a drive, and not behind a
+/// "..", after which it could begin anew.
 fn is_far(path: str) -> bool {
     let p = path.trim().replace("\"", "").replace("\\", "/")
-    p.starts_with("//") && !(p.starts_with("//?/") || p.starts_with("//./")) || p.lower().starts_with("//?/unc/")
+    if !p.starts_with("//") && !p.starts_with("/??/") { return false }
+    let on_drive = p.len() > 5 && p.byte(3) == '/' && (p.byte(2) == '?' || p.byte(2) == '.') && p.byte(5) == ':' && (p.len() == 6 || p.byte(6) == '/')
+    !on_drive || p.split("/").contains("..")
 }
 
-/// Whether the repository around `root`, or its settings, name a place on another computer. Nothing there is touched for it.
+/// So many links are followed on one way.
+priv const LINKS_MOST: u64 = 40
+/// Whether the way to a place leads over a link to another computer. The links are read for it, and none of those is followed. The first `known` bytes
+/// of the way are good.
+fn is_led_far(path: str, known: u64 = 0) -> bool needs { std.sys.Fs } {
+    let (at, from) = (path.clone(), known)
+    for _ in 0..LINKS_MOST {
+        if is_far(at) { return true }
+        at = std.path.normalize_in(kind_of(std.path.host_flavor(), at), at)
+        let ways: Vec<str> = []
+        let up: Option<str> = .Some(at.clone())
+        while up is .Some(x) {
+            if x.len() <= from || ways.len() > 0 && x.len() >= ways[ways.len() - 1].len() { break }
+            ways.push(x.clone())
+            up = dir_of(x)
+        }
+        let link: Option<str> = .None
+        while link.is_none() && ways.try_pop() is .Some(x) {
+            match try std.sys.Fs.lstat(x) {
+                .Ok(st) => if st.kind is .Symlink { link = .Some(x.clone()) }
+                // Nothing is there, and nothing behind it.
+                .Err(std.sys.IoError { kind: .NotFound | .NotDir, .. }) => return false
+                .Err(_) => return true
+            }
+        }
+        let l = link ?? return false
+        let to = (try std.sys.Fs.read_link(l)).ok() ?? return true
+        at = "${place_from(dir_of(l) ?? "", to)}${at[l.len()..]}"
+        from = 0
+    }
+    true
+}
+/// The place that is called `to` in the folder `dir`.
+priv fn place_from(dir: str, to: str) -> str { if is_far(to) { to.clone() } else { in_dir(dir, to) } }
+/// The same for `rel` in a folder of the project, before Scarlet looks at it without being asked to. The way to the folder itself is good.
+fn leads_away(dir: str, rel: str, windows: bool = std.os.windows()) -> bool needs { std.sys.Fs } { windows && !is_far(dir) && is_led_far(in_dir(dir, rel), dir.len()) }
+/// The same for the files that say what Git leaves out in a folder.
+pub fn rules_lead_away(dir: str, windows: bool = std.os.windows()) -> bool needs { std.sys.Fs } { [".gitignore", ".ignore"].any({ x => leads_away(dir, x, windows) }) }
+/// The same for a repository that lies in the folder of another one: Git looks into it when it is asked what is new.
+fn inner_leads_away(root: str, rel: str) -> bool needs { std.sys.Fs } { std.os.windows() && !is_far(root) && leads_far(in_dir(root, rel)) }
+
+/// Whether a repository around `root` leads to another computer: with its place, its settings or a link in it. All of them up to the top are asked, for
+/// Git goes on upwards when it doesn't like one.
 fn leads_far(root: str) -> bool needs { std.sys.Fs } {
     let at = root.clone()
     loop {
         let dot = in_dir(at, ".git")
-        if (try std.sys.Fs.lstat(dot)).ok() is .Some(st) {
-            if st.kind is .Dir { return settings_lead_far(dot) }
-            let to = if st.kind is .Symlink { (try std.sys.Fs.read_link(dot)).ok() ?? "" } else {
-                let words = few_words(dot).trim().clone()
-                if words.starts_with("gitdir:") { words[7..].trim().clone() } else { "" }
+        if is_led_far(dot, at.len()) { return true }
+        let real = led_to(dot)
+        if (try std.sys.Fs.lstat(real)).ok() is .Some(st) {
+            if st.kind is .Dir { if own_leads_far(real) { return true } } else {
+                let words = few_words(real) ?? return true
+                if words.starts_with("gitdir:") { if own_leads_far(place_from(at, words[7..].trim())) { return true } }
             }
-            return is_far(to) || settings_lead_far(from_there(at, to))
         }
+        // Git takes a folder for a repository that only looks like the inside of one. Such files can come with any project.
+        if is_there(at, "HEAD") && (is_there(at, "commondir") || is_there(at, "objects")) && own_leads_far(at) { return true }
         let up = dir_of(at) ?? return false
         if up.len() >= at.len() { return false }
         at = up
     }
 }
-priv fn from_there(dir: str, to: str) -> str { if std.path.is_abs(to) { to.clone() } else { in_dir(dir, to) } }
-priv fn few_words(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_regular_bounded(path, RULES_MOST)).ok().map({ move b => std.text.from_utf8_lossy(b.view_of()) }) ?? "" }
+priv fn is_there(dir: str, name: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(in_dir(dir, name))).ok().is_some() }
+/// The words of a file of Git's; "" when there is none. None: nobody can say for certain what Git would find there.
+priv fn few_words(path: str) -> Option<str> needs { std.sys.Fs } {
+    if is_led_far(path) { return .None }
+    match try std.sys.Fs.read_regular_bounded(path, RULES_MOST) {
+        .Ok(b) => .Some(std.text.from_utf8_lossy(b.view_of()))
+        .Err(std.sys.IoError { kind: .NotFound | .NotDir, .. }) => .Some("")
+        .Err(_) => .None
+    }
+}
 
-priv fn settings_lead_far(dir: str) -> bool needs { std.sys.Fs } {
-    let common = few_words(in_dir(dir, "commondir")).trim().clone()
-    if is_far(common) { return true }
+/// So many files are read for one repository, with all that they bring in.
+priv const SETTINGS_MOST: u64 = 40
+/// The same for Git's own folder `dir`.
+priv fn own_leads_far(dir: str) -> bool needs { std.sys.Fs } {
+    if is_led_far(dir) { return true }
+    let common = std.text.trim(few_words(in_dir(dir, "commondir")) ?? return true).clone()
     let all: Vec<str> = [dir.clone()]
-    if !common.is_empty() { all.push(from_there(dir, common)) }
+    if !common.is_empty() {
+        all.push(place_from(dir, common))
+        if is_led_far(all[1]) { return true }
+    }
+    let (files, stores): (Vec<str>, Vec<str>) = ([], [])
     for d in all {
-        for name in ["config", "config.worktree"] { for l in few_words(in_dir(d, name)).split("\n") {
-            let i = (try std.text.find(l, "=")).ok() ?? continue
+        for (part, deep) in [("", 0u64), ("info", 0u64), ("objects/info", 0u64), ("objects/pack", 0u64), ("refs", 2u64), ("rebase-merge", 0u64), ("rebase-apply", 0u64)] { if links_lead_far(join(d, part), deep) { return true } }
+        for name in ["config", "config.worktree"] { files.push(in_dir(d, name)) }
+        stores.push(in_dir(d, "objects"))
+    }
+    let read: u64 = 0
+    while files.try_pop() is .Some(file) {
+        read += 1
+        if read > SETTINGS_MOST { return true }
+        let from = dir_of(file) ?? return true
+        for (key, value) in settings_in(few_words(file) ?? return true) ?? return true {
             // Where it is fetched from is asked only when the person wants it.
-            if !l[0..i].lower().contains("url") && is_far(l[i + 1..]) { return true }
-        } }
-        for l in few_words(in_dir(in_dir(in_dir(d, "objects"), "info"), "alternates")).split("\n") { if is_far(l) { return true } }
+            if key.ends_with("url") || key.ends_with("insteadof") { continue }
+            if is_far(value) { return true }
+            // Whatever it depends on.
+            if key == "include.path" || key == "includeif.path" { files.push(brought_in(from, value) ?? return true) }
+            if key == "core.worktree" && is_led_far(in_dir(from, value)) { return true }
+        }
+    }
+    while stores.try_pop() is .Some(store) {
+        read += 1
+        if read > SETTINGS_MOST { return true }
+        for l in (few_words(join(store, "info/alternates")) ?? return true).lines() {
+            if l.trim().is_empty() || l.starts_with("#") { continue }
+            // In quotes each letter can be written as a number.
+            if l.starts_with("\"") || is_led_far(place_from(store, l)) { return true }
+            stores.push(in_dir(store, l))
+        }
     }
     false
+}
+/// Whether a link in this folder leads there, or in those in it, so many deep.
+priv fn links_lead_far(dir: str, deep: u64) -> bool needs { std.sys.Fs } {
+    for e in (try std.sys.Fs.list(dir)).ok() ?? [] {
+        if e.kind is .Symlink && is_led_far(in_dir(dir, e.name), dir.len()) { return true }
+        if e.kind is .Dir && deep > 0 && links_lead_far(in_dir(dir, e.name), deep - 1) { return true }
+    }
+    false
+}
+
+/// Under this name the surroundings answer with the person's own folder, as with a link: see `OwnIgnores`. "" when Git may take another one for it.
+pub const AT_HOME: str = ":the person's own folder:"
+/// The file with settings that `path` names in a file of the folder `dir`. None: nobody here knows where it is.
+priv fn brought_in(dir: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.starts_with("~/") || path.starts_with("~\\") {
+        let home = (try std.sys.Fs.read_link(AT_HOME)).ok()?
+        return if home.is_empty() { .None } else { .Some(in_dir(home, path[2..].clone())) }
+    }
+    if path.starts_with("~") || path.starts_with("%") { .None } else { .Some(in_dir(dir, path)) }
+}
+
+/// What is set in a file, read as Git reads it: "section.name" in small letters and the value, in which a line can go on in the next one and much can
+/// stand on one line. What a section is about is left out. None: Git wouldn't read it.
+fn settings_in(words: str) -> Option<Vec<(str, str)>> {
+    let t = words.replace("\r\n", "\n")
+    if t.contains("\0") { return .None }
+    let out: Vec<(str, str)> = []
+    let section: str = ""
+    let i: u64 = if t.starts_with("\u{feff}") { 3 } else { 0 }
+    while i < t.len() {
+        let c = t.byte(i)
+        if is_gap(c) { i += 1 } else if c == '#' || c == ';' { i = std.bytes.find_byte(t, i, t.len(), '\n') } else if c == '[' {
+            let from = i + 1
+            i = after_name(t, from, true)
+            section = t[from..i].lower()
+            section = section.split(".")[0].clone()
+            if i < t.len() && is_gap(t.byte(i)) {
+                while i < t.len() && is_gap(t.byte(i)) && t.byte(i) != '\n' { i += 1 }
+                if i == t.len() || t.byte(i) != '"' { return .None }
+                i += 1
+                while i < t.len() && t.byte(i) != '"' {
+                    if t.byte(i) == '\\' { i += 1 }
+                    if i == t.len() || t.byte(i) == '\n' { return .None }
+                    i += 1
+                }
+                i += 1
+            }
+            if i >= t.len() || t.byte(i) != ']' || i == from { return .None }
+            i += 1
+        } else {
+            let from = i
+            i = after_name(t, from, false)
+            if i == from || c >= '0' && c <= '9' || c == '-' { return .None }
+            let key = "$section.${t[from..i].lower()}"
+            while i < t.len() && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1 }
+            if i == t.len() || t.byte(i) == '\n' { out.push((key, "")) } else {
+                if t.byte(i) != '=' { return .None }
+                let (value, next) = value_at(t, i + 1)?
+                out.push((key, value))
+                i = next
+            }
+        }
+    }
+    .Some(out)
+}
+priv fn is_gap(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+priv fn after_name(t: str, from: u64, dots: bool) -> u64 {
+    let i = from
+    while i < t.len() {
+        let c = t.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || dots && c == '.') { break }
+        i += 1
+    }
+    i
+}
+/// A value, and where the line with its end ends.
+priv fn value_at(t: str, from: u64) -> Option<(str, u64)> {
+    let out = std.bytes.Bytes.new()
+    let (i, quoted, gaps) = (from, false, 0u64)
+    while i < t.len() && t.byte(i) != '\n' {
+        let c = t.byte(i)
+        i += 1
+        if !quoted && is_gap(c) {
+            if out.len() > 0 { gaps += 1 }
+            continue
+        }
+        if !quoted && (c == '#' || c == ';') {
+            i = std.bytes.find_byte(t, i, t.len(), '\n')
+            break
+        }
+        for _ in 0..gaps { out.push_byte(' ') }
+        gaps = 0
+        if c == '"' { quoted = !quoted } else if c != '\\' { out.push_byte(c) } else {
+            if i == t.len() { break }
+            match t.byte(i) {
+                '\n' => {}
+                't' => out.push_byte('\t')
+                'n' => out.push_byte('\n')
+                'b' => out.push_byte(8)
+                '\\' => out.push_byte('\\')
+                '"' => out.push_byte('"')
+                _ => return .None
+            }
+            i += 1
+        }
+    }
+    if quoted { .None } else { .Some((std.text.from_utf8_lossy(out.view_of()), i)) }
 }

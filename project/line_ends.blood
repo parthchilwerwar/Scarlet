@@ -44,7 +44,7 @@ fn turning_of(root: str, env: Vec<str>) -> Turning needs { std.sys.Fs, std.sys.P
 
 /// Takes those out that are left out by that file, which Blood's reader doesn't know: the installed Git says what is new.
 priv fn leave_out(r: git.Repo, mut all: Vec<git.status.Entry>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
-    if !all.any({ x => x.worktree is .Untracked }) { return }
+    if !all.any({ x => x.worktree is .Untracked }) || all.any({ x => x.worktree is .Untracked && x.path.ends_with("/") && inner_leads_away(r.root, x.path) }) { return }
     let said = look_git(r.root, ["ls-files", "-z", "--others", "--exclude-standard"], env).ok() ?? return
     let new: std.Set<str> = std.Set.new()
     for x in said.split("\0") { new.insert(x.clone()) }
