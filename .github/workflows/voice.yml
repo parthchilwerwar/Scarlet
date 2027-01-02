@@ -3,7 +3,7 @@ name: Voice
 # The small program that listens (voice/). It changes rarely, and Scarlet's own runs don't need it.
 on:
   push:
-    paths: ["voice/**"]
+    paths: ["voice/**", ".github/workflows/voice.yml"]
   workflow_dispatch:
 
 permissions:
@@ -57,6 +57,13 @@ jobs:
       - name: Try it
         timeout-minutes: 15
         run: python -I test.py out/scarlet-voice-windows-x86_64.exe "$RUNNER_TEMP/files" --no-microphone
+
+      # The one that Scarlet really fetches was made on Linux, so it is tried here as well.
+      - name: Try the one that is fetched
+        timeout-minutes: 15
+        run: |
+          gzip -dc bin/scarlet-voice-windows-x86_64.exe.gz > "$RUNNER_TEMP/scarlet-voice.exe"
+          python -I test.py "$RUNNER_TEMP/scarlet-voice.exe" "$RUNNER_TEMP/files" --no-microphone
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
