@@ -727,6 +727,20 @@ priv fn State.set_up(mut s: State, id: u64, to: agent.Service, mut c: ui.Cmds<Ms
     s.settings.form = .Some(f)
     s.to_settings(mut c)
 }
+/// What is in the form, without the key that was typed; None when nothing would be lost.
+fn State.setup_begun(s: State) -> Option<Owned> {
+    let .Some(f) = s.settings.form else { return .None }
+    if !f.is_changed() { return .None }
+    .Some(Owned { id: f.id, to: agent.Service { keyed: f.there, ..f.service() } })
+}
+/// It is as it was when the window was closed.
+fn State.set_up_again(mut s: State, x: Owned, mut c: ui.Cmds<Msg>) {
+    s.settings.open = true
+    s.set_up(x.id, x.to, mut c)
+    let .Some(f) = std.mem.take(mut s.settings.form) else { return }
+    f.was = s.owned(x.id) ?? agent.Service { url: "" }
+    s.settings.form = .Some(f)
+}
 /// What the keyboard does in the box for the key.
 fn State.key_in_setup(mut s: State, move m: KeyMsg, mut c: ui.Cmds<Msg>) {
     let .Some(f) = std.mem.take(mut s.settings.form) else { return }
@@ -805,17 +819,19 @@ fn State.save_setup(mut s: State, mut c: ui.Cmds<Msg>) {
     if !was.is_empty() { s.leave_door(was) }
     if !f.key.words.is_empty() { s.chat.asks.push(.Lock { url: to.url.clone(), key: .Some(agent.Key.new(f.key.words)) }) }
     s.settings.form = .None
+    s.form_done()
     if f.id == 0 || id == s.settings.at { s.use_service(id) } else { s.keep_settings() }
     c.focus(service_id(id))
 }
 /// Away from the form, but not without a question when something in it would be lost.
 priv fn State.leave_setup(mut s: State, mut c: ui.Cmds<Msg>) {
     let .Some(f) = s.settings.form else { return }
-    if f.is_changed() && (f.id != 0 || !f.key.words.is_empty()) { s.ask(.Setup, mut c) } else { s.drop_setup(mut c) }
+    if f.is_changed() { s.ask(.Setup, mut c) } else { s.drop_setup(mut c) }
 }
 fn State.drop_setup(mut s: State, mut c: ui.Cmds<Msg>) {
     let id = if s.settings.form is .Some(f) { f.id } else { 0u64 }
     s.settings.form = .None
+    s.form_done()
     c.focus(if id == 0 { topic_id(.Models) } else { service_id(id) })
 }
 /// Escape: the list first, then the form, then the page.
@@ -846,6 +862,7 @@ fn State.remove_service(mut s: State, id: u64, mut c: ui.Cmds<Msg>) {
     let .Some(to) = s.owned(id) else { return }
     s.settings.mine.retain { x => x.id != id }
     s.settings.form = .None
+    s.form_done()
     if id == s.settings.at {
         if s.settings.mine.is_empty() { s.nobody() } else { s.settings.at = s.settings.mine[0].id }
         s.settle_service()

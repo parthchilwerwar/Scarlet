@@ -11,6 +11,8 @@ pub struct Budget {
     pub own: Option<(u64, u64)> = .None
     /// So often more than that the person allowed this task, and whether it may go on without a limit.
     priv more: u64 = 0
+    /// The same for the tokens.
+    priv longer: u64 = 0
     priv free: bool = false
     /// How long the question is that went out. A service that doesn't count is counted for like that.
     asked: u64 = 0
@@ -71,7 +73,7 @@ fn State.left(s: State) -> (u64, u64) {
     let b = s.room.budget
     if b.free { return (0, 0) }
     let (cost, tokens) = s.limits()
-    (left_of(cost * (b.more + 1), b.cost), left_of(tokens * (b.more + 1), b.tokens))
+    (left_of(cost * (b.more + 1), b.cost), left_of(tokens * (b.longer + 1), b.tokens))
 }
 priv fn left_of(most: u64, spent: u64) -> u64 { if most == 0 { 0 } else { std.num.max(most - std.num.min(spent, most), 1) } }
 /// What the next question takes at least, when the service remembers nothing of it: in millionths of a dollar, and in tokens.
@@ -97,14 +99,9 @@ fn State.on_budget(mut s: State, m: BudgetMsg) {
         .More(no) | .Free(no) => {
             if !s.is_held(no) || s.is_too_early(limit_card(no)) { return }
             if m is .Free(_) { s.room.budget.free = true } else {
-                // As much again, and more often when a single reply or the first question is larger than that.
-                let (c, n) = s.to_start(s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used()))))
-                let first = s.room.budget.tokens == 0
-                loop {
-                    s.room.budget.more += 1
-                    let (cost, tokens) = s.left()
-                    if cost != 1 && tokens != 1 && !(first && ((cost > 0 && c > cost) || (tokens > 0 && n > tokens))) { break }
-                }
+                let (more, longer) = s.raised()
+                s.room.budget.more = more
+                s.room.budget.longer = longer
             }
             s.room.budget.held = false
             let n = s.chat.talk.said.len()
@@ -114,6 +111,21 @@ fn State.on_budget(mut s: State, m: BudgetMsg) {
         }
         .Stop(no) => if s.is_held(no) { s.stop() }
     }
+}
+/// How often the two limits are added to themselves once the person says "Go on": as much again for the one that was reached, and more often when a
+/// single reply or the first question is larger than that. The other one stays.
+priv fn State.raised(s: State) -> (u64, u64) {
+    let b = s.room.budget
+    let (cost, tokens) = s.limits()
+    let (c, n) = if b.tokens == 0 { s.to_start(s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used())))) } else { (0u64, 0u64) }
+    let (more, longer) = (raised_to(cost, b.more, b.cost, c), raised_to(tokens, b.longer, b.tokens, n))
+    // The question got shorter since. It is asked about all the same.
+    if more > b.more || longer > b.longer { (more, longer) } else if cost > 0 { (more + 1, longer) } else { (more, longer + 1) }
+}
+priv fn raised_to(limit: u64, had: u64, spent: u64, next: u64) -> u64 {
+    // A single one that is left counts as none.
+    let want = spent + std.num.max(next, 2)
+    if limit == 0 || limit * (had + 1) >= want { had } else { std.num.max(had + 1, (want + limit - 1) / limit - 1) }
 }
 priv fn State.is_held(s: State, no: u64) -> bool { s.room.budget.held && s.chat.busy && no == s.chat.no }
 priv fn limit_card(no: u64) -> str { "limit $no" }
@@ -126,12 +138,16 @@ fn State.limit_plea(s: State) -> Option<Plea> {
     let no = s.chat.no
     let (cost, tokens) = s.limits()
     let by_cost = s.left().0 == 1 || (b.tokens == 0 && cost > 0)
-    let limit = if by_cost { money(cost) } else { "${many_tokens(tokens)} tokens" }
+    let limit = if by_cost { money(cost * (b.more + 1)) } else { "${many_tokens(tokens * (b.longer + 1))} tokens" }
+    let (more, longer) = s.raised()
+    let to: Vec<str> = []
+    if more > b.more { to.push(money(cost * (more + 1))) }
+    if longer > b.longer { to.push("${many_tokens(tokens * (longer + 1))} tokens") }
     let (c, n) = s.to_start(s.chat.talk.tokens(s.around(s.hands(0))))
     let title = if b.tokens == 0 { "This would go over your limit" } else { "This task has reached your limit" }
-    let words = if b.tokens == 0 { "Only to read this question costs up to ${if by_cost { money(c) } else { "${short(n)} tokens" }}, and a task may take $limit." } else { "It has taken ${if by_cost { money(b.cost) } else { "${short(b.tokens)} tokens" }}, with helpers and checks, and the limit for a task is $limit${if b.more > 0 { ", which you have raised" } else { "" }}. What was done so far stays." }
+    let words = if b.tokens == 0 { "Only to read this question costs up to ${if by_cost { money(c) } else { "${short(n)} tokens" }}, and a task may take $limit." } else { "It has taken ${if by_cost { money(b.cost) } else { "${short(b.tokens)} tokens" }}, with helpers and checks, and the limit for a task is $limit${if (if by_cost { b.more } else { b.longer }) > 0 { ", which you have raised" } else { "" }}. What was done so far stays." }
     .Some(Plea { of: limit_card(no), sign: .Info, title, words: "$words One reply can go over a limit: what it takes is known only at its end.", choices: [
-        PleaWay { name: "Go on, $limit more", msg: .Room(.Budget(.More(no))), main: true }
+        PleaWay { name: "Go on, up to ${std.text.join(to, " and ")}", msg: .Room(.Budget(.More(no))), main: true }
         PleaWay { name: "Go on without a limit", msg: .Room(.Budget(.Free(no))) }
         PleaWay { name: "Stop here", msg: .Room(.Budget(.Stop(no))), safe: true }
     ] })
@@ -141,6 +157,6 @@ fn State.task_words(s: State) -> str {
     let b = s.room.budget
     let limits = s.limits()
     if b.tokens == 0 { return "" }
-    let (cost, tokens) = if b.free { (0u64, 0u64) } else { (limits.0 * (b.more + 1), limits.1 * (b.more + 1)) }
+    let (cost, tokens) = if b.free { (0u64, 0u64) } else { (limits.0 * (b.more + 1), limits.1 * (b.longer + 1)) }
     if cost > 0 && b.cost > 0 { " · ${money(b.cost)} of ${money(cost)}" } else if tokens > 0 { " · ${short(b.tokens)} of ${many_tokens(tokens)} tokens" } else if b.cost > 0 { " · ${money(b.cost)} for this" } else { "" }
 }

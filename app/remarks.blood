@@ -33,6 +33,8 @@ pub struct Remarks {
     pub left: Vec<Remark> = []
     /// The box is to open at this line as soon as its file is there.
     priv want: Option<Remark> = .None
+    /// The tab with this number is read in another way, so its lines are known by their numbers and not by their words.
+    priv anew: u64 = 0
     /// The pointer is beside this row of the picture.
     pub over: Option<u64> = .None
 }
@@ -304,6 +306,52 @@ fn State.keep_remarks(mut s: State, i: u64) {
     for x in s.tabs[i].remarks { if !x.sent { s.remarks.left.push(Remark { loose: true, ..x.clone() }) } }
 }
 
+/// The same before the file of that tab is read anew, into a tab with the number `id`.
+fn State.remarks_anew(mut s: State, i: u64, id: u64) {
+    s.keep_remarks(i)
+    s.remarks.anew = id
+}
+/// Its text is there: the remarks on its lines stand beside them again. Those whose line isn't found stay in the panel, where that is said.
+fn State.remarks_home(mut s: State, i: u64) {
+    if !(s.tabs[i].page is .Text) || s.remarks.left.is_empty() || s.remarks.root != s.root { return }
+    let anew = s.remarks.anew == s.tabs[i].id
+    if anew { s.remarks.anew = 0 }
+    let rel = project.rel_of(s.root, s.tabs[i].path) ?? return
+    s.tabs[i].follow()
+    let words = s.tabs[i].proposed()
+    let rows = words.split("\n")
+    let away: Vec<Remark> = []
+    for x in std.mem.replace(mut s.remarks.left, []) {
+        if x.rel != rel || x.line == 0 {
+            away.push(x.clone())
+            continue
+        }
+        let same = x.line <= rows.len() && (anew || rows[x.line - 1].trim() == x.quote.trim())
+        let line = if same { x.line } else { agent.line_with(words, x.quote, x.line) ?? 0 }
+        if line == 0 {
+            away.push(x.clone())
+            continue
+        }
+        let y = x.clone()
+        let (from, row) = s.tabs[i].place_read(line)
+        y.from = from
+        y.row = row
+        y.loose = false
+        if anew { y.quote = rows[line - 1].trim_end().clone() }
+        s.tabs[i].remarks.push(y)
+    }
+    s.remarks.left = away
+    s.tabs[i].seat_remarks()
+    s.tabs[i].heed()
+}
+/// One that was kept.
+fn Remarks.bring(mut r: Remarks, x: Remark) {
+    r.no += 1
+    r.left.push(Remark { id: r.no, ..x.clone() })
+}
+/// Those of this folder are kept, and the next one begins with none.
+fn Remarks.leave(mut r: Remarks, to: str) { r = Remarks { no: r.no, root: to.clone() } }
+
 /// After every message.
 fn State.tend_remarks(mut s: State, mut c: ui.Cmds<Msg>) {
     if s.remarks.root != s.root { s.remarks = Remarks { no: s.remarks.no, root: s.root.clone() } }
@@ -468,6 +516,7 @@ fn State.on_remark(mut s: State, move m: RemarkMsg, mut c: ui.Cmds<Msg>) {
                 s.tabs[i].heed()
             }
             s.remarks.left.retain { x => x.id != id }
+            s.begun_done()
             s.go_home(mut c)
         }
         .Send => s.send_remarks(mut c)
@@ -535,4 +584,5 @@ priv fn State.send_remarks(mut s: State, mut c: ui.Cmds<Msg>) {
     if !s.chat.busy { return }
     s.remarks.left = []
     for i in 0..s.tabs.len() { for j in 0..s.tabs[i].remarks.len() { s.tabs[i].remarks[j].sent = true } }
+    s.begun_done()
 }

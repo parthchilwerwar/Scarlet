@@ -488,3 +488,26 @@ test "going back before a summary takes it out, and the way forward brings it ba
         assert k.r.s.chat.talk.said.len() == 6 && k.r.s.chat.talk.briefs.len() == 2 && k.r.s.chat.talk.briefs[1] == agent.Brief { upto: 4, words: "It sorts, with a flag." }
     }
 }
+
+test "changes that still wait for an Accept go with the chat, and the page says so before" {
+    provide { std.sys.MemFs } {
+        let k = back_desk()?
+        k.round("First", [read("c.rs"), edit("c.rs", "c2", "C2")])
+        k.r.s.chat.without = "a.rs"
+        k.asks("Second")
+        let _ = k.question()
+        let _ = k.takes([read("b.rs"), edit("b.rs", "bee", "cow"), new_file("new.rs", "new\n")])
+        k.says("Look.")
+        assert k.r.s.changes().0 == 2
+        k.back_at("Second")
+        k.r.show()
+        assert k.r.s.goes_unanswered() == ["b.rs", "new.rs"]
+        k.goes(.Show)
+        assert k.sheet().starts_with("Changes that wait for your Accept. They go with the chat, and don't come back:\n  b.rs\n  new.rs")
+        k.r.hit(.Escape)
+        k.goes(.Do(.Talk))
+        assert k.r.s.changes().0 == 0 && k.r.s.chat.talk.said.len() > 0
+        k.goes(.Open)
+        assert k.r.s.goes_unanswered().is_empty()
+    }
+}

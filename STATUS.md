@@ -401,6 +401,9 @@ From 2.0:
 - Thousands of files change at once when a branch does. Anything that is done "for each changed file and each tab" stops the window.
 - What is kept about a chat is read late. Until `back_to.read` nothing of it may be written or thrown away.
 - `xdotool` under about 3 ms a letter loses keys while the window is busy (the toolkit holds 256 events). `tools/load.py` needs root for its layer over the project, else it leaves out what writes.
+- What the person began and didn't finish lies in the files `waiting` and `begun`, beside the chats of a folder and in the app's own folder. Call `begun_done` or `form_done` when such a thing is finished, or it comes back.
+- `rest_queue(true)` marks messages that Retry may wake, `rest_queue()` those that wait for the person.
+- In the real window Space comes as a key and not as text, which a test with typed text misses. `tools/drive.sh` ends the program with a signal, so nothing is kept: to close it as a person does, send `WM_DELETE_WINDOW` (`tools/close-window.py`).
 - A tab whose file is gone counts as unsaved, so "Save all" writes it again. That is meant, except after a yes to deleting it.
 - A push goes to `target`, a pull comes from `away`; they may be different servers. `--set-upstream` only when nothing is set.
 - `Tab.before` holds the old encoding until `.Saved` comes. The disk is read with `Tab.reads()`, not with `wish`.

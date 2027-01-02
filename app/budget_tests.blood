@@ -71,6 +71,8 @@ test "a question that alone is dearer than the limit is asked about first" {
         assert p.title == "This would go over your limit" && p.words.contains("costs up to $$0.10") && p.words.contains("may take $$0.05") && k.question().0 == 0
         k.answers(.More(k.r.s.chat.no))
         assert k.question().0 == k.r.s.chat.no && k.r.s.plea().is_none() && k.r.s.chat.talk.said.len() == 2
+        // As much as the button said.
+        assert p.choices[0].name == "Go on, up to $$0.15" && k.r.s.left().0 == 150_000
     }
 }
 
@@ -88,7 +90,7 @@ test "without a price the limit is in tokens, and a service that doesn't count i
         k.hear(.Words { no: 2, text: "word ".repeat(40_000) })
         k.next_look()
         let assert .Some(p) = k.r.s.plea()
-        assert p.words.contains("tokens, with helpers") && p.words.contains("the limit for a task is 110k tokens") && p.choices[0].name == "Go on, 110k tokens more"
+        assert p.words.contains("tokens, with helpers") && p.words.contains("the limit for a task is 110k tokens") && p.choices[0].name == "Go on, up to 330k tokens"
         // The limit of this chat goes with it.
         k.r.s.put_talk(agent.Talk {})
         assert k.r.s.limits() == (10_000, 0)
@@ -139,5 +141,35 @@ test "the limits and the tools are found by their commands" {
         k.r.s.settings.open = false
         for c in commands(k.r.s) { if c.name == "Choose which tools the agent may use" { k.tells(c.msg.clone()) } }
         assert k.r.s.settings.open && k.r.s.settings.topic is .Tools
+    }
+}
+
+test "the button that goes on names the limit that holds from then on, and raises no other" {
+    provide { std.sys.MemFs } {
+        let k = dollar_desk()?
+        k.r.s.settings.prefs.budget = 500_000
+        k.r.s.settings.prefs.tokens = 5_000_000
+        k.r.s.chat.service.room = 100_000_000
+        k.asks("Look")
+        let _ = k.question()
+        // One dear reply: as much again would not be enough.
+        k.pays(1_600_000, 0)
+        k.next_look()
+        let assert .Some(p) = k.r.s.plea()
+        assert p.choices[0].name == "Go on, up to $$2.00"
+        k.answers(.More(k.r.s.chat.no))
+        assert k.question().0 != 0 && k.r.s.left() == (400_000, 3_400_000)
+        k.pays(400_000, 0)
+        k.next_look()
+        let assert .Some(p) = k.r.s.plea()
+        assert p.words.contains("the limit for a task is $$2.00, which you have raised") && p.choices[0].name == "Go on, up to $$2.50"
+        k.answers(.More(k.r.s.chat.no))
+        // Both at once.
+        k.pays(3_500_000, 0)
+        k.next_look()
+        let assert .Some(p) = k.r.s.plea()
+        assert p.choices[0].name == "Go on, up to $$6.00 and 10M tokens"
+        k.answers(.More(k.r.s.chat.no))
+        assert k.r.s.left() == (500_000, 4_500_000)
     }
 }

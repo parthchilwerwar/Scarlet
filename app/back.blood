@@ -638,8 +638,20 @@ fn Taking.words(t: Taking) -> str {
     let n = if more + less > 0 { "${if more > 0 { "+$more " } else { "" }}${if less > 0 { "−$less" } else { "" }}" } else { "" }
     if t.rel != t.to { "is called ${t.to} again  $n".trim().clone() } else { n.trim().clone() }
 }
+/// What still waits for a yes or a no of the person goes with the chat, for it belongs to what was said, and nothing brings it back.
+fn State.goes_unanswered(s: State) -> Vec<str> {
+    let (gone, more) = s.talk_moves()
+    let out: Vec<str> = []
+    if gone + more > 0 { for x in s.tabs { if x.goes_with_chat() { out.push(project.rel_of(s.root, x.path) ?? x.name.clone()) } } }
+    out
+}
+priv fn Tab.goes_with_chat(t: Tab) -> bool { t.guest == 0 && t.is_proposed() && !t.moving }
 priv fn State.back_words(s: State) -> str {
     let out: str = ""
+    let waits = s.goes_unanswered()
+    if !waits.is_empty() { out.push("Changes that wait for your Accept. They go with the chat, and don't come back:\n") }
+    for x in waits { out.push("  $x\n") }
+    if !waits.is_empty() && !s.back_to.plan.is_empty() { out.push("\n") }
     for t in s.back_to.plan {
         out.push("${t.rel}: ${t.words()}\n")
         if !t.lost.is_empty() {
@@ -691,6 +703,8 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
             for e in s.chat.talk.said[i].extras { if e.name == agent.DECIDED { untold = e.text.clone() } }
         }
         s.cut_talk(then, mut c)
+        // One that the person wrote in isn't thrown away for that.
+        if s.room.brief is .Some(b) { if b.is_edited() { s.fit_shorter(same) } else { s.drop_shorter() } }
         s.forget_denied(same)
         // The commands are counted in the talk as it is from now on.
         new.ran = s.count_ran()
@@ -718,13 +732,13 @@ priv fn State.go_back(mut s: State, part: BackPart, mut c: ui.Cmds<Msg>) {
     let what: Vec<str> = []
     if !done.is_empty() { what.push(agent.count_of(done.len(), "file")) }
     if talk { what.push(if what.is_empty() { "The chat" } else { "the chat" }) }
-    s.note = .Some(Note { what: "You went back", why: "${std.text.join(what, " and ")} as before. This can be undone in the same list.", fine: true })
+    s.note = .Some(Note { what: "You went back", why: "${std.text.join(what, " and ")} as before. This can be undone in the same list.${if talk && s.room.brief.is_some() { " The summary that you changed still waits. Read it again before you use it: it may tell of what was taken out." } else { "" }}", fine: true })
     if talk && s.agent.shown { c.focus(ask_id()) } else { s.go_home(mut c) }
 }
 /// The talk with these messages. What the agent still proposes goes, for it belongs to what was said.
 priv fn State.cut_talk(mut s: State, move t: agent.Talk, mut _c: ui.Cmds<Msg>) {
     let ids: Vec<u64> = []
-    for x in s.tabs { if x.guest == 0 && x.is_proposed() && !x.moving { ids.push(x.id) } }
+    for x in s.tabs { if x.goes_with_chat() { ids.push(x.id) } }
     for id in ids { if s.tab_of(id) is .Some(i) {
         s.tabs[i].put_blocks([])
         let new = s.tabs[i].fate is .New

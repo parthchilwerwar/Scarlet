@@ -1,0 +1,117 @@
+/// What the person began and didn't finish. Nobody is asked about it when the window closes or another folder opens: it is there again the next time.
+/// Remarks that no agent has yet, the message for a commit and summaries that weren't used yet lie beside the chats of their folder, a form lies in the app's own folder.
+/// What stands in the box is kept with the messages that wait (`queue.blood`). A key that was typed is never in any of them.
+namespace scarlet
+
+@derive(std.Json)
+priv struct KeptRemark { rel: str, line: u64 = 0, quote: str = "", words: str = "", about: str = "" }
+@derive(std.Json)
+priv struct KeptWork { remarks: Vec<KeptRemark> = [], commit: str = "", summaries: Vec<KeptShorter> = [] }
+/// `deed` has the name that a command had before, and is empty for an agent.
+@derive(std.Json)
+priv struct KeptForm { id: u64 = 0, name: str = "", model: str = "", orders: str = "", wish: str = "", deed: Vec<str> = [] }
+/// At most one in each.
+@derive(std.Json)
+priv struct KeptForms { forms: Vec<KeptForm> = [], services: Vec<Owned> = [] }
+
+pub struct Begun {
+    /// The file of the folder. `read`: what was in it is here, so it can be written. `there`: something is in it.
+    priv path: str = ""
+    priv read: bool = false
+    priv there: bool = false
+    /// The same of the file with the forms.
+    priv forms: bool = false
+}
+
+priv fn State.forms_path(s: State) -> str { project.in_dir(s.shelf, "begun") }
+
+/// The window closes.
+fn State.begun_ends(mut s: State) {
+    s.queue_ends()
+    for i in 0..s.tabs.len() { s.keep_remarks(i) }
+    s.lay_shorter_by()
+    s.keep_begun(s.remarks.left)
+    s.keep_forms()
+}
+/// Another folder opens, and it is said what stays with this one.
+fn State.begun_leaves(mut s: State, to: str) {
+    for i in 0..s.tabs.len() { s.keep_remarks(i) }
+    s.lay_shorter_by()
+    s.keep_begun(s.remarks.left)
+    s.bring_shorter([])
+    let (remarks, letters) = (s.remarks.left.len(), if s.stays_in_line() { s.queue.all.len() } else { 0 })
+    let all: Vec<str> = []
+    if remarks > 0 { all.push(agent.count_of(remarks, "remark")) }
+    if letters > 0 { all.push(agent.count_of(letters, "waiting message")) }
+    if !s.commit_begun().is_empty() { all.push("commit message") }
+    if s.begun.read && to != s.root && !all.is_empty() {
+        let one = all.len() == 1 && remarks < 2 && letters < 2
+        s.tell_fine("Your ${std.text.join(all, " and your ")} ${if one { "stays" } else { "stay" }} with ${s.folder}", "You find ${if one { "it" } else { "them" }} again when you open that folder.")
+    }
+    s.remarks.leave(to)
+}
+/// The message for a commit, as far as the person wrote it and not Git.
+priv fn State.commit_begun(s: State) -> str {
+    let by_git = if s.git.now is .Some(r) { r.words.clone() } else { "" }
+    if s.git.message.trim().is_empty() || s.git.message == by_git { "" } else { s.git.message.clone() }
+}
+priv fn State.keep_begun(mut s: State, all: Vec<Remark>) {
+    if s.begun.path.is_empty() || !s.begun.read { return }
+    let out = KeptWork { commit: s.commit_begun(), summaries: s.kept_shorter() }
+    for x in all { out.remarks.push(KeptRemark { rel: x.rel.clone(), line: x.line, quote: x.quote.clone(), words: x.words.clone(), about: x.about.clone() }) }
+    let some = !out.remarks.is_empty() || !out.commit.is_empty() || !out.summaries.is_empty()
+    if some || s.begun.there { s.jobs.push(.Keep { path: s.begun.path.clone(), text: if some { std.json.encode(out) } else { "" } }) }
+    s.begun.there = some
+}
+/// Some of it was sent, committed or thrown away. It must not come back, even if the window ends without a word.
+fn State.begun_done(mut s: State) { if s.begun.there { s.keep_begun(s.remarks_open()) } }
+/// Another folder was opened.
+fn State.begun_for(mut s: State) {
+    s.begun = Begun { path: if s.chat.dir.is_empty() { "" } else { project.in_dir(s.chat.dir, "begun") }, forms: s.begun.forms }
+    if !s.begun.path.is_empty() { s.jobs.push(.Fetch { path: s.begun.path.clone() }) }
+}
+/// True when it was this file that came.
+fn State.heard_begun(mut s: State, path: str, words: str) -> bool {
+    if s.begun.path.is_empty() || path != s.begun.path { return false }
+    if s.begun.read { return true }
+    s.begun.read = true
+    let k = (try std.json.decode<KeptWork>(words)).ok() ?? KeptWork {}
+    s.begun.there = !k.remarks.is_empty() || !k.commit.is_empty() || !k.summaries.is_empty()
+    s.bring_shorter(k.summaries)
+    for x in k.remarks { s.remarks.bring(Remark { rel: x.rel.clone(), line: x.line, quote: x.quote.clone(), words: x.words.clone(), about: x.about.clone(), loose: true }) }
+    for i in 0..s.tabs.len() { s.remarks_home(i) }
+    if s.commit_begun().is_empty() && !k.commit.is_empty() { s.git.message = k.commit.clone() }
+    true
+}
+
+// Forms
+
+priv fn State.keep_forms(mut s: State) {
+    if s.shelf.is_empty() { return }
+    let out = KeptForms {}
+    if s.crew.form is .Some(f) { if f.is_changed() {
+        out.forms.push(KeptForm { id: f.id, name: f.name.clone(), model: f.model.clone(), orders: f.orders.text(), wish: f.wish.clone(), deed: if f.deed is .Some(was) { [was.clone()] } else { [] } })
+    } }
+    if s.setup_begun() is .Some(x) { out.services.push(x) }
+    let some = !out.forms.is_empty() || !out.services.is_empty()
+    if some || s.begun.forms { s.jobs.push(.Keep { path: s.forms_path(), text: if some { std.json.encode(out) } else { "" } }) }
+    s.begun.forms = some
+}
+/// The form was closed, with or without saving it.
+fn State.form_done(mut s: State) { if s.begun.forms { s.keep_forms() } }
+/// The window was opened: a form that was open when it was closed is there again.
+pub fn State.forms_again(mut s: State, mut c: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let k = (try std.json.decode<KeptForms>(std.sys.Fs.read_text(s.forms_path()) ?? "")).ok() ?? KeptForms {}
+    if !k.forms.is_empty() {
+        let x = k.forms[0]
+        s.open_form(agent.Persona { id: x.id, name: "", orders: "" }, mut c, if x.deed.is_empty() { .None } else { .Some(x.deed[0].clone()) })
+        if std.mem.take(mut s.crew.form) is .Some(f) {
+            f.name = x.name.clone()
+            f.model = x.model.clone()
+            f.orders = text.Doc.new(x.orders)
+            f.wish = x.wish.clone()
+            s.crew.form = .Some(f)
+        }
+    } else if !k.services.is_empty() { s.set_up_again(k.services[0], mut c) }
+    s.begun.forms = !k.forms.is_empty() || !k.services.is_empty()
+}

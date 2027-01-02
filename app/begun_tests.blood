@@ -1,0 +1,124 @@
+/// What was begun and not finished is there again: after the window was closed, and after another folder was open.
+namespace scarlet
+
+priv fn Desk.notes(mut k: Desk, words: str, line: u64) {
+    k.r.s.tabs[k.r.s.at].doc.place(k.r.s.tabs[k.r.s.at].doc.buf.line_start(line - 1), false)
+    k.tells(.Remark(.Here))
+    k.tells(.Remark(.Text(words.clone())))
+}
+priv fn Desk.remarked(k: Desk) -> str {
+    let out: str = ""
+    for x in k.r.s.remarks_open() { out.push("${remark_place(x)} [${x.quote}] ${x.words}\n") }
+    out
+}
+priv fn Desk.heard_note(k: Desk) -> str { if k.r.s.note is .Some(n) { "${n.what}. ${n.why}" } else { "" } }
+/// The window of the next start, with what the last one kept.
+priv fn later(root: str) -> Desk needs { std.sys.Fs } {
+    let k = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+    k.r.s.chat.service.model = "m"
+    let c = ui.Cmds.new<Msg>()
+    k.r.s.forms_again(mut c)
+    k.does(.Open(root.clone()))
+    k
+}
+
+test "remarks that aren't sent and the message for a commit are there again, and nobody is asked about them" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.notes("Why two?", 2)
+        k.tells(.Remark(.Keep))
+        k.notes("half a wor", 3)
+        k.r.s.git.message = "Sort by size"
+        k.does(.Leave)
+        assert k.r.s.ending && k.r.s.ask.is_none()
+        k.settle()
+        // The file has other lines by then.
+        put("/p/a.rs", "zero\none\ntwo\n")?
+        let k = later("/p")
+        assert k.remarked() == "a.rs, line 2, which may be gone [two] Why two?\na.rs, line 3, which may be gone [three] half a wor\n" && k.r.s.git.message == "Sort by size"
+        k.does(.Row("a.rs"))
+        assert k.remarked() == "a.rs, line 3 [two] Why two?\na.rs, line 3, which may be gone [three] half a wor\n"
+        k.looks()
+        // Sent, they don't come back, even when the window ends without a word.
+        k.tells(.Remark(.Send))
+        k.settle()
+        assert k.r.s.chat.busy && k.remarked() == "" && later("/p").remarked() == "" && later("/p").r.s.git.message == "Sort by size"
+    }
+}
+
+test "what stays with a folder is told, and comes back with it" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        std.sys.Fs.make_dir_all("/q")?
+        k.does(.Open("/q"))
+        assert k.heard_note() == ""
+        k.does(.Open("/p"))
+        k.does(.Row("a.rs"))
+        k.notes("Why two?", 2)
+        k.does(.Open("/p"))
+        assert k.heard_note() == "" && k.remarked().contains("Why two?")
+        k.does(.Open("/q"))
+        assert k.heard_note() == "Your 1 remark stays with p. You find it again when you open that folder." && k.remarked() == ""
+        k.does(.Open("/p"))
+        k.does(.Row("a.rs"))
+        assert k.remarked() == "a.rs, line 2 [two] Why two?\n"
+        k.r.s.git.message = "Sort"
+        k.does(.Open("/q"))
+        assert k.heard_note().starts_with("Your 1 remark and your commit message stay with p.") && k.r.s.git.message == ""
+        k.does(.Open("/p"))
+        assert k.r.s.git.message == "Sort" && k.remarked().contains("Why two?")
+    }
+}
+
+test "a form that was open when the window closed is open again, and a key is never kept" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.tells(.Slash(.New("tidy")))
+        k.r.show()
+        k.type_in("Tidy u")
+        k.does(.Leave)
+        assert k.r.s.ending && k.r.s.ask.is_none()
+        k.settle()
+        let k = later("/p")
+        let assert .Some(f) = k.r.s.crew.form
+        assert f.name == "tidy" && f.orders.text() == "Tidy u" && k.r.s.is_deed_form()
+        assert k.r.w.focused() == orders_id()
+        k.looks()
+        // It counts as changed, and once it is gone it stays so.
+        k.r.hit(.Escape)
+        assert k.r.s.ask == .Some(.Form)
+        k.does(.No)
+        assert k.r.s.crew.form.is_none() && later("/p").r.s.crew.form.is_none()
+        // A service.
+        k.tells(.Settings(.Open))
+        k.tells(.Settings(.Add(99)))
+        k.tells(.Settings(.Write(.Url, "https://api.example.com/v1")))
+        k.tells(.Settings(.Write(.Model, "big")))
+        let c = ui.Cmds.new<Msg>()
+        for x in ["sk-", "secret"] { k.r.s.key_in_setup(.Put(x.clone()), mut c) }
+        k.does(.Leave)
+        k.settle()
+        assert !on_disk("/home/app/begun").contains("secret") && !on_disk("/home/app/begun").contains("sk-")
+        let k = later("/p")
+        let assert .Some(f) = k.r.s.settings.form
+        assert k.r.s.settings.open && f.url == "https://api.example.com/v1" && f.model == "big" && !f.there && f.key.words.is_empty()
+        k.looks()
+    }
+}
+
+test "a file that is read in another encoding keeps its remarks, also the one that is being written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        let raw: Vec<u8> = ['a', '\n', 0xcf, 0xf0, '\n', 'z', '\n']
+        std.sys.Fs.write("/p/ru.txt", raw)?
+        let k = later("/p")
+        k.does(.Row("ru.txt"))
+        k.notes("Hello?", 2)
+        k.tells(.Remark(.Keep))
+        k.notes("half a wor", 3)
+        assert k.r.s.tabs[0].remarks.len() == 1
+        k.does(.ReadAs(.Cyrillic))
+        k.settle()
+        assert k.text() == "a\nПр\nz\n" && k.remarked() == "ru.txt, line 2 [Пр] Hello?\nru.txt, line 3 [z] half a wor\n"
+    }
+}

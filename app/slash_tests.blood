@@ -342,3 +342,24 @@ test "a word with an @ that is no file stays a word in a command of the person's
         assert k.question().0 == 0 && if k.r.s.note is .Some(n) { n.why.contains("nowhere.py") } else { false }
     }
 }
+
+test "a command that waits leaves what was pasted beside the box where it is" {
+    provide { std.sys.MemFs } {
+        let k = slash_desk()?
+        k.asks("One")
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        k.writes_this("/compact")
+        assert k.wait_words() == "/compact" && k.r.s.chat.words.text() == "" && k.r.s.chat.chips.len() == 1 && k.r.s.queue.all[0].chips.is_empty()
+        // One of the person's own that has nothing but commands in it, too.
+        k.keeps("small", "/compact\n/plan")
+        k.keys('l')
+        k.writes_this("/small")
+        assert k.wait_words() == "/compact|/compact|/plan" && k.r.s.chat.chips.len() == 1
+        // With a message in it that is what it goes along with.
+        k.keeps("look", "/plan\nLook at this.")
+        k.keys('l')
+        k.writes_this("/look")
+        assert k.r.s.chat.chips.is_empty() && k.r.s.queue.all[k.r.s.queue.all.len() - 1].chips.any({ x => x.pasted })
+    }
+}

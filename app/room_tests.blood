@@ -253,3 +253,36 @@ test "a card that came while the page lay over it can't be answered before it wa
         assert seen.open && seen.n > under.n && seen.due >= k.r.s.clock
     }
 }
+
+test "Don't send on the page takes out what its row names, and nothing else" {
+    provide { std.sys.MemFs } {
+        let k = decided_desk()?
+        let _ = k.takes([read("ten.rs"), edit("ten.rs", "line 2\n", "two\n"), edit("ten.rs", "line 4\n", "four\n")])
+        k.says("Look.")
+        k.does(.Row("ten.rs"))
+        k.r.s.tabs[k.r.s.at].doc.place(0, false)
+        k.review(.Here(true))
+        k.keys('l')
+        k.type_in("See @b.rs too")
+        k.r.clip = "line\n".repeat(1000)
+        k.r.ctrl('v')
+        k.settle()
+        k.room(.Open)
+        let n = k.r.s.chat.talk.said.len()
+        let said = k.r.s.to_send().said[n].extras
+        let names: Vec<str> = []
+        for e in said { names.push(e.name.clone()) }
+        assert names == [agent.DECIDED.clone(), "ten.rs", "b.rs", "pasted text"]
+        // The decisions: the open file still goes.
+        k.room(.Out(.Extra { said: n, nth: 0 }))
+        assert !k.r.s.has_decided() && k.r.s.chat.without == "a.rs" && k.r.s.to_send().said[n].extras.len() == 3
+        // A file that the message names stays out, whatever is written next.
+        k.room(.Out(.Extra { said: n, nth: 1 }))
+        k.r.s.tend_mentions()
+        let left = k.r.s.to_send().said[n].extras
+        assert left.len() == 2 && left[0].name == "ten.rs" && left[1].name == "pasted text" && k.r.s.chat.words.text() == "See b.rs too"
+        k.room(.Out(.Extra { said: n, nth: 1 }))
+        k.room(.Out(.Extra { said: n, nth: 0 }))
+        assert k.r.s.to_send().said[n].extras.is_empty() && k.r.s.chat.without == "ten.rs"
+    }
+}

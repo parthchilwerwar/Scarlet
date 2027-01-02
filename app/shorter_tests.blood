@@ -312,3 +312,114 @@ test "a summary that the person has changed is thrown away neither by Stop nor b
         assert k.r.s.note.is_none()
     }
 }
+
+/// A summary that is there and has words of the person in it.
+priv fn edited_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = long_desk()?
+    k.room(.Compact(""))
+    while k.r.s.shorter_wants() != 0 {
+        let no = k.r.s.wanted()
+        k.hear(.Words { no, text: "Sort by size." })
+        k.tells(.Chat(.Heard(.Done { no, end: .Whole })))
+    }
+    k.type_in("MY WORDS ")
+    k
+}
+priv fn Desk.waits_with(k: Desk) -> str { if k.r.s.room.brief is .Some(b) { b.draft.text() } else { "(none)" } }
+
+test "what was changed in the summary in use waits when the page is closed, and it is said" {
+    provide { std.sys.MemFs } {
+        let k = edited_desk()?
+        k.room(.Take)
+        k.room(.Edit)
+        // Only looked at, it is closed first and the page after it, as before.
+        k.room(.Close)
+        assert k.r.s.room.brief.is_none() && k.r.s.room.open && k.r.s.note.is_none()
+        k.room(.Edit)
+        k.r.show()
+        k.type_in("AND MORE ")
+        k.room(.Close)
+        let assert .Some(n) = k.r.s.note
+        assert !k.r.s.room.open && n.fine
+        assert n.what == "A summary waits for you"
+        assert k.r.s.chat.talk.briefs[0].words.starts_with("MY WORDS Sort by size.")
+        k.room(.Open)
+        assert k.waits_with().starts_with("AND MORE MY WORDS") && k.r.s.note.is_none()
+        k.room(.Take)
+        assert k.r.s.chat.talk.briefs.len() == 1 && k.r.s.chat.talk.briefs[0].words.starts_with("AND MORE MY WORDS")
+    }
+}
+
+test "/compact shows a summary that waits, and one goes only when another has begun" {
+    provide { std.sys.MemFs } {
+        let k = edited_desk()?
+        let _ = k.wished()
+        k.room(.Close)
+        k.r.ctrl('a')
+        k.type_in("/compact the flag")
+        k.r.hit(.Enter)
+        k.r.show()
+        assert k.r.s.room.open && k.r.s.shorter_wants() == 0 && k.waits_with().starts_with("MY WORDS")
+        assert !k.wished().1 && k.r.w.focused() == shorter_id()
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.keep == "the flag"
+        // From the page it is written once more, but not while something else is asked.
+        k.r.s.team.no = k.r.s.chat.no
+        k.room(.Compact("the flag"))
+        assert k.waits_with().starts_with("MY WORDS") && k.r.s.note.is_some()
+        k.r.s.team.no = 0
+        k.room(.Compact("the flag"))
+        assert k.r.s.shorter_wants() != 0 && k.waits_with() == ""
+    }
+}
+
+test "a summary that waits covers no more than it has seen, also after Retry" {
+    provide { std.sys.MemFs } {
+        let k = long_desk()?
+        // All of it, for what was said last is long.
+        k.asks("Once more")
+        k.hear(.Words { no: k.r.s.chat.no, text: "The old reply. ".repeat(3000) })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        let _ = k.wished()
+        k.room(.Compact(""))
+        while k.r.s.shorter_wants() != 0 { k.shortens("Sort by size.") }
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.upto == k.r.s.chat.talk.said.len()
+        k.room(.Close)
+        k.tells(.Chat(.Retry))
+        k.hear(.Words { no: k.r.s.chat.no, text: "The NEW reply." })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.room(.Open)
+        k.room(.Take)
+        assert k.r.s.chat.talk.briefs.len() == 1 && k.next_words().contains("The NEW reply.")
+    }
+}
+
+test "a summary that wasn't used yet waits with its chat, also over a new start" {
+    provide { std.sys.MemFs } {
+        let k = edited_desk()?
+        let id = k.r.s.chat.talk.id.clone()
+        k.room(.Close)
+        k.tells(.Chat(.New))
+        k.settle()
+        assert k.waits_with() == "(none)"
+        k.tells(.Chat(.Open(id.clone())))
+        k.settle()
+        assert k.waits_with().starts_with("MY WORDS")
+        assert (k.r.s.note is .Some(n) && n.what == "A summary waits for you")
+        k.does(.Leave)
+        k.settle()
+        let again = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        again.r.s.chat.service.model = "m"
+        again.does(.Open("/p"))
+        assert again.r.s.chat.talk.id == id && again.waits_with().starts_with("MY WORDS")
+        again.room(.Open)
+        again.room(.Take)
+        again.settle()
+        assert again.r.s.chat.talk.briefs.len() == 1
+        // Used, it isn't there once more.
+        let third = Desk { r: rig(State { shelf: "/home/app" }), d: project.Disk {} }
+        third.does(.Open("/p"))
+        assert third.r.s.chat.talk.id == id && third.waits_with() == "(none)" && third.r.s.chat.talk.briefs.len() == 1
+    }
+}
