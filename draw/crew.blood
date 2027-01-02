@@ -26,7 +26,7 @@ fn crew_choices(s: State) -> Vec<Choice> {
 fn chooser(mut v: ui.View<Msg>, look: Look, key: str, label: str, told: str, w: f32, still: bool, move msg: Msg, bare: bool = false) {
     v.row(key, ui.Box { w: px(w), h: px(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(clear()), hover_bg: .Some(if still { clear() } else { white(0.09) }) }) }) { v =>
         if !still { v.on_click(msg) }
-        line(mut v, look, "t", label, px(w - if still || bare { 14.0 } else { 34.0 }), type_of(12.0, MEDIUM, if still { FAINT } else { DIM }), AS_IS)
+        line(mut v, look, "t", label, px(w - if still || bare { 14.0 } else { 34.0 }), look.type_of(12.0, MEDIUM, if still { FAINT } else { DIM }), AS_IS)
         if !still && !bare { sign(mut v, look, "i", .ChevronDown, 16.0, 11.0, FAINT) }
     }
     tip(mut v, told, v.hover_within(v.scope_id().child(key)), AS_IS)
@@ -39,7 +39,7 @@ fn draw_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
         draw_guest_choosers(mut v, look, s, room)
         return
     }
-    let st = type_of(12.0, MEDIUM, DIM)
+    let st = look.type_of(12.0, MEDIUM, DIM)
     let name = if s.who() is .Some(p) { p.name } else { look.said("Agent") }
     let model = s.model()
     let shown = if model.is_empty() { look.said("Model") } else { model.clone() }
@@ -61,7 +61,7 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
     behind(mut v, look, 0.6, "under", s.ask.is_none() && s.menu.is_none())
     let at = s.form_at()
     let lack = s.lacks(f)
-    float(mut v, "form", at.x, at.y, at.w, at.h) { v =>
+    float(mut v, look, "form", at.x, at.y, at.w, at.h) { v =>
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 18.0 } }) { v =>
             v.key(ch('s'), ui.Mods { cmd: true }, .Crew(.Save))
             v.key(.Enter, ui.Mods { cmd: true }, .Crew(.Save))
@@ -89,7 +89,7 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
                         v.on_key(.Enter, ui.Mods {}, .Crew(.To(.Model)))
                     }) { move x => .Crew(.Name(x)) }
                 }
-                if f.deed.is_some() { v.col("b", ui.Box {}) { v => lines(mut v, look, "how", "A line that begins with a / is a command. Other text is a message. $$ARGUMENTS stands for what is typed behind the name.", type_of(12.0, REGULAR, FAINT)) } } else { v.col("b", ui.Box {}) { v =>
+                if f.deed.is_some() { v.col("b", ui.Box {}) { v => lines(mut v, look, "how", "A line that begins with a / is a command. Other text is a message. $$ARGUMENTS stands for what is typed behind the name.", look.type_of(12.0, REGULAR, FAINT)) } } else { v.col("b", ui.Box {}) { v =>
                     named(mut v, look, "Model")
                     field(mut v, look, "model", "The one chosen in the panel", f.model, .None, { mut v =>
                         v.on_key(.Tab, ui.Mods {}, .Crew(.To(.Orders)))
@@ -106,12 +106,12 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
                 draw_words(mut v, look, s, f.orders, at.w - 68.0, Paper { least: at.rows, most: at.rows, x: at.x + 34.0, y: at.y + FORM_HEAD + 103.0 + (if s.is_new_form() { FORM_WISH } else { 0.0 }), hint: if f.deed.is_some() { "Look over what I changed in $$ARGUMENTS, and tidy it up." } else { "Read what I changed. Name every mistake, the worst one first." }, label: if f.deed.is_some() { "What it does" } else { "Instructions" }, form: true })
             }
             gap(mut v, "g3", 8.0)
-            line(mut v, look, "note", if f.deed.is_some() { look.said("Its steps are done one after the other. What needs your yes still waits for it.") } else { look.about("Goes to {} with every question. It still needs your Accept to change anything.", if agent.is_here(s.chat.service.url) { look.said("the model on this computer") } else { agent.host_of(s.chat.service.url) }) }, .Fill, type_of(12.0, REGULAR, FAINT), AS_IS)
+            line(mut v, look, "note", if f.deed.is_some() { look.said("Its steps are done one after the other. What needs your yes still waits for it.") } else { look.about("Goes to {} with every question. It still needs your Accept to change anything.", if agent.is_here(s.chat.service.url) { look.said("the model on this computer") } else { agent.host_of(s.chat.service.url) }) }, .Fill, look.type_of(12.0, REGULAR, FAINT), AS_IS)
             v.space()
             v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
                 if f.deed is .Some(was) { if !was.is_empty() { pill(mut v, look, "gone", "Delete", .Slash(.Delete(was.clone())), .Some(.Trash)) } }
                 if f.id != 0 { pill(mut v, look, "gone", "Delete", .Crew(.Delete(f.id)), .Some(.Trash)) }
-                line(mut v, look, "lack", if f.writing { look.about("Writing with {}", if s.chat.service.model.is_empty() { look.said("the first model there is") } else { s.chat.service.model.clone() }) } else if !f.trouble.is_empty() { look.said_of(f.trouble, f.theirs) } else { look.said_with(lack, f.name) }, .Fill, type_of(12.5, REGULAR, if !f.trouble.is_empty() { AMBER } else { DIM }), AS_IS)
+                line(mut v, look, "lack", if f.writing { look.about("Writing with {}", if s.chat.service.model.is_empty() { look.said("the first model there is") } else { s.chat.service.model.clone() }) } else if !f.trouble.is_empty() { look.said_of(f.trouble, f.theirs) } else { look.said_with(lack, f.name) }, .Fill, look.type_of(12.5, REGULAR, if !f.trouble.is_empty() { AMBER } else { DIM }), AS_IS)
                 pill(mut v, look, "back", "Cancel", .Close)
                 pill(mut v, look, "yes", "Save", .Crew(.Save), .None, if lack.is_empty() { .Main } else { .Resting })
             }
@@ -119,4 +119,4 @@ fn draw_form(mut v: ui.View<Msg>, look: Look, s: State, f: Form) {
     }
 }
 /// What the field under it is for.
-priv fn named(mut v: ui.View<Msg>, look: Look, words: str) { v.row("l$words", ui.Box { h: px(24.0) }) { v => line(mut v, look, "t", words, .Fill, type_of(12.0, MEDIUM, DIM)) } }
+priv fn named(mut v: ui.View<Msg>, look: Look, words: str) { v.row("l$words", ui.Box { h: px(24.0) }) { v => line(mut v, look, "t", words, .Fill, look.type_of(12.0, MEDIUM, DIM)) } }

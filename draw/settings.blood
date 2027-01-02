@@ -13,21 +13,22 @@ priv const MAKER_ROW: f32 = 50.0
 priv const MODEL_ROW: f32 = 30.0
 
 fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
-    behind(mut v, look, 0.6, "under-settings", s.ask.is_none() && s.menu.is_none())
+    // Whoever chooses colours wants to see the window in them.
+    behind(mut v, look, if s.settings.topic is .Look && s.settings.form.is_none() { 0.12 } else { 0.6 }, "under-settings", s.ask.is_none() && s.menu.is_none())
     let (w, h) = (std.f32.min(PAGE_W, s.w - 40.0), std.f32.min(PAGE_H, s.h - 40.0))
     let (cw, ch_) = (w - TOPICS_W - PAGE_PAD * 2.0, h - PAGE_EDGE - PAGE_HEAD)
-    float(mut v, "settings", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
+    float(mut v, look, "settings", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
         v.row("in", ui.Box { h: .Fill }) { v =>
             v.key(.Escape, ui.Mods {}, .Close)
-            v.col("topics", ui.Box { w: px(TOPICS_W), h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: 14.0, right: 12.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(ink(SIDE, 0.6)) }) }) { v =>
+            v.col("topics", ui.Box { w: px(TOPICS_W), h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: 14.0, right: 12.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(look.ink(SIDE, 0.6)) }) }) { v =>
                 v.row("head", ui.Box { h: px(PAGE_HEAD), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => title(mut v, look, "t", "Settings", .Fill, FORM_PT) }
                 for i in 0..TOPICS.len() {
                     let t = TOPICS[i]
                     let on = s.settings.topic == t
                     v.row(t.name(), ui.Box { h: px(34.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, on) }) { v =>
                         v.on_click(.Settings(.Show(t)))
-                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Tools => .Terminal, .Allowed => .Check, .Limits => .Gauge, .Editor => .Code, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
-                        line(mut v, look, "t", t.name(), .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
+                        sign(mut v, look, "i", match t { .Models => .Spark, .Agent => .Command, .Tools => .Terminal, .Allowed => .Check, .Limits => .Gauge, .Editor => .Code, .Look => .Drop, .About => .Info }, 18.0, 15.0, if on { BLOOD } else { DIM })
+                        line(mut v, look, "t", t.name(), .Fill, look.type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }))
                     }
                     v.on_key(.Down, ui.Mods {}, .Settings(.To(topic_id(TOPICS[(i + 1) % TOPICS.len()]))))
                     v.on_key(.Up, ui.Mods {}, .Settings(.To(topic_id(TOPICS[(i + TOPICS.len() - 1) % TOPICS.len()]))))
@@ -47,6 +48,7 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                         .Tools => draw_tools_settings(mut v, look, s, ch_)
                         .Limits => draw_limits(mut v, look, s, cw)
                         .Editor => draw_editor_settings(mut v, look, s)
+                        .Look => draw_looks(mut v, look, s, cw, ch_)
                         .About => draw_about(mut v, look, s)
                     }
                 }
@@ -70,9 +72,9 @@ priv fn draw_services(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32)
     let small = ui.Font.sized(12.5, REGULAR)
     let intro: f32 = 44.0
     for words in [env.clone(), odd.clone()] { if !words.is_empty() { intro += rows_of(mut v, words, w, small).len().to_f32() * 20.0 } }
-    lines(mut v, look, "intro", if std.os.target() is .Windows | .Linux { look.about("The chosen one answers in the agent's panel. A key goes to its own service only, and is kept in {}.", look.said(store_name())) } else { look.said("The chosen one answers in the agent's panel. A key goes to its own service only.") }, type_of(13.0, REGULAR, DIM), AS_IS)
-    if !env.is_empty() { lines(mut v, look, "env", env, type_of(12.5, REGULAR, AMBER), AS_IS) }
-    if !odd.is_empty() { lines(mut v, look, "odd", odd, type_of(12.5, REGULAR, AMBER), AS_IS) }
+    lines(mut v, look, "intro", if std.os.target() is .Windows | .Linux { look.about("The chosen one answers in the agent's panel. A key goes to its own service only, and is kept in {}.", look.said(store_name())) } else { look.said("The chosen one answers in the agent's panel. A key goes to its own service only.") }, look.type_of(13.0, REGULAR, DIM), AS_IS)
+    if !env.is_empty() { lines(mut v, look, "env", env, look.type_of(12.5, REGULAR, AMBER), AS_IS) }
+    if !odd.is_empty() { lines(mut v, look, "odd", odd, look.type_of(12.5, REGULAR, AMBER), AS_IS) }
     gap(mut v, "g", 12.0)
     let own = (if x.guest.is_some() { 1u64 } else { 0 })
     let fit = std.num.max(((h - intro - grid) / OWNED_ROW).to_u64(), 2) - own
@@ -80,11 +82,11 @@ priv fn draw_services(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32)
     v.col("mine", ui.Box { h: .Hug }) { v =>
         if x.guest is .Some(to) { owned_row(mut v, look, s, 0, to, first, fit) }
         for i in first..std.num.min(first + fit, x.mine.len()) { owned_row(mut v, look, s, x.mine[i].id, x.mine[i].to, i, fit) }
-        if x.mine.is_empty() && x.guest.is_none() { line(mut v, look, "none", if s.chat.service.model.is_empty() { look.said("No service yet. Choose one below: it takes a minute.") } else { look.about("Until you choose one, {} on this computer answers.", s.chat.service.model) }, .Fill, type_of(13.0, REGULAR, TEXT), AS_IS) }
+        if x.mine.is_empty() && x.guest.is_none() { line(mut v, look, "none", if s.chat.service.model.is_empty() { look.said("No service yet. Choose one below: it takes a minute.") } else { look.about("Until you choose one, {} on this computer answers.", s.chat.service.model) }, .Fill, look.type_of(13.0, REGULAR, TEXT), AS_IS) }
     }
     gap(mut v, "g2", 12.0)
     v.row("more", ui.Box { h: px(24.0), align: .Center }) { v =>
-        line(mut v, look, "t", "Add a service", .Fill, type_of(12.0, MEDIUM, DIM))
+        line(mut v, look, "t", "Add a service", .Fill, look.type_of(12.0, MEDIUM, DIM))
         if x.mine.len() > fit { further(mut v, look, first, fit, x.mine.len()) }
     }
     let each = (w - 12.0) / 3.0
@@ -95,8 +97,8 @@ priv fn draw_services(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32)
                 let (name, says) = if n < agent.MAKERS.len() { (agent.MAKERS[n].name.clone(), agent.MAKERS[n].says.clone()) } else { ("Other", "Any other address") }
                 v.col("m$n", ui.Box { w: px(each), h: px(MAKER_ROW), gap: 1.0, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.05)), hover_bg: .Some(white(0.1)), pressed_bg: .Some(white(0.14)) }) }) { v =>
                     v.on_click(.Settings(.Add(n)))
-                    line(mut v, look, "n", name, .Fill, type_of(13.0, MEDIUM, TEXT), n < agent.MAKERS.len())
-                    line(mut v, look, "s", says, .Fill, type_of(12.0, REGULAR, FAINT))
+                    line(mut v, look, "n", name, .Fill, look.type_of(13.0, MEDIUM, TEXT), n < agent.MAKERS.len())
+                    line(mut v, look, "s", says, .Fill, look.type_of(12.0, REGULAR, FAINT))
                 }
                 v.describe_label(look.about("Add {}", if n < agent.MAKERS.len() { name.clone() } else { look.said(name) }))
             }
@@ -132,12 +134,12 @@ priv fn owned_row(mut v: ui.View<Msg>, look: Look, s: State, id: u64, to: agent.
             v.on_click(if id == 0 { .Nothing } else { .Settings(.Use(id)) })
             if on { sign(mut v, look, "i", .Check, 18.0, 15.0, BLOOD) } else { v.spacer("i", px(18.0), px(18.0)) }
             v.col("t", ui.Box { h: .Hug, gap: 1.0 }) { v =>
-                line(mut v, look, "n", name, .Fill, type_of(13.0, MEDIUM, TEXT), AS_IS)
+                line(mut v, look, "n", name, .Fill, look.type_of(13.0, MEDIUM, TEXT), AS_IS)
                 let model = if to.model.is_empty() { look.said("No model chosen: the first there is answers") } else { to.model.clone() }
-                line(mut v, look, "m", if id == 0 { look.filled("{} at {}", [model, agent.host_of(to.url)]) } else { model }, .Fill, type_of(12.0, REGULAR, FAINT), AS_IS)
+                line(mut v, look, "m", if id == 0 { look.filled("{} at {}", [model, agent.host_of(to.url)]) } else { model }, .Fill, look.type_of(12.0, REGULAR, FAINT), AS_IS)
             }
             let state = if agent.is_here(to.url) { "On this computer" } else if to.keyed { "Has a key" } else { "No key yet" }
-            word(mut v, look, "k", state, type_of(12.0, REGULAR, if to.keyed || agent.is_here(to.url) { FAINT } else { AMBER }))
+            word(mut v, look, "k", state, look.type_of(12.0, REGULAR, if to.keyed || agent.is_here(to.url) { FAINT } else { AMBER }))
         }
         let n = s.settings.mine.len()
         if id != 0 && n > 1 {
@@ -153,7 +155,7 @@ priv fn owned_row(mut v: ui.View<Msg>, look: Look, s: State, id: u64, to: agent.
 priv fn further_by(along: Option<u64>, n: i64) -> SettingsMsg { if along is .Some(i) { .Along(i, n) } else { .Further(n) } }
 /// `along`: which of the lists of what is allowed it is.
 priv fn further(mut v: ui.View<Msg>, look: Look, first: u64, fit: u64, all: u64, along: Option<u64> = .None) {
-    word(mut v, look, "part", "${first + 1} to ${std.num.min(first + fit, all)} of $all", type_of(12.0, REGULAR, FAINT))
+    word(mut v, look, "part", "${first + 1} to ${std.num.min(first + fit, all)} of $all", look.type_of(12.0, REGULAR, FAINT))
     icon(mut v, look, "up", .ChevronUp, "Further up", .Settings(further_by(along, -1)), 24.0, 12.0)
     icon(mut v, look, "down", .ChevronDown, "Further down", .Settings(further_by(along, if first + fit < all { 1 } else { 0 })), 24.0, 12.0)
 }
@@ -168,7 +170,7 @@ priv fn segments(mut v: ui.View<Msg>, look: Look, key: str, items: Vec<(str, boo
             let (label, on, msg) = items[i].clone()
             v.row_ix(i, ui.Box { w: .Hug, h: px(28.0), align: .Center, pad: ui.Insets.xy(pad, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { white(0.16) } else { clear() }), hover_bg: .Some(white(if on { 0.18 } else { 0.08 })) }) }) { v =>
                 v.on_click(msg)
-                label_in(mut v, look, "t", label, type_of(12.5, MEDIUM, if on { TEXT } else { DIM }))
+                label_in(mut v, look, "t", label, look.type_of(12.5, MEDIUM, if on { TEXT } else { DIM }))
             }
             if look.foreign { called_out(mut v, look, label) }
             v.describe_radio(on)
@@ -179,7 +181,7 @@ priv fn segments(mut v: ui.View<Msg>, look: Look, key: str, items: Vec<(str, boo
 priv fn free_beside(mut v: ui.View<Msg>, look: Look, items: Vec<(str, bool, Msg)>, room: f32) -> f32 {
     if !look.foreign { return 12.0 }
     let all: f32 = 2.0
-    for x in items { all += wide(mut v, look, x.0, type_of(12.5, MEDIUM, TEXT)) + 26.0 }
+    for x in items { all += wide(mut v, look, x.0, look.type_of(12.5, MEDIUM, TEXT)) + 26.0 }
     if all <= room { 12.0 } else { 6.0 }
 }
 /// A field with its name above it.
@@ -219,7 +221,7 @@ priv fn draw_setup(mut v: ui.View<Msg>, look: Look, s: State, f: Setup, w: f32, 
                 used += 114.0
             }
             entry(mut v, look, f, .Model, "Model", if maker.is_none() { "The model's name" } else { "The first there is" })
-            if f.listing { draw_models(mut v, look, f, std.num.max(((h - used - 34.0) / MODEL_ROW).to_u64(), 2), w) } else if maker is .Some(m) { if !m.tip.is_empty() { lines(mut v, look, "tip", m.tip, type_of(12.5, REGULAR, FAINT)) } }
+            if f.listing { draw_models(mut v, look, f, std.num.max(((h - used - 34.0) / MODEL_ROW).to_u64(), 2), w) } else if maker is .Some(m) { if !m.tip.is_empty() { lines(mut v, look, "tip", m.tip, look.type_of(12.5, REGULAR, FAINT)) } }
         }
     }
     if !f.listing { draw_trial(mut v, look, s, f) }
@@ -227,7 +229,7 @@ priv fn draw_setup(mut v: ui.View<Msg>, look: Look, s: State, f: Setup, w: f32, 
     v.row("deeds", ui.Box { h: px(32.0), gap: 8.0, align: .Center }) { v =>
         if f.id != 0 { pill(mut v, look, "gone", "Remove", .Settings(.Drop(f.id)), .Some(.Trash)) }
         // What is missing is said once something was begun.
-        line(mut v, look, "lack", if f.id == 0 && f.url.is_empty() && f.model.is_empty() { "" } else { lack }, .Fill, type_of(12.5, REGULAR, AMBER))
+        line(mut v, look, "lack", if f.id == 0 && f.url.is_empty() && f.model.is_empty() { "" } else { lack }, .Fill, look.type_of(12.5, REGULAR, AMBER))
         pill(mut v, look, "back", "Cancel", .Settings(.Back))
         pill(mut v, look, "yes", if f.id == 0 { "Save and use" } else { "Save" }, .Settings(.Save), .None, if lack.is_empty() { .Main } else { .Resting })
     }
@@ -243,8 +245,8 @@ priv fn draw_setup_key(mut v: ui.View<Msg>, look: Look, s: State, f: Setup, make
         let page = if maker is .Some(m) { m.keys.clone() } else { "" }
         if !page.is_empty() || f.there { v.row("get", ui.Box { h: px(44.0), gap: 6.0, align: .Center }) { v =>
             if !page.is_empty() {
-                word(mut v, look, "a", "Make one at", type_of(12.5, REGULAR, FAINT))
-                word(mut v, look, "b", page, type_of(12.5, REGULAR, DIM), AS_IS)
+                word(mut v, look, "a", "Make one at", look.type_of(12.5, REGULAR, FAINT))
+                word(mut v, look, "b", page, look.type_of(12.5, REGULAR, DIM), AS_IS)
                 copier(mut v, look, s, "copy", page, "Copy the address")
             }
             v.space()
@@ -272,13 +274,13 @@ priv fn draw_models(mut v: ui.View<Msg>, look: Look, f: Setup, rows: u64, w: f32
             v.row_ix(i, ui.Box { h: px(MODEL_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { white(0.12) } else { clear() }), hover_bg: .Some(white(0.08)) }) }) { v =>
                 v.on_click(.Settings(.TakeAt(i)))
                 if agent.same_model(k.name, f.model) { sign(mut v, look, "i", .Check, 16.0, 13.0, BLOOD) } else { v.spacer("i", px(16.0), px(16.0)) }
-                line(mut v, look, "n", k.name, .Fill, type_of(13.0, REGULAR, TEXT), AS_IS)
+                line(mut v, look, "n", k.name, .Fill, look.type_of(13.0, REGULAR, TEXT), AS_IS)
                 let facts = looks_words(look, facts_of(k))
-                if !facts.is_empty() && w > 420.0 { word(mut v, look, "f", facts, type_of(12.0, REGULAR, FAINT), AS_IS) }
+                if !facts.is_empty() && w > 420.0 { word(mut v, look, "f", facts, look.type_of(12.0, REGULAR, FAINT), AS_IS) }
             }
             chosen(mut v, look, on)
         }
-        if !told.is_empty() { v.row("told", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", told, .Fill, type_of(12.0, REGULAR, if f.trial.is_some() { AMBER } else { FAINT })) } }
+        if !told.is_empty() { v.row("told", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", told, .Fill, look.type_of(12.0, REGULAR, if f.trial.is_some() { AMBER } else { FAINT })) } }
     }
     v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Settings(.Move(if dy > 0.0 { 2 } else { -2 }))) } else { .Pass } }
     // Whatever listens is a stop for the Tab key: this one goes through the list.
@@ -300,16 +302,16 @@ priv fn draw_trial(mut v: ui.View<Msg>, look: Look, s: State, f: Setup) {
     v.row("trial", ui.Box { h: px(54.0), gap: 12.0, align: .Center }) { v =>
         pill(mut v, look, "test", "Test", .Settings(.Test), .None, if waits || f.lacks().is_some() { .Resting } else { .Plain })
         if waits {
-            line(mut v, look, "wait", if s.chat.busy { "The test begins when the agent is done answering" } else if f.sure && f.whole { "The models are there. Asking one small question" } else { "Asking for the models" }, .Fill, type_of(13.0, REGULAR, DIM))
+            line(mut v, look, "wait", if s.chat.busy { "The test begins when the agent is done answering" } else if f.sure && f.whole { "The models are there. Asking one small question" } else { "Asking for the models" }, .Fill, look.type_of(13.0, REGULAR, DIM))
         } else if f.trial is .Some(t) {
             let x = verdict(t, f.service())
             let theirs = trial_theirs(t, f.service())
             sign(mut v, look, "i", if x.fine { .Check } else { .Warning }, 18.0, 16.0, if x.fine { ADDED } else { AMBER })
             v.col("t", ui.Box { h: .Hug, gap: 1.0 }) { v =>
-                line(mut v, look, "a", look.said_of(x.what, theirs), .Fill, type_of(13.0, HALF, TEXT), AS_IS)
-                if !x.why.is_empty() { lines(mut v, look, "b", look.said_of(x.why, theirs), type_of(12.0, REGULAR, DIM), AS_IS) }
+                line(mut v, look, "a", look.said_of(x.what, theirs), .Fill, look.type_of(13.0, HALF, TEXT), AS_IS)
+                if !x.why.is_empty() { lines(mut v, look, "b", look.said_of(x.why, theirs), look.type_of(12.0, REGULAR, DIM), AS_IS) }
             }
-        } else { line(mut v, look, "say", "Asks one very small question, to see whether it answers and can use tools", .Fill, type_of(12.5, REGULAR, FAINT)) }
+        } else { line(mut v, look, "say", "Asks one very small question, to see whether it answers and can use tools", .Fill, look.type_of(12.5, REGULAR, FAINT)) }
     }
     v.describe_live_polite()
 }
@@ -344,7 +346,7 @@ priv fn draw_more(mut v: ui.View<Msg>, look: Look, f: Setup, w: f32) {
         entry(mut v, look, f, .Written, "Into its memory", "Not known")
         entry(mut v, look, f, .Out, "Writing", "Not known")
     }
-    lines(mut v, look, "note", "Prices are dollars for a million tokens, from the services' own pages on ${agent.LOOKED_UP}. They only serve to show what a chat costs. Chat is the format that nearly all services speak.", type_of(12.0, REGULAR, FAINT))
+    lines(mut v, look, "note", "Prices are dollars for a million tokens, from the services' own pages on ${agent.LOOKED_UP}. They only serve to show what a chat costs. Chat is the format that nearly all services speak.", look.type_of(12.0, REGULAR, FAINT))
 }
 
 // The agent, the editor, and about
@@ -353,19 +355,19 @@ priv fn draw_more(mut v: ui.View<Msg>, look: Look, f: Setup, w: f32) {
 priv fn switch_row(mut v: ui.View<Msg>, look: Look, key: str, label: str, on: bool, move msg: Msg, as_is: bool = false) {
     v.row(key, ui.Box { h: px(36.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row_style(mut v, false) }) { v =>
         v.on_click(msg)
-        line(mut v, look, "t", label, .Fill, type_of(13.0, REGULAR, TEXT), as_is)
-        v.row("sw", ui.Box { w: px(34.0), h: px(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(BLOOD) } else { white(0.2) }) }) }) { v => v.rect("k", ui.Box { w: px(14.0), h: px(14.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(0xffffff)) }) }) }
+        line(mut v, look, "t", label, .Fill, look.type_of(13.0, REGULAR, TEXT), as_is)
+        v.row("sw", ui.Box { w: px(34.0), h: px(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on { look.ink(BLOOD) } else { white(0.2) }) }) }) { v => v.rect("k", ui.Box { w: px(14.0), h: px(14.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink(0xffffff)) }) }) }
     }
     v.describe_switch(on)
 }
 /// A list of things that were allowed once, each with a way back.
 priv fn allowed_rows(mut v: ui.View<Msg>, look: Look, s: State, nth: u64, all: Vec<str>, none: str, fit: u64, what: str, back: (u64) -> SettingsMsg) {
-    if all.is_empty() { line(mut v, look, "none", none, .Fill, type_of(13.0, REGULAR, FAINT)) }
+    if all.is_empty() { line(mut v, look, "none", none, .Fill, look.type_of(13.0, REGULAR, FAINT)) }
     let first = std.num.min(s.settings.along[nth], all.len() - std.num.min(fit, all.len()))
     v.col("all", ui.Box { h: .Hug }) { v =>
         for i in first..std.num.min(first + fit, all.len()) {
             v.row_ix(i, ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.04)) }) }) { v =>
-                line(mut v, look, "t", all[i], .Fill, type_of(12.5, MONO, TEXT), AS_IS)
+                line(mut v, look, "t", all[i], .Fill, look.type_of(12.5, MONO, TEXT), AS_IS)
                 icon(mut v, look, "x", .Close, "${look.said(what)}: ${all[i]}", .Settings(back(i)), 26.0, 12.0, false, AS_IS)
             }
             gap(mut v, "g$i", 4.0)
@@ -385,7 +387,7 @@ priv fn draw_agent_settings(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let to = s.in_use()
     let says = match hard { "low" => "It answers sooner and costs less.", "high" => "It thinks longer before it answers, and costs more.", _ => "Each service decides by itself." }
     let deaf = !hard.is_empty() && !agent.takes_effort(to.url, to.model)
-    lines(mut v, look, "says", if deaf { "${look.said(says)} ${look.about("Nobody said that {} can do that, so it isn't told.", if to.model.is_empty() { look.said("the model on this computer") } else { to.model.clone() })}" } else { look.said(says) }, type_of(12.5, REGULAR, FAINT), AS_IS)
+    lines(mut v, look, "says", if deaf { "${look.said(says)} ${look.about("Nobody said that {} can do that, so it isn't told.", if to.model.is_empty() { look.said("the model on this computer") } else { to.model.clone() })}" } else { look.said(says) }, look.type_of(12.5, REGULAR, FAINT), AS_IS)
     gap(mut v, "g2", 18.0)
     named(mut v, look, "While it works")
     switch_row(mut v, look, "conceal", "Show only what matters of a reply", s.conceals(), s.with_conceal(!s.conceals()))
@@ -413,7 +415,7 @@ priv fn draw_allowed(mut v: ui.View<Msg>, look: Look, s: State, h: f32) {
     v.col("guests", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, 1, rows, "None so far.", fit, "Ask again before this one works there") { i => .Dismiss { who: guests[i].0.clone(), root: guests[i].2.clone() } } }
     gap(mut v, "g2", 16.0)
     named(mut v, look, "Folders where language servers may run")
-    lines(mut v, look, "why", "A language server finds mistakes and definitions. It may run code of the project, so each folder is asked about once.", type_of(12.5, REGULAR, FAINT))
+    lines(mut v, look, "why", "A language server finds mistakes and definitions. It may run code of the project, so each folder is asked about once.", look.type_of(12.5, REGULAR, FAINT))
     gap(mut v, "g3", 8.0)
     v.col("servers", ui.Box { h: .Hug }) { v => allowed_rows(mut v, look, s, 2, servers, "None so far.", fit, "No language servers in") { i => .Distrust(servers[i].clone()) } }
 }
@@ -438,7 +440,7 @@ priv fn draw_editor_settings(mut v: ui.View<Msg>, look: Look, s: State) {
 priv fn draw_about(mut v: ui.View<Msg>, look: Look, s: State) {
     title(mut v, look, "name", "Scarlet $VERSION", .Fill, EMPTY_PT, AS_IS)
     gap(mut v, "g", 4.0)
-    lines(mut v, look, "what", "A small, fast code editor with an agent that works on your project. It is open source, and everyone may help.", type_of(13.0, REGULAR, DIM))
+    lines(mut v, look, "what", "A small, fast code editor with an agent that works on your project. It is open source, and everyone may help.", look.type_of(13.0, REGULAR, DIM))
     gap(mut v, "g2", 16.0)
     let rows: Vec<(str, str)> = [("Home page", HOME_PAGE)]
     if !s.shelf.is_empty() { rows.push(("Settings, chats and agents are kept in", s.shelf.clone())) }
@@ -446,12 +448,12 @@ priv fn draw_about(mut v: ui.View<Msg>, look: Look, s: State) {
         let (name, x) = rows[i].clone()
         named(mut v, look, name)
         v.row_ix(i, ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.04)) }) }) { v =>
-            line(mut v, look, "t", x, .Fill, type_of(12.5, MONO, TEXT), AS_IS)
+            line(mut v, look, "t", x, .Fill, look.type_of(12.5, MONO, TEXT), AS_IS)
             copier(mut v, look, s, "c", x, "Copy")
         }
         gap(mut v, "g$name", 10.0)
     }
-    lines(mut v, look, "keys", if std.os.target() is .Windows | .Linux { look.about("Keys are never in there. They are kept in {}.", look.said(store_name())) } else { look.said("Keys are never in there. On this system they are forgotten when Scarlet closes.") }, type_of(12.5, REGULAR, FAINT), AS_IS)
+    lines(mut v, look, "keys", if std.os.target() is .Windows | .Linux { look.about("Keys are never in there. They are kept in {}.", look.said(store_name())) } else { look.said("Keys are never in there. On this system they are forgotten when Scarlet closes.") }, look.type_of(12.5, REGULAR, FAINT), AS_IS)
 }
 
 /// The menu in the panel: the models of the service that answers, then the other services, and the way to the settings.
@@ -477,12 +479,12 @@ priv fn tongue_row(mut v: ui.View<Msg>, look: Look, s: State, y: f32) {
     let w = std.f32.min(PAGE_W, s.w - 40.0)
     let (right, top) = (std.f32.round((s.w + w) * 0.5) - PAGE_PAD, std.f32.round((s.h - std.f32.min(PAGE_H, s.h - 40.0)) * 0.5) + 14.0 + PAGE_HEAD + y)
     v.row("tongue", ui.Box { h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
-        line(mut v, look, "t", "Language", .Fill, type_of(13.0, REGULAR, TEXT))
+        line(mut v, look, "t", "Language", .Fill, look.type_of(13.0, REGULAR, TEXT))
         let name = s.tongue_name()
-        chooser(mut v, look, "now", name, look.said("Choose the language"), std.f32.min(wide(mut v, look, name, type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, TONGUE_W), false, .Speech(.Menu { x: right - 4.0 - MENU_W, y: top + 34.0 }))
+        chooser(mut v, look, "now", name, look.said("Choose the language"), std.f32.min(wide(mut v, look, name, look.type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, TONGUE_W), false, .Speech(.Menu { x: right - 4.0 - MENU_W, y: top + 34.0 }))
         v.describe_label("${look.said("Language")}: $name")
     }
-    if !s.speech.why.is_empty() { line(mut v, look, "tongue-why", "${s.settings.prefs.lang}: ${look.said(s.speech.why)}", .Fill, type_of(12.0, REGULAR, AMBER), AS_IS) }
+    if !s.speech.why.is_empty() { line(mut v, look, "tongue-why", "${s.settings.prefs.lang}: ${look.said(s.speech.why)}", .Fill, look.type_of(12.0, REGULAR, AMBER), AS_IS) }
 }
 fn tongue_choices(s: State) -> Vec<Choice> {
     let here = s.speech.tongue.id

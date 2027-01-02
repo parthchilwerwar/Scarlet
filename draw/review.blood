@@ -4,10 +4,10 @@ namespace scarlet
 /// A small button with a word, for places where many stand.
 priv fn tiny(mut v: ui.View<Msg>, look: Look, key: str, label: str, tip_: str, move msg: Msg, main: bool = false, tip_as_is: bool = false) {
     let hot = v.hover_within(v.scope_id().child(key))
-    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(if main { ink(BLOOD) } else { ink(0x2e282a) }), hover_bg: .Some(if main { ink(BRIGHT) } else { ink(0x443c3f) }), pressed_bg: .Some(if main { ink(0xb80d24) } else { ink(0x524a4d) }) })
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(if main { look.ink(BLOOD) } else { look.ink(0x2e282a) }), hover_bg: .Some(if main { look.ink(BRIGHT) } else { look.ink(0x443c3f) }), pressed_bg: .Some(if main { look.ink(0xb80d24) } else { look.ink(0x524a4d) }) })
     v.row(key, ui.Box { w: .Hug, h: px(22.0), align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { v =>
         v.on_click(msg)
-        label_in(mut v, look, "t", label, type_of(12.0, HALF, if main { 0xffffffu32 } else { TEXT }))
+        label_in(mut v, look, "t", label, look.type_of(12.0, HALF, if main { 0xffffffu32 } else { TEXT }))
     }
     called_out(mut v, look, label)
     if !tip_.is_empty() { tip(mut v, tip_, hot, tip_as_is) }
@@ -18,14 +18,14 @@ priv fn say_counts(more: u64, less: u64) -> str { "${agent.count_of(more, "line"
 
 /// The lines added and taken away, as "+3 −1".
 priv fn draw_counts(mut v: ui.View<Msg>, look: Look, more: u64, less: u64, size: f32) {
-    if more > 0 { word(mut v, look, "more", "+$more", type_of(size, MEDIUM, ADDED), AS_IS) }
-    if less > 0 { word(mut v, look, "less", "−$less", type_of(size, MEDIUM, GONE), AS_IS) }
+    if more > 0 { word(mut v, look, "more", "+$more", look.type_of(size, MEDIUM, ADDED), AS_IS) }
+    if less > 0 { word(mut v, look, "less", "−$less", look.type_of(size, MEDIUM, GONE), AS_IS) }
 }
 
 // In the text
 
 /// The ground of the lines that would go and of those that would come, and the text of the latter.
-fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
+fn draw_hunks(mut v: ui.View<Msg>, look: Look, t: Tab, w: f32, h: f32) -> Vec<Row> {
     let out: Vec<Row> = []
     let before: u64 = 0
     // Compared with the last commit the rows between the lines are what is gone.
@@ -35,7 +35,7 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
         let k = t.hunks[nth]
         if past && k.to > k.line {
             let (a, z) = (std.f32.max(t.y_of(k.line), 0.0), std.f32.min(t.foot_of(k.to - 1), h))
-            if z > a { box(mut v, 0.0, a, w, z - a, ink(lines, BAND_ADDED)) }
+            if z > a { box(mut v, 0.0, a, w, z - a, look.ink(lines, BAND_ADDED)) }
         }
         // Counted in rows, for long lines may have several.
         let gone = t.doc.rows_to(k.line) - t.doc.rows_to(k.first)
@@ -43,10 +43,10 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
         let mid = row_y(t, t.doc.rows_to(k.line) + before)
         before += k.rows
         if mid + k.rows.to_f32() * CODE_ROW <= 0.0 || (if gone > 0 { top } else { mid }) >= h { continue }
-        if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), ink(GONE, BAND_GONE)) }
+        if gone > 0 { box(mut v, 0.0, std.f32.max(top, 0.0), w, std.f32.min(top + gone.to_f32() * CODE_ROW, h) - std.f32.max(top, 0.0), look.ink(GONE, BAND_GONE)) }
         if k.rows == 0 { continue }
         let (a, z) = (std.f32.max(mid, 0.0), std.f32.min(mid + k.rows.to_f32() * CODE_ROW, h))
-        if z > a { box(mut v, 0.0, a, w, z - a, ink(rows, if past { BAND_GONE } else { BAND_ADDED })) }
+        if z > a { box(mut v, 0.0, a, w, z - a, look.ink(rows, if past { BAND_GONE } else { BAND_ADDED })) }
         let lexer = t.colours.before(t.doc.buf, k.first)
         // A very long one is told in one colour: reading all of it for every picture would take too long.
         let plain = k.rows > 600
@@ -70,9 +70,9 @@ fn draw_hunks(mut v: ui.View<Msg>, t: Tab, w: f32, h: f32) -> Vec<Row> {
 fn row_y(t: Tab, row: u64) -> f32 { (CODE_TOP.to_f64() + row.to_f64() * CODE_ROW.to_f64() - t.top).to_f32() }
 
 /// The minus and plus beside the lines.
-fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
+fn draw_hunk_signs(mut v: ui.View<Msg>, look: Look, t: Tab, h: f32) {
     if t.doc.wraps() {
-        draw_fold_signs(mut v, t, h)
+        draw_fold_signs(mut v, look, t, h)
         return
     }
     let x = t.gutter() - 15.0
@@ -87,7 +87,7 @@ fn draw_hunk_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
             for i in first..n {
                 let y = from + i.to_f32() * CODE_ROW
                 if y >= h { break }
-                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y, w: 14.0, h: CODE_ROW }, color: ink(rgb), font: ui.Font.sized(14.0, MONO) })
+                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x, y, w: 14.0, h: CODE_ROW }, color: look.ink(rgb), font: ui.Font.sized(14.0, MONO) })
             }
         }
     }
@@ -112,7 +112,7 @@ fn draw_hunk_deeds(mut v: ui.View<Msg>, look: Look, t: Tab, w: f32, h: f32) {
         let (id, at) = (t.id, t.blocks[nth].from)
         v.row_ix(nth, ui.Box { w: px(w - BAR_W - 4.0), h: .Hug, gap: 6.0, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
             // A long line goes on behind them, and must not show between them.
-            v.row("in", ui.Box { w: .Hug, h: .Hug, gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 11.0, bg: .Some(ink(BACK)) }) }) { v =>
+            v.row("in", ui.Box { w: .Hug, h: .Hug, gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 11.0, bg: .Some(look.ink(BACK)) }) }) { v =>
                 // In a narrow editor it would stand on the code. The press beside the number and the key do the same.
                 if w >= SAY_W { say_button(mut v, look, .Remark(.Change { id, nth })) }
                 tiny(mut v, look, "no", "Reject", if on { "Reject this change (Ctrl+Alt+N)" } else { "" }, .Review(.One { id, nth, from: at, yes: false }))
@@ -129,7 +129,7 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     if !t.is_proposed() { return }
     let n = t.blocks.len()
     let (more, less) = t.counts()
-    let st = type_of(13.0, MEDIUM, TEXT)
+    let st = look.type_of(13.0, MEDIUM, TEXT)
     let at = t.block_here() ?? 0
     let changes = if n == 1 { "1 change" } else { "${at + 1} of $n changes" }
     let (words, no_all, yes_all) = match t.fate {
@@ -145,7 +145,7 @@ fn draw_review(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
     let short = full > w
     let (no, yes) = if !short { (no_all, yes_all) } else { match t.fate { .Goes => ("Keep", "Delete"), .Moves(_) if n == 0 => ("Don't", "Rename"), _ => ("Reject", "Accept") } }
     let up = review_up(t)
-    float(mut v, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - up, w, 46.0) { v =>
+    float(mut v, look, "review", std.f32.round(s.width_of(.Files) + (s.mid_w() - w) * 0.5), s.floor() - up, w, 46.0) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { v =>
             if t.fate is .Goes { sign(mut v, look, "i", .Trash, 16.0, 15.0, GONE) }
             let cut = short || t.fate is .Moves(_)
@@ -191,12 +191,12 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let (files, more, less) = s.changes()
     if files == 0 { return }
     v.col("changed", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
-        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 6.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 6.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(look.ink(RAISED)) }) }) { v =>
             v.row("head", ui.Box { h: px(38.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
                 // The words are there while the buttons have room beside them. In the narrowest panel the list of commands has the check.
-                let st = type_of(12.0, HALF, TEXT)
+                let st = look.type_of(12.0, HALF, TEXT)
                 let three = w >= 324.0 && (!look.foreign || wide(mut v, look, "Check", st) + wide(mut v, look, "Reject all", st) + wide(mut v, look, "Accept all", st) < w - 165.0)
-                line(mut v, look, "t", "${agent.count_of(files, "file")}${if w > 380.0 { " to review" } else { "" }}", if look.foreign { .Fill } else { px(std.f32.max(w - (if three { 272.0 } else { 212.0 }), 40.0)) }, type_of(12.5, HALF, TEXT))
+                line(mut v, look, "t", "${agent.count_of(files, "file")}${if w > 380.0 { " to review" } else { "" }}", if look.foreign { .Fill } else { px(std.f32.max(w - (if three { 272.0 } else { 212.0 }), 40.0)) }, look.type_of(12.5, HALF, TEXT))
                 if !look.foreign { v.space() }
                 if three { tiny(mut v, look, "check", "Check", "Look for bugs before you accept", .Team(.Check(.Changes))) }
                 tiny(mut v, look, "no", "Reject all", "", .Review(.All(false)))
@@ -205,7 +205,7 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             if !s.to_go().is_empty() {
                 v.row("goes", ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
                     sign(mut v, look, "i", .Warning, 16.0, 13.0, AMBER)
-                    line(mut v, look, "t", look.said_with(goes_words(s), project.name_of(s.to_go()[0])), .Fill, type_of(12.0, REGULAR, AMBER), AS_IS)
+                    line(mut v, look, "t", look.said_with(goes_words(s), project.name_of(s.to_go()[0])), .Fill, look.type_of(12.0, REGULAR, AMBER), AS_IS)
                 }
             }
             let all = s.lined_up()
@@ -220,14 +220,14 @@ fn draw_changed(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row_ix(t.id, ui.Box { h: px(CHANGED_ROW), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, i == s.at) }) { v =>
                     v.on_click(.Review(.Open(t.id)))
                     sign(mut v, look, "i", match t.fate { .New => .Plus, .Goes => .Trash, _ => .Pencil }, 16.0, 13.0, match t.fate { .New => ADDED, .Goes => GONE, _ => DIM })
-                    line(mut v, look, "n", named, .Fill, type_of(12.5, MEDIUM, TEXT), AS_IS)
-                    if !why.is_empty() { word(mut v, look, "w", why, type_of(11.5, REGULAR, if why == "no test" { FAINT } else { AMBER })) }
+                    line(mut v, look, "n", named, .Fill, look.type_of(12.5, MEDIUM, TEXT), AS_IS)
+                    if !why.is_empty() { word(mut v, look, "w", why, look.type_of(11.5, REGULAR, if why == "no test" { FAINT } else { AMBER })) }
                     draw_counts(mut v, look, a, b, 12.0)
                 }
                 v.describe_label(named)
                 chosen(mut v, look, i == s.at, look.each([why, match t.fate { .New => "new file", .Goes => "to be deleted", _ => "" }, say_counts(a, b)]), AS_IS)
             }
-            if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, look, "t", "and ${files - shown} more", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+            if shown > 0 && files > shown { v.row("more", ui.Box { h: px(CHANGED_ROW), align: .Center, pad: ui.Insets.xy(30.0, 0.0) }) { v => line(mut v, look, "t", "and ${files - shown} more", .Fill, look.type_of(12.0, REGULAR, FAINT)) } }
         }
     }
 }
@@ -244,7 +244,7 @@ fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
     // Over the lines, or under them where there is no room.
     let over = t.y_of(first) - h - 6.0
     let y = std.f32.clamp(if over >= 4.0 { over } else { t.foot_of(last) + 6.0 }, 4.0, std.f32.max(s.code_h() - h - 8.0, 4.0))
-    float(mut v, "quick", std.f32.round(s.width_of(.Files) + std.f32.min(t.gutter(), s.mid_w() - w - 16.0)), TABS_H + std.f32.round(y), w, h) { v =>
+    float(mut v, look, "quick", std.f32.round(s.width_of(.Files) + std.f32.min(t.gutter(), s.mid_w() - w - 16.0)), TABS_H + std.f32.round(y), w, h) { v =>
         v.col("in", ui.Box { pad: ui.Insets.all(6.0) }) { v =>
             field(mut v, look, "q", "What shall change in these lines?", q.words, .Some(.Spark), { mut v =>
                 v.on_key(.Enter, ui.Mods {}, .Quick(.Send))
@@ -257,22 +257,22 @@ fn draw_quick(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, q: Quick) {
             if !wrong.is_empty() {
                 v.row("told", ui.Box { h: px(wrong_h), gap: 6.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 0.0 } }) { v =>
                     sign(mut v, look, "i", .Warning, 16.0, 14.0, AMBER)
-                    lines(mut v, look, "t", wrong, type_of(12.5, REGULAR, DIM), AS_IS)
+                    lines(mut v, look, "t", wrong, look.type_of(12.5, REGULAR, DIM), AS_IS)
                 }
             } else if q.no != 0 {
                 v.row("told", ui.Box { h: px(32.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
                     let n = text.lines_in(agent.code_in(q.reply).trim_end())
-                    line(mut v, look, "t", if q.reply.contains("```") && n > 0 { look.said("Writing, ${agent.count_of(n, "line")} so far") } else { look.about("Waiting for {}", if s.chat.service.model.is_empty() { look.said("the model") } else { s.chat.service.model.clone() }) }, .Fill, type_of(12.5, REGULAR, DIM), AS_IS)
+                    line(mut v, look, "t", if q.reply.contains("```") && n > 0 { look.said("Writing, ${agent.count_of(n, "line")} so far") } else { look.about("Waiting for {}", if s.chat.service.model.is_empty() { look.said("the model") } else { s.chat.service.model.clone() }) }, .Fill, look.type_of(12.5, REGULAR, DIM), AS_IS)
                 }
             }
         }
     }
 }
 /// The lines that a box is about have a thin line beside them.
-fn draw_quick_lines(mut v: ui.View<Msg>, t: Tab, h: f32) {
+fn draw_quick_lines(mut v: ui.View<Msg>, look: Look, t: Tab, h: f32) {
     let .Some(q) = t.quick else { return }
     let .Some((a, z)) = q.span else { return }
     let top = std.f32.max(t.y_of(t.doc.buf.line_of(a)), 0.0)
     let foot = std.f32.min(t.foot_of(t.doc.buf.line_of(std.num.max(z, a + 1) - 1)), h)
-    if foot > top { box(mut v, t.gutter() - 5.0, top, 2.0, foot - top, ink(BLOOD)) }
+    if foot > top { box(mut v, t.gutter() - 5.0, top, 2.0, foot - top, look.ink(BLOOD)) }
 }

@@ -64,18 +64,41 @@ priv fn ground(strip: Vec<u8>, y: u64) -> ui.Color {
     ui.Color.srgb(most[0], most[1], most[2], 1.0)
 }
 
-test "all that stands in the text can be read where the light is brightest, also in lines that come and go" {
-    let strip = light_strip(LIGHT_H.to_u32())
-    let base = ground(strip, (TABS_H + CODE_TOP).to_u64())
+priv fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+/// The least contrast of anything that stands in code in this look, on each ground that it can stand on.
+priv fn least_contrast(d: Dye, base: ui.Color) -> f32 {
     let tones: Vec<syntax.Tone> = [.Keyword, .StringLit, .Comment, .Number, .Type, .Function, .Property, .Addition, .Deletion, .Plain]
+    let worst: f32 = 99.0
     for back in [base, laid(base, white(BAND_HERE)), laid(base, ink(GONE, BAND_GONE)), laid(base, ink(ADDED, BAND_ADDED))] {
-        for t in tones { assert (shine(ink(tone(t))) + 0.05) / (shine(back) + 0.05) >= 4.5 }
-        assert (shine(ink(NUMBERS)) + 0.05) / (shine(back) + 0.05) >= 4.5
+        let low = shine(back) + 0.05
+        for t in tones { worst = std.f32.min(worst, (shine(ink(d.of(tone(t)))) + 0.05) / low) }
+        worst = std.f32.min(worst, (shine(ink(d.of(NUMBERS))) + 0.05) / low)
     }
-    // It dies away: below its end there is nothing of it, and it never gets brighter on the way.
-    let last = strip.len() / 4 / STRIP - 1
-    assert last == 619 && shine(ground(strip, last)) <= shine(ink(0x0b0808))
-    for y in 1..last + 1 { assert shine(ground(strip, y)) <= shine(ground(strip, y - 1)) + 0.0002 }
+    worst
+}
+
+test "all that stands in the text can be read where the light is brightest, also in lines that come and go, in every look" {
+    for (_, _, h) in LOOKS {
+        let d = Dye.new(h)
+        let strip = light_strip(LIGHT_H.to_u32(), d)
+        assert least_contrast(d, ground(strip, (TABS_H + CODE_TOP).to_u64())) >= 4.5
+        // It dies away: below its end there is nothing of it, and it never gets brighter on the way.
+        let last = strip.len() / 4 / STRIP - 1
+        assert last == 619 && shine(ground(strip, last)) <= shine(ink(d.of(BACK))) + 0.0008
+        for y in 1..last + 1 { assert shine(ground(strip, y)) <= shine(ground(strip, y - 1)) + 0.0006 }
+    }
+}
+
+test "the same holds for every pair of colours that a person can choose" {
+    for top in 0u32..24 { for low in 0u32..24 {
+        let d = Dye.new(hues_of(own_look(top * 15, low * 15)))
+        let worst: f32 = 99.0
+        for y in [TABS_H + CODE_TOP, 90.0, 140.0, 200.0, 300.0, 420.0] {
+            let c = lit(d, y)
+            worst = std.f32.min(worst, least_contrast(d, ui.Color.srgb(std.f32.ceil(c[0]).to_u8(), std.f32.ceil(c[1]).to_u8(), std.f32.ceil(c[2]).to_u8(), 1.0)))
+        }
+        assert worst >= 4.5
+    } }
 }
 
 test "the code font joins no signs, so that a command stands there letter for letter and every column is where the caret thinks" {

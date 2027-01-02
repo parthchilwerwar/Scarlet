@@ -62,12 +62,15 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
 | BLOOD / BRIGHT | e0122f / ff3550 | what is chosen or active; the main button. Nothing else |
 | Light | 5e0716, dying away into BACK | behind the whole editor column, from the tabs down to 620 pt. Side panels, cards and status bar stay flat |
 
+- The table is the look "Blood", and the values in the code are always those. Another look (`app/hues.blood`) turns them to its own colour, each exactly as
+  bright as before. So colours in `draw/` are painted with `look.ink(...)` and `look.type_of(...)`, never with `ui.Color.from_rgb`. A new one stands in
+  `TINTED` or, when it has a meaning that may not turn (added, removed, warning, delete), in `KEEPS`. A test finds one that stands in neither.
 - Code must stay easy to read on the light: every code colour and the line numbers have a contrast of 4.5 or more where it is
-  brightest, also in added and removed lines. A test in `app/colours_tests.blood` counts it out. The light is in `draw/light.blood` only.
+  brightest, also in added and removed lines, in every look and in every pair of colours that a person can choose. A test in `app/colours_tests.blood` counts it out. The light is in `draw/light.blood` only.
 - Type: Instrument Serif for titles (`title` in the kit), Geist for the interface, Geist Mono for code. Titles are small and quiet: 17 pt in
   the panels, 20 in questions and forms, 28 at most. Never for text to read or press; interface 12 to 14 pt, code 14 pt on 22 pt rows.
 - Radius 8 for rows and tabs, 10 for cards, capsules for buttons. Hover is thin white, never a border.
-- Red already means "active", so errors need an icon and words too. Added lines are green, removed lines are red with a minus.
+- The colour of the look means "active", in Blood that is red, so errors need an icon and words too. What deletes something is red in every look (`GRAVE`). Added lines are green, removed lines are red with a minus.
 - Icons: Bloodify uses Apple's symbols (`system_symbol`). Off the Mac those turn into rough characters: a folder is a
   square, search is a question mark. Draw our own from SVG with the `svg` package and upload them with
   `Window.upload_image`.

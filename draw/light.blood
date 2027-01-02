@@ -3,11 +3,15 @@ namespace scarlet
 
 /// How much of the light's colour there is: so many points below the top of the window, so much. It is strongest behind the tabs.
 const FALL: [(f32, f32); 4] = [(0.0, 0.62), (TABS_H, 0.40), (250.0, 0.19), (620.0, 0.0)]
+/// The same for a light of two colours. The second one comes in under the tabs and has to be seen, so that one dies away later.
+const LONG_FALL: [(f32, f32); 4] = [(0.0, 0.66), (TABS_H, 0.40), (300.0, 0.30), (620.0, 0.0)]
+/// From here to there the first colour goes over into the second one.
+const OVER: (f32, f32) = (20.0, 320.0)
 
 /// How much of it there is so many points below the top.
-priv fn much_at(y: f32) -> f32 {
-    for i in 1..FALL.len() {
-        let ((a, much), (z, less)) = (FALL[i - 1], FALL[i])
+priv fn much_at(fall: [(f32, f32); 4], y: f32) -> f32 {
+    for i in 1..fall.len() {
+        let ((a, much), (z, less)) = (fall[i - 1], fall[i])
         if y < z { return much + (less - much) * std.f32.clamp((y - a) / (z - a), 0.0, 1.0) }
     }
     0.0
@@ -22,25 +26,47 @@ priv fn much_at(y: f32) -> f32 {
 /// So many pixels wide is the strip of light that is drawn once and laid side by side.
 const STRIP: u64 = 128
 const LIGHT_H: f32 = FALL[FALL.len() - 1].0
+/// So bright the light may be where there is code, a little more than Blood's is. Two colours that are mixed can come out brighter than either.
+const MOST_LIGHT: f64 = 0.0075
+/// Its colour so many points below the top, red, green and blue, in parts of 255.
+fn lit(d: Dye, y: f32) -> [f32; 3] {
+    let much = much_at(if d.glow == d.of(WASH) { FALL } else { LONG_FALL }, y)
+    let out = mixed(d, y, much)
+    while y >= TABS_H && bright((as_light(out[0]), as_light(out[1]), as_light(out[2]))) > MOST_LIGHT {
+        much *= 0.98
+        out = mixed(d, y, much)
+    }
+    out
+}
+priv fn mixed(d: Dye, y: f32, much: f32) -> [f32; 3] {
+    let (back, wash) = (d.of(BACK), d.of(WASH))
+    let over = std.f32.clamp((y - OVER.0) / (OVER.1 - OVER.0), 0.0, 1.0)
+    let out = [0.0f32, 0.0, 0.0]
+    for (i, by) in [(0u64, 16u32), (1, 8), (2, 0)] {
+        let to = part(wash, by) + (part(d.glow, by) - part(wash, by)) * over
+        out[i] = part(back, by) + (to - part(back, by)) * much
+    }
+    out
+}
 /// The light in the 256 steps that a screen has. It is so dark that the steps would show as bands, so each point is a little lighter or
 /// darker than it should be, by less than a step.
-fn light_strip(high: u32) -> Vec<u8> {
+fn light_strip(high: u32, d: Dye) -> Vec<u8> {
     let out: Vec<u8> = []
     for y in 0..high.to_u64() {
-        let much = much_at((y.to_f32() + 0.5) * LIGHT_H / high.to_f32())
+        let rgb = lit(d, (y.to_f32() + 0.5) * LIGHT_H / high.to_f32())
         for x in 0..STRIP {
             let a = 0.06711056 * x.to_f32() + 0.00583715 * y.to_f32()
             let b = 52.9829189 * (a - std.f32.floor(a))
             let off = b - std.f32.floor(b)
-            for by in [16u32, 8, 0] {
-                let (from, to) = (((BACK >> by) & 255).to_f32(), ((WASH >> by) & 255).to_f32())
-                out.push(std.f32.floor(from + (to - from) * much + off).to_u8())
-            }
+            for v in rgb { out.push(std.f32.floor(v + off).to_u8()) }
             out.push(255)
         }
     }
     out
 }
+
+/// Red, green or blue of a colour.
+priv fn part(rgb: u32, by: u32) -> f32 { ((rgb >> by) & 255).to_f32() }
 
 /// So many pixels wide and high is a picture of one colour.
 const DAB: u64 = 8
@@ -77,11 +103,11 @@ fn draw_ground(mut v: ui.View<Msg>, look: Look, left: f32, right: f32, foot: f32
         if side.is_none() || back.is_none() {
             // What lies outside of the window costs nothing, so a single triangle covers a panel, which lies at its edge.
             v.canvas_static("flat", ui.Size { w, h }) { c =>
-                if left > 0.0 { c.tri_solid(at(left, -h), at(left, h * 2.0), at(left * -3.0, h * 0.5), ink(SIDE), SHARP) }
-                if right > 0.0 { c.tri_solid(at(w - right, -h), at(w + right * 3.0, h * 0.5), at(w - right, h * 2.0), ink(SIDE), SHARP) }
+                if left > 0.0 { c.tri_solid(at(left, -h), at(left, h * 2.0), at(left * -3.0, h * 0.5), look.ink(SIDE), SHARP) }
+                if right > 0.0 { c.tri_solid(at(w - right, -h), at(w + right * 3.0, h * 0.5), at(w - right, h * 2.0), look.ink(SIDE), SHARP) }
                 if mid > 0.0 { for (a, z, rgb) in [(from, low, BACK), (low, h, SIDE)] { if z > a {
-                    c.tri_solid(at(left, a), at(w - right, a), at(w - right, z), ink(rgb), SHARP)
-                    c.tri_solid(at(left, a), at(w - right, z), at(left, z), ink(rgb), SHARP)
+                    c.tri_solid(at(left, a), at(w - right, a), at(w - right, z), look.ink(rgb), SHARP)
+                    c.tri_solid(at(left, a), at(w - right, z), at(left, z), look.ink(rgb), SHARP)
                 } } }
             }
             return

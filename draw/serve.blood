@@ -29,7 +29,7 @@ fn draw_faults(mut v: ui.View<Msg>, look: Look, t: Tab, first: u64, end: u64, w:
             let (start, stop) = (b.line_start(n), b.line_end(n))
             let (p, q) = (std.num.min(std.num.max(x.from, start), stop) - start, std.num.min(x.to, stop) - std.num.min(start, stop))
             if t.doc.wraps() {
-                if q > p || n == b.line_of(x.from) { underline(mut v, t, n, p, q, ink(tint(x.grave)), t.y_of(end)) }
+                if q > p || n == b.line_of(x.from) { underline(mut v, t, n, p, q, look.ink(tint(x.grave)), t.y_of(end)) }
                 continue
             }
             if of != n {
@@ -42,7 +42,7 @@ fn draw_faults(mut v: ui.View<Msg>, look: Look, t: Tab, first: u64, end: u64, w:
             let left = std.f32.max(from_x, t.gutter() - 4.0)
             // One about nothing, as a missing sign at the end of a line, gets the width of a letter.
             let right = std.f32.min(std.f32.max(t.x_of(t.doc.widths.column_in(l, std.num.min(q - near, l.len()), col)), from_x + CELL * 0.8), w)
-            if right > left && (q > p || n == b.line_of(x.from)) { box(mut v, left, t.y_of(n) + CODE_ROW - 3.0, right - left, 1.5, ink(tint(x.grave))) }
+            if right > left && (q > p || n == b.line_of(x.from)) { box(mut v, left, t.y_of(n) + CODE_ROW - 3.0, right - left, 1.5, look.ink(tint(x.grave))) }
         }
         // The gravest one of a line speaks for it.
         let n = b.line_of(x.from)
@@ -62,7 +62,7 @@ fn draw_faults(mut v: ui.View<Msg>, look: Look, t: Tab, first: u64, end: u64, w:
         out.push(Spotted { nth: n, grave: x.grave, x: left, y: stop.y + 3.0 })
         let words = x.words.split("\n")[0].clone()
         if words.len() > 300 { words = words[0..words.floor_char_boundary(300)].clone() }
-        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + 21.0, y: stop.y, w: std.f32.max(w - left - 21.0 - BAR_W, 1.0), h: CODE_ROW }, color: ink(tint(x.grave), 0.75), font: ui.Font.sized(12.5, REGULAR) })
+        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + 21.0, y: stop.y, w: std.f32.max(w - left - 21.0 - BAR_W, 1.0), h: CODE_ROW }, color: look.ink(tint(x.grave), 0.75), font: ui.Font.sized(12.5, REGULAR) })
     }
     out
 }
@@ -77,7 +77,7 @@ fn draw_counted(mut v: ui.View<Msg>, look: Look, t: Tab) {
         for (key, n, g, what) in [("w", wrong, project.Grave.Wrong, Sign.Wrong), ("c", careful, project.Grave.Careful, Sign.Warning)] {
             if n == 0 { continue }
             sign(mut v, look, key, what, 14.0, 12.0, tint(g))
-            word(mut v, look, "$key-n", "$n", type_of(12.0, MEDIUM, if hot { TEXT } else { DIM }))
+            word(mut v, look, "$key-n", "$n", look.type_of(12.0, MEDIUM, if hot { TEXT } else { DIM }))
         }
     }
     called_out(mut v, look, "Next problem")
@@ -107,7 +107,7 @@ fn draw_server(mut v: ui.View<Msg>, look: Look, s: State, brief: u64) {
     v.row("server", ui.Box { w: .Hug, h: px(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)) }) }) { v =>
         v.on_click(.MenuOpen { x: s.width_of(.Files) + s.mid_w() - SERVER_W - 8.0, y: s.h, of: .Server })
         if what is .Some(i) { sign(mut v, look, "i", i, 14.0, 12.0, if i is .Warning { AMBER } else if hot { TEXT } else { DIM }) }
-        word(mut v, look, "n", words, type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }), AS_IS)
+        word(mut v, look, "n", words, look.type_of(12.0, REGULAR, if hot { TEXT } else { FAINT }), AS_IS)
     }
     tip(mut v, "Language server", hot)
 }
@@ -176,24 +176,24 @@ fn draw_offers(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, l: Offered) {
     let h = n.to_f32() * OFFER_ROW + 10.0
     let x = std.f32.clamp(begun.x - 38.0, 6.0, std.f32.max(s.mid_w() - w - 12.0, 6.0))
     let y = if row + CODE_ROW + 4.0 + h <= s.code_h() || row < h { row + CODE_ROW + 4.0 } else { row - h - 4.0 }
-    float(mut v, "offers", std.f32.round(s.width_of(.Files) + x), std.f32.round(TABS_H + y), w, h) { v =>
+    float(mut v, look, "offers", std.f32.round(s.width_of(.Files) + x), std.f32.round(TABS_H + y), w, h) { v =>
         let first = std.num.min((l.top / OFFER_ROW).to_u64(), l.rows.len())
         let end = std.num.min(first + n + 1, l.rows.len())
         v.list("list", ui.Box { h: .Fill, pad: ui.Insets.all(5.0) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * OFFER_ROW - l.top, sticky: .None, count: l.rows.len() }) { v =>
             for i in first..end {
                 let o = l.all[l.rows[i]]
                 let on = i == l.at
-                v.row_ix(i, ui.Box { h: px(OFFER_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { ink(BLOOD) } else { white(0.07) }) }) }) { v =>
+                v.row_ix(i, ui.Box { h: px(OFFER_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { look.ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on { look.ink(BLOOD) } else { white(0.07) }) }) }) { v =>
                     v.on_click(.Serve(.TakeAt(i)))
                     let (letter, rgb) = kind_of(o.kind)
-                    v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
-                    let st = ui.Style { color: .Some(ink(if on { 0xffffff } else { TEXT })), font: ui.Font.sized(13.0, MONO) }
+                    v.text_box("k", letter, px(18.0), px(18.0), v.style(ui.Style { color: .Some(look.ink(if on { 0xffffff } else { rgb })), font: ui.Font.aligned(13.0, MONO, .Center) }))
+                    let st = ui.Style { color: .Some(look.ink(if on { 0xffffff } else { TEXT })), font: ui.Font.sized(13.0, MONO) }
                     let own = std.f32.min(wide(mut v, look, o.label, st, AS_IS), w - 60.0)
                     line(mut v, look, "n", o.label, px(own), st, AS_IS)
                     // What it is, as far as there is room.
                     if !o.more.is_empty() && w - own > 130.0 {
                         v.space()
-                        let faint = type_of(12.0, REGULAR, if on { 0xffd9de } else { FAINT })
+                        let faint = look.type_of(12.0, REGULAR, if on { PALE } else { FAINT })
                         let more = o.more.replace("\n", " ")
                         line(mut v, look, "m", more, px(std.f32.min(wide(mut v, look, more, faint, AS_IS), w - own - 80.0)), faint, AS_IS)
                     }
@@ -243,7 +243,7 @@ fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Card) {
     // Over the line, so that what is written next can be seen; under it where there is no room.
     let y = if row - h - 3.0 >= 2.0 { row - h - 3.0 } else { row + CODE_ROW + 3.0 }
     let top = std.f32.min(x.top, inner - h)
-    float(mut v, "card", std.f32.round(s.width_of(.Files) + left), std.f32.round(TABS_H + y), w, h) { v =>
+    float(mut v, look, "card", std.f32.round(s.width_of(.Files) + left), std.f32.round(TABS_H + y), w, h) { v =>
         v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
             let signs: Vec<Spotted> = []
             for i in 0..bits.len() {

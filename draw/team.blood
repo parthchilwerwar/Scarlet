@@ -37,7 +37,7 @@ priv fn standing_of(look: Look, t: agent.Step, ended: bool) -> (str, str, str) {
 fn paint_crowd(mut v: ui.View<Msg>, look: Look, x: agent.Said, i: u64, k: u64, left: f32, y0: f32, room: f32, h: f32, mut deeds: Vec<(Deed, f32, f32)>) {
     let z = crowd_end(x.steps, k)
     let ended = !(x.end is .Open)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: y0, w: room, h: crowd_card(z - k) }, fill: ink(RAISED), radius: 10.0 })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: y0, w: room, h: crowd_card(z - k) }, fill: look.ink(RAISED), radius: 10.0 })
     let y = y0 + CROWD_PAD
     let small = ui.Font.sized(11.5, REGULAR)
     let edge = left + room - 12.0
@@ -45,8 +45,8 @@ fn paint_crowd(mut v: ui.View<Msg>, look: Look, x: agent.Said, i: u64, k: u64, l
         let busy: u64 = 0
         for n in k..z { if !x.steps[n].done { busy += 1 } }
         let how = look.said(if busy == 0 { "done" } else if ended { "stopped" } else { "$busy at work" })
-        let _ = v.paint_text("${look.said("${z - k} helpers")}${tokens_said_of(look, x.helped())}", ui.PaintText { at: ui.Rect { x: left + 12.0, y: y + 1.0, w: room, h: 18.0 }, color: ink(DIM), font: ui.Font.sized(12.0, MEDIUM) })
-        let _ = v.paint_text(how, ui.PaintText { at: ui.Rect { x: edge - v.measure_text(how, small), y: y + 2.0, w: 100.0, h: 16.0 }, color: ink(FAINT), font: small })
+        let _ = v.paint_text("${look.said("${z - k} helpers")}${tokens_said_of(look, x.helped())}", ui.PaintText { at: ui.Rect { x: left + 12.0, y: y + 1.0, w: room, h: 18.0 }, color: look.ink(DIM), font: ui.Font.sized(12.0, MEDIUM) })
+        let _ = v.paint_text(how, ui.PaintText { at: ui.Rect { x: edge - v.measure_text(how, small), y: y + 2.0, w: 100.0, h: 16.0 }, color: look.ink(FAINT), font: small })
         y += CROWD_HEAD
     }
     for n in k..z {
@@ -57,9 +57,9 @@ fn paint_crowd(mut v: ui.View<Msg>, look: Look, x: agent.Said, i: u64, k: u64, l
             let bold = ui.Font.sized(12.5, HALF)
             let title = cut_to(mut v, name, room - 62.0 - wide_, bold)
             let under = cut_to(mut v, now, room - 50.0, step_font())
-            let _ = v.paint_text(title, ui.PaintText { at: ui.Rect { x: left + 36.0, y: y + 3.0, w: room, h: 18.0 }, color: ink(TEXT), font: bold })
-            let _ = v.paint_text(facts, ui.PaintText { at: ui.Rect { x: edge - wide_, y: y + 4.0, w: wide_ + 20.0, h: 16.0 }, color: ink(FAINT), font: small })
-            let _ = v.paint_text(under, ui.PaintText { at: ui.Rect { x: left + 36.0, y: y + 20.0, w: room, h: 18.0 }, color: ink(if t.done { DIM } else { FAINT }), font: step_font() })
+            let _ = v.paint_text(title, ui.PaintText { at: ui.Rect { x: left + 36.0, y: y + 3.0, w: room, h: 18.0 }, color: look.ink(TEXT), font: bold })
+            let _ = v.paint_text(facts, ui.PaintText { at: ui.Rect { x: edge - wide_, y: y + 4.0, w: wide_ + 20.0, h: 16.0 }, color: look.ink(FAINT), font: small })
+            let _ = v.paint_text(under, ui.PaintText { at: ui.Rect { x: left + 36.0, y: y + 20.0, w: room, h: 18.0 }, color: look.ink(if t.done { DIM } else { FAINT }), font: step_font() })
             if y >= 0.0 {
                 deeds.push((.Sign(if t.refused { .Warning } else if t.done { .Check } else if ended { .Stop } else { .Spark }, if t.refused { AMBER } else if t.done || ended { DIM } else { TEXT }), left + 11.0, y + 4.0))
                 deeds.push((.Helper(i, n), left + 4.0, y))
@@ -83,9 +83,9 @@ fn draw_plan_switch(mut v: ui.View<Msg>, look: Look, s: State, short: bool) {
     if s.has_guest() { return }
     let on_ = s.team.plan
     let hot = v.hover_within(v.scope_id().child("plan"))
-    v.row("plan", ui.Box { w: .Hug, h: px(26.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on_ { ink(BLOOD, 0.5) } else { clear() }), hover_bg: .Some(if on_ { ink(BLOOD, 0.65) } else { white(0.09) }) }) }) { v =>
+    v.row("plan", ui.Box { w: .Hug, h: px(26.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on_ { look.ink(BLOOD, 0.5) } else { clear() }), hover_bg: .Some(if on_ { look.ink(BLOOD, 0.65) } else { white(0.09) }) }) }) { v =>
         v.on_click(.Team(.Plan))
-        label_in(mut v, look, "t", if short { "Plan" } else { "Plan first" }, type_of(12.0, MEDIUM, if on_ { TEXT } else { DIM }))
+        label_in(mut v, look, "t", if short { "Plan" } else { "Plan first" }, look.type_of(12.0, MEDIUM, if on_ { TEXT } else { DIM }))
     }
     called_out(mut v, look, "Plan first")
     chosen(mut v, look, on_)
@@ -97,7 +97,7 @@ fn draw_send(mut v: ui.View<Msg>, look: Look, busy: bool, waits: bool) {
     let red = !busy && !waits
     let key = if busy { "stop" } else { "send" }
     let hot = v.hover_within(v.scope_id().child(key))
-    v.row(key, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if red { ink(BLOOD) } else { white(if busy { 0.09 } else { 0.07 }) }), hover_bg: .Some(if red { ink(BRIGHT) } else { white(if busy { 0.15 } else { 0.07 }) }), pressed_bg: .Some(if red { ink(0xb80d24) } else { white(if busy { 0.2 } else { 0.07 }) }) }) }) { v =>
+    v.row(key, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if red { look.ink(BLOOD) } else { white(if busy { 0.09 } else { 0.07 }) }), hover_bg: .Some(if red { look.ink(BRIGHT) } else { white(if busy { 0.15 } else { 0.07 }) }), pressed_bg: .Some(if red { look.ink(0xb80d24) } else { white(if busy { 0.2 } else { 0.07 }) }) }) }) { v =>
         if busy || !waits { v.on_click(.Chat(if busy { .Stop } else { .Send })) }
         sign(mut v, look, "i", if busy { .Stop } else { .Send }, 16.0, 15.0, if red { 0xffffffu32 } else if busy { TEXT } else { FAINT })
     }
@@ -148,10 +148,10 @@ fn draw_check(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     for (_, on_) in x.found { if on_ { fix += 1 } }
     let name = if x.no != 0 { if look.foreign { checking(look, x) } else { "Checking ${x.what}${if x.at.is_empty() { "" } else { " with ${x.at}" }}" } } else { look.said(if x.trouble is .Some((what, _)) { what } else if x.found.is_empty() { "No bugs found" } else { agent.count_of(x.found.len(), "possible bug") }) }
     v.col("check", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
-        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(look.ink(RAISED)) }) }) { v =>
             v.row("head", ui.Box { h: px(38.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { v =>
                 sign(mut v, look, "i", if x.no != 0 { .Search } else if x.trouble.is_some() { .Warning } else if x.found.is_empty() { .Check } else { .Info }, 16.0, 14.0, if x.trouble.is_some() { AMBER } else { DIM })
-                line(mut v, look, "t", name, .Fill, type_of(12.5, HALF, TEXT), AS_IS)
+                line(mut v, look, "t", name, .Fill, look.type_of(12.5, HALF, TEXT), AS_IS)
                 if x.no != 0 { tiny(mut v, look, "stop", "Stop", "", .Team(.CheckOff)) } else {
                     if fix > 0 { tiny(mut v, look, "fix", if fix == 1 && x.found.len() == 1 { "Fix it" } else { "Fix these" }, "Have the agent propose the repair", .Team(.Fix), true) }
                     icon(mut v, look, "x", .Close, "Close", .Team(.CheckOff), 26.0, 12.0)
@@ -164,9 +164,9 @@ fn draw_check(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
                 v.row("who", ui.Box { h: px(28.0), align: .Center }) { v =>
                     let who = if x.model.is_empty() { look.said("the first model there is") } else { x.model.clone() }
                     let told = "${if x.at.is_empty() { look.about("Checked by {}", who) } else { look.filled("Checked by {} at {}", [who, x.at.clone()]) }}${tokens_said_of(look, x.used)}${if x.cost > 0 { ", ${look.said(money(x.cost))}" } else { "" }}"
-                    chooser(mut v, look, "by", told, look.said("Choose the model that checks"), std.f32.min(wide(mut v, look, told, type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, w - 40.0), false, .Team(.Checkers))
+                    chooser(mut v, look, "by", told, look.said("Choose the model that checks"), std.f32.min(wide(mut v, look, told, look.type_of(12.0, MEDIUM, DIM), AS_IS) + 35.0, w - 40.0), false, .Team(.Checkers))
                 }
-                if s.team.checker.is_empty() { v.row("more", ui.Box { h: px(18.0), pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", "A second, strong model finds more.", .Fill, type_of(12.0, REGULAR, FAINT)) } }
+                if s.team.checker.is_empty() { v.row("more", ui.Box { h: px(18.0), pad: ui.Insets.xy(8.0, 0.0) }) { v => line(mut v, look, "t", "A second, strong model finds more.", .Fill, look.type_of(12.0, REGULAR, FAINT)) } }
             }
         }
     }
@@ -175,7 +175,7 @@ priv fn draw_notes(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: f32
     if words.is_empty() { return }
     let rows = rows_of(mut v, words, w - 24.0 - 28.0, found_font())
     v.stack(key, ui.Box { h: px(note_h(mut v, look, words, w)) }) { v =>
-        for k in 0..rows.len() { let _ = v.paint_text(words[rows[k].0..rows[k].1], ui.PaintText { at: ui.Rect { x: 8.0, y: k.to_f32() * FOUND_ROW, w, h: FOUND_ROW }, color: ink(rgb), font: found_font() }) }
+        for k in 0..rows.len() { let _ = v.paint_text(words[rows[k].0..rows[k].1], ui.PaintText { at: ui.Rect { x: 8.0, y: k.to_f32() * FOUND_ROW, w, h: FOUND_ROW }, color: look.ink(rgb), font: found_font() }) }
         holds(mut v, words)
     }
 }
@@ -197,13 +197,13 @@ priv fn draw_found(mut v: ui.View<Msg>, look: Look, s: State, x: Check, w: f32) 
                 let small = ui.Font.sized(11.5, REGULAR)
                 let far = v.measure_text(sure, small)
                 let name = ui.Font.sized(12.5, HALF)
-                let _ = v.paint_text(cut_to(mut v, "${project.name_of(f.rel)}:${f.line}", found_room(w) - far - 10.0, name), ui.PaintText { at: ui.Rect { x: 34.0, y: y + 7.0, w: in_, h: 18.0 }, color: ink(TEXT), font: name })
-                let _ = v.paint_text(sure, ui.PaintText { at: ui.Rect { x: 34.0 + found_room(w) - far, y: y + 8.0, w: far + 20.0, h: 16.0 }, color: ink(FAINT), font: small })
+                let _ = v.paint_text(cut_to(mut v, "${project.name_of(f.rel)}:${f.line}", found_room(w) - far - 10.0, name), ui.PaintText { at: ui.Rect { x: 34.0, y: y + 7.0, w: in_, h: 18.0 }, color: look.ink(TEXT), font: name })
+                let _ = v.paint_text(sure, ui.PaintText { at: ui.Rect { x: 34.0 + found_room(w) - far, y: y + 8.0, w: far + 20.0, h: 16.0 }, color: look.ink(FAINT), font: small })
                 let rows = rows_of(mut v, f.wrong, found_room(w), found_font())
                 for n in 0..std.num.min(rows.len(), FOUND_ROWS) {
                     let words = f.wrong[rows[n].0..rows[n].1].trim().clone()
                     if n + 1 == FOUND_ROWS && rows.len() > FOUND_ROWS { words = "${words[0..words.floor_char_boundary(if words.len() > 3 { words.len() - 3 } else { 0 })]}…" }
-                    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: 34.0, y: y + 26.0 + n.to_f32() * FOUND_ROW, w: in_, h: FOUND_ROW }, color: ink(DIM), font: found_font() })
+                    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: 34.0, y: y + 26.0 + n.to_f32() * FOUND_ROW, w: in_, h: FOUND_ROW }, color: look.ink(DIM), font: found_font() })
                 }
             }
             y += tall

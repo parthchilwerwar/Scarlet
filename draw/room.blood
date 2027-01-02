@@ -13,7 +13,7 @@ fn draw_room(mut v: ui.View<Msg>, look: Look, s: State) {
     behind(mut v, look, 0.6, "under-room", on_top)
     let (w, h) = (std.f32.min(ROOM_W, s.w - 40.0), s.room_h())
     let room = w - 48.0
-    float(mut v, "room", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
+    float(mut v, look, "room", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 10.0, right: 24.0, bottom: 0.0 } }) { v =>
             v.row("head", ui.Box { h: px(40.0), gap: 8.0, align: .Center }) { v =>
                 title(mut v, look, "t", if r.brief.is_some() { "Make the chat shorter" } else { "What the model reads" }, .Fill, FORM_PT)
@@ -30,15 +30,15 @@ priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     let (big, why) = s.room_words()
     let price = s.in_use().price
     v.row("sum", ui.Box { h: px(24.0), align: .Center }) { v =>
-        line(mut v, look, "n", big, .Fill, type_of(15.0, HALF, TEXT))
-        if price.into > 0 { word(mut v, look, "m", "${money(price.of(agent.Used { into: r.all }))} at most each time it is read", type_of(12.5, REGULAR, DIM)) }
+        line(mut v, look, "n", big, .Fill, look.type_of(15.0, HALF, TEXT))
+        if price.into > 0 { word(mut v, look, "m", "${money(price.of(agent.Used { into: r.all }))} at most each time it is read", look.type_of(12.5, REGULAR, DIM)) }
     }
-    line(mut v, look, "why", look.said_with(why, s.model()), .Fill, type_of(12.5, REGULAR, FAINT), AS_IS)
+    line(mut v, look, "why", look.said_with(why, s.model()), .Fill, look.type_of(12.5, REGULAR, FAINT), AS_IS)
     gap(mut v, "g", 10.0)
     draw_room_bar(mut v, look, s, room)
     gap(mut v, "g2", 8.0)
     // All of it in one row: with long numbers under shorter names.
-    let st = type_of(12.0, REGULAR, DIM)
+    let st = look.type_of(12.0, REGULAR, DIM)
     let names: Vec<str> = []
     let all: f32 = 0.0
     for (k, n) in r.sums {
@@ -50,7 +50,7 @@ priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     v.row("key", ui.Box { h: px(20.0), gap: if all - 14.0 > room { 8.0 } else { 14.0 }, align: .Center }) { v =>
         for i in 0..r.sums.len() {
             v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { v =>
-                dot(mut v, sort_ink(r.sums[i].0))
+                dot(mut v, look, sort_ink(r.sums[i].0))
                 let n = short(r.sums[i].1)
                 label_in(mut v, look, "t", if look.foreign { names[i].clone() } else { "${names[i]} $n" }, st, AS_IS)
                 // The number stays whole when the name doesn't.
@@ -68,7 +68,7 @@ priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
     draw_chat_limit(mut v, look, s, room)
     v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
         if r.rows.len() > fit {
-            word(mut v, look, "part", "${r.first + 1} to $end of ${r.rows.len()}", type_of(12.0, REGULAR, FAINT))
+            word(mut v, look, "part", "${r.first + 1} to $end of ${r.rows.len()}", look.type_of(12.0, REGULAR, FAINT))
             icon(mut v, look, "up", .ChevronUp, "Further up", .Room(.Further(-1)), 24.0, 12.0)
             icon(mut v, look, "down", .ChevronDown, "Further down", .Room(.Further(1)), 24.0, 12.0)
         }
@@ -79,7 +79,7 @@ priv fn draw_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
 }
 /// Numbers stand one under the other.
 priv fn at_the_end(mut v: ui.View<Msg>, look: Look, key: str, words: str, w: f32, st: ui.Style) { v.row(key, ui.Box { w: px(w), justify: .End, align: .Center }) { v => word(mut v, look, "t", words, st, AS_IS) } }
-priv fn dot(mut v: ui.View<Msg>, rgb: u32) { v.rect("dot", ui.Box { w: px(8.0), h: px(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(rgb)) }) }) }
+priv fn dot(mut v: ui.View<Msg>, look: Look, rgb: u32) { v.rect("dot", ui.Box { w: px(8.0), h: px(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink(rgb)) }) }) }
 
 /// As wide as the room is, and filled as far as it is full.
 priv fn draw_room_bar(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
@@ -88,7 +88,7 @@ priv fn draw_room_bar(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     v.row("bar", ui.Box { w: px(w), h: px(10.0), gap: 2.0, style: v.style(ui.Style { radius: 5.0, bg: .Some(white(0.1)), clip_children: true }) }) { v =>
         for i in 0..r.sums.len() {
             let (k, n) = r.sums[i]
-            v.rect("b$i", ui.Box { w: px(std.f32.max(n.to_f32() / most.to_f32() * w - 2.0, 1.0)), h: px(10.0), style: v.style(ui.Style { bg: .Some(ink(sort_ink(k))) }) })
+            v.rect("b$i", ui.Box { w: px(std.f32.max(n.to_f32() / most.to_f32() * w - 2.0, 1.0)), h: px(10.0), style: v.style(ui.Style { bg: .Some(look.ink(sort_ink(k))) }) })
         }
     }
     let words: Vec<str> = []
@@ -104,11 +104,11 @@ priv fn draw_room_row(mut v: ui.View<Msg>, look: Look, s: State, x: RoomRow, i: 
     v.row("r$i", ui.Box { h: px(ROOM_ROW), gap: 2.0, align: .Center }) { v =>
         v.row("s", ui.Box { h: px(ROOM_ROW - 2.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_style(mut v, false) }) { v =>
             v.on_click(if is_summary { .Room(.Edit) } else { .Room(.Look(x.sort, x.name.clone(), x.spot)) })
-            dot(mut v, if x.gone { 0x3a3235 } else { sort_ink(x.sort) })
-            line(mut v, look, "n", name, .Fill, type_of(13.0, REGULAR, if x.gone { FAINT } else { TEXT }), AS_IS)
-            if x.gone { word(mut v, look, "g", "Not sent", type_of(12.0, REGULAR, FAINT)) } else {
-                if price.into > 0 { at_the_end(mut v, look, "m", look.said(money(price.of(agent.Used { into: x.tokens }))), 84.0, type_of(12.0, REGULAR, FAINT)) }
-                at_the_end(mut v, look, "k", "~${short(x.tokens)}", 52.0, type_of(12.5, MEDIUM, DIM))
+            dot(mut v, look, if x.gone { 0x3a3235 } else { sort_ink(x.sort) })
+            line(mut v, look, "n", name, .Fill, look.type_of(13.0, REGULAR, if x.gone { FAINT } else { TEXT }), AS_IS)
+            if x.gone { word(mut v, look, "g", "Not sent", look.type_of(12.0, REGULAR, FAINT)) } else {
+                if price.into > 0 { at_the_end(mut v, look, "m", look.said(money(price.of(agent.Used { into: x.tokens }))), 84.0, look.type_of(12.0, REGULAR, FAINT)) }
+                at_the_end(mut v, look, "k", "~${short(x.tokens)}", 52.0, look.type_of(12.5, MEDIUM, DIM))
             }
         }
         v.on_key(.Down, ui.Mods {}, .Room(.To(std.num.min(i + 1, s.room.rows.len() - 1))))
@@ -153,7 +153,7 @@ fn draw_fullness(mut v: ui.View<Msg>, look: Look, s: State) -> f32 {
     let part = std.f32.min(now.to_f32() / most.to_f32(), 1.0)
     v.row("full", ui.Box { w: px(24.0), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(white(0.14)), clip_children: true }) }) { v =>
         v.decorative()
-        v.rect("b", ui.Box { w: px(std.f32.max(24.0 * part, 2.0)), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(ink(if part > 0.8 { AMBER } else { DIM })) }) })
+        v.rect("b", ui.Box { w: px(std.f32.max(24.0 * part, 2.0)), h: px(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(look.ink(if part > 0.8 { AMBER } else { DIM })) }) })
     }
     v.spacer("fg", px(8.0), px(4.0))
     32.0
@@ -163,15 +163,15 @@ fn draw_fullness(mut v: ui.View<Msg>, look: Look, s: State) -> f32 {
 priv fn draw_shorter(mut v: ui.View<Msg>, look: Look, s: State, b: Shorter, w: f32) {
     let n = s.shorter_rows()
     v.key(.Enter, ui.Mods { cmd: true }, .Room(.Take))
-    line(mut v, look, "n", if b.done { look.said(if b.now < b.was { "${short(b.was)} tokens become about ${short(b.now)}" } else { "It isn't shorter: ${short(b.now)} tokens instead of ${short(b.was)}" }) } else if b.trouble is .Some((what, _)) { look.said_of(what, b.theirs) } else { look.dotted("${if s.model().is_empty() { "The model" } else { s.model() }} writes a summary${b.part_words()}", [s.model()]) }, px(w - 48.0), type_of(15.0, HALF, TEXT), AS_IS)
+    line(mut v, look, "n", if b.done { look.said(if b.now < b.was { "${short(b.was)} tokens become about ${short(b.now)}" } else { "It isn't shorter: ${short(b.now)} tokens instead of ${short(b.was)}" }) } else if b.trouble is .Some((what, _)) { look.said_of(what, b.theirs) } else { look.dotted("${if s.model().is_empty() { "The model" } else { s.model() }} writes a summary${b.part_words()}", [s.model()]) }, px(w - 48.0), look.type_of(15.0, HALF, TEXT), AS_IS)
     gap(mut v, "g", 4.0)
-    lines(mut v, look, "why", if b.trouble is .Some((_, why)) { "${look.said_of(why, b.theirs)} ${look.said("Nothing was changed.")}" } else if b.old { look.said("This goes to the model instead of the beginning of this chat. You can change it here.") } else { look.said("It will go to the model instead of the beginning of this chat. Read it and change what is wrong. The chat itself stays as it is, and you can go back.") }, type_of(12.5, REGULAR, DIM), AS_IS)
+    lines(mut v, look, "why", if b.trouble is .Some((_, why)) { "${look.said_of(why, b.theirs)} ${look.said("Nothing was changed.")}" } else if b.old { look.said("This goes to the model instead of the beginning of this chat. You can change it here.") } else { look.said("It will go to the model instead of the beginning of this chat. Read it and change what is wrong. The chat itself stays as it is, and you can go back.") }, look.type_of(12.5, REGULAR, DIM), AS_IS)
     gap(mut v, "g2", 10.0)
     let room = w - 48.0 - 18.0
     v.col("paper", ui.Box { h: px(n.to_f32() * BOX_ROW + 16.0), pad: ui.Insets.xy(9.0, 8.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(if b.done { 0.08 } else { 0.03 })), border_w: 1.0, border: .Some(white(if b.done && s.chat.writing { 0.2 } else { 0.0 })), clip_children: true }) }) { v =>
         if b.done {
             draw_words(mut v, look, s, b.draft, room, Paper { least: n, most: n, x: (s.w - w) * 0.5 + 33.0, y: (s.h - s.room_h()) * 0.5 + 134.0, hint: "What the model has to know of this chat", label: "Summary of the chat", form: true, top: b.top, free: b.free })
-        } else if b.trouble.is_none() { line(mut v, look, "wait", waiting_said(look, s), .Fill, type_of(13.0, REGULAR, FAINT), AS_IS) }
+        } else if b.trouble.is_none() { line(mut v, look, "wait", waiting_said(look, s), .Fill, look.type_of(13.0, REGULAR, FAINT), AS_IS) }
     }
     gap(mut v, "g3", 12.0)
     if b.old { gap(mut v, "k0", 34.0) } else {
@@ -179,7 +179,7 @@ priv fn draw_shorter(mut v: ui.View<Msg>, look: Look, s: State, b: Shorter, w: f
     }
     v.space()
     v.row("foot", ui.Box { h: px(ROOM_FOOT), gap: 8.0, align: .Center }) { v =>
-        line(mut v, look, "where", look.about("Written by {}", if agent.is_here(s.chat.service.url) { look.said("the model on this computer") } else { agent.host_of(s.chat.service.url) }), .Fill, type_of(12.0, REGULAR, FAINT), AS_IS)
+        line(mut v, look, "where", look.about("Written by {}", if agent.is_here(s.chat.service.url) { look.said("the model on this computer") } else { agent.host_of(s.chat.service.url) }), .Fill, look.type_of(12.0, REGULAR, FAINT), AS_IS)
         pill(mut v, look, "no", if b.done { "Don't use it" } else { "Cancel" }, .Room(.Drop))
         if b.held { pill(mut v, look, "on", s.up_to(b.next_tokens()), .Room(.GoOn), .None, .Main) } else if b.trouble.is_some() { pill(mut v, look, "again", "Try again", .Room(.Anew(b.keep.clone())), .None, .Main) } else { pill(mut v, look, "yes", "Use it", .Room(.Take), .None, if b.done && !b.draft.text().trim().is_empty() { .Main } else { .Resting }) }
     }

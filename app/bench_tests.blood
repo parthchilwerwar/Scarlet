@@ -25,6 +25,33 @@ pub fn bench_frame_scroll(mut b: std.perf.Bencher) -> u64 {
     while b.step() { frame(mut r, .Scroll { dx: 0.0, dy: 66.0 }) }
     r.s.tabs[2].top.to_u64()
 }
+/// The same in two looks, each with one `Look` for all frames, as the window has it: what it costs to turn the colours.
+priv fn in_look(mut b: std.perf.Bencher, name: str) -> u64 {
+    let r = long_rig(50_000)
+    r.s.settings.prefs = Prefs { look: name.clone(), ..Prefs {} }
+    let look = Look.new()
+    defer look.close()
+    look.heed(r.s)
+    while b.step() {
+        let c = ui.Cmds.new<Msg>()
+        on(mut r.s, .Scroll { dx: 0.0, dy: 66.0 }, mut c)
+        r.s.wishes.clear()
+        look.heed(r.s)
+        let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    }
+    r.s.tabs[2].top.to_u64()
+}
+pub fn bench_look_blood(mut b: std.perf.Bencher) -> u64 { in_look(mut b, "") }
+pub fn bench_look_blue(mut b: std.perf.Bencher) -> u64 { in_look(mut b, "blue") }
+/// Choosing another one: all its colours and the light.
+pub fn bench_look_turn(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() {
+        n += 1
+        n += light_strip(LIGHT_H.to_u32(), Dye.new(Hues { top: (n % 360).to_u32(), low: 200 }))[0].to_u64()
+    }
+    n
+}
 pub fn bench_frame_type(mut b: std.perf.Bencher) -> u64 {
     let r = long_rig(50_000)
     r.s.tabs[2].doc.place(r.s.tabs[2].doc.buf.line_start(50_005), false)

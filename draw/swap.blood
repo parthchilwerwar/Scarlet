@@ -14,7 +14,7 @@ priv fn draw_swap_row(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
 /// How much would change, and the button that does it.
 priv fn draw_swap_foot(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
     v.row("foot", ui.Box { h: px(SWAP_FOOT), gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { v =>
-        line(mut v, look, "t", swap_said(p, { x => look.said(x) }), .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.text.is_empty() { AMBER } else { FAINT }), AS_IS)
+        line(mut v, look, "t", swap_said(p, { x => look.said(x) }), .Fill, look.type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.text.is_empty() { AMBER } else { FAINT }), AS_IS)
         let busy = s.is_sweeping()
         pill(mut v, look, "go", if busy { "Still replacing" } else if p.can_swap() { "Replace ${thousands(p.ticked)}" } else { "Replace" }, .Basic(.Sweep(.Go)), .None, if p.can_swap() && !busy { .Main } else { .Resting })
     }
@@ -39,7 +39,7 @@ priv fn draw_tick(mut v: ui.View<Msg>, look: Look, p: Picker, x: Item, on: bool)
     }
     v.col("tick", ui.Box { w: px(14.0), h: px(14.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(if any { white(if on { 0.4 } else { 0.24 }) } else { clear() }), border_w: 1.0, border: .Some(white(if any { 0.3 } else { 0.4 })) }) }) { v =>
         v.decorative()
-        if all { sign(mut v, look, "i", .Check, 12.0, 10.0, TEXT) } else if any { v.rect("some", ui.Box { w: px(8.0), h: px(2.0), style: v.style(ui.Style { bg: .Some(ink(TEXT)) }) }) }
+        if all { sign(mut v, look, "i", .Check, 12.0, 10.0, TEXT) } else if any { v.rect("some", ui.Box { w: px(8.0), h: px(2.0), style: v.style(ui.Style { bg: .Some(look.ink(TEXT)) }) }) }
     }
 }
 
@@ -49,13 +49,13 @@ const SWAP_SHOWN: u64 = 80
 /// A line with the old words struck out and the new ones behind them.
 priv fn draw_swapped(mut v: ui.View<Msg>, look: Look, h: project.Place, with: str, w: f32, on: bool) {
     let font = ui.Font.sized(13.0, MONO)
-    let full = ink(0xffffff)
+    let full = look.ink(0xffffff)
     let x: f32 = 0.0
     for i in 0u64..4 {
         let part: str = if i == 0 { h.part[0..h.at].clone() } else if i == 1 { h.part[h.at..h.at + h.len].clone() } else if i == 2 { with[0..with.floor_char_boundary(SWAP_SHOWN)].clone() } else { h.part[h.at + h.len..].clone() }
         let words = part.replace("\t", " ")
-        let fg = if on { full } else if i == 1 { ink(BRIGHT) } else if i == 2 { ink(ADDED) } else { ink(DIM) }
-        let bg = if i == 1 { if on { ink(0x000000, 0.3) } else { ink(BLOOD, 0.22) } } else { if on { white(0.4) } else { ink(ADDED, 0.14) } }
+        let fg = if on { full } else if i == 1 { look.ink(GRAVE) } else if i == 2 { look.ink(ADDED) } else { look.ink(DIM) }
+        let bg = if i == 1 { if on { look.ink(0x000000, 0.3) } else { look.ink(GRAVE, 0.2) } } else { if on { white(0.4) } else { look.ink(ADDED, 0.14) } }
         if words.is_empty() || x > w { continue }
         let wide_ = v.measure_text(words, font)
         if i == 1 || i == 2 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 1.0, y: 6.0, w: wide_ + 1.0, h: PICK_ROW - 12.0 }, fill: bg, radius: 3.0 }) }
@@ -77,20 +77,20 @@ priv fn draw_sweep(mut v: ui.View<Msg>, look: Look, s: State) {
     let wide_ = std.f32.min(400.0, s.mid_w() - 32.0)
     let names = if w.busy() { 0u64 } else { std.num.min(w.left.len(), LEFT_SHOWN) }
     let button = w.busy() || s.can_sweep_back()
-    let words = type_of(12.5, REGULAR, DIM)
+    let words = look.type_of(12.5, REGULAR, DIM)
     let rows = if why.is_empty() { 0u64 } else { rows_of(mut v, why, wide_ - 62.0, words.font).len() }
     let h = 44.0 + rows.to_f32() * 17.0 + names.to_f32() * 21.0 + (if w.left.len() > names && names > 0 { 21.0 } else { 0.0 }) + if button { 36.0 } else { 0.0 }
     // A note of another kind stands in the same corner.
     let y = s.floor() - h - 12.0 - foot_h(mut v, look, s) - if s.note.is_some() { 96.0 } else { 0.0 }
-    float(mut v, "sweep", s.width_of(.Files) + s.mid_w() - wide_ - 16.0, y, wide_, h) { v =>
+    float(mut v, look, "sweep", s.width_of(.Files) + s.mid_w() - wide_ - 16.0, y, wide_, h) { v =>
         v.row("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 8.0, bottom: 10.0 } }) { v =>
             let fine = w.busy() || (w.left.is_empty() && !w.stopped)
             sign(mut v, look, "i", if w.busy() { .Search } else if fine { .Check } else { .Warning }, 20.0, 17.0, if w.busy() { DIM } else if fine { ADDED } else { AMBER })
             v.col("t", ui.Box { gap: 3.0 }) { v =>
-                line(mut v, look, "a", what, .Fill, type_of(13.0, HALF, TEXT), AS_IS)
+                line(mut v, look, "a", what, .Fill, look.type_of(13.0, HALF, TEXT), AS_IS)
                 if !why.is_empty() { lines(mut v, look, "b", why, words, AS_IS) }
-                for i in 0..names { line(mut v, look, "left$i", "${w.left[i].0}: ${if project.is_ours(w.left[i].1) { look.said(w.left[i].1) } else { w.left[i].1.clone() }}", .Fill, type_of(12.0, REGULAR, FAINT), AS_IS) }
-                if w.left.len() > names && names > 0 { line(mut v, look, "more", "and ${thousands(w.left.len() - names)} more", .Fill, type_of(12.0, REGULAR, FAINT)) }
+                for i in 0..names { line(mut v, look, "left$i", "${w.left[i].0}: ${if project.is_ours(w.left[i].1) { look.said(w.left[i].1) } else { w.left[i].1.clone() }}", .Fill, look.type_of(12.0, REGULAR, FAINT), AS_IS) }
+                if w.left.len() > names && names > 0 { line(mut v, look, "more", "and ${thousands(w.left.len() - names)} more", .Fill, look.type_of(12.0, REGULAR, FAINT)) }
                 if button {
                     gap(mut v, "g", 4.0)
                     if w.busy() { tiny(mut v, look, "stop", "Stop", "", .Basic(.Sweep(.Stop))) } else { tiny(mut v, look, "back", if w.undoes { "Replace again" } else { "Take it all back" }, "", .Basic(.Sweep(.Back))) }

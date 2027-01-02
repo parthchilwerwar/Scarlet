@@ -15,11 +15,11 @@ fn draw_back(mut v: ui.View<Msg>, look: Look, s: State) {
     behind(mut v, look, 0.6, "under-back", s.ask.is_none() && s.sheet.is_none() && s.menu.is_none() && s.pick.is_none())
     let (w, h) = (std.f32.min(BACK_W, s.w - 40.0), std.f32.min(BACK_H, s.h - 40.0))
     let all = s.moments()
-    float(mut v, "back", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
+    float(mut v, look, "back", std.f32.round((s.w - w) * 0.5), std.f32.round((s.h - h) * 0.5), w, h) { v =>
         v.col("in", ui.Box { h: .Fill }) { v =>
             v.row("head", ui.Box { h: px(54.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { v =>
-                word(mut v, look, "t", "Go back", type_of(FORM_PT, TITLES, TEXT))
-                line(mut v, look, "n", if all.is_empty() { "" } else { "to before a message or a change" }, .Fill, type_of(12.5, REGULAR, FAINT))
+                word(mut v, look, "t", "Go back", look.type_of(FORM_PT, TITLES, TEXT))
+                line(mut v, look, "n", if all.is_empty() { "" } else { "to before a message or a change" }, .Fill, look.type_of(12.5, REGULAR, FAINT))
                 icon(mut v, look, "x", .Close, "Close", .Back(.Close))
             }
             divider(mut v, "l")
@@ -43,15 +43,15 @@ priv fn draw_moments(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<Moment>
     let fit = std.num.max(((h - 20.0) / BACK_ROW).to_u64(), 1)
     let half = fit / 2
     let first = std.num.min(if s.back_to.at > half { s.back_to.at - half } else { 0 }, all.len() - std.num.min(fit, all.len()))
-    v.col("list", ui.Box { w: px(BACK_LIST_W), h: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(SIDE, 0.6)), clip_children: true }) }) { v =>
+    v.col("list", ui.Box { w: px(BACK_LIST_W), h: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(look.ink(SIDE, 0.6)), clip_children: true }) }) { v =>
         for i in first..std.num.min(first + fit, all.len()) {
             let (m, on) = (all[i].clone(), i == s.back_to.at)
             v.row("m$i", ui.Box { h: px(BACK_ROW - 2.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: row_style(mut v, on) }) { v =>
                 v.on_click(.Back(.At(i)))
                 sign(mut v, look, "i", if m.said.is_some() { .Spark } else if m.name == "You went back" { .Undo } else { .Check }, 18.0, 15.0, if on { BLOOD } else { FAINT })
                 v.col("t", ui.Box { h: .Hug, gap: 1.0 }) { v =>
-                    line(mut v, look, "n", m.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), m.said.is_some())
-                    line(mut v, look, "a", m.about, .Fill, type_of(12.0, REGULAR, FAINT), m.file)
+                    line(mut v, look, "n", m.name, .Fill, look.type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), m.said.is_some())
+                    line(mut v, look, "a", m.about, .Fill, look.type_of(12.0, REGULAR, FAINT), m.file)
                 }
             }
             v.on_key(.Down, ui.Mods {}, .Back(.Step(1)))
@@ -64,14 +64,14 @@ priv fn draw_moments(mut v: ui.View<Msg>, look: Look, s: State, all: Vec<Moment>
 
 priv fn draw_taking(mut v: ui.View<Msg>, look: Look, s: State, m: Moment, w: f32, h: f32) {
     v.col("what", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 22.0, top: 14.0, right: 18.0, bottom: 10.0 }, style: v.style(ui.Style { clip_children: true }) }) { v =>
-        line(mut v, look, "t", if m.said.is_some() { look.about("Before {}", agent.in_marks(m.name)) } else if m.name == "You went back" { look.said("Before you went back") } else if m.file { look.about("Before you accepted the changes in {}", m.about) } else { look.said("Before you accepted ${if m.about.ends_with("files") { "changes in ${m.about}" } else { "the changes in the chat" }}") }, .Fill, type_of(13.5, HALF, TEXT), AS_IS)
+        line(mut v, look, "t", if m.said.is_some() { look.about("Before {}", agent.in_marks(m.name)) } else if m.name == "You went back" { look.said("Before you went back") } else if m.file { look.about("Before you accepted the changes in {}", m.about) } else { look.said("Before you accepted ${if m.about.ends_with("files") { "changes in ${m.about}" } else { "the changes in the chat" }}") }, .Fill, look.type_of(13.5, HALF, TEXT), AS_IS)
         let (gone, more) = s.talk_moves()
-        line(mut v, look, "c", if gone + more == 0 { "The chat is the same." } else { "In the chat ${if gone > 0 { "${agent.count_of(gone, "message")} ${if gone == 1 { "goes" } else { "go" }}" } else { "" }}${if gone > 0 && more > 0 { " and " } else { "" }}${if more > 0 { "${agent.count_of(more, "message")} ${if more == 1 { "comes" } else { "come" }} back" } else { "" }}." }, .Fill, type_of(12.5, REGULAR, DIM))
+        line(mut v, look, "c", if gone + more == 0 { "The chat is the same." } else { "In the chat ${if gone > 0 { "${agent.count_of(gone, "message")} ${if gone == 1 { "goes" } else { "go" }}" } else { "" }}${if gone > 0 && more > 0 { " and " } else { "" }}${if more > 0 { "${agent.count_of(more, "message")} ${if more == 1 { "comes" } else { "come" }} back" } else { "" }}." }, .Fill, look.type_of(12.5, REGULAR, DIM))
         let waits = s.goes_unanswered().len()
         if waits > 0 {
             v.row("waits", ui.Box { h: px(22.0), gap: 6.0, align: .Center }) { v =>
                 sign(mut v, look, "i", .Warning, 18.0, 15.0, AMBER)
-                line(mut v, look, "w", "Changes in ${agent.count_of(waits, "file")} that wait for your Accept go too, for good.", .Fill, type_of(12.5, REGULAR, TEXT))
+                line(mut v, look, "w", "Changes in ${agent.count_of(waits, "file")} that wait for your Accept go too, for good.", .Fill, look.type_of(12.5, REGULAR, TEXT))
             }
         }
         gap(mut v, "g", 6.0)
@@ -79,7 +79,7 @@ priv fn draw_taking(mut v: ui.View<Msg>, look: Look, s: State, m: Moment, w: f32
         let foot: f32 = 44.0 + if ran.is_empty() { 0.0f32 } else { 40.0 }
         let free = h - 24.0 - 52.0 - foot - if waits > 0 { 24.0f32 } else { 0.0 }
         let plan = s.back_to.plan
-        if !s.back_to.ready { line(mut v, look, "wait", "Looking at the files…", .Fill, type_of(12.5, REGULAR, FAINT)) } else if plan.is_empty() { line(mut v, look, "same", "No file is different from then.", .Fill, type_of(12.5, REGULAR, DIM)) }
+        if !s.back_to.ready { line(mut v, look, "wait", "Looking at the files…", .Fill, look.type_of(12.5, REGULAR, FAINT)) } else if plan.is_empty() { line(mut v, look, "same", "No file is different from then.", .Fill, look.type_of(12.5, REGULAR, DIM)) }
         let (i, used) = (0u64, 0.0f32)
         while i < plan.len() {
             let t = plan[i]
@@ -87,7 +87,7 @@ priv fn draw_taking(mut v: ui.View<Msg>, look: Look, s: State, m: Moment, w: f32
             for l in t.lost { for r in l.trim_end().split("\n") { if !r.trim().is_empty() { rows.push(r.clone()) } } }
             let high = BACK_FILE_ROW + if t.lost.is_empty() { 0.0f32 } else { BACK_LOST_ROW * (std.num.min(rows.len(), LOST_SHOWN) + 1).to_f32() + 6.0 }
             if used + high > free && i > 0 {
-                line(mut v, look, "rest", "and ${agent.count_of(plan.len() - i, "more file")}. “Read all of it” shows them.", .Fill, type_of(12.0, REGULAR, FAINT))
+                line(mut v, look, "rest", "and ${agent.count_of(plan.len() - i, "more file")}. “Read all of it” shows them.", .Fill, look.type_of(12.0, REGULAR, FAINT))
                 break
             }
             used += high
@@ -99,12 +99,12 @@ priv fn draw_taking(mut v: ui.View<Msg>, look: Look, s: State, m: Moment, w: f32
             v.row("ran", ui.Box { h: px(36.0), gap: 8.0, align: .Center }) { v =>
                 sign(mut v, look, "i", .Warning, 18.0, 15.0, AMBER)
                 v.col("t", ui.Box { h: .Hug }) { v =>
-                    line(mut v, look, "a", "${agent.count_of(ran.len(), "command")} ran since. What ${if ran.len() == 1 { "it" } else { "they" }} did can't be taken back:", .Fill, type_of(12.5, REGULAR, TEXT))
-                    line(mut v, look, "b", std.text.join(ran, ", "), .Fill, type_of(12.0, MONO, DIM), AS_IS)
+                    line(mut v, look, "a", "${agent.count_of(ran.len(), "command")} ran since. What ${if ran.len() == 1 { "it" } else { "they" }} did can't be taken back:", .Fill, look.type_of(12.5, REGULAR, TEXT))
+                    line(mut v, look, "b", std.text.join(ran, ", "), .Fill, look.type_of(12.0, MONO, DIM), AS_IS)
                 }
             }
         }
-        lines(mut v, look, "says", "Only what you accepted from the agent is taken back. What you wrote yourself stays, and this can be undone here, too.", type_of(12.0, REGULAR, FAINT))
+        lines(mut v, look, "says", "Only what you accepted from the agent is taken back. What you wrote yourself stays, and this can be undone here, too.", look.type_of(12.0, REGULAR, FAINT))
     }
 }
 priv fn draw_taking_row(mut v: ui.View<Msg>, look: Look, t: Taking, i: u64, rows: Vec<str>, w: f32) {
@@ -112,17 +112,17 @@ priv fn draw_taking_row(mut v: ui.View<Msg>, look: Look, t: Taking, i: u64, rows
     v.row_ix(i, ui.Box { h: px(BACK_FILE_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if asks { row_style(mut v, false) } else { v.style(ui.Style {}) } }) { v =>
         if asks { v.on_click(.Back(.Tick(i))) }
         if asks {
-            v.col("box", ui.Box { w: px(18.0), h: px(18.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 5.0, bg: .Some(if t.pick { ink(BLOOD) } else { white(0.16) }) }) }) { v => if t.pick { sign(mut v, look, "i", .Check, 16.0, 12.0, 0xffffff) } }
+            v.col("box", ui.Box { w: px(18.0), h: px(18.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 5.0, bg: .Some(if t.pick { look.ink(BLOOD) } else { white(0.16) }) }) }) { v => if t.pick { sign(mut v, look, "i", .Check, 16.0, 12.0, 0xffffff) } }
         } else { sign(mut v, look, "i", if !t.trouble.is_empty() { .Warning } else if t.then.is_none() && t.raw.is_empty() { .Trash } else if t.now.is_none() { .Plus } else { .Undo }, 18.0, 14.0, if !t.trouble.is_empty() { AMBER } else { DIM }) }
-        let st = type_of(13.0, REGULAR, if t.counts() { TEXT } else { DIM })
+        let st = look.type_of(13.0, REGULAR, if t.counts() { TEXT } else { DIM })
         line(mut v, look, "n", t.rel, px(std.f32.min(wide(mut v, look, t.rel, st, AS_IS), w * 0.55)), st, AS_IS)
-        line(mut v, look, "w", if asks && !t.pick { look.said("stays: you wrote in these lines since") } else { look.said_with(t.words(), t.to) }, .Fill, type_of(12.0, REGULAR, FAINT), AS_IS)
+        line(mut v, look, "w", if asks && !t.pick { look.said("stays: you wrote in these lines since") } else { look.said_with(t.words(), t.to) }, .Fill, look.type_of(12.0, REGULAR, FAINT), AS_IS)
     }
     if !asks { return }
     v.describe_switch(t.pick)
     v.col("lost$i", ui.Box { h: .Hug, pad: ui.Insets { left: 32.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { v =>
-        line(mut v, look, "h", if t.pick { "Your own lines that go with it:" } else { "Tick it to take it back with these lines of yours:" }, .Fill, type_of(12.0, REGULAR, AMBER))
-        for k in 0..std.num.min(rows.len(), LOST_SHOWN) { line(mut v, look, "r$k", if k + 1 == LOST_SHOWN && rows.len() > LOST_SHOWN { look.said("… and ${rows.len() - k} more") } else { agent.seen(rows[k], "\t").replace("\t", "    ") }, .Fill, type_of(12.0, MONO, DIM), AS_IS) }
+        line(mut v, look, "h", if t.pick { "Your own lines that go with it:" } else { "Tick it to take it back with these lines of yours:" }, .Fill, look.type_of(12.0, REGULAR, AMBER))
+        for k in 0..std.num.min(rows.len(), LOST_SHOWN) { line(mut v, look, "r$k", if k + 1 == LOST_SHOWN && rows.len() > LOST_SHOWN { look.said("… and ${rows.len() - k} more") } else { agent.seen(rows[k], "\t").replace("\t", "    ") }, .Fill, look.type_of(12.0, MONO, DIM), AS_IS) }
     }
 }
 
@@ -133,7 +133,7 @@ priv fn draw_back_foot(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.back_to.plan.len() > 0 || !s.ran_since().is_empty() || !s.goes_unanswered().is_empty() { pill(mut v, look, "all", "Read all of it", .Back(.Show)) }
         v.space()
         if s.chat.busy {
-            line(mut v, look, "busy", "The agent is at work.", .Hug, type_of(12.5, REGULAR, DIM))
+            line(mut v, look, "busy", "The agent is at work.", .Hug, look.type_of(12.5, REGULAR, DIM))
             pill(mut v, look, "stop", "Stop it", .Chat(.Stop), .Some(.Stop))
             return
         }

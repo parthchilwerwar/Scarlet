@@ -55,6 +55,7 @@ No crash, and every project was the same afterwards. The 415 ms is one line of 5
 | Memory and tools | `/context`, `/compact` with a summary that can be changed, Ask/Always/Off for each tool, limits for cost and steps, slow models at home are waited for, nearly right quotes, a map of the project | `app/room.blood`, `shorter.blood`, `app/prefs.blood`, `agent/rough.blood`, `agent/map.blood` |
 | Review | going on after Accept, `/rewind`, what really happened, risky changes first, remarks on lines, OpenCode's changes shown clean and asked about once | `app/back.blood`, `proof.blood`, `remarks.blood`, `agent/risk.blood` |
 | Editor | go to a line, replace in the file and the project, several cursors, size, long lines that go on, files that aren't UTF-8, colours for HTML, CSS, Markdown, YAML, TOML | `text/many.blood`, `text/wrap.blood`, `text/coding.blood`, `project/swap.blood`, `tint/` |
+| Colours | twelve looks, and one of two colours of the person's own with two wheels; `/theme`, `Choose the colours`, `Next colours`. Everything that is red in Blood turns, as bright as before; in two colours the light goes from one into the other. Terminals take it on. Drawing isn't slower (`blood bench -k look`: 0.16 ms in both), choosing takes 0.65 ms, pulling the wheel takes no memory | `app/hues.blood`, `draw/looks.blood`, `draw/light.blood` |
 | Code and Git | all uses, another name everywhere, names of the file and the project, Go, C, C++ and Zig; branches, pull, push; the title of a commit | `app/uses.blood`, `names.blood`, `branches.blood`, `project/mending.blood` |
 | Speed | less memory, fewer pictures, a meter in the status bar; on Windows one painting for each picture instead of two | `app/meter.blood`, `native/window_windows.c` |
 
@@ -410,6 +411,7 @@ From 2.0:
 - A project with a link in it under `out/` makes `blood test` refuse to load: keep such folders elsewhere.
 - `std.sys.Fs.stat` tells about the link itself: follow it with `led_to` first.
 - `ui.ListAt.top` is negative when a list is scrolled by a part of a row: `first * ROW - scroll`.
+- `on_input`, `describe_range` and `describe_label` go to the box that closed last, and only without one to the open box: write them after the end of theirs.
 - `on_input` on a row also takes the wheel from the list around it: `on_input_masked`.
 - `v.key` at the window is off behind a backdrop over the whole window: give the focus to the button, or bind it inside of the panel.
 - `Found.stamp`, `Rewrite.stamp` and `Mending.stamp` are of the letters, a tab's `known` is of the bytes.

@@ -353,9 +353,10 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
                     s.h = i.h / k
                     s.scale = i.scale
                     look.k = i.scale * k
+                    look.heed(s)
                     look.want_light()
                 }
-                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = look.signs.fill(mut w) }
+                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = look.fill(mut w) }
                 since = .Some(std.time.Timer.start())
             }
             if !s.awaits_files() || !r.is_open(ui.app.MAIN) { break }
@@ -377,6 +378,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
         look.k = s.scale * zoomed.to_f32() / 100.0
         look.low = s.h < 470.0
         look.heed(s)
+        if look.stale { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = look.fill(mut w) } }
         if turns < first { r.wake_now() }
         // On X11 a key that comes in just while a picture is handed over is noticed only at the next wake: about one in a thousand stood still
         // until the caret blinked. So after each picture the window looks three times by itself, which costs nothing when there is nothing.
@@ -567,7 +569,7 @@ fn window_loop(how: Start, to: agent.Service, jobs: std.sync.Channel<project.Job
             r.invalidate(ui.app.MAIN)
         }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
-            if look.signs.fill(mut w) { turns = std.num.min(turns, if real { first - 1 } else { 6 }) }
+            if look.fill(mut w) { turns = std.num.min(turns, if real { first - 1 } else { 6 }) }
             let over = s.edge.is_some() || s.held.is_some()
             if over != pulled {
                 pulled = over

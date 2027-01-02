@@ -15,7 +15,7 @@ priv fn spans_in(all: Vec<syntax.Span>, from: u64, to: u64) -> Vec<syntax.Span> 
 }
 
 /// Line `i`: the grounds of what is found and chosen in it, its carets, and for `out` its words.
-fn draw_folded(mut v: ui.View<Msg>, s: State, t: Tab, i: u64, hits: Vec<text.Hit>, others: Vec<text.Sel>, mut lexer: tint.Scribe, w: f32, h: f32, mut out: Vec<Row>) {
+fn draw_folded(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, i: u64, hits: Vec<text.Hit>, others: Vec<text.Sel>, mut lexer: tint.Scribe, w: f32, h: f32, mut out: Vec<Row>) {
     let b = t.doc.buf
     let from = b.line_start(i)
     let len = b.line_end(i) - from
@@ -37,12 +37,12 @@ fn draw_folded(mut v: ui.View<Msg>, s: State, t: Tab, i: u64, hits: Vec<text.Hit
         let last = r.to == len
         // Only the last row has the line's end, which is coloured like a letter.
         let far = if last { std.u64.MAX } else { stop }
-        for x in hits { if x.to > start && (x.from < stop || last && x.from == stop) { mark(mut v, t, l, start, x.from, std.num.min(x.to, far), y, ink(AMBER, 0.2), w, r.col) } }
-        for x in others { if !x.is_empty() && x.to() > start && (x.from() < stop || last && x.from() == stop) { mark(mut v, t, l, start, x.from(), std.num.min(x.to(), far), y, ink(BLOOD, 0.36), w, r.col) } }
-        if !sel.is_empty() && sel.to() > start && (sel.from() < stop || last && sel.from() == stop) { mark(mut v, t, l, start, sel.from(), std.num.min(sel.to(), far), y, ink(BLOOD, 0.36), w, r.col) }
+        for x in hits { if x.to > start && (x.from < stop || last && x.from == stop) { mark(mut v, t, l, start, x.from, std.num.min(x.to, far), y, look.ink(AMBER, 0.2), w, r.col) } }
+        for x in others { if !x.is_empty() && x.to() > start && (x.from() < stop || last && x.from() == stop) { mark(mut v, t, l, start, x.from(), std.num.min(x.to(), far), y, look.ink(BLOOD, 0.36), w, r.col) } }
+        if !sel.is_empty() && sel.to() > start && (sel.from() < stop || last && sel.from() == stop) { mark(mut v, t, l, start, sel.from(), std.num.min(sel.to(), far), y, look.ink(BLOOD, 0.36), w, r.col) }
         let here = sel.caret >= start && (sel.caret < stop || last && sel.caret == stop)
         let mine: Vec<syntax.Span> = if long { [syntax.Span { start: 0, end: l.len(), tone: .Plain }] } else { spans_in(spans, r.from, r.to) }
-        if beats { for o in others { if o.caret >= start && (o.caret < stop || last && o.caret == stop) { draw_caret(mut v, t, t.doc.widths.column_in(l, o.caret - start, r.col), y) } } }
+        if beats { for o in others { if o.caret >= start && (o.caret < stop || last && o.caret == stop) { draw_caret(mut v, look, t, t.doc.widths.column_in(l, o.caret - start, r.col), y) } } }
         if here {
             let at = sel.caret - start
             if !s.composing.is_empty() {
@@ -51,15 +51,15 @@ fn draw_folded(mut v: ui.View<Msg>, s: State, t: Tab, i: u64, hits: Vec<text.Hit
                 l = "${l[0..at]}${s.composing}${l[at..]}"
                 mine = [syntax.Span { start: 0, end: at, tone: .Plain }, syntax.Span { start: at, end: ends, tone: .Constant }, syntax.Span { start: ends, end: l.len(), tone: .Plain }]
                 let (a, z) = (t.x_of(t.doc.widths.column_in(l, at, r.col)), t.x_of(t.doc.widths.column_in(l, ends, r.col)))
-                box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, ink(AMBER))
+                box(mut v, a, y + CODE_ROW - 3.0, z - a, 1.0, look.ink(AMBER))
                 at = ends
             }
-            if beats { draw_caret(mut v, t, t.doc.widths.column_in(l, at, r.col), y) }
+            if beats { draw_caret(mut v, look, t, t.doc.widths.column_in(l, at, r.col), y) }
         }
         out.push(Row { words: l, spans: mine, y, col: r.col })
     }
 }
-priv fn draw_caret(mut v: ui.View<Msg>, t: Tab, col: f32, y: f32) { box(mut v, t.x_of(col) - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, ink(BRIGHT)) }
+priv fn draw_caret(mut v: ui.View<Msg>, look: Look, t: Tab, col: f32, y: f32) { box(mut v, t.x_of(col) - 0.5, y + 2.0, 2.0, CODE_ROW - 4.0, look.ink(BRIGHT)) }
 
 /// The rows between the lines that belong to hunk `nth`, whose first is at `mid`.
 fn fold_rows(t: Tab, nth: u64, words: str, mid: f32, h: f32, mut lexer: tint.Scribe, plain: bool, mut out: Vec<Row>) {
@@ -80,7 +80,7 @@ fn fold_rows(t: Tab, nth: u64, words: str, mid: f32, h: f32, mut lexer: tint.Scr
 }
 
 /// The minus and plus beside the first row of each line that goes or comes.
-fn draw_fold_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
+fn draw_fold_signs(mut v: ui.View<Msg>, look: Look, t: Tab, h: f32) {
     let before: u64 = 0
     let past = !t.is_proposed()
     for nth in 0..t.hunks.len() {
@@ -92,15 +92,15 @@ fn draw_fold_signs(mut v: ui.View<Msg>, t: Tab, h: f32) {
             let y = mid + i.to_f32() * CODE_ROW
             if y >= h { break }
             let n = t.folds[nth][i].0
-            if n != line && y > 0.0 - CODE_ROW { plus_or_minus(mut v, t, past, y) }
+            if n != line && y > 0.0 - CODE_ROW { plus_or_minus(mut v, look, t, past, y) }
             line = n
         }
         let (a, z) = if past { (k.line, k.to) } else { (k.first, k.line) }
-        for l in std.num.max(a, t.line_at(0.0))..std.num.min(z, t.line_at(h) + 1) { plus_or_minus(mut v, t, !past, t.y_of(l)) }
+        for l in std.num.max(a, t.line_at(0.0))..std.num.min(z, t.line_at(h) + 1) { plus_or_minus(mut v, look, t, !past, t.y_of(l)) }
     }
 }
-priv fn plus_or_minus(mut v: ui.View<Msg>, t: Tab, minus: bool, y: f32) {
-    let _ = v.paint_text(if minus { "−" } else { "+" }, ui.PaintText { at: ui.Rect { x: t.gutter() - 15.0, y, w: 14.0, h: CODE_ROW }, color: ink(if minus { GONE } else { ADDED }), font: ui.Font.sized(14.0, MONO) })
+priv fn plus_or_minus(mut v: ui.View<Msg>, look: Look, t: Tab, minus: bool, y: f32) {
+    let _ = v.paint_text(if minus { "−" } else { "+" }, ui.PaintText { at: ui.Rect { x: t.gutter() - 15.0, y, w: 14.0, h: CODE_ROW }, color: look.ink(if minus { GONE } else { ADDED }), font: ui.Font.sized(14.0, MONO) })
 }
 
 /// A line under the part of line `n` between its bytes `p` and `q`, in each of its rows in sight.

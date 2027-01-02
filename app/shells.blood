@@ -81,6 +81,8 @@ pub struct Shells {
     pub typing: bool = false
     /// Work for the thread with the programs.
     pub asks: Vec<ShellAsk> = []
+    /// The colours they have at the moment.
+    look: Hues = Hues {}
 }
 
 pub const SHELL_HEAD: f32 = 34.0
@@ -114,9 +116,10 @@ fn shell_metrics() -> ui.terminal.CellMetrics {
     ui.terminal.CellMetrics { cell_w: SHELL_PT * 0.6, cell_h: SHELL_ROW, ascent: 13.0, descent: 3.4, pad_x: 14.0, pad_y: 4.0, scale_factor: 1.0 }
 }
 /// The colours of the rest of the window; the sixteen of the terminal are Blood's own, but for the greys.
-priv fn shell_theme() -> ui.terminal.Theme {
+priv fn shell_theme(d: Dye) -> ui.terminal.Theme {
     let t = ui.terminal.Theme.dark()
-    for (rgb, to) in [(BACK, 0u64), (TEXT, 1), (BRIGHT, 2), (BLOOD, 3)] {
+    for (was, to) in [(BACK, 0u64), (TEXT, 1), (BRIGHT, 2), (BLOOD, 3)] {
+        let rgb = d.of(was)
         let (r, g, b) = (((rgb >> 16) & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8())
         let c = t.bg
         c.r = r
@@ -134,6 +137,14 @@ priv fn shell_theme() -> ui.terminal.Theme {
     }
     t.selection_alpha = 0.45
     t
+}
+
+/// After every message: another look was chosen, here or in another window, and the terminals that there are take it on.
+fn State.tend_shells(mut s: State) {
+    if s.shells.look == s.hues() { return }
+    s.shells.look = s.hues()
+    let d = Dye.new(s.shells.look)
+    for i in 0..s.shells.all.len() { s.shells.all[i].pane.set_custom_theme(shell_theme(d), .Dark) }
 }
 
 fn State.on_shell(mut s: State, move m: ShellMsg, mut c: ui.Cmds<Msg>) {
@@ -238,7 +249,7 @@ priv fn State.start_shell(mut s: State) {
     let size = m.grid_for(w, h)
     let pane = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
     pane.set_metrics(m, SHELL_PT)
-    pane.set_custom_theme(shell_theme(), .Dark)
+    pane.set_custom_theme(shell_theme(Dye.new(s.hues())), .Dark)
     pane.mono_face = MONO
     pane.bold_face = MONO
     pane.italic_face = MONO

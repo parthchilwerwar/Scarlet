@@ -77,7 +77,7 @@ priv fn choice_rows(mut v: ui.View<Msg>, look: Look, cs: Vec<PleaWay>, room: f32
     let out: Vec<(u64, u64)> = []
     let (from, x) = (0u64, 0.0f32)
     for i in 0..cs.len() {
-        let w = std.f32.min(wide(mut v, look, cs[i].name, type_of(13.0, HALF, TEXT), cs[i].as_is) + 30.0, room)
+        let w = std.f32.min(wide(mut v, look, cs[i].name, look.type_of(13.0, HALF, TEXT), cs[i].as_is) + 30.0, room)
         if x > 0.0 && x + w > room {
             out.push((from, i))
             from = i
@@ -97,17 +97,17 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let p = card_plan(mut v, look, s, w)
     let room = w - 24.0 - 24.0
     v.col("card-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
-        v.col("card", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(BLOOD, 0.6)) }) }) { v =>
+        v.col("card", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(look.ink(RAISED)), border_w: 1.0, border: .Some(look.ink(BLOOD, 0.6)) }) }) { v =>
             v.row("head", ui.Box { h: px(22.0), gap: 8.0, align: .Center }) { v =>
                 sign(mut v, look, "i", c.sign, 16.0, 14.0, AMBER)
-                line(mut v, look, "t", look.said_of(c.title, c.theirs), px(room - 26.0), type_of(13.0, HALF, TEXT), AS_IS)
+                line(mut v, look, "t", look.said_of(c.title, c.theirs), px(room - 26.0), look.type_of(13.0, HALF, TEXT), AS_IS)
             }
             if !k.rows.is_empty() {
                 let hidden = s.card_hides()
                 let n = k.rows.len() - hidden
                 gap(mut v, "g", 4.0)
-                v.stack("code", ui.Box { h: px(cut_h(k.rows.len(), hidden, CARD_CODE_ROW) + 14.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
-                    for i in 0..n { exact_row(mut v, c.code[k.rows[i].0..k.rows[i].1], 10.0, 7.0 + i.to_f32() * CARD_CODE_ROW, room - 20.0, CARD_CODE_ROW, TEXT) }
+                v.stack("code", ui.Box { h: px(cut_h(k.rows.len(), hidden, CARD_CODE_ROW) + 14.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(look.ink(BACK)), clip_children: true }) }) { v =>
+                    for i in 0..n { exact_row(mut v, look, c.code[k.rows[i].0..k.rows[i].1], 10.0, 7.0 + i.to_f32() * CARD_CODE_ROW, room - 20.0, CARD_CODE_ROW, TEXT) }
                     if hidden > 0 { note_more(mut v, look, more_rows(hidden), 10.0, 7.0 + n.to_f32() * CARD_CODE_ROW, room) }
                     v.describe(0u8, "${c.code[0..k.rows[n - 1].1]}${if hidden > 0 { "\n${look.said(more_rows(hidden))}" } else { "" }}")
                 }
@@ -116,7 +116,7 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             if !p.words.is_empty() {
                 let n = p.words.len() - p.words_hidden
                 v.stack("words", ui.Box { h: px(cut_h(p.words.len(), p.words_hidden, CARD_WORDS_ROW) + 6.0) }) { v =>
-                    for i in 0..n { let _ = v.paint_text(p.said[p.words[i].0..p.words[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: ink(DIM), font: card_words_font() }) }
+                    for i in 0..n { let _ = v.paint_text(p.said[p.words[i].0..p.words[i].1], ui.PaintText { at: ui.Rect { x: 0.0, y: 2.0 + i.to_f32() * CARD_WORDS_ROW, w: room + 8.0, h: CARD_WORDS_ROW }, color: look.ink(DIM), font: card_words_font() }) }
                     if p.words_hidden > 0 { note_more(mut v, look, more_rows(p.words_hidden), 0.0, 2.0 + n.to_f32() * CARD_WORDS_ROW, room) }
                     holds(mut v, p.said)
                 }
@@ -138,14 +138,14 @@ fn draw_plea(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     }
 }
 priv fn note_more(mut v: ui.View<Msg>, look: Look, words: str, x: f32, y: f32, room: f32) {
-    let _ = v.paint_text(look.said(words), ui.PaintText { at: ui.Rect { x, y, w: room, h: MORE_ROW }, color: ink(AMBER), font: card_words_font() })
+    let _ = v.paint_text(look.said(words), ui.PaintText { at: ui.Rect { x, y, w: room, h: MORE_ROW }, color: look.ink(AMBER), font: card_words_font() })
 }
 priv fn more_rows(n: u64) -> str { "and ${agent.count_of(n, "more line")}" }
 
 /// A row of something that is shown letter for letter. Letters of scripts that run from right to left turn round what stands between
 /// them, and the font a letter comes from can be wider than ours: so each such run stands by itself, in the order in which it is
 /// read, and everything gets smaller rather than being cut off.
-fn exact_row(mut v: ui.View<Msg>, words: str, x: f32, y: f32, room: f32, h: f32, rgb: u32) {
+fn exact_row(mut v: ui.View<Msg>, look: Look, words: str, x: f32, y: f32, room: f32, h: f32, rgb: u32) {
     let row = words.replace("\t", "    ")
     let end = row.len()
     while end > 0 && row.byte(end - 1) == ' ' { end -= 1 }
@@ -161,7 +161,7 @@ fn exact_row(mut v: ui.View<Msg>, words: str, x: f32, y: f32, room: f32, h: f32,
     let k = if all > room + 1.0 { room / all } else { 1.0 }
     let at = x
     for i in 0..parts.len() {
-        let _ = v.paint_text(row[parts[i].0..parts[i].1], ui.PaintText { at: ui.Rect { x: at, y, w: wides[i] * k + 8.0, h }, color: ink(rgb), font: ui.Font.sized(12.5 * k, MONO) })
+        let _ = v.paint_text(row[parts[i].0..parts[i].1], ui.PaintText { at: ui.Rect { x: at, y, w: wides[i] * k + 8.0, h }, color: look.ink(rgb), font: ui.Font.sized(12.5 * k, MONO) })
         at += wides[i] * k
     }
 }

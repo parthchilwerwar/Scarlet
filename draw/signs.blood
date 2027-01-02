@@ -5,12 +5,12 @@ namespace scarlet
 @derive(Copy, Eq, Hash, Show)
 pub enum Sign {
     File, Folder, FolderOpen, Search, Close, Plus, ChevronRight, ChevronDown, ChevronUp, Send, Stop, Check, Undo, Terminal
-    Branch, Settings, Warning, PanelLeft, PanelRight, Copy, Trash, Pencil, Refresh, Spark, At, Info, Code, Command, History, Minus, Wrong, Remark, Pin, Gauge, Down
+    Branch, Settings, Warning, PanelLeft, PanelRight, Copy, Trash, Pencil, Refresh, Spark, At, Info, Code, Command, History, Minus, Wrong, Remark, Pin, Gauge, Down, Drop
 }
 
-pub const SIGNS: [Sign; 35] = [
+pub const SIGNS: [Sign; 36] = [
     .File, .Folder, .FolderOpen, .Search, .Close, .Plus, .ChevronRight, .ChevronDown, .ChevronUp, .Send, .Stop, .Check, .Undo, .Terminal,
-    .Branch, .Settings, .Warning, .PanelLeft, .PanelRight, .Copy, .Trash, .Pencil, .Refresh, .Spark, .At, .Info, .Code, .Command, .History, .Minus, .Wrong, .Remark, .Pin, .Gauge, .Down,
+    .Branch, .Settings, .Warning, .PanelLeft, .PanelRight, .Copy, .Trash, .Pencil, .Refresh, .Spark, .At, .Info, .Code, .Command, .History, .Minus, .Wrong, .Remark, .Pin, .Gauge, .Down, .Drop,
 ]
 
 priv fn Sign.lines(x: Sign) -> str {
@@ -50,18 +50,22 @@ priv fn Sign.lines(x: Sign) -> str {
         .Gauge => "<path d='M2.6 12.4a6.4 6.4 0 1 1 10.8 0M8 9.6l3-3.4'/>"
         .Pin => "<path d='M5.6 2.2h4.8M6.4 2.2v4.2L4.2 8.8v1h7.6v-1L9.6 6.4V2.2M8 9.8v4'/>"
         .Command => "<path d='M3 5h10M3 8h10M3 11h6'/>"
+        .Drop => "<path d='M8 1.9c2.5 3 4.3 5.2 4.3 7.7a4.3 4.3 0 0 1-8.6 0C3.7 7.1 5.5 4.9 8 1.9z'/><path d='M6 10a2.1 2.1 0 0 0 2 1.9'/>"
     }
 }
 
 /// What is drawn once and then shown as a picture.
 @derive(Copy, Eq, Hash)
 enum Want {
-    /// A sign as it is needed: its colour, and how many pixels it takes.
+    /// A sign as it is needed: its colour as it is written in the program, and how many pixels it takes.
     Sign { sign: Sign, rgb: u32, side: u32 }
     /// A strip of the light behind the editor, so many pixels high.
     Light(u32)
     /// One colour, to be stretched over an area.
     Flat(u32)
+    /// A look in small, to choose it by, and all the colours there are in a row. These two are the same in every look.
+    Swatch { hues: Hues, w: u32, h: u32 }
+    Wheel { w: u32, h: u32 }
 }
 
 /// The pictures that have been drawn, and those a frame asked for in vain.
@@ -80,22 +84,36 @@ fn Signs.get(x: Signs, w: Want) -> ui.ImageId {
     x.wanted.with { mut all => if !all.contains(w) { all.push(w) } }
     ui.ImageId.none()
 }
-/// Draws what the last frame missed; true when there was something, so that the frame is drawn again.
-fn Signs.fill(mut x: Signs, mut w: ui.Window) -> bool needs { ui.WindowHost } {
-    let missed = x.wanted.with { mut all => std.mem.replace(mut all, []) }
-    for m in missed { 
-        let (wide_, high, rgba) = match m {
-            .Sign { sign, rgb, side } => (side.to_u64(), side.to_u64(), draw_sign(sign, rgb, side))
-            .Light(high) => (STRIP, high.to_u64(), light_strip(high))
-            .Flat(rgb) => {
-                let dab: Vec<u8> = []
-                for _ in 0..DAB * DAB { for b in [(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255] { dab.push(b.to_u8()) } }
-                (DAB, DAB, dab)
-            }
+/// What one of them looks like in this look: so many pixels wide and high, and the pixels.
+priv fn Want.drawn(x: Want, d: Dye) -> (u64, u64, Vec<u8>) {
+    match x {
+        .Sign { sign, rgb, side } => (side.to_u64(), side.to_u64(), draw_sign(sign, d.of(rgb), side))
+        .Light(high) => (STRIP, high.to_u64(), light_strip(high, d))
+        .Flat(was) => {
+            let rgb = d.of(was)
+            let dab: Vec<u8> = []
+            for _ in 0..DAB * DAB { for b in [(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255] { dab.push(b.to_u8()) } }
+            (DAB, DAB, dab)
         }
-        x.all.insert(m, w.upload_image(rgba, wide_, high))
+        .Swatch { hues, w, h } => (w.to_u64(), h.to_u64(), swatch(hues, w, h))
+        .Wheel { w, h } => (w.to_u64(), h.to_u64(), wheel(w, h))
     }
-    !missed.is_empty()
+}
+/// Draws what the last frame missed; true when there was something, so that the frame is drawn again. After another look was chosen it draws
+/// everything anew, each in the place of the one before, so that no frame is without them.
+fn Look.fill(mut l: Look, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let missed = l.signs.wanted.with { mut all => std.mem.replace(mut all, []) }
+    if l.stale { for (k, id) in l.signs.all.entries() {
+        if k is .Swatch { .. } | .Wheel { .. } { continue }
+        let (wide_, high, rgba) = k.drawn(l.dye)
+        l.signs.all.insert(k, w.replace_image(id, rgba, wide_, high))
+    } }
+    let again = std.mem.replace(mut l.stale, false) || !missed.is_empty()
+    for m in missed {
+        let (wide_, high, rgba) = m.drawn(l.dye)
+        l.signs.all.insert(m, w.upload_image(rgba, wide_, high))
+    }
+    again
 }
 
 fn draw_sign(sign: Sign, rgb: u32, side: u32) -> Vec<u8> {

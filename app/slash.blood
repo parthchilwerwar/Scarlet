@@ -37,6 +37,7 @@ fn State.own_slashes(s: State) -> Vec<Slash> {
     out.push(Slash { name: "chats", about: "Earlier chats of this folder", also: ["resume", "history", "continue"] })
     out.push(Slash { name: "sent", about: "Shows all that goes out" })
     out.push(Slash { name: "command", hint: "name", about: "Makes a command of your own", also: ["commands"] })
+    out.push(Slash { name: "theme", hint: "name", about: "Chooses the colours", also: ["colours", "colors", "themes"] })
     out.push(Slash { name: "settings", about: "Opens the settings", also: ["config"] })
     out.push(Slash { name: "help", about: "All commands and keys" })
     out
@@ -154,11 +155,29 @@ fn State.run_slash(mut s: State, name: str, args: str, mut c: ui.Cmds<Msg>) -> b
             let low = args.lower()
             on(mut s, .Slash(if s.deeds.all.any({ x => x.name == low }) { .Edit(low) } else { .New(low) }), mut c)
         }
+        "theme" => s.slash_theme(args, mut c)
         "settings" => on(mut s, .Settings(.Open), mut c)
         "help" => s.read_words("Commands and keys", s.help_words())
         _ => return false
     }
     true
+}
+/// Alone it opens the page where all of them are seen.
+priv fn State.slash_theme(mut s: State, args: str, mut c: ui.Cmds<Msg>) {
+    if args.is_empty() {
+        on(mut s, .Settings(.Show(.Look)), mut c)
+        return
+    }
+    // In the language of the window or in ours.
+    let (ours, here): (Vec<str>, Vec<str>) = ([], [])
+    for (_, name, _) in LOOKS {
+        ours.push(name.clone())
+        here.push(s.said(name))
+    }
+    let i = meant(args, here) ?? meant(args, ours) ?? LOOKS.len()
+    if i < LOOKS.len() { on(mut s, .Look(.Choose(LOOKS[i].0.clone())), mut c) } else {
+        s.tell("No colours are called “$args”", "There are ${std.text.join(here, ", ")}.", [args.clone()])
+    }
 }
 /// The one thing of `all` that is meant by `name`: written out, or the only one that begins so, or that has it somewhere.
 priv fn meant(name: str, all: Vec<str>) -> Option<u64> {

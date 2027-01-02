@@ -18,9 +18,9 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
             }
             if right > 0.0 { draw_agent(mut v, look, s, right) }
         }
-        if left > 0.0 { draw_edge(mut v, s, .Files, left) }
-        if right > 0.0 { draw_edge(mut v, s, .Agent, s.w - right) }
-        if s.foot_h() > 0.0 { draw_foot_edge(mut v, s, left) }
+        if left > 0.0 { draw_edge(mut v, look, s, .Files, left) }
+        if right > 0.0 { draw_edge(mut v, look, s, .Agent, s.w - right) }
+        if s.foot_h() > 0.0 { draw_foot_edge(mut v, look, s, left) }
         if s.find is .Some(f) { if s.has_tab() { draw_find(mut v, look, s, f) } }
         if s.has_tab() {
             draw_state(mut v, look, s, s.tabs[s.at])
@@ -52,12 +52,12 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
 }
 
 /// Where a panel is pulled wider: a strip of ten points over its edge, with a line that lights up.
-priv fn draw_edge(mut v: ui.View<Msg>, s: State, side: Side, x: f32) {
+priv fn draw_edge(mut v: ui.View<Msg>, look: Look, s: State, side: Side, x: f32) {
     let hot = s.edge == .Some(side) || s.held == .Some(side)
     v.row(if side is .Files { "edge-files" } else { "edge-agent" }, ui.Box { w: px(x + 5.0), h: .Fill, pad: ui.Insets { left: x - 5.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
         v.row("grip", ui.Box { w: px(10.0), h: .Fill, justify: .Center, style: v.style(ui.Style { bg: .Some(clear()), blocks_input: true }) }) { v =>
             v.decorative()
-            v.rect("l", ui.Box { w: px(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(if hot { ink(BLOOD, 0.8) } else { clear() }) }) })
+            v.rect("l", ui.Box { w: px(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(if hot { look.ink(BLOOD, 0.8) } else { clear() }) }) })
         }
         v.on_input { move e => match e.kind {
             .Down { button: .Left, .. } => .Send(.EdgeHold(.Some(side)))
@@ -70,13 +70,13 @@ priv fn draw_edge(mut v: ui.View<Msg>, s: State, side: Side, x: f32) {
 }
 
 /// The same over the terminals: they are pulled higher.
-priv fn draw_foot_edge(mut v: ui.View<Msg>, s: State, left: f32) {
+priv fn draw_foot_edge(mut v: ui.View<Msg>, look: Look, s: State, left: f32) {
     let hot = s.edge == .Some(.Foot) || s.held == .Some(.Foot)
     let y = s.floor()
     v.col("edge-foot", ui.Box { w: px(left + s.mid_w()), h: px(y + 4.0), pad: ui.Insets { left: left + 5.0, top: y - 4.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
         v.col("grip", ui.Box { h: px(8.0), justify: .Center, style: v.style(ui.Style { bg: .Some(clear()), blocks_input: true }) }) { v =>
             v.decorative()
-            v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { bg: .Some(if hot { ink(BLOOD, 0.8) } else { clear() }) }) })
+            v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { bg: .Some(if hot { look.ink(BLOOD, 0.8) } else { clear() }) }) })
         }
         v.on_input { move e => match e.kind {
             .Down { button: .Left, .. } => .Send(.EdgeHold(.Some(.Foot)))
@@ -177,12 +177,12 @@ priv fn draw_tab(mut v: ui.View<Msg>, look: Look, s: State, p: Strip, i: u64) {
         } }
         v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
             sign(mut v, look, "i", if t.gone || t.clash.is_some() { .Warning } else if t.fate is .Goes { .Trash } else if t.is_proposed() { .Spark } else { .File }, 16.0, 14.0, if t.gone || t.clash.is_some() { AMBER } else if on { TEXT } else { FAINT })
-            line(mut v, look, "n", t.name, .Fill, type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), AS_IS)
+            line(mut v, look, "n", t.name, .Fill, look.type_of(13.0, if on { MEDIUM } else { REGULAR }, if on { TEXT } else { DIM }), AS_IS)
             v.stack("x", ui.Box { w: px(22.0), h: px(22.0) }) { v =>
                 if hot || !t.is_unsaved() {
                     if hot || on { icon(mut v, look, "c", .Close, "Close tab", .Files(.CloseTab(id)), 22.0, 12.0) }
                 } else {
-                    v.col("d", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) }) }
+                    v.col("d", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink(BRIGHT)) }) }) }
                 }
             }
         }
@@ -215,7 +215,7 @@ priv struct StatusBar {
 }
 /// How wide all of it is.
 priv fn StatusBar.takes(b: StatusBar, mut v: ui.View<Msg>, look: Look, s: State, t: Tab) -> f32 {
-    let (st, strong) = (type_of(12.0, REGULAR, FAINT), type_of(12.0, MEDIUM, FAINT))
+    let (st, strong) = (look.type_of(12.0, REGULAR, FAINT), look.type_of(12.0, MEDIUM, FAINT))
     // With the space between what is left and what is right.
     let all = 14.0 + branch_w(mut v, look, s, b.name, b.apart)
     for x in [b.at.clone(), b.cursors.clone(), b.many.clone(), b.indent.clone(), b.ends.clone(), b.speed.clone(), if t.doc.locked { "Read-only" } else { "" }] { if !x.is_empty() { all += 14.0 + wide(mut v, look, x, st) } }
@@ -274,19 +274,19 @@ priv fn fit_bar(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) -> StatusBar 
 
 priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
     v.row("status", ui.Box { h: px(STATUS_H), gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
-        let st = type_of(12.0, REGULAR, FAINT)
+        let st = look.type_of(12.0, REGULAR, FAINT)
         if s.has_tab() && (s.tabs[s.at].page is .Text | .Large(_)) {
             let t = s.tabs[s.at]
             let b = fit_bar(mut v, look, s, t)
             draw_branch(mut v, look, s, b.name)
             draw_apart(mut v, look, s, b.apart)
             if !b.at.is_empty() { draw_position(mut v, look, b.at) }
-            if !b.cursors.is_empty() { word(mut v, look, "cursors", b.cursors, type_of(12.0, REGULAR, DIM)) }
+            if !b.cursors.is_empty() { word(mut v, look, "cursors", b.cursors, look.type_of(12.0, REGULAR, DIM)) }
             if !b.many.is_empty() { word(mut v, look, "many", b.many, st) }
             draw_counted(mut v, look, t)
             v.space()
             if b.marks { draw_marked(mut v, look, t) }
-            if t.doc.locked { word(mut v, look, "locked", "Read-only", type_of(12.0, REGULAR, AMBER)) }
+            if t.doc.locked { word(mut v, look, "locked", "Read-only", look.type_of(12.0, REGULAR, AMBER)) }
             if !b.indent.is_empty() { word(mut v, look, "indent", b.indent, st) }
             if !b.ends.is_empty() { word(mut v, look, "ends", b.ends, st) }
             if b.coding { draw_coding(mut v, look, s, t) }
@@ -305,7 +305,7 @@ priv fn draw_status(mut v: ui.View<Msg>, look: Look, s: State) {
 priv fn draw_speed(mut v: ui.View<Msg>, look: Look, words: str) {
     if words.is_empty() { return }
     let hot = v.hover_within(v.scope_id().child("speed"))
-    word(mut v, look, "speed", words, type_of(12.0, REGULAR, FAINT))
+    word(mut v, look, "speed", words, look.type_of(12.0, REGULAR, FAINT))
     tip(mut v, SPEED_TIP, hot)
 }
 

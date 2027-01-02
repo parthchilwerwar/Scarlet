@@ -36,7 +36,7 @@ fn guest_choices(s: State) -> Vec<Choice> {
 
 /// Who answers and how freely, side by side in `room`.
 fn draw_guest_choosers(mut v: ui.View<Msg>, look: Look, s: State, room: f32) {
-    let st = type_of(12.0, MEDIUM, DIM)
+    let st = look.type_of(12.0, MEDIUM, DIM)
     // Two words are too many here; the title has all of it.
     let whole = s.guest_called()
     let name = if whole == "Claude Code" { "Claude" } else { whole.clone() }
@@ -72,7 +72,7 @@ fn draw_guest_size(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let cost = if s.guest.cost.is_empty() || (s.chat.talk.guest == "claude" && !s.guest.through.is_empty()) { "" } else { ", ${s.guest.cost}" }
     v.row("size", ui.Box { h: px(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(white(0.05)) }) }) { v =>
         v.on_click(.Chat(.Show))
-        line(mut v, look, "t", "${look.about("{}, by its own rules", s.guest_called())}$full$cost", px(w - 34.0), type_of(11.5, REGULAR, FAINT), AS_IS)
+        line(mut v, look, "t", "${look.about("{}, by its own rules", s.guest_called())}$full$cost", px(w - 34.0), look.type_of(11.5, REGULAR, FAINT), AS_IS)
     }
     tip(mut v, if full.is_empty() { "See what is sent" } else { "See what is sent. The numbers are tokens in its memory." }, v.hover_within(v.scope_id().child("size")))
 }
@@ -105,13 +105,13 @@ fn draw_guest_plan(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let n = std.num.min(rows.len(), PLAN_ROWS)
     let first = std.num.min(if done > 1 { done - 1 } else { 0 }, rows.len() - n)
     v.col("plan-out", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v =>
-        v.col("plan", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(RAISED)) }) }) { v =>
-            v.row("head", ui.Box { h: px(34.0), gap: 8.0, align: .Center }) { v => line(mut v, look, "t", "Its plan, $done of ${rows.len()} done", .Fill, type_of(12.5, HALF, TEXT)) }
+        v.col("plan", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(look.ink(RAISED)) }) }) { v =>
+            v.row("head", ui.Box { h: px(34.0), gap: 8.0, align: .Center }) { v => line(mut v, look, "t", "Its plan, $done of ${rows.len()} done", .Fill, look.type_of(12.5, HALF, TEXT)) }
             for i in first..first + n {
                 let r = rows[i]
                 v.row_ix(i, ui.Box { h: px(PLAN_ROW), gap: 8.0, align: .Center }) { v =>
                     if r.state == 0 { v.spacer("i", px(16.0), px(16.0)) } else { sign(mut v, look, "i", if r.state == 2 { .Check } else { .ChevronRight }, 16.0, 12.0, if r.state == 2 { ADDED } else { TEXT }) }
-                    line(mut v, look, "t", r.words, px(w - 72.0), type_of(12.5, if r.state == 1 { MEDIUM } else { REGULAR }, if r.state == 1 { TEXT } else if r.state == 2 { FAINT } else { DIM }), AS_IS)
+                    line(mut v, look, "t", r.words, px(w - 72.0), look.type_of(12.5, if r.state == 1 { MEDIUM } else { REGULAR }, if r.state == 1 { TEXT } else if r.state == 2 { FAINT } else { DIM }), AS_IS)
                 }
             }
         }
@@ -123,10 +123,10 @@ const OWN_W: f32 = 460.0
 fn draw_own_guest(mut v: ui.View<Msg>, look: Look, s: State, x: str) {
     behind(mut v, look, 0.6, "under-own")
     let w = std.f32.min(OWN_W, s.w - 40.0)
-    float(mut v, "own", std.f32.round((s.w - w) * 0.5), std.f32.round(s.h * 0.28), w, 212.0) { v =>
+    float(mut v, look, "own", std.f32.round((s.w - w) * 0.5), std.f32.round(s.h * 0.28), w, 212.0) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(20.0) }) { v =>
             title(mut v, look, "t", "Another agent", .Fill, FORM_PT)
-            lines(mut v, look, "w", "Any program that speaks the Agent Client Protocol can answer here. Type the command that starts it, as in a terminal.", type_of(13.0, REGULAR, DIM))
+            lines(mut v, look, "w", "Any program that speaks the Agent Client Protocol can answer here. Type the command that starts it, as in a terminal.", look.type_of(13.0, REGULAR, DIM))
             field(mut v, look, "q", "my-agent --acp", x, .Some(.Terminal), { mut v =>
                 v.on_key(.Enter, ui.Mods {}, .Guest(.OwnSave))
                 v.on_key(.Escape, ui.Mods {}, .Close)

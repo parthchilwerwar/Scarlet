@@ -21,12 +21,12 @@ fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
     let (y0, foot, ask, rows) = (pick_y(s), pick_foot(p), pick_ask(p), s.pick_rows(p))
     let room = rows.to_f32() * PICK_ROW
     let h = ask + (if rows > 0 { room + 13.0 } else { 0.0 }) + foot
-    float(mut v, "pick", std.f32.round((s.w - w) * 0.5), y0, w, h) { v =>
+    float(mut v, look, "pick", std.f32.round((s.w - w) * 0.5), y0, w, h) { v =>
         v.col("in", ui.Box { h: .Fill }) { v =>
             v.row("ask", ui.Box { h: px(PICK_ASK), gap: 6.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
                 let (what, hint) = match p.kind { .Files => (Sign.File, look.said("Go to file")), .Commands => (Sign.Command, look.said("Run a command")), .Words => (Sign.Search, look.said("Search in project")), .Branches => (Sign.Branch, look.said("Find a branch, or name a new one")), _ => hint_of_names(look, p) }
                 sign(mut v, look, "i", what, 20.0, 17.0, BLOOD)
-                let spec = ui.FieldSpec { h: px(40.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(ink(if p.text.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 40.0, 16.0), font: ui.Font.sized(16.0, REGULAR) }) }
+                let spec = ui.FieldSpec { h: px(40.0), style: v.style(ui.Style { bg: .Some(clear()), border_w: 0.0, color: .Some(look.ink(if p.text.is_empty() { FAINT } else { TEXT })), caret_ink: .Some(look.ink(BRIGHT)), pad: in_field(6.0, 40.0, 16.0), font: ui.Font.sized(16.0, REGULAR) }) }
                 if p.kind is .Words { v.text_field("f", hint, p.held, spec) { move x => .Pick(.Edit(x)) } } else { v.field("f", hint, p.text, spec) { move t => .Pick(.Text(t)) } }
                 pick_keys(mut v, p)
                 name_keys(mut v, p)
@@ -48,7 +48,7 @@ fn draw_pick(mut v: ui.View<Msg>, look: Look, s: State, p: Picker) {
                 v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Pick(.Roll(dy))) } else { .Pass } }
             }
             if p.swap { draw_swap_foot(mut v, look, s, p) } else if p.kind is .Rename { draw_rename_foot(mut v, look, p, told) } else if !told.is_empty() {
-                v.row("foot", ui.Box { h: px(PICK_FOOT), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { v => line(mut v, look, "t", told, .Fill, type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.reading { AMBER } else { FAINT }), AS_IS) }
+                v.row("foot", ui.Box { h: px(PICK_FOOT), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { v => line(mut v, look, "t", told, .Fill, look.type_of(12.0, REGULAR, if p.items.is_empty() && !p.busy && !p.reading { AMBER } else { FAINT }), AS_IS) }
             }
         }
     }
@@ -98,9 +98,9 @@ priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, 
     let x = p.items[i]
     // An answer that doesn't count yet looks as it does on its card.
     let rests = if x is .Command(name) { s.is_resting(name) } else { false }
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on && rests { white(0.09) } else if on { ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on && rests { white(0.09) } else if on { ink(BLOOD) } else { white(0.07) }) })
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on && rests { white(0.09) } else if on { look.ink(BLOOD, 0.85) } else { clear() }), hover_bg: .Some(if on && rests { white(0.09) } else if on { look.ink(BLOOD) } else { white(0.07) }) })
     let fg = if rests { FAINT } else if on { 0xffffffu32 } else { TEXT }
-    let faint = if on { 0xffd9de } else { FAINT }
+    let faint = if on { PALE } else { FAINT }
     v.row_ix(i, ui.Box { h: px(PICK_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
         v.on_click(.Pick(.TakeAt(i)))
         if p.swap { draw_tick(mut v, look, p, x, on) }
@@ -110,9 +110,9 @@ priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, 
                 place(mut v, look, rel, w - 60.0, fg, faint)
             }
             .Command(name) => {
-                line(mut v, look, "n", if look.foreign && i < p.told.len() { p.told[i] } else { name }, .Fill, type_of(13.5, REGULAR, fg), AS_IS)
+                line(mut v, look, "n", if look.foreign && i < p.told.len() { p.told[i] } else { name }, .Fill, look.type_of(13.5, REGULAR, fg), AS_IS)
                 let k = key_of(name)
-                if !k.is_empty() { word(mut v, look, "k", k, type_of(12.0, MEDIUM, faint)) }
+                if !k.is_empty() { word(mut v, look, "k", k, look.type_of(12.0, MEDIUM, faint)) }
             }
             .Branch(n) => draw_branch_item(mut v, look, s.git.branches[n], w - 24.0, fg, faint)
             .Make(name) => draw_new_branch(mut v, look, s, name, fg, faint)
@@ -122,12 +122,12 @@ priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, 
                 let secret = p.swap && agent.is_secret(p.found[n].rel)
                 place(mut v, look, p.found[n].rel, w - (if p.swap { 128.0 } else { 100.0 }) - (if secret { 130.0 } else { 0.0 }), fg, faint)
                 v.space()
-                if secret { word(mut v, look, "s", "may hold secrets", type_of(12.0, MEDIUM, if on { faint } else { AMBER })) }
-                word(mut v, look, "c", "${p.found[n].places.len()}", type_of(12.0, MEDIUM, faint))
+                if secret { word(mut v, look, "s", "may hold secrets", look.type_of(12.0, MEDIUM, if on { faint } else { AMBER })) }
+                word(mut v, look, "c", "${p.found[n].places.len()}", look.type_of(12.0, MEDIUM, faint))
             }
             .Hit(n, k) => {
                 let h = p.found[n].places[k]
-                v.text_box("l", "${h.line + 1}", px(44.0), px(18.0), v.style(ui.Style { color: .Some(ink(faint)), font: ui.Font.aligned(12.0, MONO, .Right) }))
+                v.text_box("l", "${h.line + 1}", px(44.0), px(18.0), v.style(ui.Style { color: .Some(look.ink(faint)), font: ui.Font.aligned(12.0, MONO, .Right) }))
                 v.stack("p", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
                     v.decorative()
                     if p.swap && p.ticks[n][k] {
@@ -137,9 +137,9 @@ priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, 
                     let font = ui.Font.sized(13.0, MONO)
                     let a = v.measure_text(h.part[0..h.at], font)
                     let z = v.measure_text(h.part[0..h.at + h.len], font)
-                    box(mut v, a - 1.0, 6.0, z - a + 2.0, PICK_ROW - 12.0, if on { white(0.4) } else { ink(AMBER, 0.2) })
+                    box(mut v, a - 1.0, 6.0, z - a + 2.0, PICK_ROW - 12.0, if on { white(0.4) } else { look.ink(AMBER, 0.2) })
                     let at = ui.Rect { x: 0.0, y: 7.0, w: std.f32.max(w - 96.0, 1.0), h: 18.0 }
-                    let _ = v.paint_text(h.part.replace("\t", " "), ui.PaintText { at, color: ink(if on { 0xffffff } else { DIM }), font })
+                    let _ = v.paint_text(h.part.replace("\t", " "), ui.PaintText { at, color: look.ink(if on { 0xffffff } else { DIM }), font })
                 }
             }
         }
@@ -155,9 +155,9 @@ priv fn draw_item(mut v: ui.View<Msg>, look: Look, s: State, p: Picker, i: u64, 
 
 /// A file: its name, and where it is.
 priv fn place(mut v: ui.View<Msg>, look: Look, rel: str, room: f32, fg: u32, faint: u32) {
-    let name = type_of(13.5, MEDIUM, fg)
+    let name = look.type_of(13.5, MEDIUM, fg)
     let w = std.f32.min(wide(mut v, look, project.name_of(rel), name, AS_IS), room)
     line(mut v, look, "n", project.name_of(rel), px(w), name, AS_IS)
     let dir = project.folder_of(rel)
-    if !dir.is_empty() && room - w > 40.0 { line(mut v, look, "d", dir, px(std.f32.min(wide(mut v, look, dir, type_of(12.5, REGULAR, faint), AS_IS), room - w)), type_of(12.5, REGULAR, faint), AS_IS) }
+    if !dir.is_empty() && room - w > 40.0 { line(mut v, look, "d", dir, px(std.f32.min(wide(mut v, look, dir, look.type_of(12.5, REGULAR, faint), AS_IS), room - w)), look.type_of(12.5, REGULAR, faint), AS_IS) }
 }

@@ -1,0 +1,183 @@
+/// The colours of the window. All of them were chosen for Blood, the red look, and stand as they are in `draw/`. Another look turns what is red or
+/// tinted to another hue and leaves it exactly as bright as it was: whatever can be read in one look can be read in all of them. What has a meaning
+/// of its own (what came in, what went out, warnings, errors) keeps its colour, and so does plain white.
+namespace scarlet
+
+/// The light at the top and what it fades into, in degrees on the wheel of colours, and how strong all colours are, in percent.
+@derive(Copy, Eq, Hash, Show)
+pub struct Hues { pub top: u32 = RED, pub low: u32 = RED, pub much: u32 = 100 }
+/// Where Blood stands on the wheel.
+const RED: u32 = 20
+pub fn Hues.is_blood(h: Hues) -> bool { h == (Hues {}) }
+
+/// The looks there are: the word in the settings, the name on the screen, and the colours. The first one is how Scarlet was born.
+pub const LOOKS: [(str, str, Hues); 12] = [
+    ("", "Blood", Hues {})
+    ("ember", "Ember", Hues { top: 48, low: 14 })
+    ("sunset", "Sunset", Hues { top: 52, low: 350 })
+    ("gold", "Gold", Hues { top: 84, low: 62 })
+    ("emerald", "Emerald", Hues { top: 158, low: 170 })
+    ("aurora", "Aurora", Hues { top: 166, low: 300 })
+    ("lagoon", "Lagoon", Hues { top: 198, low: 158 })
+    ("blue", "Blue", Hues { top: 262, low: 258 })
+    ("nebula", "Nebula", Hues { top: 310, low: 250 })
+    ("violet", "Violet", Hues { top: 298, low: 292 })
+    ("rose", "Rose", Hues { top: 354, low: 330 })
+    ("graphite", "Graphite", Hues { top: 262, low: 262, much: 8 })
+]
+/// The person's own look in the settings: "own 210 300".
+const OWN: str = "own "
+fn own_look(top: u32, low: u32) -> str { "$OWN${top % 360} ${low % 360}" }
+/// The colours of a look by its word. One that nobody knows is Blood.
+pub fn hues_of(look: str) -> Hues {
+    for (id, _, h) in LOOKS { if id == look { return h } }
+    if !look.starts_with(OWN) { return Hues {} }
+    let two: Vec<u32> = []
+    for x in look[OWN.len()..].clone().split(" ") {
+        let n = std.num.parse_u64(x) ?? 360
+        if n >= 360 { return Hues {} }
+        two.push(n.to_u32())
+    }
+    if two.len() == 2 { Hues { top: two[0], low: two[1] } } else { Hues {} }
+}
+/// What a look is called, in our words.
+pub fn look_name(look: str) -> str {
+    for (id, name, _) in LOOKS { if id == look { return name.clone() } }
+    if hues_of(look).is_blood() { LOOKS[0].1.clone() } else { "Your own" }
+}
+pub fn State.hues(s: State) -> Hues { hues_of(s.settings.prefs.look) }
+
+pub enum LookMsg {
+    /// One of `LOOKS`, by its word.
+    Choose(str)
+    /// The person presses on the wheel of the first or the second colour, moves there, and lets go.
+    Hold { second: bool, deg: u32 }
+    Pull { deg: u32 }
+    Let
+    /// So many degrees further, by a key.
+    Turn { second: bool, by: i32 }
+}
+fn State.on_look(mut s: State, m: LookMsg) {
+    match m {
+        .Choose(id) => s.wears(id, true)
+        .Hold { second, deg } => {
+            s.hue_held = .Some(second)
+            s.hue_to(second, deg, false)
+        }
+        .Pull { deg } => if s.hue_held is .Some(second) { s.hue_to(second, deg, false) }
+        // Only now it is written down.
+        .Let => if std.mem.take(mut s.hue_held).is_some() { s.keep_settings() }
+        .Turn { second, by } => {
+            let h = s.hues()
+            s.hue_to(second, ((if second { h.low } else { h.top }).to_i32() + by + 360).to_u32(), true)
+        }
+    }
+}
+/// One of the two colours of the person's own look. The other one stays as it is at the moment, in whatever look.
+priv fn State.hue_to(mut s: State, second: bool, deg: u32, keep: bool) {
+    let h = s.hues()
+    s.wears(if second { own_look(h.top, deg) } else { own_look(deg, h.low) }, keep)
+}
+priv fn State.wears(mut s: State, look: str, keep: bool) {
+    if look != s.settings.prefs.look { s.settings.prefs = Prefs { look: look.clone(), ..s.settings.prefs.clone() } } else if !keep { return }
+    if keep { s.keep_settings() }
+}
+/// The look that comes after this one in the list, for the command that changes it without the page.
+fn State.next_look(s: State) -> str {
+    for i in 0..LOOKS.len() { if LOOKS[i].0 == s.settings.prefs.look { return LOOKS[(i + 1) % LOOKS.len()].0.clone() } }
+    LOOKS[0].0.clone()
+}
+
+/// What a colour is for: the window, code, or code that shows the second colour of the look.
+@derive(Copy, Eq)
+enum Wears { Window, Code, Second }
+/// Everything that turns with the look. `hues_tests` finds a colour that is written in `draw/` and stands neither here nor in `KEEPS`.
+const TINTED: [(u32, Wears); 27] = [
+    (BACK, .Window), (SIDE, .Window), (RAISED, .Window), (PILL, .Window), (0x050304, .Window), (0x2b2224, .Window), (0x2e282a, .Window), (0x3a3235, .Window), (0x443c3f, .Window)
+    (TEXT, .Window), (DIM, .Window), (FAINT, .Window), (NUMBERS, .Window), (0x524a4d, .Window), (0x6b6062, .Window), (0x5f5558, .Window), (0x9f9194, .Window)
+    (BLOOD, .Window), (BRIGHT, .Window), (WASH, .Window), (0xb80d24, .Window), (PALE, .Window)
+    // Words of the language, functions, fields; then types and what stands in quotes.
+    (0xff5068, .Code), (0xff8a96, .Code), (0xe6cfd2, .Code), (0xffd7c2, .Second), (0xf2b8a0, .Second)
+]
+/// Code keeps so much of its colours in a look that has hardly any: it is read by them.
+const CODE_LEAST: u32 = 45
+/// Those with a meaning of their own, and black and white.
+const KEEPS: [u32; 10] = [0xffffff, 0x000000, ADDED, GONE, AMBER, GRAVE, 0x9085e9, 0xc98500, 0x3987e5, 0x199e70]
+
+/// The colours of one look, each beside the one that is written in the program. Empty for Blood.
+pub struct Dye {
+    pub hues: Hues = Hues {}
+    /// What the light fades into.
+    pub glow: u32 = WASH
+    /// The second colour where it is seen by itself, as bright as `BRIGHT` is.
+    pub second: u32 = BRIGHT
+    priv of: Map<u32, u32> = Map.new()
+}
+pub fn Dye.new(h: Hues) -> Dye {
+    let d = Dye { hues: h }
+    if h.is_blood() { return d }
+    for (rgb, part) in TINTED { d.of.insert(rgb, turned(rgb, if part is .Second { h.low } else { h.top }, if part is .Window { h.much } else { std.num.max(h.much, CODE_LEAST) })) }
+    d.glow = turned(WASH, h.low, h.much)
+    d.second = turned(BRIGHT, h.low, h.much)
+    d
+}
+/// The colour that stands for this one.
+pub fn Dye.of(d: Dye, rgb: u32) -> u32 { if d.hues.is_blood() { rgb } else { d.of.get_cloned(rgb) ?? rgb } }
+
+// The sums are those of OKLCH, where colours are as far from each other as they look: how light, how strong, and where on the wheel
+// (Björn Ottosson, https://bottosson.github.io/posts/oklab, public domain).
+
+/// Red, green and blue as light. They can be less than 0 or more than 1: then no screen shows that colour.
+priv fn light_of(l: f64, c: f64, deg: f64) -> (f64, f64, f64) {
+    let (a, b) = (c * std.f64.cos(deg * 0.017453292519943295), c * std.f64.sin(deg * 0.017453292519943295))
+    let (x, y, z) = (l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.2914855480 * b)
+    let (x3, y3, z3) = (x * x * x, y * y * y, z * z * z)
+    (4.0767416621 * x3 - 3.3077115913 * y3 + 0.2309699292 * z3, -1.2684380046 * x3 + 2.6097574011 * y3 - 0.3413193965 * z3, -0.0041960863 * x3 - 0.7034186147 * y3 + 1.7076147010 * z3)
+}
+priv fn can_show(x: (f64, f64, f64)) -> bool { ![x.0, x.1, x.2].any({ v => v < -0.0001 || v > 1.0001 }) }
+/// As strong as it was asked for, or as strong as a screen can.
+priv fn shown(l: f64, c: f64, deg: f64) -> (f64, f64, f64) {
+    let x = light_of(l, c, deg)
+    if can_show(x) { return x }
+    let (least, most) = (0.0f64, c)
+    for _ in 0u64..14 {
+        let mid = (least + most) * 0.5
+        if can_show(light_of(l, mid, deg)) { least = mid } else { most = mid }
+    }
+    light_of(l, least, deg)
+}
+/// How bright it is for the eye, as contrast is counted.
+fn bright(x: (f64, f64, f64)) -> f64 { x.0 * 0.2126 + x.1 * 0.7152 + x.2 * 0.0722 }
+priv fn to_light(v: u32) -> f64 { as_light((v & 255).to_f32()) }
+/// One part of a colour, of 255, as light.
+fn as_light(v: f32) -> f64 {
+    let x = v.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+priv fn from_light(v: f64) -> u32 {
+    let x = std.f64.clamp(v, 0.0, 1.0)
+    std.f64.round((if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }) * 255.0).to_u32()
+}
+
+/// Less than that is nearly grey.
+const GREY: f64 = 0.02
+/// `rgb` with its red turned to `to`, as far from it as it was from red, `much` percent as strong, and just as bright.
+fn turned(rgb: u32, to: u32, much: u32) -> u32 {
+    let (r, g, b) = (to_light(rgb >> 16), to_light(rgb >> 8), to_light(rgb))
+    let x = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let y = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let z = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let (a, q) = (1.9779984951 * x - 2.4285922050 * y + 0.4505937099 * z, 0.0259040371 * x + 0.7827717662 * y - 0.8086757660 * z)
+    let was = std.f64.hypot(a, q)
+    let strong = was * much.to_f64() / 100.0
+    // Where a colour that is nearly grey stands on the wheel is chance. Turned by that, the ground of a green look was brown.
+    let deg = to.to_f64() + if was < GREY { 0.0 } else { std.f64.atan2(q, a) * 57.29577951308232 - RED.to_f64() }
+    let want = bright((r, g, b))
+    let (least, most) = (0.0f64, 1.0f64)
+    for _ in 0u64..22 {
+        let mid = (least + most) * 0.5
+        if bright(shown(mid, strong, deg)) < want { least = mid } else { most = mid }
+    }
+    let (r2, g2, b2) = shown((least + most) * 0.5, strong, deg)
+    from_light(r2) << 16 | from_light(g2) << 8 | from_light(b2)
+}

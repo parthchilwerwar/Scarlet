@@ -11,13 +11,13 @@ fn colour_of(k: project.Kind) -> u32 {
 /// A letter behind a file's name, for colours alone say too little; a dot behind a folder's. A conflict has a sign.
 fn draw_kind(mut v: ui.View<Msg>, look: Look, k: project.Kind, dir: bool) {
     if k is .Clash { sign(mut v, look, "k", .Warning, 16.0, 13.0, AMBER) } else if dir {
-        v.col("k", ui.Box { w: px(14.0), h: px(14.0), align: .Center, justify: .Center }) { v => v.rect("d", ui.Box { w: px(5.0), h: px(5.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(colour_of(k), 0.8)) }) }) }
+        v.col("k", ui.Box { w: px(14.0), h: px(14.0), align: .Center, justify: .Center }) { v => v.rect("d", ui.Box { w: px(5.0), h: px(5.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(look.ink(colour_of(k), 0.8)) }) }) }
     } else {
         line(mut v, look, "k", match k {
             .New => "N"
             .Gone => "D"
             _ => "M"
-        }, px(14.0), ui.Style { font: ui.Font.aligned(12.0, MEDIUM, .Center), ..type_of(12.0, MEDIUM, colour_of(k)) }, AS_IS)
+        }, px(14.0), ui.Style { font: ui.Font.aligned(12.0, MEDIUM, .Center), ..look.type_of(12.0, MEDIUM, colour_of(k)) }, AS_IS)
     }
 }
 
@@ -40,11 +40,11 @@ fn draw_branch(mut v: ui.View<Msg>, look: Look, s: State, most: f32) {
         v.on_click(.Git(.Show))
         sign(mut v, look, "i", if clash { .Warning } else { .Branch }, 14.0, 13.0, if clash { AMBER } else if hot { TEXT } else { DIM })
         // A long name gives way.
-        let st = type_of(12.0, MEDIUM, if hot { TEXT } else { DIM })
+        let st = look.type_of(12.0, MEDIUM, if hot { TEXT } else { DIM })
         line(mut v, look, "n", r.branch, px(std.f32.min(wide(mut v, look, r.branch, st, AS_IS), most)), st, AS_IS)
-        if r.halfway is .Some(h) { word(mut v, look, "h", begun(h).0, type_of(12.0, MEDIUM, AMBER)) }
+        if r.halfway is .Some(h) { word(mut v, look, "h", begun(h).0, look.type_of(12.0, MEDIUM, AMBER)) }
         let n = r.changes.len() + r.more
-        if n > 0 { word(mut v, look, "c", "$n", type_of(12.0, REGULAR, FAINT)) }
+        if n > 0 { word(mut v, look, "c", "$n", look.type_of(12.0, REGULAR, FAINT)) }
     }
     tip(mut v, if clash { "Conflicts to settle" } else if s.git.shown && s.files.shown { "Back to the files" } else { "List the changes" }, hot)
 }
@@ -63,7 +63,7 @@ fn draw_marked(mut v: ui.View<Msg>, look: Look, t: Tab) {
 }
 
 /// Beside the numbers: green for new lines, amber for changed ones, and a red minus where lines are gone.
-fn draw_marks(mut v: ui.View<Msg>, t: Tab, h: f32) {
+fn draw_marks(mut v: ui.View<Msg>, look: Look, t: Tab, h: f32) {
     // Compared, the lines have their signs.
     if !t.in_git || t.compared || t.is_proposed() { return }
     let x = t.gutter() - 11.0
@@ -71,10 +71,10 @@ fn draw_marks(mut v: ui.View<Msg>, t: Tab, h: f32) {
         if m.to > m.from {
             let (a, z) = (std.f32.max(t.y_of(m.from), 0.0), std.f32.min(t.foot_of(m.to - 1), h))
             if a >= h { break }
-            if z > a { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: a, w: 3.0, h: z - a }, fill: ink(if m.gone.is_empty() { ADDED } else { AMBER }, 0.85), radius: 1.5 }) }
+            if z > a { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: a, w: 3.0, h: z - a }, fill: look.ink(if m.gone.is_empty() { ADDED } else { AMBER }, 0.85), radius: 1.5 }) }
         } else {
             let y = t.y_of(m.from)
-            if y > 0.0 - CODE_ROW && y < h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 3.0, y: y - 1.0, w: 9.0, h: 2.0 }, fill: ink(GONE), radius: 1.0 }) }
+            if y > 0.0 - CODE_ROW && y < h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 3.0, y: y - 1.0, w: 9.0, h: 2.0 }, fill: look.ink(GONE), radius: 1.0 }) }
         }
     }
 }
@@ -121,7 +121,7 @@ priv fn draw_commit(mut v: ui.View<Msg>, look: Look, s: State, r: project.RepoSt
             pill(mut v, look, "go", label, .Git(.Commit), .Some(.Check), if s.can_commit() { .Main } else { .Resting })
             // Why it can't be pressed.
             let why = if !s.git.busy.is_empty() { "" } else if r.changes.any({ x => x.open == .Some(.Clash) }) { "Conflicts first" } else if n == 0 && r.words.is_empty() { "Nothing staged" } else { "" }
-            line(mut v, look, "why", why, .Fill, type_of(12.0, REGULAR, FAINT))
+            line(mut v, look, "why", why, .Fill, look.type_of(12.0, REGULAR, FAINT))
         }
         draw_title_told(mut v, look, s)
     }
@@ -133,8 +133,8 @@ priv fn draw_part(mut v: ui.View<Msg>, look: Look, part: Part, n: u64, i: u64) {
             .Clash => "Conflicts"
             .Staged => "Staged"
             .Open => "Not staged"
-        }, .Fill, type_of(12.0, HALF, DIM))
-        word(mut v, look, "n", "$n", type_of(12.0, REGULAR, FAINT))
+        }, .Fill, look.type_of(12.0, HALF, DIM))
+        word(mut v, look, "n", "$n", look.type_of(12.0, REGULAR, FAINT))
         if part is .Clash { v.spacer("a", px(24.0), px(1.0)) } else { icon(mut v, look, "a", if part is .Staged { .Minus } else { .Plus }, if part is .Staged { "Unstage all" } else { "Stage all" }, .Git(.PutAll(part is .Open)), 24.0, 12.0) }
     }
     v.describe_label(look.each([match part {
@@ -149,7 +149,7 @@ priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change
     let here = if s.has_tab() { if !s.tabs[s.at].ghost.is_empty() { s.tabs[s.at].ghost == x.rel } else { project.rel_of(s.root, s.tabs[s.at].path) == .Some(x.rel.clone()) } } else { false }
     v.row_ix(i, ui.Box { h: px(TREE_ROW), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 2.0, bottom: 0.0 }, style: row_style(mut v, here) }) { v =>
         v.on_click(.Git(.Open(x.rel.clone())))
-        let st = type_of(13.0, if here { MEDIUM } else { REGULAR }, if here { TEXT } else { DIM })
+        let st = look.type_of(13.0, if here { MEDIUM } else { REGULAR }, if here { TEXT } else { DIM })
         let name = project.name_of(x.rel)
         // Opened, such a file shows no changed line.
         let ends = x.ends && part is .Open
@@ -157,7 +157,7 @@ priv fn draw_change(mut v: ui.View<Msg>, look: Look, s: State, x: project.Change
         let room = s.width_of(.Files) - 16.0 - 12.0 - 14.0 - 24.0 - 18.0
         let w = std.f32.min(wide(mut v, look, name, st, AS_IS), room)
         line(mut v, look, "n", name, px(w), st, AS_IS)
-        line(mut v, look, "d", if room - w > 24.0 { dir } else { "" }, .Fill, type_of(12.0, REGULAR, FAINT), !ends)
+        line(mut v, look, "d", if room - w > 24.0 { dir } else { "" }, .Fill, look.type_of(12.0, REGULAR, FAINT), !ends)
         draw_kind(mut v, look, kind, false)
         let take = !(part is .Staged)
         icon(mut v, look, "a", if take { .Plus } else { .Minus }, if part is .Clash { "Settled: stage it" } else if take { "Stage" } else { "Unstage" }, .Git(.Put { rel: x.rel.clone(), take }), 24.0, 12.0)

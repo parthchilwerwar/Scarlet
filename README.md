@@ -111,6 +111,12 @@ See what changed since the last commit, in the list and in the file. Stage, let 
 
 ![Staged and changed files beside the code](docs/git.png)
 
+### Your colours
+
+Twelve looks, from Blood and Blue to Aurora, Sunset and Nebula, or a gradient of your own. Press **Ctrl+,** and choose **Colours**, or type `/theme aurora`. The light, the buttons and the code change together, and everything stays as easy to read.
+
+![The page where you choose the colours](docs/colours.png)
+
 ### One page for all settings
 
 Press **Ctrl+,**. Choose a service, paste your key, pick a model, press **Test**. The chat then shows what each question costs.
