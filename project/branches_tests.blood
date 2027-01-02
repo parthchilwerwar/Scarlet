@@ -300,6 +300,13 @@ test "what Git has begun is told" {
     }
 }
 
+/// The command line of a process, "" when there is none with this number. A Mac has no /proc.
+priv fn says_of(pid: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return std.sys.Fs.read_text("/proc/$pid/cmdline") ?? "" }
+    let c = std.sys.command("/bin/ps")
+    c.args = ["-o", "command=", "-p", pid.clone()]
+    if std.Result.ok(try std.sys.Process.run_status(c)) is .Some(out) { out.stdout.trim().clone() } else { "nobody knows" }
+}
 test "hooks run and their words are told, something that hangs is stopped, and nobody is asked" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("branches") { dir =>
@@ -314,9 +321,9 @@ test "hooks run and their words are told, something that hangs is stopped, and n
             let t = std.time.Timer.start()
             let got = act_far(p.a(), push, p.env, { => (std.sys.Fs.exists("$dir/pid") ?? false) || t.elapsed_ms() > 60_000 }, { => false })
             assert got == .Err(STOPPED)
-            let hook = "/proc/${std.text.trim(std.sys.Fs.read_text("$dir/pid")?)}/cmdline"
+            let hook = std.text.trim(std.sys.Fs.read_text("$dir/pid")?).clone()
             t = std.time.Timer.start()
-            while (std.sys.Fs.read_text(hook) ?? "") != "" { assert t.elapsed_ms() < 5_000 }
+            while !says_of(hook).is_empty() { assert t.elapsed_ms() < 5_000 }
             // What goes on behind it isn't waited for. It stands in another folder, for on Windows nobody can delete one in which a program stands.
             p.hook("pre-push", "cd /\nsleep 60 &\nexit 0")?
             t = std.time.Timer.start()

@@ -80,6 +80,7 @@ test "changes that wait are said, and nobody is told who doesn't want it" {
 }
 
 test "notify-send gets one of our sentences and no key, and without it nothing happens" {
+    // No other system is told by a program.
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, WinNotice, MacSystem } {
         std.r#test.with_temp_dir("scarlet") { d =>
@@ -108,17 +109,19 @@ priv fn waits_for(path: str, most: u64) -> std.sys.Command {
 }
 
 test "a file is given to the system's own program, or its folder, and one in the project that is called like that program is never started" {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    let mac = std.os.target() is .MacOs
+    let name = if mac { "open" } else { "xdg-open" }
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("scarlet") { d =>
-            let tool = "$d/xdg-open"
+            let tool = "$d/$name"
             std.sys.Fs.write(tool, std.bytes.of_str("#!/bin/sh\nprintf '%s|' \"$$@\" > \"$${0%/*}/new\"\nmv \"$${0%/*}/new\" \"$${0%/*}/called\"\n"))?
             let c = std.sys.command("chmod")
             c.args = ["+x", tool.clone()]
             std.sys.Process.run(c)?
-            let tools = std.sync.Shared.new_mutex(project.Tools { roots: .Some([]), all: [("xdg-open", [tool.clone()])] })
+            let tools = std.sync.Shared.new_mutex(project.Tools { roots: .Some([]), all: [(name.clone(), [tool.clone()])] })
             defer std.sync.Shared.release_mutex(move tools)
-            for (place, given) in [(false, "$d/a b;c.png|"), (true, "$d|")] {
+            for (place, given) in [(false, "$d/a b;c.png|"), (true, if mac { "-R|$d/a b;c.png|" } else { "$d|" })] {
                 show_outside("$d/a b;c.png", place, tools, ["PATH=/usr/bin:/bin"])
                 // Nobody waits for it, so the test does.
                 std.sys.Process.run(waits_for("$d/called", 500))?

@@ -33,6 +33,8 @@ talk_has() { talk | grep -qF -- "$1"; }
 where() { "$hand" "window $pid" 2> /dev/null; }
 # A command to the window by the system: to this one, for there may be two with that name.
 window_() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to $1" 2>&1; }
+# When another one has ended, macOS doesn't always give the keys to the one that lies in front then.
+to_front() { sleep 1; echo "has the keys: $(osascript -e 'tell application "System Events" to get unix id of first process whose frontmost is true') of $pid"; window_ "set frontmost to true"; sleep 1; }
 size_() { window_ "set size of window 1 to {$1, $2}"; sleep 1; }
 says() { "$hand" "names $pid" | grep -qF -- "$1"; }            # what a screen reader finds
 menu_() { window_ "click menu item \"$2\" of menu 1 of menu bar item \"$1\" of menu bar 1" > /dev/null; sleep 1; }
@@ -288,8 +290,8 @@ nap() {
     for how in seen hidden; do
       command_ "New chat" 800; printf %s "{\"steps\": [[$steps]]}" | pbcopy
       keys "press cmd+l" "press cmd+v" "sleep 500" "press enter" "sleep 2500"; command_ "Run" 500
-      [ "$how" = hidden ] && keys "press cmd+h"
-      is "the command runs" until_ 5 pgrep -f "^sleep 40"; until_ 60 no pgrep -f "^sleep 40"; sudo taskinfo "$pid" 2> /dev/null | grep -i "suppress\|nap\|role\|latency" | head -5; lsappinfo info -only ApplicationWouldBeTerminatedByTALKey,LSApplicationInStoppedStateKey,ApplicationType "$(lsappinfo find pid="$pid")" 2> /dev/null
+      [ "$how" = hidden ] && { keys "press cmd+h" "sleep 500"; osascript -e 'tell application "Finder" to activate'; }
+      is "the command runs" until_ 5 pgrep -f "^sleep 40"; until_ 60 no pgrep -f "^sleep 40" > /dev/null; sudo taskinfo "$pid" 2> /dev/null | grep -i "App Nap\|eff role"
       began=$(python3 -c 'import time; print(int(time.time() * 1000))')
       if until_ 90 talk_has '==='; then echo "40 steps, $how: $(($(python3 -c 'import time; print(int(time.time() * 1000))') - began)) ms"; else say 1 "40 steps, $how"; talk | tail -c 600; fi
       [ "$how" = hidden ] && { /usr/bin/open "$app"; sleep 1.5; }; look "nap-$how"
@@ -304,7 +306,7 @@ window() {
   local first=$pid; before=$(pgrep -x Scarlet | tr '\n' ' ')
   keys "press cmd+shift+n"
   if until_ 20 newcomer && until_ 30 where > /dev/null; then sleep 2; look new-window; say 0 "⇧⌘N opens a second window"; quit none; else say 1 "⇧⌘N opens a second window"; fi
-  pid=$first; is "and the first one is still there" runs "$pid"
+  pid=$first; is "and the first one is still there" runs "$pid"; to_front
 }
 close() {
   open_first || return
@@ -354,7 +356,7 @@ keys_() {
   echo "files with the address: $(grep -rlF "127.0.0.1:$port" "$APPDATA" | tr '\n' ' ')"
   is "the key is in no file of the app or the project" no grep -rqFf "$at/key" "$APPDATA" "$two" "$pictures"
   security delete-generic-password -s Scarlet -a "$name" > /dev/null 2>&1
-  export APPDATA="$kept"; pid=$first
+  export APPDATA="$kept"; pid=$first; runs "$pid" && to_front
 }
 # Nothing is set and nothing runs: opened by a file, as with two clicks in the Finder. Then what it keeps lies where it does for everybody.
 cold() {
@@ -535,6 +537,10 @@ keyboards() {
     # Ö, and the two dots over the letter that comes next.
     keys "press ;" "press =" "press e" "press opt+l" "press cmd+s" "sleep 600"; look german; xxd "$one/hello.txt"
     is "and its own letters come, also of two keys and with ⌥" until_ 5 file_is "$one/hello.txt" "abc öé@"
+  fi
+  if "$hand" "keyboard com.apple.keylayout.Devanagari"; then
+    sleep 1; keys "press cmd+a" "press v" "press c" "press m" "press d" "press l" "press s" "sleep 800"; look hindi; keys "press cmd+s" "sleep 600"; xxd "$one/hello.txt"
+    is "नमस्ते is written with a Hindi keyboard" file_is "$one/hello.txt" नमस्ते
   fi
   if "$hand" "keyboard com.apple.inputmethod.SCIM.ITABC"; then
     sleep 1
