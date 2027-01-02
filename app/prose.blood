@@ -1,0 +1,75 @@
+/// What a Markdown file looks like, beside its text, or in its place where there is no room for both. It follows what is written, and where the text is scrolled.
+namespace scarlet
+
+/// With less room than this only one of them is shown.
+priv const BOTH_W: f32 = 640.0
+/// A longer text isn't read anew at every key.
+const PROSE_MOST: u64 = 500_000
+/// One longer than `PROSE_QUICK` takes some milliseconds to read, so while somebody writes that is done only so often. A short one follows every key.
+priv const PROSE_QUICK: u64 = 40_000
+priv const PROSE_PAUSE: u64 = 400_000_000
+
+pub struct Prose {
+    pub parts: agent.Parts = agent.Parts.new()
+    /// The state of the text that they were made from.
+    pub rev: Option<u64> = .None
+    /// A long text isn't read again before this.
+    pub due: u64 = 0
+    /// How far it is scrolled by itself. None goes along with the text, which stood at `was` when it was let go of.
+    pub top: Option<f32> = .None
+    pub was: f64 = 0.0
+}
+
+/// Whether the file in front is a text that has another look, and whether that is shown.
+pub fn State.other_look(s: State) -> Option<bool> {
+    if !s.has_tab() { return .None }
+    let t = s.tabs[s.at]
+    // HOOK sheets: .Csv | .Tsv too, once there is a table.
+    if t.page is .Text && sight.kind_named(t.name) is .Markdown | .Svg { .Some(t.shows_sight()) } else { .None }
+}
+/// Whether the text and what it looks like stand beside each other.
+pub fn State.beside(s: State) -> bool { if s.mid_w() >= BOTH_W && s.has_tab() && s.tabs[s.at].shows_sight() && s.tabs[s.at].sight is .Some(x) { x.view() is .Prose } else { false } }
+/// What the text looks like lies over it, so that nothing of the text can be seen.
+pub fn State.covers_text(s: State) -> bool { s.other_look() == .Some(true) && !s.beside() }
+/// Something in the text is to be seen or looked for.
+fn State.uncover(mut s: State) { if s.covers_text() { s.turn_sight() } }
+/// The room that the text has.
+pub fn State.text_w(s: State) -> f32 { if s.beside() { std.f32.floor(s.mid_w() * 0.5) } else { s.mid_w() } }
+
+/// Reads the text again if it is another one. `next` numbers the parts.
+fn Prose.tend(mut p: Prose, t: Tab, clock: u64, mut next: u64) {
+    if p.top.is_some() && t.top != p.was { p.top = .None }
+    if p.rev == .Some(t.doc.rev()) { return }
+    if p.rev.is_some() && t.doc.buf.len() > PROSE_QUICK && clock < p.due { return }
+    p.rev = .Some(t.doc.rev())
+    p.due = clock + PROSE_PAUSE
+    let new = agent.Parts.quiet(true)
+    new.grow(t.doc.text(), mut next, true)
+    // What is as it was keeps its number, and with it what was laid out.
+    let (a, z) = (p.parts.all.len(), new.all.len())
+    let (least, i, k) = (std.num.min(a, z), 0u64, 0u64)
+    while i < least && same_part(p.parts.all[i], new.all[i]) {
+        new.all[i].id = p.parts.all[i].id
+        i += 1
+    }
+    while k < least - i && same_part(p.parts.all[a - 1 - k], new.all[z - 1 - k]) {
+        new.all[z - 1 - k].id = p.parts.all[a - 1 - k].id
+        k += 1
+    }
+    p.parts = new
+}
+priv fn same_part(a: agent.Part, b: agent.Part) -> bool { a.depth == b.depth && a.quote == b.quote && a.near == b.near && a.mark == b.mark && a.kind == b.kind && a.runs == b.runs }
+
+/// The part that the first line in sight belongs to, and how far into it that is.
+pub fn Prose.place_of(p: Prose, t: Tab) -> (u64, f32) {
+    if p.parts.all.is_empty() || t.top <= 0.0 { return (0, 0.0) }
+    let at = t.doc.buf.line_start(t.line_at(0.0))
+    let (lo, hi) = (0u64, p.parts.all.len())
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if p.parts.all[mid].at <= at { lo = mid } else { hi = mid }
+    }
+    let from = p.parts.all[lo].at
+    let to = if lo + 1 < p.parts.all.len() { p.parts.all[lo + 1].at } else { t.doc.buf.len() }
+    (lo, if to <= from || at <= from { 0.0 } else { std.f32.min((at - from).to_f32() / (to - from).to_f32(), 1.0) })
+}

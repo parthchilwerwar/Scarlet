@@ -1,0 +1,102 @@
+/// The other side: what runs as `scarlet --sight`. It has no window and no key, reads the one file that it is told, writes nothing but its answers to standard
+/// output, and ends when its input does. Whatever a file does to it, the window goes on.
+namespace scarlet
+
+/// No larger file is read as a whole. Its bytes are shown however large it is. A picture of that size would be far too large to unpack as well.
+const SIGHT_MOST: u64 = 1_073_741_824
+const PICTURE_FILE_MOST: u64 = 268_435_456
+
+/// What is open. Each kind of file that is more than facts has its engine here.
+enum Shown {
+    Nothing
+    Picture(sight.Picture)
+    // HOOK pdf: Book(sight.pdf.Book)
+    // HOOK sheets: Table(sight.sheets.…)
+}
+
+/// Opens it with the engine for its kind. What an engine can't open is said in one sentence.
+fn sight_open(kind: sight.Kind, name: str, move data: std.bytes.Bytes) -> (Shown, sight.Opening) fails { sight.Sorry } {
+    match kind {
+        .Png | .Jpeg | .Gif | .Webp | .Bmp | .Tiff | .Tga | .Qoi | .Ppm | .Ico | .Cur | .Svg => {
+            let p = sight.Picture.open(kind, move data)?
+            let o = p.opening()
+            (Shown.Picture(p), o)
+        }
+        // HOOK pdf: .Pdf => …
+        // HOOK sheets: .Xlsx | .Xls | .Ods | .Csv | .Tsv => …
+        _ => {
+            let o = sight.Opening { view: .Bytes }
+            (Shown.Nothing, o)
+        }
+    }
+}
+
+/// Does one errand. Answers what goes back, and the load that goes with it.
+fn sight_answer(mut shown: Shown, what: sight.Errand, move load: std.bytes.Bytes) -> (sight.Answer, Vec<u8>) needs { std.sys.Fs } {
+    if what is .Open { path, live, kind, .. } { if !live { match move (try sight_read(path, if kind.view() is .Plane && kind != .Pdf { PICTURE_FILE_MOST } else { SIGHT_MOST })) {
+        .Ok(x) => load = x
+        .Err(e) => return (.Sorry(e.words.clone()), [])
+    } } }
+    sight_done(mut shown, what, move load)
+}
+/// The same with the file in the hand.
+fn sight_done(mut shown: Shown, what: sight.Errand, move data: std.bytes.Bytes) -> (sight.Answer, Vec<u8>) {
+    let done: Result<(sight.Answer, Vec<u8>), sight.Sorry> = try { match what {
+        .Open { name, kind, .. } => {
+            shown = .Nothing
+            let (x, o) = sight_open(kind, name, move data)?
+            shown = move x
+            (sight.Answer.Opened(o), [])
+        }
+        .Paint { part, scale, x, y, w, h, frame } => {
+            let p = match move std.mem.replace(mut shown, Shown.Nothing) {
+                .Picture(p) => {
+                    let got = try p.paint(part, scale, x, y, w, h, frame)
+                    let through = p.is_clear()
+                    shown = .Picture(p)
+                    let got = got?
+                    if through { sight.chequered(mut got.rgba, x, y, got.w) }
+                    got
+                }
+                // HOOK pdf: the same, with `Painted.piece` if the engine paints whole pages
+                .Nothing => fail sight.Sorry { words: "There is nothing to paint." }
+            }
+            (sight.Answer.Painted { w: p.w, h: p.h, wait: p.wait, last: p.last }, p.rgba.clone())
+        }
+        // HOOK sheets, pdf
+        .Rows { .. } | .Words { .. } | .Find { .. } => fail sight.Sorry { words: "There is nothing like that in it." }
+    } }
+    match move done { .Ok(x) => x, .Err(e) => (.Sorry(e.words.clone()), []) }
+}
+priv fn sight_read(path: str, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { sight.Sorry } {
+    try {
+        if std.sys.Fs.stat(path)?.len > most { fail sight.Sorry { words: "This file is too large to be shown as what it is." } }
+        std.bytes.Bytes.from_vec(std.sys.Fs.read(path)?)
+    } catch { std.sys.IoError { kind, .. } => fail sight.Sorry { words: project.why(kind) }, e => fail e }
+}
+
+/// Answers until nobody asks any more.
+fn sight_child() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let shown: Shown = .Nothing
+    let held = std.bytes.Bytes.new()
+    loop {
+        if !(sight_fill(mut held, sight.LENGTHS)) { return 0 }
+        let .Some((head, load)) = sight.lengths(held.view_of()) else { return 2 }
+        let all = sight.LENGTHS + head + load
+        if !sight_fill(mut held, all) { return 0 }
+        let .Some(p) = sight.plea_in(held.view_of()[sight.LENGTHS..sight.LENGTHS + head]) else { return 2 }
+        let given = std.bytes.Bytes.from_vec(held.view_of()[sight.LENGTHS + head..all].to_vec())
+        held = std.bytes.Bytes.from_vec(held.view_of()[all..].to_vec())
+        let (what, pixels) = sight_answer(mut shown, p.what, move given)
+        let out = sight.wrapped_reply(sight.Reply { no: p.no, what }, pixels.len())
+        try {
+            std.sys.Stdio.write_out(out)?
+            std.sys.Stdio.write_out(pixels)?
+        } catch { std.sys.IoError { .. } => return 0 }
+    }
+}
+/// Reads until there are `n` bytes. Not if the input has ended before.
+priv fn sight_fill(mut held: std.bytes.Bytes, n: u64) -> bool needs { std.sys.Stdio } {
+    while held.len() < n { if ((try std.sys.Stdio.read_in(mut held)).ok() ?? 0) == 0 { return false } }
+    true
+}

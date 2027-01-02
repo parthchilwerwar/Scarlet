@@ -1,0 +1,205 @@
+/// The bytes of any file: where they stand, each as two figures, and as letters. Only what is in sight is read, so the largest file opens at once, and nothing
+/// is ever written.
+namespace scarlet
+
+pub const HEX_ROW: f32 = 22.0
+pub const HEX_PT: f32 = 13.0
+/// Files are read in blocks of this size, and so many are kept.
+pub const BLOCK: u64 = 65_536
+priv const BLOCKS: u64 = 24
+/// So much can be copied at once.
+pub const COPY_MOST: u64 = 1_048_576
+
+/// What is seen of the bytes of a file.
+pub struct Hex {
+    /// The first row that is seen, and how much of it is above the edge.
+    pub top: f64 = 0.0
+    /// What is chosen goes from the one to the other, both of them in it. So there is always one.
+    pub caret: u64 = 0
+    pub mark: u64 = 0
+    /// It was chosen among the letters, so it is copied as text.
+    pub letters: bool = false
+    pub held: bool = false
+    pub blocks: Vec<Block> = []
+    /// The blocks that are on their way, by the number of the errand.
+    pub looks: Vec<(u64, u64)> = []
+    /// What is on its way to the clipboard, and whether as text.
+    pub copying: Option<(u64, bool)> = .None
+}
+/// `no` is the opening it was read for. After another one the file may hold something else there.
+pub struct Block { pub at: u64, pub no: u64, pub data: Vec<u8> }
+
+/// How a row is laid out: so many bytes, and where its parts begin.
+@derive(Copy, Eq, Show)
+pub struct HexWay { pub n: u64, pub digits: u64, pub cell: f32, pub hex: f32, pub letters: f32, pub h: f32 }
+
+pub fn hex_way(len: u64, w: f32, h: f32) -> HexWay {
+    let cell = CELL * HEX_PT / 14.0
+    let digits = 8u64
+    while digits < 16 && len >> (digits.to_u32() * 4) != 0 { digits += 2 }
+    let room = (std.f32.max(w - 36.0, 0.0) / cell).to_u64()
+    // Sixteen, so that the offsets end with 0. A narrow window has rows of half as many.
+    let n = 16u64
+    while n > 4 && digits + 3 + n * 4 + (n - 1) / 8 + 2 > room { n = n / 2 }
+    let hex = 20.0 + (digits + 3).to_f32() * cell
+    HexWay { n, digits, cell, hex, letters: hex + (n * 3 + (n - 1) / 8 + 1).to_f32() * cell, h }
+}
+/// Where the two figures of byte `i` of a row stand.
+pub fn HexWay.x_of(y: HexWay, i: u64) -> f32 { y.hex + (i * 3 + i / 8).to_f32() * y.cell }
+/// How many rows a file has, and how many are seen.
+pub fn HexWay.rows(y: HexWay, len: u64) -> u64 { std.num.max((len + y.n - 1) / y.n, 1) }
+pub fn HexWay.seen(y: HexWay) -> f64 { (y.h / HEX_ROW).to_f64() }
+/// The byte at a place, whether among the letters or the figures.
+pub fn HexWay.byte_at(y: HexWay, x: Hex, len: u64, px: f32, py: f32, letters: bool) -> u64 {
+    if len == 0 { return 0 }
+    let row = std.f64.max(std.f64.floor(x.top + (py / HEX_ROW).to_f64()), 0.0).to_u64()
+    let col = if letters { std.f32.max((px - y.letters) / y.cell, 0.0).to_u64() } else {
+        let c = (std.f32.max(px - y.hex, 0.0) / y.cell).to_u64()
+        // A gap belongs to the byte before it.
+        let eight = c / 25
+        eight * 8 + std.num.min((c - eight * 25) / 3, 7)
+    }
+    std.num.min(row * y.n + std.num.min(col, y.n - 1), len - 1)
+}
+
+pub fn Hex.chosen(x: Hex) -> (u64, u64) { (std.num.min(x.caret, x.mark), std.num.max(x.caret, x.mark) + 1) }
+/// The bytes of a row, as far as they are known. Those of an older opening are better than none.
+pub fn Hex.row(x: Hex, from: u64, n: u64, len: u64) -> Vec<Option<u8>> {
+    let out: Vec<Option<u8>> = []
+    let last: Option<u64> = .None
+    for at in from..std.num.min(from + n, len) {
+        let k = match last { .Some(k) if at >= x.blocks[k].at && at - x.blocks[k].at < BLOCK => last, _ => x.block_of(at, .None) }
+        last = k
+        out.push(match k { .Some(k) => if at - x.blocks[k].at < x.blocks[k].data.len() { .Some(x.blocks[k].data[at - x.blocks[k].at]) } else { .None }, .None => .None })
+    }
+    out
+}
+priv fn Hex.block_of(x: Hex, at: u64, no: Option<u64>) -> Option<u64> {
+    for i in 0..x.blocks.len() { if at / BLOCK * BLOCK == x.blocks[i].at && (no.is_none() || no == .Some(x.blocks[i].no)) { return .Some(i) } }
+    .None
+}
+fn Hex.keep_in(mut x: Hex, y: HexWay, len: u64) {
+    let last = if len > 0 { len - 1 } else { 0 }
+    x.caret = std.num.min(x.caret, last)
+    x.mark = std.num.min(x.mark, last)
+    x.top = std.f64.clamp(x.top, 0.0, std.f64.max(y.rows(len).to_f64() + 1.0 - y.seen(), 0.0))
+}
+/// Scrolls so that the caret is seen. What was far away comes to the middle.
+fn Hex.reveal(mut x: Hex, y: HexWay, len: u64) {
+    let row = (x.caret / y.n).to_f64()
+    let seen = y.seen()
+    if row < x.top - seen || row > x.top + seen * 2.0 { x.top = std.f64.floor(row - seen / 2.0) } else if row < x.top { x.top = row } else if row + 1.0 > x.top + seen { x.top = row + 1.0 - seen }
+    x.keep_in(y, len)
+}
+
+fn Sight.way(x: Sight, g: Glass) -> HexWay { hex_way(x.len, g.w.to_f32() / g.k, g.h.to_f32() / g.k) }
+
+/// The blocks that are in sight, and then the ones beside them.
+fn Sight.tend_bytes(mut x: Sight, path: str, g: Glass, mut out: Vec<(u64, EyeAsk)>) {
+    let .Some(seat) = x.seat else { return }
+    let y = x.way(g)
+    x.hex.keep_in(y, x.len)
+    if x.len == 0 { return }
+    let first = x.hex.top.to_u64() * y.n / BLOCK
+    let last = std.num.min((x.hex.top + y.seen() + 1.0).to_u64() * y.n, x.len - 1) / BLOCK
+    let want: Vec<u64> = []
+    for b in first..last + 1 { want.push(b) }
+    if last + 1 <= (x.len - 1) / BLOCK { want.push(last + 1) }
+    if first > 0 { want.push(first - 1) }
+    for b in want {
+        let at = b * BLOCK
+        if x.hex.looks.len() >= 4 || x.hex.looks.any({ l => l.1 == at }) || x.hex.block_of(at, .Some(x.no)).is_some() { continue }
+        x.seq += 1
+        x.hex.looks.push((x.seq, at))
+        out.push((seat, .Look { no: x.no, seq: x.seq, path: path.clone(), at, len: BLOCK }))
+    }
+    // Far away ones go first.
+    while x.hex.blocks.len() > BLOCKS {
+        let (k, far) = (0u64, 0u64)
+        for i in 0..x.hex.blocks.len() {
+            let b = x.hex.blocks[i].at / BLOCK
+            let d = if b < first { first - b } else if b > last { b - last } else { 0 }
+            if d >= far {
+                k = i
+                far = d
+            }
+        }
+        let _ = x.hex.blocks.remove(k) ?? break
+    }
+}
+
+/// A block came, or what goes to the clipboard. `of` is how long the file is now.
+fn Sight.heard_bytes(mut x: Sight, seq: u64, at: u64, of: u64, move data: Vec<u8>) -> Option<str> {
+    x.len = of
+    if x.hex.copying is .Some((n, as_text)) { if n == seq {
+        x.hex.copying = .None
+        return .Some(if as_text { std.text.from_utf8_lossy(data) } else { hex_words(data) })
+    } }
+    if !x.hex.looks.any({ l => l.0 == seq }) { return .None }
+    x.hex.looks = x.hex.looks.filter { l => l.0 != seq }
+    x.hex.blocks = { let kept: Vec<Block> = []; for b in move std.mem.replace(mut x.hex.blocks, []) { if b.at != at { kept.push(move b) } }; kept }
+    x.hex.blocks.push(Block { at, no: x.no, data: move data })
+    .None
+}
+/// "4d 5a 90"
+fn hex_words(d: [u8]) -> str {
+    let out = ""
+    for i in 0..d.len() {
+        if i > 0 { out.push(" ") }
+        push_hex(mut out, d[i].to_u64(), 2)
+    }
+    out
+}
+pub fn push_hex(mut out: str, n: u64, digits: u64) { for i in 0..digits {
+    let k = ((n >> ((digits - 1 - i) * 4).to_u32()) & 15).to_u32()
+    out.push(std.text.from_scalar(if k < 10 { 48 + k } else { 87 + k }))
+} }
+
+/// Keys and the mouse, while bytes are shown.
+fn Sight.go_bytes(mut x: Sight, way: SightGo, keep: bool, g: Glass) {
+    let y = x.way(g)
+    if x.len == 0 { return }
+    let (at, last, page) = (x.hex.caret, x.len - 1, std.num.max(y.seen().to_u64(), 2) - 1)
+    x.hex.caret = match way {
+        .Left => std.num.max(at, 1) - 1
+        .Right => std.num.min(at + 1, last)
+        .Up => if at >= y.n { at - y.n } else { at }
+        .Down => if at + y.n <= last { at + y.n } else { at }
+        .PageUp => if at >= page * y.n { at - page * y.n } else { at % y.n }
+        .PageDown => std.num.min(at + page * y.n, last)
+        .Start => at - at % y.n
+        .End => std.num.min(at - at % y.n + y.n - 1, last)
+        .Top => 0
+        .Bottom => last
+    }
+    if !keep { x.hex.mark = x.hex.caret }
+    x.hex.reveal(y, x.len)
+}
+fn Sight.hold_bytes(mut x: Sight, px: f32, py: f32, keep: bool, g: Glass) {
+    let y = x.way(g)
+    x.hex.letters = px >= y.letters - y.cell
+    x.hex.caret = y.byte_at(x.hex, x.len, px, py, x.hex.letters)
+    if !keep { x.hex.mark = x.hex.caret }
+    x.hex.held = true
+}
+fn Sight.pull_bytes(mut x: Sight, px: f32, py: f32, g: Glass) {
+    if !x.hex.held { return }
+    let y = x.way(g)
+    x.hex.caret = y.byte_at(x.hex, x.len, px, py, x.hex.letters)
+    x.hex.reveal(y, x.len)
+}
+
+/// What is chosen goes to the clipboard, once it was read.
+fn State.copy_bytes(mut s: State, mut x: Sight, path: str, as_text: bool) {
+    let .Some(seat) = x.seat else { return }
+    let (a, z) = x.hex.chosen()
+    if x.len == 0 { return }
+    if z - a > COPY_MOST {
+        s.tell("That is too much to copy", "1 MB is the most that can be copied at once.")
+        return
+    }
+    x.seq += 1
+    x.hex.copying = .Some((x.seq, as_text))
+    s.sights.asks.push((seat, .Look { no: x.no, seq: x.seq, path: path.clone(), at: a, len: z - a }))
+}
+pub fn State.shows_sight(s: State) -> bool { s.has_tab() && s.tabs[s.at].shows_sight() }

@@ -19,6 +19,7 @@ PARTS = [
     ("Lists of files, commands and names", "draw/pick draw/names app/pick app/names"),
     ("Language servers", "draw/serve app/serve app/checks project/serve project/symbols project/mending project/lsp"),
     ("The letters of a file", "draw/coding app/coding"),
+    ("Files that aren't text", "draw/sight app/sight app/bytes draw/bytes app/prose draw/prose sight_worker sight_child sight/kinds sight/picture sight/icon sight/talk"),
     ("Git", "draw/git draw/branches draw/title app/git app/branches app/title project/git project/branches"),
     ("Terminals", "draw/shells app/shells"),
     ("The agent", "draw/agent draw/agents draw/conceal app/chat app/agents app/conceal app/mentions app/shared agent/talk agent/steps agent/looks agent/filled agent/wire app/moves app/notice"),
@@ -41,7 +42,7 @@ ONLY = {
     "agent/talk": "how_to_get Trouble.words", "agent/wire": "laid_out Reader.end", "project/acp": "*", "project/back": "*", "project/disk": "*",
     "project/branches": "BARE run_git_long STOPPED act_far commits in_the_way no_entry", "project/git": "signs_of state_in act ask_git",
     "project/guests": "guest_program", "project/lsp": "Client.take Client.wonder Client.tick Client.hear Client.answered", "project/mending": "*",
-    "project/serve": "command_for last_words hand", "project/swap": "*", "project/symbols": "*", "project/words": "tongue_from",
+    "sight/kinds": "Kind.name", "project/serve": "command_for last_words hand", "project/swap": "*", "project/symbols": "*", "project/words": "tongue_from",
 }
 # What is said to the agent and not to the person, in functions that say something to both.
 TO_THE_AGENT = re.compile(r"""^(Refused\b|Proposed\.\ |Not\ done:\ (this\ agent|what\ the|you\ may|one\ request)|Your\ (text\ is\ no\ longer|(\{\}\ )?proposed|proposals)|The\ person\b|They\ typed|Edits\ of\ the\ person
@@ -131,7 +132,7 @@ KEYS = r"(row|col|stack|rect|spacer|child|image|text_box|field|text_field|button
 # What is given to these is compared, searched for, or a name that only the program knows.
 DEAF = set("""starts_with ends_with contains contains_str split split_once replace find find_from find_last strip_prefix strip_suffix trim_start_matches matches_at get get_view_str
 get_cloned_str insert remove remove_str join in_dir eprintln println print env var push_arg arg args parse panic assert lower open exists read list stat run spawn from_str splits rsplit
-by_name lang_of is_tongue command_word text_from call notify tagged expect""".split())
+by_name lang_of is_tongue command_word text_from call notify tagged expect has""".split())
 
 def texts_in(src, base=0, whole=None):
     """Every text that stands by itself in this code, with what is around it."""
@@ -465,10 +466,11 @@ SHORT_ONES = {}
 def everything():
     """Each sentence once, under the first part that says it."""
     files = {}
-    for d in ("draw", "app", "agent", "project"):
+    for d in ("draw", "app", "agent", "project", "sight", ""):
         for f in sorted(os.listdir(os.path.join(HOME, d))):
-            if f.endswith(".blood") and not f.endswith("_tests.blood"):
-                name = f"{d}/{f[:-6]}"
+            # Of the files at the top only those of `sight` say something.
+            if f.endswith(".blood") and not f.endswith("_tests.blood") and (d or f.startswith("sight_")):
+                name = f"{d}/{f[:-6]}" if d else f[:-6]
                 if name not in SILENT.split():
                     files[name] = os.path.join(HOME, d, f)
     # Functions of one line, whose words stand in the sentences of others.

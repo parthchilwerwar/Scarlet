@@ -673,8 +673,9 @@ priv fn State.put_in(mut s: State, i: u64, move content: project.Content) {
             s.tabs[i].known = .Some(stamp)
             if s.tabs[i].place.line is .Some(x) { s.to_line(i, x) }
         }
-        .Binary { len, stamp } => {
+        .Binary { len, stamp, kind } => {
             s.tabs[i].page = .Binary(len)
+            s.sight_again(i, kind, len)
             s.read_so(i, .Utf8)
             s.tabs[i].known = .Some(stamp)
         }
@@ -842,8 +843,8 @@ const TAB_LEAST: f32 = 128.0
 
 pub fn State.strip(s: State) -> Strip {
     let n = s.tabs.len()
-    // Beside the two buttons, and a third one when not all of them fit.
-    let whole = std.f32.max(s.mid_w() - 88.0, TAB_LEAST)
+    // Beside the two buttons, one more for a file that has another look, and another one when not all of them fit.
+    let whole = std.f32.max(s.mid_w() - 88.0 - (if s.other_look().is_some() { 36.0 } else { 0.0 }), TAB_LEAST)
     let room = if ((whole + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64() < n { std.f32.max(whole - 36.0, TAB_LEAST) } else { whole }
     let fit = std.num.max(((room + TAB_GAP) / (TAB_LEAST + TAB_GAP)).to_u64(), 1)
     let shown = std.num.min(n, fit)

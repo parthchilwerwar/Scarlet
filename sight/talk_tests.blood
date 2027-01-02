@@ -1,0 +1,43 @@
+namespace scarlet.sight
+
+test "messages come back as they were, and nonsense is none" (seed: u64, mut t: std.Tape) {
+    let p = Plea { no: 7, what: .Paint { part: 1, scale: 1.5, x: 2, y: 3, w: 512, h: 400, frame: 0 } }
+    let b = wrapped_plea(p, 9)
+    let .Some((head, load)) = lengths(b) else { assert false; return }
+    assert load == 9 && LENGTHS + head == b.len()
+    let assert .Some(back) = plea_in(b[LENGTHS..])
+    assert back.no == 7 && back.what == p.what
+    let r = Reply { no: 8, what: .Opened(Opening { line: ["12 pages"], parts: [Part { name: "1", w: 595.0, h: 842.0 }] }) }
+    let c = wrapped_reply(r, 0)
+    let assert .Some(x) = reply_in(c[LENGTHS..], 0)
+    assert x.what == r.what
+    // Pixels have to be as many as it says.
+    let pix = wrapped_reply(Reply { no: 1, what: .Painted { w: 2, h: 2, wait: 0, last: false } }, 16)
+    assert reply_in(pix[LENGTHS..], 16) is .Some(_) && reply_in(pix[LENGTHS..], 15) is .None && reply_in(c[LENGTHS..], 3) is .None
+    for _ in 0u64..200 {
+        let y = c.clone()
+        y[t.pick(y.len())] = t.pick(256).to_u8()
+        let _ = reply_in(y[LENGTHS..], 0)
+        let junk: Vec<u8> = []
+        for _ in 0..t.pick(60) { junk.push(t.pick(256).to_u8()) }
+        let _ = plea_in(junk)
+        let _ = lengths(junk)
+    }
+    assert lengths([0, 0, 0, 0, 0, 0, 0, 0]) is .None && lengths([255, 255, 255, 255, 0, 0, 0, 0]) is .None && lengths([1]) is .None
+}
+
+test "a file is what its first bytes say, whatever it is called" {
+    for (name, head, kind) in [
+        ("x.txt", "%PDF-1.7\n%", Kind.Pdf), ("x", "GIF89a....", .Gif), ("notes.txt", "BMW is a car, and this is a text about it", .Other), ("a.md", "# Title", .Markdown), ("A.CSV", "a;b", .Csv),
+        ("logo.svg", "<svg/>", .Svg), ("MZ.txt", "MZ is how a sentence may begin, and a long one at that, as this one is too", .Other), (".svg", "x", .Other), ("a.b/c", "x", .Other), ("x.ppm", "P6 1 1 255\nabc", .Ppm),
+        ("book.xlsx", "PK\x03\x04aaaa", .Xlsx), ("book.ods", "PK\x03\x04aaaa", .Ods), ("a.zip", "PK\x03\x04aaaa", .Zip), ("x.rs", "qoif is a word, not a picture", .Other),
+    ] { assert "$name ${kind_of(name, std.bytes.of_str(head)).name()}" == "$name ${kind.name()}" }
+    // A program is a file like any other that can't be shown.
+    assert kind_of("x", [0x7f, 'E', 'L', 'F', 2, 1, 1]) == .Other && kind_of("setup.exe", ['M', 'Z', 0x90, 0, 3, 0, 0, 0]) == .Other && kind_of("", []) == .Other
+}
+
+test "only what has a harmless ending is given to the system, and nothing that runs" {
+    for name in ["a.png", "A.PDF", "b.xlsx", "c.svg"] { assert may_open(.Png, name) }
+    for name in ["a.exe", "a.bat", "a.cmd", "a.com", "a.scr", "a.ps1", "a.sh", "a.js", "a.lnk", "a.msi", "a.desktop", "a", "a.png.exe", "png"] { assert !may_open(.Png, name) }
+    assert !may_open(.Other, "a.png")
+}

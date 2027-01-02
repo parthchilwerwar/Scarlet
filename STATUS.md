@@ -109,6 +109,21 @@ Known and left as it is:
 | The same with thinner fonts | 6.33 MB; on Windows 6.74 MB, all files of the zip **7.36 MB** (run 53288980420: 932 tests, 73 steps in the window, letters as before) | **0.36 MB** |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
+**Files that aren't text** (the frame, the child, pictures and bytes, without PDF, tables and the Markdown preview) cost 470 KB: 6,335,568 bytes at af228f5, 6,805,472 at 66d171b.
+What each format takes of that was measured in a small program with the picture engine alone (687,480 bytes), built with the same flags (`--release --opt z --lto full
+--strip-blame`) and then again without one format, in a changed copy of Blood's `image` outside the repository:
+
+| Without | Saves | Without | Saves |
+|---|---|---|---|
+| WebP, lossy and lossless | 117.4 KB | GIF | 8.8 KB |
+| JPEG | 86.5 KB | BMP | 7.6 KB |
+| TIFF | 22.3 KB | TGA | 6.4 KB |
+| QOI | 13.7 KB | PPM | 2.8 KB |
+
+PNG, icons and SVG were not measured by themselves, and the other 205 KB were not split further. In the program itself no format can be left out alone: BMP, QOI, PPM and
+lossless WebP are only reached through `image.decode`, which links them all. The PDF engine's own JPEG reader takes 16.5 KB, measured in the same way. The package's can't
+stand in for it: it refuses data that is cut off, and gives CMYK only as red, green and blue.
+
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
 Prompt 6 added 0.73 MB too: `watch`, `ui.desktop` and the threads.
 Prompt 8 added 0.92 MB: `md`, which knows all of Markdown, and the chat itself.
