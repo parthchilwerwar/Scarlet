@@ -106,6 +106,7 @@ Known and left as it is:
 | 1.5 | 8.63 MB; on Windows 8.93 MB | 0.49 MB |
 | **2.0**, built with `--opt s` | **8.65 MB; on Windows 8.99 MB**, all files of the zip 9.72 MB, the zip 5.0 MB | 0.49 MB |
 | The same with speech, built for size | **6.34 MB; on Windows 6.74 MB** (9.13 before), all files of the zip 7.48 MB (9.88) | 0.49 MB |
+| With thinner fonts | the same; all files of the zip 0.13 MB less, the zip 0.06 | 0.36 MB |
 | with the five looks, the one list and speech | 8.80 MB (+0.15: speech 0.12, looks 0.03) | 0.49 MB |
 
 Prompt 3 added 0.73 MB, more than the 0.5 MB that must be told: `ui.app` and `svg` with what they pull in.
@@ -125,8 +126,8 @@ Prompt 10 added 2.19 MB: 1.59 MB for the terminals (`ui.terminal`, `pty`), 0.60 
   numbers and places only wherever we saw it, but whoever sends it should read it first. Scarlet keeps no such file itself: on Windows that needs `SetStdHandle` at the start, which has to be tried there first.
 - `--opt z` instead of `s` 1.33 MB, and `--lto full` (linked as one piece) 0.35 MB more, and a part of the speed back. With `s`, linking as one piece saves only 0.03 MB.
 - Our own part of a frame is as before: scrolling 0.70 ms (0.68), typing 0.66 (0.66), jumping 0.76 (0.75), typing while a reply comes in 1.87 (2.08). Start and one picture take
-  577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), a WebP
-  picture 35 ms (13). Measure new decoders with these options: `z` slows such loops most.
+  577 ms of the processor (580), colouring 100,000 lines 27.5 ms (28.2). Slower, beside the window: Git's state of 22,000 files 119 ms (64), searching 29,000 files 248 ms (223), and
+  with Blood's `image` a WebP picture 35 ms (13), a JPEG of 12 MP 59 (52). Measure new decoders with these options: `z` slows such loops most.
 - On Windows, run 53283612032 on GitHub against 53277748274: 932 of 932 tests, 73 of 73 steps in the real window, 131 MB of memory in the last window.
 - Packages that only the build needs cost nothing: `http` and TLS, which `ui.terminal` brings, are not in the program at all.
 
@@ -348,7 +349,8 @@ Measured with `blood bench -k text` on 100,000 lines (5 MB): type a letter 0.004
 - What starts a pretend program in a test with `read` needs `read -r`, or it eats each backslash of the JSON.
 - **Windows joins signs when the font has lists for it, Linux doesn't.** Geist Mono joins 66 pairs (`--`, `->`, `!=` ...) into one sign that is one letter wide. A command
   then isn't shown letter for letter, and what follows is left of the caret. So the lists are taken out of our copy: run `tools/mono-font.py` after every new version of
-  the font. A test looks at it.
+  the font. A test looks at it. After that `tools/thin-font.py fonts/*.ttf`: it takes out the names of the signs and the other shapes that nothing asks for (0.13 MB of 0.49). All characters
+  stay, and shape, width and hints of each were compared. The hints of Geist Mono and Instrument Serif are another 0.06 MB; only Windows uses them, so they stay until somebody has looked there.
 - `std.path.join`, `parent`, `file_name` and `relative` know only `/`, on Windows too. `project/tree.blood` has ours (`in_dir`, `dir_of`, `title_of`, `rel_of`).
   Tests with files in memory don't show it. Saving was broken on Windows because of it.
 - `*` can't be in a file's name on Windows. A test that wants a pattern in a name takes `[a].txt`.
