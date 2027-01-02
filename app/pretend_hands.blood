@@ -44,3 +44,38 @@ fn State.show_hands(mut s: State, name: str, mut c: ui.Cmds<Msg>) {
     s.runs.checked.push((2, "Checked the changes: 1 new problem", false))
     if name == "printed" { on(mut s, .Run(.Read { said: 1, nth: 3 }), mut c) } else { on(mut s, .Chat(.Heard(.Done { no: 2, end: .Whole })), mut c) }
 }
+
+/// A task that went well, with the card of what really happened.
+fn State.show_proof(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.root = "/made-up"
+    s.tabs[0].path = "/made-up/src/main.rs"
+    s.tabs[1].path = "/made-up/Cargo.toml"
+    s.chat.service.model = "qwen3"
+    s.chat.words = text.Doc.new("The last file is missing from the list. Repair it, and test it.")
+    on(mut s, .Chat(.Send), mut c)
+    on(mut s, .Chat(.Heard(.Words { no: 1, text: "The range already ends before its end, so the last file is left out. I'll walk over the files themselves, and add a test." })), mut c)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", "tests/empty.rs")
+    w.field_str("text", COUNTED)
+    w.end_object()
+    let old = "    for i in 0..files.len() - 1 {\n        println!(\"{} {}\", files[i].name, files[i].size);\n"
+    let e = std.json.Writer.new()
+    e.begin_object()
+    e.field_str("path", "src/main.rs")
+    e.field_str("old_text", old)
+    e.field_str("new_text", "    for f in &files {\n        println!(\"{} {}\", f.name, f.size);\n")
+    e.end_object()
+    on(mut s, .Chat(.Heard(.Steps { no: 1, steps: [a_step("propose_edit", e.finish()), a_step("propose_file", w.finish())] })), mut c)
+    on(mut s, .Chat(.Heard(.Fetched { no: 1, nth: 1, rel: "tests/empty.rs", barred: .Some(.NotThere), content: .Gone })), mut c)
+    on(mut s, .Review(.All(true)), mut c)
+    for t in s.tabs.clone() { if t.is_unsaved() || t.saving { on(mut s, .Files(.Got(.Saved { tab: t.id, point: t.doc.rev(), stamp: project.text_stamp(t.doc.text()) })), mut c) } }
+    on(mut s, .Chat(.Heard(.Steps { no: s.chat.no, steps: [a_step("run_command", "{\"command\": \"cargo test\", \"why\": \"To see whether both tests pass.\"}")] })), mut c)
+    s.rest_card()
+    on(mut s, .Run(.Answer(1, .Yes)), mut c)
+    let out = Printed {}
+    out.add("running 2 tests\ntest an_empty_folder_has_no_files ... ok\ntest the_last_file_counts ... ok\n\ntest result: ok. 2 passed; 0 failed\n")
+    on(mut s, .Run(.Heard(.Over { no: 1, end: .Code(0), ms: 2310, out })), mut c)
+    on(mut s, .Chat(.Heard(.Words { no: s.chat.no, text: "The last file is listed now, and both tests pass." })), mut c)
+    on(mut s, .Chat(.Heard(.Done { no: s.chat.no, end: .Whole })), mut c)
+}
