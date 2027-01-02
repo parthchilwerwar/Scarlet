@@ -1,6 +1,6 @@
 # Scarlet beside Zed, VS Code and Grok Build (formerly Cursor)
 
-Measured on 30 December 2026 with Scarlet 1.5: start, opening files, typing, memory and size, on Windows and on Linux.
+Start, opening files, typing, memory and size: on Windows measured on 2 January 2027 with Scarlet 2.0, on Linux on 30 December 2026 with Scarlet 1.5.
 
 We make Scarlet, so read this as what it is: a comparison by one of the four. Everything that is needed to repeat it is here and in `tools/`.
 
@@ -10,27 +10,29 @@ On a computer that GitHub lends (`windows-2025`), **without a graphics card. Zed
 which it says itself is not supported. Its numbers here are not what a person with an ordinary PC sees.** The same holds, less strongly, for the others:
 all of them would draw with a graphics card if there were one.
 
-The computer: AMD EPYC 7763, four processors, 17 GB, Windows Server 2025, the virus scanner's real-time protection off. The middle of seven rounds, in brackets the lowest and the highest.
+The computer: Intel Xeon 6973P-C, four processors, 17 GB, Windows Server 2025, the virus scanner's real-time protection off. The middle of seven rounds, in brackets the lowest and the highest.
 **Bold** is the best of a row, and what can't be told apart from it because the rounds overlap.
 
 | | Scarlet | Zed | VS Code | VS Code without AI and extensions |
 |---|---|---|---|---|
-| Version | 1.5 | 1.33.0 | 1.151.1 | 1.151.1 |
-| Start, until the text of the file is on the screen | **479 ms** (449 to 515) | **510 ms** (433 to 546) | 1,813 ms (1,791 to 2,123) | 1,484 ms (1,447 to 1,825) |
-| Open a file of 150,000 lines (5.4 MB) | 114 ms (114 to 143) | **93 ms** (63 to 101) | 421 ms (386 to 438) | 338 ms (306 to 557) |
-| Open a file of 1,300,000 lines (49 MB) | **179 ms** (162 to 386) | **186 ms** (174 to 240) | 1,027 ms (994 to 1,108) | 979 ms (964 to 1,188) |
-| Typing in the small file: middle, and 95 of 100 keys within | 66 ms, 88 ms | 51 ms, 64 ms | **35 ms**, 46 ms | **34 ms**, 45 ms |
-| Typing in the largest: middle, and 95 of 100 keys within | 67 ms, 90 ms | 1,430 ms, 1,664 ms | **34 ms**, 45 ms | **34 ms**, 45 ms |
-| Memory with one small file open | 93 MB | **54 MB** | 968 MB | 891 MB |
-| Memory with all three files open | **155 MB** | 2,139 MB | 1,088 MB | 1,052 MB |
+| Version | 2.0 | 1.33.0 | 1.151.1 | 1.151.1 |
+| Start, until the text of the file is on the screen | **210 ms** (203 to 260) | 376 ms (333 to 454) | 1,638 ms (1,587 to 1,840) | 1,346 ms (1,323 to 1,414) |
+| Open a file of 150,000 lines (5.4 MB) | **82 ms** (66 to 90) | **93 ms** (63 to 98) | 402 ms (340 to 626) | 290 ms (274 to 312) |
+| Open a file of 1,300,000 lines (49 MB) | **195 ms** (194 to 216) | 236 ms (221 to 239) | 915 ms (867 to 1,006) | 868 ms (852 to 899) |
+| Typing in the small file: middle, and 95 of 100 keys within | 56 ms, 67 ms | 51 ms, 69 ms | **35 ms**, 45 ms | **35 ms**, 45 ms |
+| Typing in the largest: middle, and 95 of 100 keys within | 57 ms, 69 ms | 1,307 ms, 1,545 ms | **34 ms**, 45 ms | **34 ms**, 44 ms |
+| Memory with one small file open | **38 MB** | 55 MB | 956 MB | 881 MB |
+| Memory with all three files open | **99 MB** | 2,140 MB | 1,097 MB | 1,050 MB |
 | Processes | 1 | 2 | 10 | 10 |
-| Processor used while nothing happens, in parts of one processor | **0 %** | 4 % | 1 % | 1 % |
-| Download | **4.9 MB** | 71.2 MB | 261.9 MB | 261.9 MB |
-| Size on disk | **9.6 MB** | 296 MB | 1,018 MB | 1,018 MB |
+| Processor used while nothing happens, in parts of one processor | **0 %** | 3 % | 4 % | **0 %** |
+| Download | **5.1 MB** | 71.2 MB | 261.9 MB | 261.9 MB |
+| Size on disk | **9.7 MB** | 296 MB | 1,018 MB | 1,018 MB |
 
-- **Scarlet leads** in size, in memory once large files are open, and with VS Code beside it in starting and opening files, by three to six times.
-- **Zed and Scarlet are level** in starting and with the largest file. Zed opens the middle file sooner, types quicker in a small file and takes less memory with one.
+- **Scarlet leads** in starting, with the largest file, in memory and in size.
+- **Zed and Scarlet are level** with the middle file. In a small file they type about as quickly.
 - **VS Code types quickest.** Scarlet draws its whole window anew for each letter, and that takes time without a graphics card.
+
+Scarlet 1.5 on the same computer, in the same rounds: start 395 ms, the two large files 114 and 195 ms, typing 60 and 61 ms, memory 93 and 155 MB, 9.6 MB on disk.
 
 **Grok Build**, which was called Cursor until 30 November 2026 and whose package still is called `cursor`, shows no file before one has signed in with an account, and offers no way past
 that. We made no account. So it can't stand in the table above. What could be measured of it is another thing:
@@ -38,13 +40,13 @@ that. We made no account. So it can't stand in the table above. What could be me
 | | Grok Build (formerly Cursor) |
 |---|---|
 | Version | 3.36.19 |
-| Start, until the page that asks for an account is on the screen | 4,262 ms (4,188 to 4,360) |
-| Memory at that page, and processes | 1,417 MB (1,325 to 1,448), 13 |
+| Start, until the page that asks for an account is on the screen | 3,694 ms (3,582 to 3,825) |
+| Memory at that page, and processes | 1,433 MB (1,335 to 1,447), 13 |
 | Download | 182.7 MB |
 | Size on disk | 781 MB |
 | Text on the screen, opening files, typing, memory with files | not measured: needs an account |
 
-Every single time: [`compare-windows.json`](compare-windows.json). The log and the pictures: [the run on GitHub](https://github.com/parthchilwerwar/Scarlet/actions/runs/52800498149), as long as GitHub keeps them.
+Every single time: [`compare-windows.json`](compare-windows.json). The log and the pictures: [the run on GitHub](https://github.com/parthchilwerwar/Scarlet/actions/runs/53248820522), as long as GitHub keeps them.
 
 ## On Linux
 

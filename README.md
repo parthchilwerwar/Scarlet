@@ -294,24 +294,24 @@ Every push to `main` is checked, tested and built on Windows, and a script then 
 
 ## Size and speed
 
-Scarlet 1.5 beside Zed and VS Code on the same Windows computer, with the same files. The middle of seven rounds:
+Scarlet 2.0 beside Zed and VS Code on the same Windows computer, with the same files. The middle of seven rounds:
 
-| | Scarlet 1.5 | Zed 1.33 | VS Code 1.151 |
+| | Scarlet 2.0 | Zed 1.33 | VS Code 1.151 |
 |---|---|---|---|
-| Download | **4.9 MB** | 71 MB | 262 MB |
-| Size on disk | **9.6 MB** | 296 MB | 1,018 MB |
-| Start, until the code is on the screen | **0.48 s** | **0.51 s** | 1.81 s |
-| Open a file of 150,000 lines | 0.11 s | **0.09 s** | 0.42 s |
-| Open a file of 1.3 million lines | **0.18 s** | **0.19 s** | 1.03 s |
-| Memory with one small file open | 93 MB | **54 MB** | 968 MB |
-| Memory with all three files open | **155 MB** | 2,139 MB | 1,088 MB |
-| From a key to its letter, small file | 66 ms | 51 ms | **35 ms** |
-| From a key to its letter, 1.3 million lines | 67 ms | 1,430 ms | **34 ms** |
+| Download | **5.1 MB** | 71 MB | 262 MB |
+| Size on disk | **9.7 MB** | 296 MB | 1,018 MB |
+| Start, until the code is on the screen | **0.21 s** | 0.38 s | 1.64 s |
+| Open a file of 150,000 lines | **0.08 s** | **0.09 s** | 0.40 s |
+| Open a file of 1.3 million lines | **0.20 s** | 0.24 s | 0.92 s |
+| Memory with one small file open | **38 MB** | 55 MB | 956 MB |
+| Memory with all three files open | **99 MB** | 2,140 MB | 1,097 MB |
+| From a key to its letter, small file | 56 ms | 51 ms | **35 ms** |
+| From a key to its letter, 1.3 million lines | 57 ms | 1,307 ms | **34 ms** |
 
 Bold is the best of a row, twice where two are level. This was a computer from GitHub that draws with its processor. Zed is made for a graphics card, so
-expect it to be quicker on a PC that has one. On Linux, Scarlet starts in 0.24 s, Zed in 0.46 s and VS Code in 2.01 s.
+expect it to be quicker on a PC that has one. On Linux, Scarlet 1.5 started in 0.24 s, Zed in 0.46 s and VS Code in 2.01 s.
 
-Grok Build, formerly Cursor, asks for an account before it opens a file, so only its first page was measured: 4.3 s to get there, 1,417 MB of memory, 781 MB on disk.
+Grok Build, formerly Cursor, asks for an account before it opens a file, so only its first page was measured: 3.7 s to get there, 1,433 MB of memory, 781 MB on disk.
 
 The four have different goals: the others offer extensions, a debugger and work on other computers, Scarlet is about being small and quick.
 [All numbers, how they were measured, and how to repeat it](docs/compare.md).
