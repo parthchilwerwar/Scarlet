@@ -37,7 +37,9 @@ fn Desk.tells(mut k: Desk, move m: Msg) {
     let c = ui.Cmds.new<Msg>()
     on(mut k.r.s, m, mut c)
     k.r.show()
-    while c.pop() is .Some(e) { if e is .Focus { key } { if !key.is_none() { k.r.turn(.Focus { id: key }) } } }
+    let keys: Vec<ui.Id> = []
+    c.drain { move e => if e is .Focus { key } { keys.push(key) } }
+    for key in keys { k.r.goes(key) }
 }
 /// Lets the worker finish.
 fn Desk.settle(mut k: Desk) needs { std.sys.Fs } {
@@ -217,7 +219,9 @@ test "a file changed on the disk is read again when nothing was typed" {
         put("/p/a.rs", "one and more\n")?
         k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
         assert k.text() == "one and more\n" && k.names() == "a.rs "
-        // It can be undone, and then it is not what is on the disk.
+        // It can be undone, and then it is not what is on the disk. The first time it is only told.
+        k.r.ctrl('z')
+        assert k.text() == "one and more\n" && k.r.s.note.is_some()
         k.r.ctrl('z')
         assert k.text() == "one\n" && k.names() == "a.rs* "
         k.r.ctrl('y')
@@ -284,6 +288,120 @@ test "a file changed on the disk and here asks which" {
         put("/p/a.rs", "new\n")?
         k.keys('s')
         assert k.tab().clash.is_some() && on_disk("/p/a.rs") == "new\n"
+    }
+}
+
+test "what is typed while a file is still being read goes into that file, in order, and into no other" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("b.rs"))
+        let before = k.text()
+        // The worker has something else to do.
+        k.say(.Row("a.rs"))
+        assert k.tab().name == "a.rs" && k.tab().page is .Waiting && k.r.w.focused() == code_id()
+        k.type_in("fast")
+        k.r.hit(.Enter)
+        k.r.hit(.Enter)
+        k.r.hit(.Backspace)
+        k.type_in("er ")
+        k.r.ctrl('s')
+        assert k.text() == ""
+        k.settle()
+        assert k.text() == "fast\ner one\n" && on_disk("/p/a.rs") == "fast\ner one\n" && k.names() == "b.rs a.rs "
+        k.r.ctrl('z')
+        k.type_in("!")
+        assert k.text() != "fast\ner one\n"
+        // Somebody who goes to another file meanwhile finds it there, and nothing of it here.
+        put("/p/c.rs", "three\n")?
+        put("/p/d.bin", "\0\0\0")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["c.rs", "d.bin"] }))
+        k.say(.Row("c.rs"))
+        k.type_in("x")
+        k.tells(.Tab(0))
+        k.type_in("y")
+        k.settle()
+        assert k.tab().name == "b.rs" && k.text() == "y$before"
+        k.tells(.Tab(2))
+        assert k.tab().name == "c.rs" && k.text() == "xthree\n"
+        // What can't be shown takes nothing.
+        k.say(.Row("d.bin"))
+        k.type_in("x")
+        k.settle()
+        assert !(k.tab().page is .Text) && k.text() == "" && !k.tab().is_unsaved()
+    }
+}
+
+test "undo stops before what another program or another branch brought, and goes on when it is pressed again" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.does(.Row("a.rs"))
+        k.type_in("x")
+        k.keys('s')
+        put("/p/a.rs", "of the other branch\n")?
+        k.does(.Got(.Touched { no: k.r.s.no, rels: ["a.rs"] }))
+        assert k.text() == "of the other branch\n" && k.names() == "a.rs "
+        k.type_in("y")
+        k.r.ctrl('z')
+        assert k.text() == "of the other branch\n" && k.r.s.note.is_none()
+        k.r.ctrl('z')
+        let assert .Some(n) = k.r.s.note
+        assert n.what == "Undo stops here: a.rs changed on the disk" && k.text() == "of the other branch\n" && k.names() == "a.rs "
+        k.r.ctrl('z')
+        assert k.text() == "xone\n" && k.names() == "a.rs* "
+        k.r.ctrl('y')
+        assert k.text() == "of the other branch\n" && k.names() == "a.rs "
+        // Asked anew when something else was done since.
+        k.type_in("z")
+        k.r.ctrl('z')
+        k.r.ctrl('z')
+        assert k.text() == "of the other branch\n"
+    }
+}
+
+test "a file that arrives while the next one is being looked for leaves the keyboard where it is" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.r.s.names = ["a.rs", "b.rs"]
+        k.r.ctrl('p')
+        k.type_in("a.rs")
+        k.r.hit(.Enter)
+        assert k.tab().name == "a.rs" && k.tab().page is .Waiting
+        k.type_in("1")
+        k.r.ctrl('s')
+        k.r.ctrl('p')
+        k.type_in("b")
+        k.settle()
+        assert k.r.w.focused() == pick_id()
+        k.type_in(".r")
+        let assert .Some(p) = k.r.s.pick
+        assert p.text == "b.r"
+        k.r.hit(.Enter)
+        k.type_in("2")
+        k.settle()
+        k.keys('s')
+        assert on_disk("/p/a.rs") == "1one\n" && on_disk("/p/b.rs") == "2two\n"
+    }
+}
+
+test "what comes late never takes the keyboard from what lies over the text" {
+    provide { std.sys.MemFs } {
+        let k = desk()?
+        k.r.s.names = ["a.rs", "b.rs"]
+        // A file whose name is being written, and the box for a name to look for.
+        k.say(.Row("a.rs"))
+        k.say(.Rename("b.rs"))
+        let had = k.r.w.focused()
+        assert had != code_id() && !had.is_none()
+        k.settle()
+        assert k.r.w.focused() == had
+        k.r.hit(.Escape)
+        // A note that is put away over the picker gives the keyboard back to the picker.
+        k.r.ctrl('p')
+        k.r.s.tell("Something", "happened", [])
+        k.say(.NoteAway)
+        assert k.r.w.focused() == pick_id()
+        k.r.hit(.Escape)
+        assert k.r.w.focused() == code_id()
     }
 }
 

@@ -15,9 +15,9 @@ pub fn Sel.is_empty(s: Sel) -> bool { s.anchor == s.caret }
 @derive(Eq, Show)
 pub struct Edit { pub from: u64, pub to: u64, pub text: str }
 
-/// What a change was for: a run of typing or erasing is undone word by word, anything else as a whole.
+/// What a change was for: a run of typing or erasing is undone word by word, anything else as a whole. `Disk`: nobody here made it, the file changed.
 @derive(Copy, Eq, Show)
-pub enum Why { Typing, Erasing, Other }
+pub enum Why { Typing, Erasing, Other, Disk }
 
 /// Why a change was not made. Nothing was touched then.
 @derive(Copy, Eq, Show)
@@ -284,6 +284,8 @@ priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r
 /// The next letter begins a step of its own.
 pub fn Doc.settle(mut d: Doc) { d.open = false }
 
+/// Whether the next step back leads behind a change of the file.
+pub fn Doc.undoes_disk(d: Doc) -> bool { d.undo.len() > 0 && d.undo[d.undo.len() - 1].why == .Disk }
 pub fn Doc.undo_once(mut d: Doc) -> bool {
     let s = d.undo.pop() ?? return false
     let _ = d.put(s.back) ?? return false

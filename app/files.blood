@@ -166,7 +166,7 @@ fn State.on_files(mut s: State, move m: FilesMsg, mut c: ui.Cmds<Msg>) {
         .SaveAs(x) => s.save_as(x, mut c)
         .NoteAway => {
             s.note = .None
-            c.focus(code_id())
+            s.go_home(mut c)
         }
         .NoDialog(why) => s.tell("There is no window to choose with", if why.is_empty() { "Start Scarlet with the folder's path: scarlet FOLDER" } else { "$why. Start Scarlet with the folder's path: scarlet FOLDER" }, [why.clone()])
         .Got(n) => s.heard(move n, mut c)
@@ -277,6 +277,7 @@ pub fn State.open_file(mut s: State, path: str, mut c: ui.Cmds<Msg>, move place:
 
 /// Saves the tab in place `i`. `anyway`: also when the file isn't what it was.
 fn State.save(mut s: State, i: u64, anyway: bool) {
+    if i == s.at && s.tabs[i].page is .Waiting { s.keep_early(.Files(.Save)) }
     let t = s.tabs[i]
     if t.path.is_empty() || !(t.page is .Text) { return }
     if !t.doc.is_changed() && !anyway { return }
@@ -480,8 +481,6 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             // The agent may have been faster, and what it proposed belongs to the text that is here.
             if s.tabs[i].page is .Text { return }
             s.fill(i, move content)
-            // There was nothing to type into before.
-            if i == s.at && s.ask.is_none() && s.naming.is_none() && s.find.is_none() && !s.chat.writing && !s.shells.typing { c.focus(code_id()) }
         }
         .Saved { tab, point, stamp } => {
             let .Some(i) = s.tab_of(tab) else { return }
@@ -634,6 +633,7 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
         .Failed(why) => s.tabs[i].page = .Failed(why)
     }
+    s.do_early(i)
 }
 /// To where a server says something is.
 priv fn State.to_point(mut s: State, i: u64, p: text.Point) {
@@ -672,7 +672,7 @@ priv fn State.changed(mut s: State, i: u64, move content: project.Content) {
             let same = s.tabs[i].base.is_some() && s.tabs[i].base == s.tabs[i].coding.stamp(mine)
             if mine == text || same {
                 s.tabs[i].coding = coding
-                if mine != text { s.tabs[i].doc.become(text) }
+                if mine != text { s.tabs[i].doc.become(text, .Disk) }
                 s.tabs[i].doc.mark_saved()
                 s.tabs[i].known = .Some(stamp)
                 s.tabs[i].base = .Some(stamp)

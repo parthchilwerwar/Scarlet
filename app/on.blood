@@ -20,6 +20,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             return
         }
     }
+    let over = s.lies_over()
     match move m {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
@@ -47,6 +48,11 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         other => s.on_rest(other, mut c)
     }
     s.take_awaited(mut c)
+    if over && s.lies_over() && !c.is_empty() {
+        let all: Vec<ui.Effect<Msg>> = []
+        c.drain { move e => all.push(move e) }
+        for e in move all { if !(e is .Focus { key } && (key == code_id() || key == shell_id())) { c.push(move e) } }
+    }
     for i in 0..s.tabs.len() {
         s.tabs[i].follow()
         if s.tabs[i].guest != 0 { s.tabs[i].dropped = 0 }
@@ -198,14 +204,18 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
             if s.list_takes(m) { return }
             s.menu = .None
             s.wake()
-            s.write(m)
+            if s.tabs[s.at].page is .Waiting { s.keep_early(m) } else { s.write(m) }
         }
     }
 }
 
+/// Something lies over the text and has the keyboard. A file, a folder or a place in the code may come meanwhile, and must not take it away: the text
+/// can't have it either, so nobody would.
+priv fn State.lies_over(s: State) -> bool { s.pick.is_some() || s.ask.is_some() || s.key.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.settings.open || s.crew.form.is_some() || s.room.open || s.back_to.open }
+
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
-    if s.key.is_some() { c.focus(key_id()) } else if s.room.open { c.focus(room_row_id(s.room.first)) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
+    if s.key.is_some() { c.focus(key_id()) } else if s.pick.is_some() { c.focus(pick_id()) } else if s.room.open { c.focus(room_row_id(s.room.first)) } else if s.settings.open { s.to_settings(mut c) } else if s.crew.form.is_some() { c.focus(orders_id()) } else if s.home is .Shell && s.shells.shown { to_shell(mut c) } else { c.focus(if s.home is .Ask && s.agent.shown { ask_id() } else { code_id() }) }
 }
 
 /// The caret shows, from now for a whole beat. So while somebody types, no picture is made for the caret alone, which the next letter would wait for.
@@ -455,6 +465,24 @@ priv fn State.pull(mut s: State, x: f32, y: f32) {
     }
 }
 
+/// So many keys are kept for a file that is still being read.
+priv const EARLY_MOST: u64 = 2_000
+/// The file of the open tab isn't there yet. Somebody who types fast doesn't wait for it.
+fn State.keep_early(mut s: State, m: Msg) {
+    match m {
+        .Paste => s.write(m)
+        .Typed(_) | .Pasted(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Go(_, _) | .Undo | .Redo | .Comment | .Lines(_) | .All | .Files(.Save) => if s.tabs[s.at].early.len() < EARLY_MOST { s.tabs[s.at].early.push(m.clone()) }
+        _ => {}
+    }
+}
+/// The text of the tab in place `i` is there: what was pressed before goes into it, and into no other.
+fn State.do_early(mut s: State, i: u64) {
+    let at = s.at
+    s.at = i
+    for m in std.mem.replace(mut s.tabs[i].early, []) { if !s.has_text() { break } else if m is .Files(.Save) { s.save(i, false) } else { s.write(m) } }
+    s.at = at
+}
+
 /// What is done to the open text.
 priv fn State.write(mut s: State, m: Msg) {
     let i = s.at
@@ -471,7 +499,17 @@ priv fn State.write(mut s: State, m: Msg) {
         .Delete(r) => s.tabs[i].doc.delete(r)
         .Indent(deeper) => if deeper { s.tabs[i].doc.indent_in() } else { s.tabs[i].doc.indent_out() }
         .Go(way, keep) => s.tabs[i].doc.go(match way { .PageUp(_) => .PageUp(page), .PageDown(_) => .PageDown(page), _ => way }, keep)
-        .Undo => { let _ = s.tabs[i].doc.undo_once() }
+        .Undo => {
+            // Another branch may have brought this text. What was here before it, saved without a thought, would undo that.
+            let rev = s.tabs[i].doc.rev()
+            if s.tabs[i].doc.undoes_disk() && s.tabs[i].told_back != .Some(rev) {
+                s.tabs[i].told_back = .Some(rev)
+                let name = s.tabs[i].name.clone()
+                s.tell("Undo stops here: $name changed on the disk", "Another program did that, or another branch. Undo once more, and the text from before comes back.", [name.clone()])
+                return
+            }
+            let _ = s.tabs[i].doc.undo_once()
+        }
         .Redo => { let _ = s.tabs[i].doc.redo_once() }
         .Comment => s.tabs[i].doc.toggle_comment(comment_of(s.tabs[i].name))
         .Lines(x) => s.tabs[i].doc.do_lines(x)

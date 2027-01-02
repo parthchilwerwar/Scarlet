@@ -369,6 +369,11 @@ From 2.0:
 - A timer that is due fires after the keys of the same turn. So `.Blink` asks `beat_due`.
 - On Windows the toolkit asks for DirectComposition and then paints the whole window twice for each picture. `native/window_windows.c` answers that there is none.
   With `SCARLET_COMPOSED=1` it is as before, for comparing.
+- **Who gives the keyboard to something that can't take it gives it to nobody** (`Cmds.focus`, `apply_focus_effect` in Blood). Every panel drawn with `behind` lies over
+  the whole window. So `on` drops what would give the keyboard to the text or the terminal while such a panel stays open (`lies_over`), and a file that
+  comes late moves no keyboard: its tab has a box for keys from the start. What is pressed before the text is there waits in `Tab.early`.
+  A test window gives the keyboard with `Rig.goes`, in the order in which it was asked for.
+- `Doc.become(…, .Disk)` is for text that nobody here made. Undo stops before it once and says so, for Ctrl+Z and Ctrl+S would write the other branch's text back.
 - In `on`, `tend_queue` and then `tend_notices` come last. Parts of the last block of a reply get new ids with every piece: remember the message and the place.
 - `heard_quick` and `heard_shorter` see news before the chat does: a new `News` that ends a question is handled there too. Every `.Say` carries `seen: s.size_known()`.
 - `State.back_for()` comes before `open` is changed. A text that `.Thin` deletes stays in `back_to.texts`.
@@ -400,7 +405,7 @@ From 2.0:
 - The toolkit keeps 1024 widths of words and measures 256 new ones for a picture. A text with more different ones is laid out again and again: keep its rows (`draw/flow.blood`).
 - Thousands of files change at once when a branch does. Anything that is done "for each changed file and each tab" stops the window.
 - What is kept about a chat is read late. Until `back_to.read` nothing of it may be written or thrown away.
-- `xdotool` under about 3 ms a letter loses keys while the window is busy (the toolkit holds 256 events). `tools/load.py` needs root for its layer over the project, else it leaves out what writes.
+- `xdotool` under about 3 ms a letter loses keys while the window is busy (the toolkit holds 256 events). `tools/type-at-once.py` types into files before they are read and looks where it landed. `tools/load.py` needs root for its layer over the project, else it leaves out what writes.
 - What the person began and didn't finish lies in the files `waiting` and `begun`, beside the chats of a folder and in the app's own folder. Call `begun_done` or `form_done` when such a thing is finished, or it comes back.
 - `rest_queue(true)` marks messages that Retry may wake, `rest_queue()` those that wait for the person.
 - In the real window Space comes as a key and not as text, which a test with typed text misses. `tools/drive.sh` ends the program with a signal, so nothing is kept: to close it as a person does, send `WM_DELETE_WINDOW` (`tools/close-window.py`).
