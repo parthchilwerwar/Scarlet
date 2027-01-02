@@ -153,3 +153,20 @@ test "a text that gets another name or grows too long loses the look, and a very
         assert !k.r.s.beside() && k.r.s.note.is_some()
     }
 }
+
+test "a long text is read again after a pause, and not at every key" {
+    provide { std.sys.MemFs } {
+        let words = ""
+        for i in 0u64..4000 { words.push("Line $i.\n\n") }
+        let k = reading(words)?
+        k.r.s.clock = 1_000_000_000
+        k.r.ctrl_shift('v')
+        assert k.r.s.sight_due().is_none() && k.prose().parts.all[0].runs[0].text == "Line 0."
+        k.type_in("a")
+        k.type_in("b")
+        assert k.prose().parts.all[0].runs[0].text == "Line 0." && k.r.s.sight_due() == .Some(1_400_000_000)
+        k.r.s.clock = 1_400_000_000
+        k.tells(.Sight(.Tick))
+        assert k.prose().parts.all[0].runs[0].text == "abLine 0." && k.r.s.sight_due().is_none()
+    }
+}

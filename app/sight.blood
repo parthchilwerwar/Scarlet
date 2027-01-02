@@ -353,10 +353,11 @@ priv fn Sight.tend_moving(mut x: Sight, p: Plane, g: Glass, clock: u64, mut out:
     q.seq = x.ask(q.errand(), mut out)
     x.next = .Some(q)
 }
-/// When the next picture of a moving one has to be shown.
+/// When the next picture of a moving one has to be shown, or a long text be read again.
 pub fn State.sight_due(s: State) -> Option<u64> {
     if !s.has_tab() || !s.tabs[s.at].shows_sight() { return .None }
     let .Some(x) = s.tabs[s.at].sight else { return .None }
+    if x.view() is .Prose { return if x.prose.rev == .Some(s.tabs[s.at].doc.rev()) { .None } else { .Some(x.prose.due) } }
     if x.next is .Some(n) { if n.is_there() && !x.still && !x.bytes { return .Some(x.due) } }
     if x.waits() && s.clock < x.since + SLOW_NS { return .Some(x.since + SLOW_NS) }
     .None
@@ -392,7 +393,7 @@ fn State.tend_sight(mut s: State) {
     }
     if x.view() is .Prose {
         // The window reads this by itself.
-        x.prose.tend(s.tabs[at], mut s.sights.parts)
+        x.prose.tend(s.tabs[at], s.clock, mut s.sights.parts)
         s.tabs[at].sight = .Some(x)
         return
     }

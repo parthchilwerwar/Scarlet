@@ -5,11 +5,16 @@ namespace scarlet
 priv const BOTH_W: f32 = 640.0
 /// A longer text isn't read anew at every key.
 const PROSE_MOST: u64 = 500_000
+/// One longer than `PROSE_QUICK` takes some milliseconds to read, so while somebody writes that is done only so often. A short one follows every key.
+priv const PROSE_QUICK: u64 = 40_000
+priv const PROSE_PAUSE: u64 = 400_000_000
 
 pub struct Prose {
     pub parts: agent.Parts = agent.Parts.new()
     /// The state of the text that they were made from.
     pub rev: Option<u64> = .None
+    /// A long text isn't read again before this.
+    pub due: u64 = 0
     /// How far it is scrolled by itself. None goes along with the text, which stood at `was` when it was let go of.
     pub top: Option<f32> = .None
     pub was: f64 = 0.0
@@ -32,10 +37,12 @@ fn State.uncover(mut s: State) { if s.covers_text() { s.turn_sight() } }
 pub fn State.text_w(s: State) -> f32 { if s.beside() { std.f32.floor(s.mid_w() * 0.5) } else { s.mid_w() } }
 
 /// Reads the text again if it is another one. `next` numbers the parts.
-fn Prose.tend(mut p: Prose, t: Tab, mut next: u64) {
+fn Prose.tend(mut p: Prose, t: Tab, clock: u64, mut next: u64) {
     if p.top.is_some() && t.top != p.was { p.top = .None }
     if p.rev == .Some(t.doc.rev()) { return }
+    if p.rev.is_some() && t.doc.buf.len() > PROSE_QUICK && clock < p.due { return }
     p.rev = .Some(t.doc.rev())
+    p.due = clock + PROSE_PAUSE
     let new = agent.Parts.quiet(true)
     new.grow(t.doc.text(), mut next, true)
     // What is as it was keeps its number, and with it what was laid out.
