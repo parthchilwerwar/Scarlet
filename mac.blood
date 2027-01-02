@@ -21,6 +21,7 @@ shareable extern service MacSystem {
     fn give_back() = "scarlet_mac_give_back"
     fn surroundings(path: [u8]) = "scarlet_mac_surroundings"
     fn shell(mut out: [u8]) -> u64 = "scarlet_mac_shell"
+    fn keep(from: [u8], to: [u8]) = "scarlet_mac_keep"
     fn kin_begin(pid: u32) = "scarlet_kin_begin"
     fn kin_look() = "scarlet_kin_look"
     fn kin_end(mark: [u8]) -> u32 = "scarlet_kin_end"
@@ -28,6 +29,15 @@ shareable extern service MacSystem {
 
 // A call of these stands directly behind `std.os.target() is .MacOs`, in the same function and with that first: then Blood leaves it out on the other
 // systems. Otherwise it refuses the program there.
+
+/// The files of this computer. A file is saved by writing a new one that takes its place, and on a Mac that one gets what else belongs to the old one.
+layer MacFiles: std.sys.Fs needs { std.sys.Fs, MacSystem } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if std.os.target() is .MacOs { MacSystem.keep(from.view_of(), to.view_of()) }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
 
 /// What was opened with Scarlet in the Finder, or dropped on its sign in the Dock, one after the other.
 fn opened_with() -> Option<str> needs { MacWindow } {

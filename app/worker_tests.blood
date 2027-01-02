@@ -374,3 +374,24 @@ test "what others change in the folder is told, with the files as the window has
         }?
     }
 }
+
+priv fn sh_says(f: str, how: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", how.clone(), "sh", f.clone()]
+    std.text.from_utf8_lossy(std.sys.Process.run(c)?.stdout.view_of())
+}
+test "a file that is saved keeps what else a Mac knows about it" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { MacSystem, std.sys.Host } { provide { MacFiles } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let f = "$d/a.txt"
+            std.sys.Fs.write(f, std.bytes.of_str("one"))?
+            let _ = sh_says(f, "xattr -w note red \"$$1\" && touch -t 200102030405 \"$$1\" && chmod +a 'everyone deny execute' \"$$1\"")?
+            let how = "xattr -p note \"$$1\"; stat -f %B \"$$1\"; ls -le \"$$1\" | grep -c deny"
+            let was = sh_says(f, how)?
+            assert was.starts_with("red\n9") && was.ends_with("\n1\n")
+            project.write_over(f, std.bytes.of_str("two"))?
+            assert std.sys.Fs.read_text(f)? == "two" && sh_says(f, how)? == was
+        }?
+    } }
+}

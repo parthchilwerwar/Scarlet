@@ -33,10 +33,16 @@ priv fn places_of(name: str, env: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
         for dir in std.path.split_paths_in(flavor, x[5..].clone()) {
             // What isn't named in full depends on where we are, and is left out by `which`.
             let here = provide { std.sys.Env.Fixed(map_of(["PATH=$dir"])) } { std.sys.which(name, .BinaryOnly) }
-            if here is .Some(p) { if !out.contains(p) { out.push(p) } }
+            if here is .Some(p) { if !out.contains(p) && !(std.os.target() is .MacOs && is_stand_in(p)) { out.push(p) } }
         }
     } }
     out
+}
+/// A Mac has Git and the like only when Apple's tools for developers are there. Without them something else stands in their place, which opens a window
+/// that offers those tools, and it would do so each time that Scarlet only looks how the folder stands.
+fn is_stand_in(path: str) -> bool needs { std.sys.Fs } {
+    if !["/usr/bin/git", "/usr/bin/clangd", "/usr/bin/python3", "/usr/bin/swift"].any({ x => x == path }) { return false }
+    !["/var/db/xcode_select_link", "/Library/Developer/CommandLineTools", "/Applications/Xcode.app"].any({ x => std.sys.Fs.exists(x) ?? false })
 }
 /// Whether something lies in the folder `root`, by its name or by a link.
 pub fn is_inside(root: str, path: str) -> bool needs { std.sys.Fs } {
@@ -46,5 +52,7 @@ pub fn is_inside(root: str, path: str) -> bool needs { std.sys.Fs } {
     let real = std.sys.Fs.resolve(root) ?? root.clone()
     let there = [std.sys.Fs.resolve(path) ?? path.clone(), std.sys.Fs.resolve(dir_of(path) ?? path) ?? path.clone()]
     for p in there { if p == real || std.path.is_under_in(flavor, p, real) { return true } }
+    // A Mac takes both for the same.
+    if std.os.target() is .MacOs { for p in there { if std.path.is_under_in(flavor, p.lower(), real.lower()) { return true } } }
     false
 }

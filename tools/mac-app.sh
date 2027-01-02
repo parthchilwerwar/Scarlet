@@ -56,6 +56,13 @@ cat > "$app/Contents/Info.plist" <<P
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSMicrophoneUsageDescription</key><string>Scarlet turns what you say into text for the message box. It listens only while the window shows it, and nothing of it leaves this Mac.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>A folder that you open in Scarlet is there, or one that was open last.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>A folder that you open in Scarlet is there, or one that was open last.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>A folder that you open in Scarlet is there, or one that was open last.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>A folder that you open in Scarlet is there, or one that was open last.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>A folder that you open in Scarlet is there, or one that was open last.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>A model that you set up runs on another computer in your network, or a program in Scarlet's terminal wants to reach one.</string>
+  <key>NSAppleEventsUsageDescription</key><string>A program in Scarlet's terminal wants to control another app.</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 parthchilwerwar. MIT License.</string>
   <key>CFBundleDocumentTypes</key><array>
     <dict><key>CFBundleTypeName</key><string>Folder</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Alternate</string>

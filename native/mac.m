@@ -4,10 +4,13 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#include <copyfile.h>
 #include <malloc/malloc.h>
 #include <mach/mach.h>
 #include <pwd.h>
 #include <stdint.h>
+#include <sys/attr.h>
+#include <sys/stat.h>
 #include <xlocale.h>
 
 // The toolkit's.
@@ -176,6 +179,9 @@ static void open_urls(id self, SEL _cmd, NSApplication *a, NSArray<NSURL *> *url
 }
 // Before the window is open, or the first of them would be missed.
 void scarlet_mac_start(void) {
+    // A key that is held types its letter again and again, as in every editor, and doesn't offer letters with marks. Who wants them sets this for
+    // Scarlet, and that counts more.
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
     g_opened = [NSMutableArray array];
     Class c = objc_getClass("UiAppDelegate");
     if (c != Nil) class_addMethod(c, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
@@ -272,6 +278,19 @@ uint64_t scarlet_mac_memory(void) {
     task_vm_info_data_t i;
     mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
     return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &c) == KERN_SUCCESS ? i.phys_footprint : 0;
+}
+// The file `from` takes the place of `to`: what a Mac keeps about that one beside its text goes over to it, as the colours and remarks of the Finder, who
+// may do what with it, and when it was made.
+void scarlet_mac_keep(const uint8_t *from, size_t n, const uint8_t *to, size_t m) {
+    @autoreleasepool {
+        const char *new = text_of(from, n).fileSystemRepresentation, *old = text_of(to, m).fileSystemRepresentation;
+        struct stat st;
+        if (n == 0 || m == 0 || lstat(old, &st) != 0 || !S_ISREG(st.st_mode)) return;
+        copyfile(old, new, NULL, COPYFILE_XATTR | COPYFILE_NOFOLLOW);
+        copyfile(old, new, NULL, COPYFILE_ACL | COPYFILE_NOFOLLOW);
+        struct attrlist made = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME};
+        setattrlist(new, &made, &st.st_birthtimespec, sizeof st.st_birthtimespec, FSOPT_NOFOLLOW);
+    }
 }
 // What was freed and is kept for later goes back to macOS.
 void scarlet_mac_give_back(void) { malloc_zone_pressure_relief(NULL, 0); }

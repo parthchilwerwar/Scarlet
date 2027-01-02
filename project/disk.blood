@@ -462,10 +462,10 @@ priv fn Disk.open(mut d: Disk, no: u64, path: str) -> Vec<News> needs { std.sys.
     [News.Opened { no, root, file: if file { full } else { "" }, entries }]
 }
 
-/// The path in the letters that the disk has for it. Windows takes `c:\WORK` for `C:\Work` too, but what is kept about a folder, above
-/// all that the person trusts it, is kept under one name.
+/// The path in the letters that the disk has for it. Windows takes `c:\WORK` for `C:\Work` too, and a Mac does the same, but what is kept about a
+/// folder, above all that the person trusts it, is kept under one name. And only under that one the system tells what others change there.
 priv fn as_named(path: str) -> str needs { std.sys.Fs } {
-    if !(kind_of(std.path.host_flavor(), path) is .Windows) { return path.clone() }
+    if !(kind_of(std.path.host_flavor(), path) is .Windows || std.os.target() is .MacOs) { return path.clone() }
     let dir = dir_of(path) ?? path.clone()
     if dir.len() >= path.len() { return if path.starts_with("\\\\") { path.clone() } else { path.upper() } }
     let name = title_of(path)
@@ -490,7 +490,7 @@ fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { s
     d.ignores.learn(d.root, rel, d.windows)
     let out: Vec<Entry> = []
     for e in all {
-        if e.name == ".git" || e.name == "." || e.name == ".." { continue }
+        if e.name == ".git" || e.name == "." || e.name == ".." || is_of_finder(e.name) { continue }
         let at = under(rel, e.name)
         // A link is shown as what it points to, unless that is on another computer: only showing it would be a visit there.
         let link = e.kind is .Symlink
@@ -500,6 +500,8 @@ fn Disk.list(mut d: Disk, rel: str) -> Vec<Entry> needs { std.sys.Fs } fails { s
     }
     out
 }
+/// How the Finder shows a folder is kept in a file in that folder. Nobody who looks for files on a Mac means those.
+fn is_of_finder(name: str) -> bool { std.os.target() is .MacOs && name == ".DS_Store" }
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)).ok() is .Some(s) { s.kind is .Dir } else { false } }
 
 /// Reads a file. Never fails: what went wrong is an answer too.

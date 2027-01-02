@@ -90,3 +90,35 @@ test "names are turned only where the disk takes both for the same" {
         provide { AlikeToIt } { assert named_one_way("/p", std.sys.Fs.list("/p")?).map({ e => e.name.clone() }) == ["f\u{fc}r", "plain"] }
     }
 }
+
+test "a folder opened in other capitals is open under its own name, and the Finder's notes are not shown" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("capitals") { d =>
+            let p = "${std.sys.Fs.resolve(d)?}/My Work"
+            for f in ["a.txt", ".DS_Store", "in/.DS_Store", "in/b.txt"] { lay("$p/$f", std.bytes.of_str("x"))? }
+            for x in ["$p", p.lower(), "$d/MY WORK"] {
+                let k = Disk {}
+                let out = k.work(.Open { no: 1, path: x.clone() })
+                assert out.len() == 1 && out[0] is .Opened { root, .. }
+                let .Opened { root, entries, .. } = out[0] else { return }
+                assert root == p && entries.map({ e => e.name.clone() }) == ["a.txt", "in"]
+                assert is_inside(p, "$x/a.txt") && !is_inside(p, "$d/a.txt")
+            }
+            let seen: Vec<str> = []
+            assert walk(p, { => true }) { rel, _path =>
+                seen.push(rel.clone())
+                true
+            }
+            assert seen == ["in/b.txt", "a.txt"]
+        }?
+    }
+}
+
+test "what stands in Git's place on a Mac without Apple's tools is not Git" {
+    provide { std.sys.MemFs } {
+        assert is_stand_in("/usr/bin/git") && !is_stand_in("/opt/homebrew/bin/git") && !is_stand_in("/usr/bin/curl")
+        lay("/Library/Developer/CommandLineTools/usr/bin/git", std.bytes.of_str("x"))?
+        assert !is_stand_in("/usr/bin/git")
+    }
+}
