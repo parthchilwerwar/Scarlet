@@ -1,0 +1,80 @@
+name: macOS
+
+on:
+  push:
+    branches: [v2-mac]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  BLOOD_MAC_SHA256: "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
+
+jobs:
+  test:
+    name: Check, lint and test
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/mac-tools
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: blood lint
+
+      - name: Test
+        # Also after a step that failed, so that one run tells everything. The run still counts as failed.
+        if: ${{ !cancelled() }}
+        run: blood test
+
+  build:
+    name: Build, pack and try
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/mac-tools
+
+      - name: Release build
+        run: |
+          time blood build --release --opt z --lto full --strip-blame -o scarlet scarlet.main
+          ls -l scarlet | awk '{ print "scarlet:", $5, "bytes" }' | tee -a "$GITHUB_STEP_SUMMARY"
+          otool -L scarlet
+
+      - name: A picture without a window
+        if: ${{ !cancelled() }}
+        run: |
+          perl -e 'alarm 90; exec @ARGV' ./scarlet --shot shot.png 1280 800; echo "exit code $?"
+          ls -l shot.png
+          sips -g pixelWidth -g pixelHeight shot.png
+          bash tools/mac-pictures.sh shot.png
+
+      - name: What this computer allows
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          launchctl managername; stat -f '%Su' /dev/console; id -un
+          system_profiler SPDisplaysDataType | head -40
+          screencapture -x screen.png; echo "screencapture: $?"; bash tools/mac-pictures.sh screen.png
+          osascript -e 'tell application "System Events" to get name of every process whose visible is true'; echo "osascript: $?"
+          osascript -e 'tell application "System Events" to keystroke "a"'; echo "keystroke: $?"
+          python3 -c 'import Quartz; print("Quartz from Python")'
+          for p in git node npm python3 rust-analyzer typescript-language-server tsc gopls pyright claude; do echo "$p: $(command -v $p)"; done
+          echo "$PATH"; cat /etc/paths; ls /etc/paths.d; echo "$SHELL"; locale

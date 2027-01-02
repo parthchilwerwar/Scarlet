@@ -1,0 +1,33 @@
+name: Blood on a Mac
+description: The pinned Blood, by checksum. The compiler for C and the linker are Apple's own, which are on the computer
+runs:
+  using: composite
+  steps:
+    - name: Restore Blood
+      id: tools
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/tools/blood.tar.gz
+        key: mac-tools-${{ env.BLOOD_MAC_SHA256 }}
+
+    # The archive is kept and not what is in it: Blood trusts its own files by their times, and the archive has those.
+    - name: Install the pinned Blood, by checksum
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ~/tools/blood
+        if [ ! -f ~/tools/blood.tar.gz ]; then
+          curl -fsSL --retry 3 --retry-delay 5 -o ~/tools/blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+        fi
+        echo "$BLOOD_MAC_SHA256  $HOME/tools/blood.tar.gz" | shasum -a 256 -c -
+        tar -xzf ~/tools/blood.tar.gz -C ~/tools/blood
+        echo "$HOME/tools/blood" >> "$GITHUB_PATH"
+
+    - name: Versions
+      shell: bash
+      run: |
+        blood --version
+        clang --version | head -2
+        sw_vers
+        xcode-select -p
+        echo "$(sysctl -n hw.ncpu) cores, $(( $(sysctl -n hw.memsize) / 1000000000 )) GB, $(sysctl -n machdep.cpu.brand_string)"
