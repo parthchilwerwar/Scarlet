@@ -133,3 +133,23 @@ test "what looks for something in the text, or goes to a place in it, brings the
         assert k.r.s.beside() && k.r.s.find.is_some()
     }
 }
+
+test "a text that gets another name or grows too long loses the look, and a very long one never gets it" {
+    provide { std.sys.MemFs } {
+        let k = reading(README)?
+        k.r.ctrl_shift('v')
+        k.r.s.tabs[0].name = "README.txt"
+        k.tells(.Sight(.Tick))
+        assert !k.r.s.beside() && !k.tab().shows_sight() && k.r.s.has_text()
+        k.r.s.tabs[0].name = "README.md"
+        k.r.show()
+        k.r.ctrl_shift('v')
+        assert k.r.s.beside()
+        let long = ""
+        while long.len() <= PROSE_MOST { long.push("A line of many.\n\n") }
+        k.tells(.Pasted(long))
+        assert !k.r.s.beside() && k.r.s.note.is_none()
+        k.r.ctrl_shift('v')
+        assert !k.r.s.beside() && k.r.s.note.is_some()
+    }
+}

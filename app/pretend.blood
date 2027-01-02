@@ -186,12 +186,20 @@ priv fn scene_of(name: str) -> State {
         "note" => s.tell("main.rs was not saved", "The disk is full. Your text is still here.")
         "binary" => pretend_sight(mut s, "harbour.save", .Other)
         "picture" => pretend_sight(mut s, "harbour.svg", .Svg)
-        "preview" | "preview-alone" => {
+        // The third one is for `--speed`.
+        "preview" | "preview-alone" | "preview-long" => {
             s.tabs[1] = Tab.new("README.md", "# disk-size\n\nSays which folders take the most room. It is **quick**, reads only, and runs on *every* system that has `cargo`.\n\n## Use it\n\n```sh\ncargo install disk-size\ndisk-size ~/Downloads --top 5\n```\n\n1. Choose a folder.\n2. Wait a moment.\n   - Hidden files count too.\n   - Links are not followed.\n\n> Sizes are what the files hold, not what they take on the disk.\n\n| Way | Shows | Since |\n|---|---|---|\n| `--top 5` | the five largest | 0.1 |\n| `--json` | the same for a program | 0.3 |\n\n## To do\n\n- [x] Count hidden files\n- [ ] Say how far it is\n\n### As a library\n\n```ts\nimport { scan } from \"disk-size\";\nconst all = await scan(\"/tmp\");\nconsole.log(all.length); // folders\n```\n\nMore in the [manual](https://example.com/manual).\n")
             s.tabs[1].id = 2
             s.at = 1
             s.row = "README.md"
-            s.agent.shown = name != "preview"
+            s.agent.shown = name == "preview-alone"
+            if name == "preview-long" {
+                let one = s.tabs[1].doc.text()
+                let all = ""
+                for _ in 0u64..450_000 / one.len() { all.push(one) }
+                s.tabs[1] = Tab.new("README.md", all)
+                s.tabs[1].id = 2
+            }
             on(mut s, .Sight(.Turn), mut c)
         }
         "large" => {

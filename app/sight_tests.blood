@@ -347,3 +347,19 @@ test "a moving picture moves, each of its pictures is asked for once, and it can
         assert k.sight().now[0].frame == 0 && e.errands.len() <= 6
     }
 }
+
+test "a drawing follows its text when something else changes that" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (gallery()?, Eyes.new())
+        k.does(.Row("logo.svg"))
+        k.r.ctrl_shift('v')
+        k.look(mut e)
+        assert k.r.s.covers_text() && k.sight().info.map({ move o => o.line.clone() }) == .Some(["10 × 10"])
+        let at = k.tab().doc.text().find("10") ?? 0
+        let rev = k.tab().doc.rev()
+        k.r.s.tabs[0].doc.apply(rev, [text.Edit { from: at, to: at + 2, text: "30" }], text.Sel.at(0), .Other)?
+        k.tells(.Sight(.Tick))
+        k.look(mut e)
+        assert k.r.s.covers_text() && k.sight().info.map({ move o => o.line.clone() }) == .Some(["30 × 10"])
+    }
+}
