@@ -311,9 +311,42 @@ priv fn State.stay(mut s: State, i: u64) {
 
 // Leaving
 
+/// Something was typed for the file, which isn't there yet.
+fn Tab.has_early(t: Tab) -> bool { t.early.any({ m => m is .Typed(_) | .Pasted(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Cut | .Comment | .Lines(_) }) }
+/// Whether closing these has to wait for their files, because what was typed for them would be lost. Once more after a second it doesn't wait any
+/// longer: a file on a disk that is gone may never come.
+priv fn State.waits_early(mut s: State, of: Vec<u64>) -> bool {
+    let all: Vec<u64> = []
+    for i in of { if s.tabs[i].has_early() { all.push(i) } }
+    if all.is_empty() { return false }
+    if s.late_from != 0 && s.clock >= s.late_from + CLOSES_ANYWAY {
+        for i in all { s.tabs[i].early = [] }
+        s.late_from = 0
+        return false
+    }
+    if s.late_from == 0 {
+        s.late_from = std.num.max(s.clock, 1)
+        let name = s.tabs[all[0]].name.clone()
+        s.tell("$name is still being read", "What you typed goes into it first, and then it closes. Close once more to leave that out.", [name.clone()])
+    }
+    true
+}
+/// In nanoseconds.
+priv const CLOSES_ANYWAY: u64 = 1_000_000_000
+/// After every message: what was typed for a file is in it now, and what waited for that goes on.
+fn State.go_on_late(mut s: State, mut c: ui.Cmds<Msg>) {
+    if !std.mem.replace(mut s.late_done, false) { return }
+    for t in s.tabs { if t.closing && !t.saving && t.early.is_empty() && !(t.page is .Waiting) { if s.tab_of(t.id) is .Some(i) {
+        s.tabs[i].closing = false
+        s.close_tab(i, mut c)
+        break
+    } } }
+    if s.ask.is_none() { if std.mem.take(mut s.then) is .Some(then) { s.leave(then, mut c) } }
+}
+
 fn State.close_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
     let id = s.tabs[i].id
-    if s.tabs[i].saving { s.tabs[i].closing = true } else if s.tabs[i].is_unsaved() {
+    if s.tabs[i].saving || s.waits_early([i]) { s.tabs[i].closing = true } else if s.tabs[i].is_unsaved() {
         s.show(i, mut c)
         s.ask(.Tab(id), mut c)
     } else { s.drop_tab(i, mut c) }
@@ -331,6 +364,9 @@ priv fn State.drop_tab(mut s: State, i: u64, mut c: ui.Cmds<Msg>) {
 priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
     s.then = .Some(then)
     s.last = ""
+    let all: Vec<u64> = []
+    for i in 0..s.tabs.len() { all.push(i) }
+    if s.waits_early(all) { return }
     for t in s.tabs {
         if t.is_unsaved() && !t.saving {
             s.ask(.All, mut c)
@@ -342,7 +378,7 @@ priv fn State.leave(mut s: State, move then: Then, mut c: ui.Cmds<Msg>) {
 priv fn State.go_on(mut s: State, mut c: ui.Cmds<Msg>) {
     // A new name is in all files or in none, so that comes to an end first.
     if s.then.is_none() || s.serve.mending.is_some() { return }
-    for t in s.tabs { if t.saving || t.is_unsaved() { return } }
+    for t in s.tabs { if t.saving || t.is_unsaved() || t.has_early() { return } }
     if s.is_sweeping() {
         s.tell(if s.then is .Some(.Quit) { "Scarlet closes when the replacement is done" } else { "The folder opens when the replacement is done" }, "Otherwise some files would be changed and others not. You can stop it.")
         return
@@ -449,7 +485,7 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
             s.map_for_folder()
             s.open_panels(mut c)
             // What was written since the question stays, whatever folder it belongs to.
-            s.tabs.retain { t => t.is_unsaved() || t.saving }
+            s.tabs.retain { t => t.is_unsaved() || t.saving || t.has_early() }
             // What was proposed goes with its folder, for nobody could answer it from here.
             for i in 0..s.tabs.len() {
                 s.tabs[i].fate = .Stays
@@ -605,6 +641,18 @@ priv fn State.heard(mut s: State, move n: project.News, mut c: ui.Cmds<Msg>) {
 
 /// What was read for the tab in place `i`.
 fn State.fill(mut s: State, i: u64, move content: project.Content) {
+    s.put_in(i, move content)
+    s.do_early(i)
+}
+/// The agent or a guest was faster than the window's own reading: the text of the tab is there, and where it is. What was typed for it waits until
+/// their change lies on it (`do_early`). Before, it would look as if they wanted to take that out.
+fn State.fill_first(mut s: State, i: u64, content: project.Content, spot: project.Whereabouts) {
+    s.tabs[i].at = spot.clone()
+    s.put_in(i, content.clone())
+}
+priv fn State.put_in(mut s: State, i: u64, move content: project.Content) {
+    // Whoever holds the button began that in another text.
+    if i == s.at { s.hold = .None }
     match move content {
         .Text { text, stamp, coding } => {
             s.tabs[i].take(text)
@@ -633,7 +681,6 @@ fn State.fill(mut s: State, i: u64, move content: project.Content) {
         .Gone => s.tabs[i].page = .Failed("It is not there any more.")
         .Failed(why) => s.tabs[i].page = .Failed(why)
     }
-    s.do_early(i)
 }
 /// To where a server says something is.
 priv fn State.to_point(mut s: State, i: u64, p: text.Point) {

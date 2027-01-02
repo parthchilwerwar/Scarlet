@@ -1,0 +1,207 @@
+/// What a second look at the line of waiting messages, the summary, the limit and the other languages found.
+namespace scarlet
+
+priv fn Desk.brief_words(k: Desk) -> str { if k.r.s.room.brief is .Some(b) { b.draft.text() } else { "(none)" } }
+/// The model writes the summary, part by part, and each takes so many tokens. How many it were.
+priv fn Desk.summed_up(mut k: Desk, into: u64 = 0) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    while k.r.s.shorter_wants() != 0 && n < 40 {
+        let no = k.r.s.wanted()
+        k.hear(.Words { no, text: "Sort by size." })
+        if into > 0 { k.hear(.Used { no, used: agent.Used { into, out: 50 } }) }
+        k.tells(.Chat(.Heard(.Done { no, end: .Whole })))
+        n += 1
+    }
+    n
+}
+priv fn Desk.reply_ends(mut k: Desk) needs { std.sys.Fs } {
+    let no = k.r.s.chat.no
+    k.hear(.Words { no, text: "Done." })
+    k.hear(.Done { no, end: .Whole })
+}
+/// Written in the box and sent, so that it waits in line while the agent works.
+priv fn Desk.lines_up(mut k: Desk, words: str) needs { std.sys.Fs } {
+    k.type_in(words)
+    k.r.hit(.Enter)
+    k.settle()
+}
+
+test "a /compact that waited in line never throws away the summary that the person is changing" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        for (ask, reply) in [("Sort by size. Never touch lib.rs!", "I sorted it in `list`, and nothing else. ".repeat(300)), ("And a flag?", "It is `--sorted`.")] {
+            k.asks(ask)
+            k.hear(.Words { no: k.r.s.chat.no, text: reply.clone() })
+            k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        }
+        k.room(.Compact(""))
+        let _ = k.summed_up()
+        k.type_in("MY WORDS ")
+        k.room(.Close)
+        k.asks("And one thing more.")
+        k.lines_up("/compact")
+        assert k.r.s.queue.all.len() == 1 && k.r.s.queue.all[0].does == "compact"
+        k.room(.Open)
+        k.type_in("EVEN MORE ")
+        k.reply_ends()
+        assert k.brief_words().contains("MY WORDS") && k.brief_words().contains("EVEN MORE") && k.r.s.shorter_wants() == 0
+        // Closed, it is its turn, and shows what is there.
+        k.room(.Close)
+        assert k.r.s.queue.all.is_empty() && k.r.s.room.open && k.brief_words().contains("EVEN MORE") && k.r.s.shorter_wants() == 0
+        // On its own page it can be written once more.
+        k.room(.Anew("the flag"))
+        assert k.r.s.shorter_wants() != 0
+    }
+}
+
+test "a pasted text that came in the place of another one in a waiting message is the one that goes" {
+    for closes in [false, true] { provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        k.r.clip = "old\n".repeat(1000)
+        k.r.ctrl('v')
+        k.lines_up("Look at this")
+        k.lines_up("Three")
+        assert k.r.s.queue.all.len() == 2
+        k.tells(.Queue(.Edit(k.r.s.queue.all[0].id)))
+        let at: u64 = for i in 0..k.r.s.chat.chips.len() { if k.r.s.chat.chips[i].pasted { break i } } else { 99 }
+        k.tells(.Chat(.Drop(at)))
+        k.r.clip = "new\n".repeat(1000)
+        k.r.ctrl('v')
+        if closes { k.r.s.queue_ends() } else { k.tells(.Queue(.Edit(k.r.s.queue.all[1].id))) }
+        assert k.r.s.queue.all[0].chips.any({ x => x.extra.text.contains("new") }) && !k.r.s.queue.all[0].chips.any({ x => x.extra.text.contains("old") })
+    } }
+}
+
+test "what waits behind a command that names nobody doesn't go to the one that answers now" {
+    for command in ["/agent Reviewer", "/agent", "/model nothing-like-it"] { provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.models = ["one", "two"]
+        k.asks("One")
+        k.lines_up(command)
+        k.lines_up("Only for that one")
+        assert k.r.s.queue.all.len() == 2
+        k.reply_ends()
+        assert "$command ${k.r.s.chat.busy} ${k.r.s.queue.all.len()}" == "$command false 1"
+        assert k.r.s.queue.all[0].rests
+        // It goes when the person says so.
+        k.tells(.Close)
+        k.tells(.Queue(.Next))
+        assert k.r.s.chat.busy && k.r.s.queue.all.is_empty()
+    } }
+}
+
+test "a message behind /compact waits until the person has done something with the summary" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.asks("One")
+        k.hear(.Words { no: k.r.s.chat.no, text: "I sorted it in `list`, and nothing else. ".repeat(600) })
+        k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        k.asks("Two")
+        k.lines_up("/compact")
+        k.lines_up("Three")
+        k.reply_ends()
+        let _ = k.summed_up()
+        assert k.r.s.room.open && !k.r.s.chat.busy && k.r.s.queue.all.len() == 1
+        k.room(.Take)
+        assert k.r.s.chat.busy && k.r.s.queue.all.is_empty() && k.r.s.chat.talk.briefs.len() == 1
+    }
+}
+
+test "a summary in several parts stops at the limit for a task, and goes on from there when the person says so" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        for i in 0..12 {
+            k.asks("Question $i. Never touch lib.rs!")
+            k.hear(.Words { no: k.r.s.chat.no, text: "I sorted it in number $i, and nothing else. ".repeat(200) })
+            k.hear(.Done { no: k.r.s.chat.no, end: .Whole })
+        }
+        k.r.s.chat.asks = []
+        k.r.s.chat.service.room = 4000
+        k.r.s.settings.prefs.tokens = 5_000
+        // What the last task took doesn't count for this one.
+        k.r.s.room.budget.tokens = 4_999
+        k.room(.Compact(""))
+        assert k.summed_up(3000) == 2
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.held && !b.done && k.r.s.shorter_wants() == 0
+        let assert .Some((what, why)) = b.trouble
+        assert what == "This has reached your limit" && why == "It has taken 6.1k tokens for 2 of 4 parts, and the limit for a task is 5.0k tokens."
+        assert k.r.s.up_to(b.next_tokens()) == "Go on, up to 10k tokens"
+        k.room(.GoOn)
+        // Not from the beginning.
+        assert k.summed_up(3000) == 2
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.done && !b.held && b.trouble.is_none()
+        // A single part that is more than the limit is asked about before anything went out.
+        k.r.s.settings.prefs.tokens = 1_000
+        k.room(.Anew(""))
+        let assert .Some(b) = k.r.s.room.brief
+        assert b.held && k.r.s.shorter_wants() == 0
+        let assert .Some((what, _)) = b.trouble
+        assert what == "This would go over your limit"
+        k.room(.Drop)
+        assert k.r.s.room.brief.is_none()
+    }
+}
+
+test "the card of the limit speaks of the limit that was reached" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.service.url = "https://api.example.com/v1"
+        k.r.s.chat.service.price = agent.Price { into: 1_000_000, out: 1_000_000 }
+        k.r.s.chat.service.room = 1_000_000
+        k.r.s.settings.prefs.budget = 10_000_000
+        k.r.s.settings.prefs.tokens = 50_000
+        k.asks("Look at this. ${"word ".repeat(80_000)}")
+        let assert .Some(p) = k.r.s.plea()
+        assert !p.words.contains("$$10.00") && p.words.contains("50k tokens") && !p.choices[0].name.contains("$$")
+    }
+}
+
+test "letters that nobody can see are refused in a file of words, and two answers that read the same stay in English" {
+    for bad in ["\u{2800}", "\u{3164}", "\u{a0}", "\u{200d}", "Lauf\u{ad}en", "\u{115f}", "\u{202e}neL"] {
+        let t = project.tongue_in("zz", "Run = $bad") ?? project.Tongue.english()
+        assert t.said("Run") == "Run"
+    }
+    // What is needed to write a language may stand in it.
+    for good in ["Lancer\u{a0}!", "اجرا\u{200c}کن", "क्\u{200d}ष"] {
+        let t = project.tongue_in("zz", "Run = $good") ?? project.Tongue.english()
+        assert t.said("Run") == good
+    }
+    let ways: Vec<PleaWay> = [PleaWay { name: "Run", msg: .Close }, PleaWay { name: "Don't run", msg: .Close }]
+    for (words, same) in [("Run = Los\nDon't run = Los", true), ("Run = Los\nDon't run = Nicht", false), ("Don't run = Run", true)] {
+        let s = State {}
+        s.talks(project.tongue_in("zz", words) ?? project.Tongue.english())
+        let look = Look.new()
+        defer look.close()
+        look.heed(s)
+        for x in told_apart(look, ways) { assert x.as_is == same }
+    }
+}
+
+test "a command on the card of what happened stays letter for letter, however many files changed" {
+    provide { std.sys.MemFs } {
+        let k = talk_desk()?
+        k.r.s.chat.without = "a.rs"
+        k.asks("Make them")
+        let _ = k.question()
+        let all: Vec<(str, str)> = []
+        for i in 0..40 { all.push(new_file("f$i.rs", "x\n")) }
+        let _ = k.takes(all)
+        let _ = k.takes([a_run("echo Redo, Save, Redo")])
+        k.tells(.Run(.Answer(k.r.s.runs.no, .Yes)))
+        let _ = k.ran()
+        k.ends(.Code(0), "ok")
+        k.says("Done.")
+        k.review(.All(true))
+        let t = project.tongue_in("zz", "Redo = Nochmal\nSave = Sichern") ?? project.Tongue.english()
+        let look = Look.new()
+        defer look.close()
+        let s = k.r.s.clone()
+        s.talks(t)
+        look.heed(s)
+        let assert .Some(p) = s.proof.now
+        for (_, x) in p.more { if x.contains("echo") { assert proof_words(look, x, p.theirs) == x } }
+    }
+}

@@ -119,12 +119,27 @@ priv fn pieces_of(words: str) -> (Vec<str>, Vec<u64>) {
     parts.push(words[from..].clone())
     (parts, holes)
 }
-/// Controls, and what turns the letters after it round: with that a command could look like another one. Marks that Arabic, Hebrew, Persian
-/// or Hindi are written with may stand there.
+/// Controls, what turns the letters after it round, and what leaves no trace: with that a command could look like another one, or an answer like
+/// none. Marks and spaces that French, Arabic, Hebrew, Persian, Hindi, Mongolian or Japanese are written with may stand there, but not alone.
 priv fn has_unseen(words: str) -> bool {
-    for c in words.chars() { if c < 32 || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xfff0 && c <= 0xfffb) || c == 0xfeff || c >= 0xe0000 { return true } }
+    let seen = false
+    for c in words.chars() { if !hides(c) { if c != ' ' { seen = true } } else if !WRITTEN_WITH.any({ x => c >= x.0 && c <= x.1 }) { return true } }
+    !seen
+}
+priv const WRITTEN_WITH: [(u32, u32); 10] = [
+    (0xa0, 0xa0), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x180b, 0x180f), (0x2000, 0x200f), (0x202f, 0x202f), (0x3000, 0x3000), (0xfe00, 0xfe0f),
+]
+/// Not a letter, a mark or a plain space: it steers, turns the direction, or leaves no trace.
+pub fn hides(c: u32) -> bool {
+    for (a, z) in HIDDEN { if c >= a && c <= z { return true } }
     false
 }
+priv const HIDDEN: [(u32, u32); 28] = [
+    (0, 0x1f), (0x7f, 0xa0), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f),
+    (0x115f, 0x1160), (0x1680, 0x1680), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x2000, 0x200f), (0x2028, 0x202f), (0x205f, 0x206f), (0x2800, 0x2800),
+    (0x3000, 0x3000), (0x3164, 0x3164), (0xe000, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x110bd, 0x110bd),
+    (0x13430, 0x1345f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0x10ffff),
+]
 
 /// What exactly these words are in that language.
 pub fn Tongue.exactly(t: Tongue, words: str) -> Option<str> { t.exact.get_cloned_str(words) }

@@ -9,8 +9,11 @@ priv fn small_font() -> ui.Font { ui.Font.sized(12.0, REGULAR) }
 /// A row in the other language: each sentence, and where it isn't there as a whole each of its parts, for there are too many of them.
 priv fn proof_words(look: Look, words: str, theirs: [str]) -> str {
     if !look.foreign { return words.clone() }
+    // Only what stands in this row: of a long list not all could be marked.
+    let here: Vec<str> = []
+    for x in theirs { if !x.is_empty() && words.contains(x) && !here.contains(x) { here.push(x.clone()) } }
     let out: Vec<str> = []
-    for x in project.marked(words, theirs).split(". ") {
+    for x in project.marked(words, here).split(". ") {
         let whole = look.said(x)
         if whole != x {
             out.push(whole)
@@ -21,7 +24,7 @@ priv fn proof_words(look: Look, words: str, theirs: [str]) -> str {
         for i in 0..all.len() { all[i] = look.said(all[i]) }
         out.push(std.text.join(all, ", "))
     }
-    project.unmarked(std.text.join(out, ". "), theirs)
+    project.unmarked(std.text.join(out, ". "), here)
 }
 /// The rows with their places, from the top of the card, and how high it is.
 priv fn proof_rows(mut v: ui.View<Msg>, look: Look, s: State, room: f32) -> (Vec<(Weighs, str, f32, bool)>, f32) {

@@ -32,7 +32,7 @@ priv fn card_plan(mut v: ui.View<Msg>, look: Look, s: State, w: f32) -> CardPlan
     let free = s.h - 42.0 - others - 12.0 - 12.0 - 22.0 - 8.0 - code
     let least = if words.is_empty() { 0.0f32 } else { cut_h(std.num.min(words.len(), 3), if words.len() > 3 { 1 } else { 0 }, CARD_WORDS_ROW) + 6.0 }
     let most = std.f32.max((free - least) / WAYS_ROW, 2.0).to_u64()
-    let ways = s.card_ways()
+    let ways = told_apart(look, s.card_ways())
     let (rows, left, hidden, answers): (Vec<(u64, u64)>, u64, u64, f32) = ([], k.plea.left, 0, 0.0)
     loop {
         rows = choice_rows(mut v, look, ways, room)
@@ -60,6 +60,18 @@ priv fn card_plan(mut v: ui.View<Msg>, look: Look, s: State, w: f32) -> CardPlan
     }
     let h = 12.0 + 12.0 + 22.0 + code + (if words.is_empty() { 0.0 } else { cut_h(words.len(), hidden, CARD_WORDS_ROW) + 6.0 }) + answers + 8.0
     CardPlan { said, words, words_hidden: hidden, ways, rows, left, h }
+}
+/// Two answers that read the same in the person's language couldn't be told apart, and one of them may say yes: then they stay as they are here.
+fn told_apart(look: Look, ways: Vec<PleaWay>) -> Vec<PleaWay> {
+    if !look.foreign { return ways.clone() }
+    let read: Vec<str> = []
+    for x in ways { read.push(if x.as_is { x.name.clone() } else { look.said(x.name) }) }
+    for i in 0..ways.len() { for k in 0..i { if ways[i].name != ways[k].name && read[i] == read[k] {
+        let out = ways.clone()
+        for n in 0..out.len() { out[n].as_is = true }
+        return out
+    } } }
+    ways.clone()
 }
 priv fn choice_rows(mut v: ui.View<Msg>, look: Look, cs: Vec<PleaWay>, room: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []

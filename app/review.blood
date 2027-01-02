@@ -328,7 +328,7 @@ fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: st
         }
     }
     let i = at ?? s.tab_beside(path, spot)
-    if !open { if fetched is .Some(x) { s.fill(i, x.clone()) } }
+    if !open { if fetched is .Some(x) { s.fill_first(i, x.clone(), spot) } }
     let (more, less) = (0u64, 0u64)
     for b in text.blocks_between(now, then) {
         more += b.come()
@@ -337,6 +337,7 @@ fn State.propose(mut s: State, mut step: agent.Step, rel: str, old: str, new: st
     let went = s.tabs[i].fate is .Goes
     if went { s.tabs[i].fate = .Stays }
     s.tabs[i].put_blocks(text.blocks_between(s.tabs[i].doc.text(), then))
+    s.do_early(i)
     s.saw(rel, agent.mark_of(then))
     step.finish("Proposed. ${if went { "It is no longer proposed to delete the file. " } else { "" }}The person sees it as a diff and hasn't decided yet.", "Proposed a change to $rel ${if more > 0 { " +$more" } else { "" }}${if less > 0 { " −$less" } else { "" }}")
     true

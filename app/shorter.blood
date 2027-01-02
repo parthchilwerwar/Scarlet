@@ -21,6 +21,8 @@ pub struct Shorter {
     /// It is the one that counts already, opened again.
     pub old: bool = false
     pub trouble: Option<(str, str)> = .None
+    /// The limit for a task came between two parts of it, and it waits for the person's word.
+    pub held: bool = false
     /// What in that isn't ours.
     pub theirs: Vec<str> = []
     /// It was said that it waits while the chat got too long.
@@ -67,8 +69,18 @@ fn State.shorten(mut s: State, words: str, alone: bool = false) -> bool {
     s.ask_shorter(b)
     true
 }
-/// Asks for the next part.
+/// How long the question for the next part is, in tokens.
+fn Shorter.next_tokens(b: Shorter) -> u64 { agent.tokens(b.parts[b.at].len() + b.so_far.len()) }
+/// Asks for the next part, unless what the person asked for would go over the limit for a task.
 priv fn State.ask_shorter(mut s: State, move b: Shorter) {
+    b.held = !b.alone && s.is_over(b.next_tokens())
+    if b.held {
+        b.no = 0
+        b.theirs = []
+        b.trouble = .Some((if s.room.budget.tokens == 0 { "This would go over your limit" } else { "This has reached your limit" }, s.limit_words(b.next_tokens(), b.at, b.parts.len())))
+        s.room.brief = .Some(b)
+        return
+    }
     s.chat.no += 1
     b.no = s.chat.no
     b.reply = ""
@@ -259,28 +271,37 @@ fn State.stop_shorter(mut s: State) { if s.room.brief is .Some(b) { if b.alone {
 /// What the person does with it.
 fn State.on_shorter(mut s: State, m: RoomMsg, mut c: ui.Cmds<Msg>) {
     match m {
-        .Compact(words) => {
+        .Compact(words) | .Anew(words) => {
             if s.has_guest() {
                 s.tell("${s.guest_called()} keeps its own memory", "It makes a long chat shorter by itself, by its own rules.", [s.guest_called()])
                 return
             }
-            // One that is there already is shown first. From its page it is written once more, with other words about what has to stay.
-            if s.room.brief is .Some(b) { if b.done && !s.room.open {
+            // One that is there already is shown first, for the person may have changed it. Only its own page lets it be written once more, with
+            // other words about what has to stay.
+            if s.room.brief is .Some(b) { if b.done && m is .Compact(_) {
                 if !words.is_empty() { s.on_shorter(.Keep(words.clone()), mut c) }
-                s.on_room(.Open, mut c)
+                if !s.room.open { s.on_room(.Open, mut c) }
                 return
             } }
             // It goes only when another one has begun.
             if s.chat.busy && !s.may_say() { return }
             let was = std.mem.take(mut s.room.brief)
             let free = s.may_say()
+            // It is a task of its own, and what it takes counts for its own limit.
+            let spent = s.room.budget
+            if free { s.new_task() }
             if !free || !s.shorten(words) {
+                s.room.budget = spent
                 s.room.brief = was
                 if free { s.tell("This chat is still short", "A summary would be as long as the chat itself.") }
                 return
             }
             if !s.room.open { s.on_room(.Open, mut c) }
         }
+        .GoOn => if s.room.brief is .Some(b) { if b.held && s.may_say() {
+            s.raise_for(b.next_tokens())
+            if std.mem.take(mut s.room.brief) is .Some(b) { s.ask_shorter(b) }
+        } }
         .Take => {
             if !s.may_say() { return }
             let .Some(b) = std.mem.take(mut s.room.brief) else { return }

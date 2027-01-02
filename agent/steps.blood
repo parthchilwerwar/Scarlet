@@ -254,13 +254,8 @@ pub const COMMAND_MOST: u64 = 20_000
 
 /// Whether something in the command wouldn't be seen, or would make it look like another one.
 pub fn is_unseen(command: str) -> bool {
-    for c in command.chars() { if c != '\n' && hides(c) { return true } }
+    for c in command.chars() { if c != '\n' && scarlet.project.hides(c) { return true } }
     command.is_empty()
-}
-/// Not a letter, a mark or a plain space: it steers, turns the direction, or leaves no trace.
-priv fn hides(c: u32) -> bool {
-    for (a, z) in HIDDEN { if c >= a && c <= z { return true } }
-    false
 }
 priv fn written_out(c: u32) -> str {
     let digits: str = ""
@@ -277,19 +272,13 @@ pub fn seen(words: str, but: str = "\n") -> str {
     for b in std.bytes.of_str(words) { if b < 32 || b >= 127 { plain = false } }
     if plain { return words.clone() }
     let out: str = ""
-    for c in words.chars() { if c >= 32 && c < 127 || !hides(c) || std.bytes.of_str(but).any({ b => b.to_u32() == c }) { out.push_char(c) } else { out.push(written_out(c)) } }
+    for c in words.chars() { if c >= 32 && c < 127 || !scarlet.project.hides(c) || std.bytes.of_str(but).any({ b => b.to_u32() == c }) { out.push_char(c) } else { out.push(written_out(c)) } }
     out
 }
-const HIDDEN: [(u32, u32); 28] = [
-    (0, 0x1f), (0x7f, 0xa0), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f),
-    (0x115f, 0x1160), (0x1680, 0x1680), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x2000, 0x200f), (0x2028, 0x202f), (0x205f, 0x206f), (0x2800, 0x2800),
-    (0x3000, 0x3000), (0x3164, 0x3164), (0xe000, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x110bd, 0x110bd),
-    (0x13430, 0x1345f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0x10ffff),
-]
 /// Words of the agent's own for the person, on one line and not too long.
 priv fn seen_words(words: str) -> str {
     let out: str = ""
-    for c in words.chars() { if out.len() < 300 { if hides(c) { out.push(" ") } else { out.push_char(c) } } }
+    for c in words.chars() { if out.len() < 300 { if scarlet.project.hides(c) { out.push(" ") } else { out.push_char(c) } } }
     std.text.join(std.text.split_whitespace(out), " ")
 }
 /// Some models write numbers as words.
@@ -332,7 +321,7 @@ pub fn in_marks(words: str) -> str {
 pub fn as_said(words: str) -> str {
     let head = words[0..words.floor_char_boundary(3_000)]
     let out: str = ""
-    for c in head.chars() { if hides(c) { out.push(" ") } else { match c { 0x22 | 0xab | 0xbb | 0x201c | 0x201d | 0x201e | 0x201f => out.push("'"), _ => out.push_char(c) } } }
+    for c in head.chars() { if scarlet.project.hides(c) { out.push(" ") } else { match c { 0x22 | 0xab | 0xbb | 0x201c | 0x201d | 0x201e | 0x201f => out.push("'"), _ => out.push_char(c) } } }
     let all = std.text.join(std.text.split_whitespace(out), " ")
     if all.len() <= 300 && head.len() == words.len() { "“$all”" } else { "“${all[0..all.floor_char_boundary(300)]}…”" }
 }

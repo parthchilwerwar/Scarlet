@@ -79,15 +79,15 @@ priv fn left_of(most: u64, spent: u64) -> u64 { if most == 0 { 0 } else { std.nu
 /// What the next question takes at least, when the service remembers nothing of it: in millionths of a dollar, and in tokens.
 fn State.to_start(s: State, tokens: u64) -> (u64, u64) { (s.in_use().price.of(agent.Used { into: tokens }), tokens) }
 
+/// Whether the limit is reached, or a first question of this length alone is more than a task may take.
+fn State.is_over(s: State, tokens: u64) -> bool {
+    let (cost, most) = s.left()
+    let (c, n) = if s.room.budget.tokens == 0 { s.to_start(tokens) } else { (0u64, 0u64) }
+    (cost > 0 && (cost == 1 || c > cost)) || (most > 0 && (most == 1 || n > most))
+}
 /// Before a question of the task: whether the person has to be asked first. `tokens` is how long the question is.
 fn State.over_budget(mut s: State, tokens: u64) -> bool {
-    s.room.budget.held = false
-    let (cost, most) = s.left()
-    let b = s.room.budget
-    // The first question is asked about when it alone is more than the task may take.
-    let first = b.tokens == 0
-    let (c, n) = if first { s.to_start(tokens) } else { (0u64, 0u64) }
-    if (cost > 0 && (cost == 1 || c > cost)) || (most > 0 && (most == 1 || n > most)) { s.room.budget.held = true }
+    s.room.budget.held = s.is_over(tokens)
     s.room.budget.asked = if s.room.budget.held { 0 } else { tokens }
     s.room.budget.held
 }
@@ -114,13 +114,44 @@ fn State.on_budget(mut s: State, m: BudgetMsg) {
 }
 /// How often the two limits are added to themselves once the person says "Go on": as much again for the one that was reached, and more often when a
 /// single reply or the first question is larger than that. The other one stays.
-priv fn State.raised(s: State) -> (u64, u64) {
+priv fn State.raised(s: State) -> (u64, u64) { s.raised_by(if s.room.budget.tokens == 0 { s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used()))) } else { 0 }) }
+priv fn State.raised_by(s: State, next: u64) -> (u64, u64) {
     let b = s.room.budget
     let (cost, tokens) = s.limits()
-    let (c, n) = if b.tokens == 0 { s.to_start(s.chat.talk.tokens(s.around(s.hands(s.chat.talk.used())))) } else { (0u64, 0u64) }
+    let (c, n) = s.to_start(next)
     let (more, longer) = (raised_to(cost, b.more, b.cost, c), raised_to(tokens, b.longer, b.tokens, n))
     // The question got shorter since. It is asked about all the same.
     if more > b.more || longer > b.longer { (more, longer) } else if cost > 0 { (more + 1, longer) } else { (more, longer + 1) }
+}
+/// The task may go on, at least for a question of this length.
+fn State.raise_for(mut s: State, next: u64) {
+    let (more, longer) = s.raised_by(next)
+    s.room.budget.more = more
+    s.room.budget.longer = longer
+}
+/// How far it may go once the person says so.
+fn State.up_to(s: State, next: u64) -> str { s.up_to_these(s.raised_by(next)) }
+priv fn State.up_to_these(s: State, to: (u64, u64)) -> str {
+    let b = s.room.budget
+    let (cost, tokens) = s.limits()
+    let all: Vec<str> = []
+    if to.0 > b.more { all.push(money(cost * (to.0 + 1))) }
+    if to.1 > b.longer { all.push("${many_tokens(tokens * (to.1 + 1))} tokens") }
+    "Go on, up to ${std.text.join(all, " and ")}"
+}
+/// Which of the two limits stopped it: the one for the cost? For a first question it is the one that the question alone would pass.
+priv fn State.is_by_cost(s: State, next: u64) -> bool {
+    let (cost, tokens) = s.left()
+    cost == 1 || (s.room.budget.tokens == 0 && cost > 0 && (s.to_start(next).0 > cost || tokens == 0))
+}
+/// Why a summary in several parts stopped between two of them.
+fn State.limit_words(s: State, next: u64, at: u64, of: u64) -> str {
+    let b = s.room.budget
+    let (cost, tokens) = s.limits()
+    let by_cost = s.is_by_cost(next)
+    let limit = if by_cost { money(cost * (b.more + 1)) } else { "${many_tokens(tokens * (b.longer + 1))} tokens" }
+    if b.tokens == 0 { return "Only to read this costs up to ${if by_cost { money(s.to_start(next).0) } else { "${short(next)} tokens" }}, and a task may take $limit." }
+    "It has taken ${if by_cost { money(b.cost) } else { "${short(b.tokens)} tokens" }} for $at of $of parts, and the limit for a task is $limit."
 }
 priv fn raised_to(limit: u64, had: u64, spent: u64, next: u64) -> u64 {
     // A single one that is left counts as none.
@@ -137,17 +168,13 @@ fn State.limit_plea(s: State) -> Option<Plea> {
     let b = s.room.budget
     let no = s.chat.no
     let (cost, tokens) = s.limits()
-    let by_cost = s.left().0 == 1 || (b.tokens == 0 && cost > 0)
-    let limit = if by_cost { money(cost * (b.more + 1)) } else { "${many_tokens(tokens * (b.longer + 1))} tokens" }
-    let (more, longer) = s.raised()
-    let to: Vec<str> = []
-    if more > b.more { to.push(money(cost * (more + 1))) }
-    if longer > b.longer { to.push("${many_tokens(tokens * (longer + 1))} tokens") }
     let (c, n) = s.to_start(s.chat.talk.tokens(s.around(s.hands(0))))
+    let by_cost = s.is_by_cost(n)
+    let limit = if by_cost { money(cost * (b.more + 1)) } else { "${many_tokens(tokens * (b.longer + 1))} tokens" }
     let title = if b.tokens == 0 { "This would go over your limit" } else { "This task has reached your limit" }
     let words = if b.tokens == 0 { "Only to read this question costs up to ${if by_cost { money(c) } else { "${short(n)} tokens" }}, and a task may take $limit." } else { "It has taken ${if by_cost { money(b.cost) } else { "${short(b.tokens)} tokens" }}, with helpers and checks, and the limit for a task is $limit${if (if by_cost { b.more } else { b.longer }) > 0 { ", which you have raised" } else { "" }}. What was done so far stays." }
     .Some(Plea { of: limit_card(no), sign: .Info, title, words: "$words One reply can go over a limit: what it takes is known only at its end.", choices: [
-        PleaWay { name: "Go on, up to ${std.text.join(to, " and ")}", msg: .Room(.Budget(.More(no))), main: true }
+        PleaWay { name: s.up_to_these(s.raised()), msg: .Room(.Budget(.More(no))), main: true }
         PleaWay { name: "Go on without a limit", msg: .Room(.Budget(.Free(no))) }
         PleaWay { name: "Stop here", msg: .Room(.Budget(.Stop(no))), safe: true }
     ] })

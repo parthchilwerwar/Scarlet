@@ -29,6 +29,9 @@ pub struct Queue {
     pub first: u64 = 0
     priv draft: Option<Draft> = .None
     priv count: u64 = 0
+    /// A command that waited in line is being done, and it named nobody who is there, or asks who it shall be.
+    priv doing: bool = false
+    priv missed: bool = false
     /// Where they are kept, beside the chats of the folder, or in the app's folder while none is open.
     priv path: str = ""
     /// What was kept there is here, so it can be written. `late`: that has to wait for it. `boxed`: what stood in the box is there too.
@@ -69,8 +72,8 @@ priv struct KeptLetter {
 
 /// Something is being answered or written, so a new message waits.
 fn State.is_at_work(s: State) -> bool { s.chat.busy || s.wanted() != 0 }
-/// Nothing is being done, and nothing waits for a yes or a no.
-priv fn State.is_free(s: State) -> bool { !s.is_at_work() && s.card.is_none() && s.changes().0 == 0 }
+/// Nothing is being done, and nothing waits for a yes or a no. A summary on its page does: what comes after `/compact` is meant to go out with it.
+priv fn State.is_free(s: State) -> bool { !s.is_at_work() && s.card.is_none() && s.changes().0 == 0 && !(s.room.open && s.room.brief.is_some()) }
 
 fn State.on_queue(mut s: State, m: QueueMsg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -187,11 +190,11 @@ priv fn State.is_rewritten(s: State) -> bool {
     for l in s.queue.all { if l.id == s.queue.editing { return words != l.words || beside_of(l.chips) != beside_of(s.chat.chips) } }
     false
 }
-/// Those that the words don't name.
-priv fn beside_of(all: Vec<Chip>) -> u64 {
-    let n: u64 = 0
-    for x in all { if !x.named && !x.extra.is_command() { n += 1 } }
-    n
+/// Those that the words don't name, and what is in them: a pasted text may have come in the place of another one.
+priv fn beside_of(all: Vec<Chip>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all { if !x.named && !x.extra.is_command() { out.push(if x.pasted { "${x.extra.name}\n${x.extra.text}" } else { "${x.extra.name}:${x.extra.from}-${x.extra.to}" }) } }
+    out
 }
 /// The box is going to be gone, so there is no time to ask about anything: what was changed in it goes back in line as it is.
 priv fn State.write_back(mut s: State) {
@@ -228,6 +231,12 @@ fn State.rest_queue(mut s: State, halted: bool = false) { if !s.queue.all.is_emp
     s.queue.first = 0
 } }
 
+/// What was written behind such a command isn't meant for the one that answers now, so it waits for the person.
+fn State.names_nobody(mut s: State) { if s.queue.doing {
+    s.queue.missed = true
+    s.rest_queue()
+} }
+
 /// The reply that made them rest is tried again, and they follow it. Those that rested before go on resting.
 fn State.wake_halted(mut s: State) { for i in 0..s.queue.all.len() { if s.queue.all[i].halted { s.queue.all[i].rests = false } } }
 /// Something else is asked: what comes to rest from now on does so for that.
@@ -240,7 +249,10 @@ fn State.tend_queue(mut s: State, mut c: ui.Cmds<Msg>) {
         s.keep_queue()
         let after: Vec<u64> = []
         for x in s.queue.all { if !x.rests { after.push(x.id) } }
+        s.queue.doing = true
         let _ = s.run_slash(l.does, l.args, mut c)
+        s.queue.doing = false
+        if std.mem.replace(mut s.queue.missed, false) { break }
         // What was written after it is meant to follow it, also into a new chat or to another agent.
         if l.does == "new" || l.does == "agent" { for i in 0..s.queue.all.len() { if after.contains(s.queue.all[i].id) { s.queue.all[i].rests = false } } }
     }

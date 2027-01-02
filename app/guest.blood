@@ -769,10 +769,15 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
             return
         }
     } }
+    let was_open = s.tab_at(path).is_some()
     let i = s.tab_at(path) ?? s.tab_beside(path, spot)
+    let id = s.tabs[i].id
     let trouble = bar
     if trouble.is_empty() {
-        if s.tabs[i].page is .Waiting | .Failed(_) { if content is .Text { .. } { s.fill(i, content.clone()) } else { s.tabs[i].page = .Text } }
+        if s.tabs[i].page is .Waiting | .Failed(_) {
+            s.fill_first(i, if content is .Text { .. } { content.clone() } else { project.Content.Gone }, spot)
+            s.tabs[i].page = .Text
+        }
         let now = s.tabs[i].doc.text()
         let d = if p.text is .Some(x) { project.GuestDiff { path, old: now, new: x.clone(), fresh: false } } else { p.act.diffs[0].clone() }
         if !s.preview(i, q, d) { trouble = "The text of ${p.rel} here is not what this change is about." }
@@ -784,9 +789,10 @@ priv fn State.plea_file(mut s: State, q: u64, barred: Option<agent.Refusal>, con
     if trouble.is_empty() {
         s.guest.pleas[k].agreed = agreed
         if agreed { s.answer_guest(q, "yes") }
+        if s.tab_of(id) is .Some(k) { s.do_early(k) }
         return
     }
-    if s.tabs[i].page is .Waiting { let _ = s.tabs.remove(i) ?? return }
+    if !was_open && s.tabs[i].page is .Waiting { let _ = s.tabs.remove(i) ?? return } else if s.tabs[i].page is .Text { s.do_early(i) }
     if writes {
         s.tell_guest(.Wrote { q, trouble })
         s.drop_plea(q)

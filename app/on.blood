@@ -21,6 +21,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
     }
     let over = s.lies_over()
+    let busy = m.comes_late() && s.is_elsewhere()
     match move m {
         .Files(f) => s.on_files(move f, mut c)
         .Pick(p) => s.on_pick(move p, mut c)
@@ -48,7 +49,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         other => s.on_rest(other, mut c)
     }
     s.take_awaited(mut c)
-    if over && s.lies_over() && !c.is_empty() {
+    s.go_on_late(mut c)
+    if ((over && s.lies_over()) || (busy && s.is_elsewhere())) && !c.is_empty() {
         let all: Vec<ui.Effect<Msg>> = []
         c.drain { move e => all.push(move e) }
         for e in move all { if !(e is .Focus { key } && (key == code_id() || key == shell_id())) { c.push(move e) } }
@@ -212,6 +214,11 @@ priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
 /// Something lies over the text and has the keyboard. A file, a folder or a place in the code may come meanwhile, and must not take it away: the text
 /// can't have it either, so nobody would.
 priv fn State.lies_over(s: State) -> bool { s.pick.is_some() || s.ask.is_some() || s.key.is_some() || s.sheet.is_some() || s.guest.typing.is_some() || s.settings.open || s.crew.form.is_some() || s.room.open || s.back_to.open }
+
+/// It answers something that was asked a while ago: a folder that opens, a place in the code, a file that changed while it was saved.
+priv fn Msg.comes_late(m: Msg) -> bool { m is .Files(.Got(.Opened { .. } | .Clash { .. } | .Unfit { .. })) | .Serve(.Heard { news: .Where { .. }, .. }) }
+/// Somebody writes in another place than the text: to the agent, in a terminal, a name, or what to look for.
+priv fn State.is_elsewhere(s: State) -> bool { s.chat.writing || (s.shells.shown && s.shells.typing) || s.naming.is_some() || (!s.typing && (s.find.is_some() || s.line_box().is_some())) }
 
 /// Gives the keyboard back.
 fn State.go_home(s: State, mut c: ui.Cmds<Msg>) {
@@ -379,6 +386,8 @@ priv fn State.hand_on(mut s: State, m: Msg) {
     match m {
         .Press { x, y, clicks, keep } => {
             s.wake()
+            // Nothing is there to point at yet, and nobody would hear that the button was let go.
+            if !s.has_text() { return }
             s.hand = Spot { x, y }
             if x > s.mid_w() - BAR_W {
                 if s.tabs[i].thumb(h) is .Some((at, long)) {
@@ -471,12 +480,18 @@ priv const EARLY_MOST: u64 = 2_000
 fn State.keep_early(mut s: State, m: Msg) {
     match m {
         .Paste => s.write(m)
-        .Typed(_) | .Pasted(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Go(_, _) | .Undo | .Redo | .Comment | .Lines(_) | .All | .Files(.Save) => if s.tabs[s.at].early.len() < EARLY_MOST { s.tabs[s.at].early.push(m.clone()) }
+        .Typed(_) | .Pasted(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Go(_, _) | .Undo | .UndoOn | .Redo | .Cut | .Copy | .Comment | .Lines(_) | .All | .Files(.Save) => if s.tabs[s.at].early.len() < EARLY_MOST { s.tabs[s.at].early.push(m.clone()) }
         _ => {}
     }
 }
 /// The text of the tab in place `i` is there: what was pressed before goes into it, and into no other.
 fn State.do_early(mut s: State, i: u64) {
+    if s.tabs[i].early.is_empty() { return }
+    s.late_done = true
+    if s.late_from != 0 {
+        s.late_from = 0
+        s.note = .None
+    }
     let at = s.at
     s.at = i
     for m in std.mem.replace(mut s.tabs[i].early, []) { if !s.has_text() { break } else if m is .Files(.Save) { s.save(i, false) } else { s.write(m) } }
@@ -499,10 +514,13 @@ priv fn State.write(mut s: State, m: Msg) {
         .Delete(r) => s.tabs[i].doc.delete(r)
         .Indent(deeper) => if deeper { s.tabs[i].doc.indent_in() } else { s.tabs[i].doc.indent_out() }
         .Go(way, keep) => s.tabs[i].doc.go(match way { .PageUp(_) => .PageUp(page), .PageDown(_) => .PageDown(page), _ => way }, keep)
-        .Undo => {
-            // Another branch may have brought this text. What was here before it, saved without a thought, would undo that.
+        .Undo | .UndoOn => {
+            // Another branch may have brought this text. What was here before it, saved without a thought, would undo that. A key that is
+            // held down comes thirty times a second, and nobody has read anything by then.
             let rev = s.tabs[i].doc.rev()
-            if s.tabs[i].doc.undoes_disk() && s.tabs[i].told_back != .Some(rev) {
+            let told = s.tabs[i].told_back == .Some(rev)
+            if s.tabs[i].doc.undoes_disk() && (!told || m is .UndoOn) {
+                if told { return }
                 s.tabs[i].told_back = .Some(rev)
                 let name = s.tabs[i].name.clone()
                 s.tell("Undo stops here: $name changed on the disk", "Another program did that, or another branch. Undo once more, and the text from before comes back.", [name.clone()])
