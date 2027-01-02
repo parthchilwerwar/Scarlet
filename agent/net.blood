@@ -77,6 +77,8 @@ fn settings(c: Call, loose: bool = false, quiet: u64 = 0) -> str {
 
 /// How long it waits before it looks at `on` again.
 const LOOK_NS: u64 = 40_000_000
+/// How long its last words are waited for.
+const LAST_WORDS_NS: u64 = 3_000_000_000
 
 /// curl's number for a line that is too long for it, before it asked anything: 100 KB until version 8.2, and 10 MB since then.
 const LONG_LINE: u8 = 26
@@ -122,9 +124,13 @@ priv fn curl_with(curl: str, env: Vec<str>, told: str, rest: str, on: () -> bool
             return .Stopped
         }
     }
-    // It has one number for both waits, and only its words say which one it was.
+    ended_how(move child)
+}
+/// Why it ended, once its output has. It has one number for both waits, and only its words say which one it was.
+priv fn ended_how(move child: std.sys.IoChild) -> Gone needs { std.sys.Process } {
     let says = std.bytes.Bytes.new()
-    let _ = try child.read_stderr_within(mut says, LOOK_NS)
+    // To their end: on a busy computer they come later than its output ends. The limit is for a curl that closes its output and then goes on living.
+    while says.len() < 8192 { if ((try child.read_stderr_within(mut says, LAST_WORDS_NS)).ok() ?? 0u64) == 0 { break } }
     let slow = (says.view_of().to_str() ?? "").contains("too slow")
     match std.Result.ok(try child.close_exit()) {
         .Some(.Code { code: 0 }) => .Ended
