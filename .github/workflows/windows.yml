@@ -159,6 +159,43 @@ jobs:
           path: dist/Scarlet
           if-no-files-found: error
 
+      # A release that ends by itself says only where in the program that was, as "scarlet.exe+0x12ab34", and only if somebody started it in a
+      # command prompt with "scarlet.exe 2> trouble.txt". The names of these places are kept beside the zip, not in it. To look one up:
+      #   llvm-symbolizer --relative-address --obj=scarlet.exe 0x12ab34        with the two files of "names" in one folder
+      - name: Names of the places in the program
+        id: names
+        if: ${{ !inputs.compare }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          BLOOD_KEEP_SYMS: "1"
+        run: |
+          New-Item -ItemType Directory -Force names | Out-Null
+          blood build --release --opt z --lto full --strip-blame -o names\scarlet.exe scarlet.main
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # They are of use only if the code lies at the same places in both.
+          function Code($path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            $pe = [BitConverter]::ToInt32($b, 0x3c)
+            $first = $pe + 24 + [BitConverter]::ToUInt16($b, $pe + 20)
+            foreach ($i in 0..([BitConverter]::ToUInt16($b, $pe + 6) - 1)) {
+              $at = $first + 40 * $i
+              if ([Text.Encoding]::ASCII.GetString($b, $at, 5) -eq ".text") { "{0:x} bytes at {1:x}" -f [BitConverter]::ToUInt32($b, $at + 8), [BitConverter]::ToUInt32($b, $at + 12) }
+            }
+          }
+          $code = Code "$PWD\scarlet.exe"
+          $same = $code -and $code -eq (Code "$PWD\names\scarlet.exe")
+          "Names fit the program: $same, $code" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if (-not $same) { exit 1 }
+
+      - name: Keep these names
+        if: ${{ !inputs.compare && steps.names.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: names
+          path: names
+          if-no-files-found: ignore
+
       # Drawn by the processor, so the numbers say little about a PC with a graphics card. What counts is one beside the other.
       - name: How long a picture takes
         if: ${{ !cancelled() && !inputs.compare }}
