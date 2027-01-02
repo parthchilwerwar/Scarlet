@@ -1,0 +1,118 @@
+/// The bytes of a file that can't be shown as what it is.
+namespace scarlet
+
+/// A folder with files that nobody can read: `n` bytes in one, and a program.
+priv fn cellar(n: u64) -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    let all: Vec<u8> = [0, 1, 2, 255]
+    for i in 4..n { all.push((i * 7 % 251).to_u8()) }
+    std.sys.Fs.write("/p/save.dat", all)?
+    std.sys.Fs.write("/p/setup.exe", [77, 90, 144, 0, 3, 0, 0, 0, 4, 0])?
+    let k = Desk { r: rig(State {}), d: project.Disk {} }
+    k.does(.Open("/p"))
+    k
+}
+priv fn Desk.row_of(k: Desk, from: u64) -> str {
+    let out = ""
+    for b in k.sight().hex.row(from, 16, k.sight().len) { if b is .Some(b) { push_hex(mut out, b.to_u64(), 2) } else { out.push("--") } }
+    out
+}
+/// What went to the clipboard last.
+priv fn Desk.on_clipboard(mut k: Desk) -> str {
+    let out = ""
+    for w in std.mem.replace(mut k.r.s.wishes, []) { if w is .Copy(t) { out = t.clone() } }
+    out
+}
+
+test "a file that nobody can read shows its bytes, without a child, and a program is such a file" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (cellar(40)?, Eyes.new())
+        k.does(.Row("save.dat"))
+        k.look(mut e)
+        assert k.sight().view() is .Bytes && k.sight().stand is .Ready && e.errands == ["look 0 65536"]
+        assert k.row_of(0) == "000102ff1c232a31383f464d545b6269" && k.row_of(32).len() == 16
+        k.does(.Row("setup.exe"))
+        k.look(mut e)
+        assert k.sight().view() is .Bytes && k.row_of(0) == "4d5a9000030000000400"
+        // Nobody is ever offered to start it, and asking for it does nothing.
+        for c in sight_choices(k.r.s) { assert c.label != "Open in its own program" }
+        k.tells(.Sight(.Outside { place: false }))
+        assert k.r.s.sights.outside.is_empty()
+        k.tells(.Sight(.Outside { place: true }))
+        assert k.r.s.sights.outside.len() == 1 && k.r.s.sights.outside[0].1
+    }
+}
+
+test "only what is in sight is read, wherever it is in the file" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (cellar(3_000_001)?, Eyes.new())
+        k.does(.Row("save.dat"))
+        k.look(mut e)
+        // What is seen, and what comes after it.
+        assert e.errands == ["look 0 65536", "look 65536 65536"]
+        k.tells(.Sight(.Go(.Bottom, false)))
+        k.look(mut e)
+        assert e.errands.len() == 4 && k.sight().hex.caret == 3_000_000
+        assert k.row_of(3_000_000) == hex_words([(3_000_000u64 * 7 % 251).to_u8()])
+        for _ in 0u64..60 {
+            k.tells(.Sight(.Wheel { x: 10.0, y: 10.0, dx: 0.0, dy: 0.0 - 50_000.0, zoom: false }))
+            k.look(mut e)
+        }
+        assert k.sight().hex.blocks.len() <= 24 && k.sight().hex.top >= 0.0
+        // Everywhere between, what is seen is known.
+        k.tells(.Sight(.Wheel { x: 10.0, y: 10.0, dx: 0.0, dy: 1_000_000.0, zoom: false }))
+        k.look(mut e)
+        let first = k.sight().hex.top.to_u64() * 16
+        assert first > 0 && !k.row_of(first).contains("--")
+    }
+}
+
+test "the keys go through the bytes, with Shift they choose, and what is chosen is copied as what it was chosen as" {
+    provide { std.sys.MemFs } {
+        let (k, e) = (cellar(1000)?, Eyes.new())
+        std.sys.Fs.write("/p/save.dat", std.bytes.of_str("\u{0}\u{1}Harbour at night, Hafen bei Nacht, and a little more"))?
+        k.does(.Row("save.dat"))
+        k.look(mut e)
+        k.r.hit(.Right, ui.Mods {})
+        k.r.hit(.Right, ui.Mods {})
+        assert k.sight().hex.chosen() == (2, 3)
+        k.r.hit(.Down, ui.Mods {})
+        assert k.sight().hex.chosen() == (18, 19)
+        k.r.hit(.Home, ui.Mods {})
+        k.r.hit(.End, ui.Mods { shift: true })
+        assert k.sight().hex.chosen() == (16, 32)
+        k.r.hit(.Home, ui.Mods { cmd: true })
+        k.r.hit(.Right, ui.Mods {})
+        k.r.hit(.Right, ui.Mods {})
+        for _ in 0u64..6 { k.r.hit(.Right, ui.Mods { shift: true }) }
+        k.r.ctrl('c')
+        k.look(mut e)
+        assert k.on_clipboard() == "48 61 72 62 6f 75 72"
+        k.tells(.Sight(.CopyAs { text: true }))
+        k.look(mut e)
+        assert k.on_clipboard() == "Harbour"
+        k.r.ctrl('a')
+        assert k.sight().hex.chosen() == (0, k.sight().len)
+        // Nothing of it goes into the file.
+        k.type_in("x")
+        assert !k.tab().is_unsaved()
+    }
+}
+
+test "a place in the window is the byte that stands there, and narrow windows have shorter rows" {
+    for (w, n) in [(900.0f32, 16u64), (660.0, 16), (620.0, 8), (400.0, 8), (300.0, 4), (20.0, 4)] {
+        let y = hex_way(5000, w, 400.0)
+        assert y.n == n
+        let x = Hex { top: 3.0 }
+        for i in 0..n {
+            assert y.byte_at(x, 5000, y.x_of(i) + 1.0, 30.0, false) == 4 * n + i
+            assert y.byte_at(x, 5000, y.letters + (i.to_f32() + 0.5) * y.cell, 30.0, true) == 4 * n + i
+        }
+        if w >= 400.0 { assert y.letters + n.to_f32() * y.cell <= w }
+    }
+    // Before the first, behind the last, below all of them, and in nothing at all.
+    let y = hex_way(20, 900.0, 400.0)
+    assert y.byte_at(Hex {}, 20, 0.0, 0.0 - 50.0, false) == 0 && y.byte_at(Hex {}, 20, 890.0, 390.0, false) == 19 && y.byte_at(Hex {}, 0, 100.0, 100.0, false) == 0
+    // The offset has as many figures as the largest needs.
+    assert hex_way(20_000_000_000, 900.0, 400.0).digits == 10 && y.digits == 8
+}

@@ -3,7 +3,7 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder keys close finder names keyboards speech"}
+parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder keys close cold finder names documents large sights keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
@@ -84,6 +84,11 @@ first() {
   is "⌘→, ⌥⌫ and ⌘⌫ do what they do on a Mac" until_ 5 file_is "$one/hello.txt" again
   keys "press cmd+z" "press cmd+z" "press cmd+z" "press cmd+z" "sleep 300" "press cmd+a" "type from the keyboard é 你好" "press cmd+s" "sleep 800"
   is "letters beyond the font are typed" until_ 5 file_is "$one/hello.txt" "from the keyboard é 你好"
+  # What else a Mac knows about a file: a colour of the Finder, and when it was made.
+  xattr -w com.apple.metadata:_kMDItemUserTags red "$one/hello.txt"; touch -t 202001020304 "$one/hello.txt"; local made; made=$(stat -f %B "$one/hello.txt"); sleep 1
+  keys "press cmd+a" "hold a 9" "press cmd+s" "sleep 800"
+  is "a held key types its letter again and again" until_ 5 file_is "$one/hello.txt" aaaaaaaaaa
+  is "a saved file keeps its colour in the Finder, and when it was made" [ "$(xattr -p com.apple.metadata:_kMDItemUserTags "$one/hello.txt") $(stat -f %B "$one/hello.txt")" = "red $made" ]
   keys "press ctrl+\`" "sleep 3000" "type echo made > made.txt" "press enter" "sleep 800"
   is "⌃\` opens a terminal, and a command runs in the folder" until_ 8 test -e "$one/made.txt"
   keys "type ps -o command= -p \$\$ > shell.txt; pwd >> shell.txt; echo \$LANG >> shell.txt; echo \$PATH >> shell.txt" "press enter" "sleep 800"; cat "$one/shell.txt"
@@ -113,10 +118,12 @@ strip() {
   echo "from $x $y to $x2 $y2"
   is "the window is pulled by its strip" [ "$y2" != "$y" ]
   keys "press cmd+b" "sleep 600"; look no-files; keys "press cmd+b" "sleep 400"
+  local w0=$w h0=$h; size_ 800 560; read -r _ x2 y2 w h < <(where)
   "$hand" "click $((${x2%.*} + ${w%.*} / 2 + 60)) $((${y2%.*} + 6)) 2" "sleep 1500"; read -r _ x y w3 h3 < <(where)
   echo "after two clicks: $x $y $w3 $h3"; is "two clicks on the strip make it as large as the screen" [ "$w3 $h3" != "$w $h" ]; look two-clicks
   "$hand" "click $((${x%.*} + ${w3%.*} / 2 + 60)) $((${y%.*} + 6)) 2" "sleep 1500"; read -r _ x y w3 h3 < <(where)
   is "and two more as it was: $x $y $w3 $h3" [ "$w3 $h3" = "$w $h" ]
+  size_ "${w0%.*}" "${h0%.*}"; w=$w0 h=$h0
   "$hand" "move 400 500"; strip_as strip-before
   keys "press ctrl+cmd+f" "sleep 3000"; look full-screen
   read -r _ _ _ w3 h3 < <(where); echo "full: $w3 $h3, before: $w $h"
@@ -127,6 +134,8 @@ strip() {
   is "⌘M puts the window away" no where
   osascript -e 'tell application "Scarlet" to activate' -e 'tell application "System Events" to tell process "Scarlet" to set value of attribute "AXMinimized" of window 1 to false' > /dev/null 2>&1; sleep 2
   is "and it comes back" where
+  keys "press cmd+m" "sleep 2000"; /usr/bin/open "$app"; sleep 2
+  is "a click on its sign in the Dock brings it back, too" where
   keys "press cmd+h" "sleep 1500"; is "⌘H hides it" no where
   osascript -e 'tell application "Scarlet" to activate' > /dev/null 2>&1; sleep 1.5; is "and it comes back" where
   look back
@@ -166,7 +175,7 @@ zoom() {
   is "⌘= makes the letters larger, and the window stays as it was: $(where)" [ "$(where)" = "$was" ]
   # The third line, as it is drawn at 120 percent.
   local x y; read -r _ x y _ _ <<< "$was"
-  keys "click $((${x%.*} + 800)) $((${y%.*} + 78 + 53))" "press cmd+right" "type Z" "press cmd+s" "sleep 600"
+  keys "click $((${x%.*} + 450)) $((${y%.*} + 78 + 53))" "press cmd+right" "type Z" "press cmd+s" "sleep 600"
   is "and a click goes where it is seen" until_ 5 has "$one/src/main.rs" "- 1 {Z"
   keys "press cmd+-" "press cmd+-" "press cmd+-" "sleep 800"; look smaller
   is "⌘- makes them smaller, and the window stays: $(where)" [ "$(where)" = "$was" ]
@@ -202,8 +211,8 @@ outside() {
   keys "type mine"; printf theirs > "$one/renamed.txt"; sleep 2; keys "press cmd+s" "sleep 800"; look both-changed
   is "what both changed isn't written over without a question" file_is "$one/renamed.txt" theirs
   keys "press escape" "sleep 300"; rm "$one/renamed.txt"; sleep 2; look taken-away
-  keys "press cmd+w" "sleep 800"; look close-taken-away; keys "press escape" "sleep 300"
-  "$hand" "names $pid" | grep -i "renamed\|save\|close" | head -12
+  keys "press cmd+w" "sleep 800"; look close-taken-away; "$hand" "on $pid Don't save"; sleep 0.5
+  is "a file that is gone is closed without coming back" no test -e "$one/renamed.txt"
   # While nobody looks: the sign in the Dock jumps when the agent has ended.
   keys "press cmd+l" "type Fix the loop" "press enter"; osascript -e 'tell application "Finder" to activate'; sleep 4; look jumps
   osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
@@ -273,6 +282,13 @@ close() {
   open_first || return
   keys "press cmd+p" "type hello" "sleep 500" "press enter" "sleep 800" "type unsaved " "press cmd+q" "sleep 1500"; look asks
   is "with unsaved work ⌘Q asks first" runs "$pid"
+  keys "press escape" "sleep 500"
+  # By its red button, and by the sign in the Dock or the end of the session, which ask in this way.
+  local x y; read -r _ x y _ _ < <(where)
+  keys "click $((${x%.*} + 21)) $((${y%.*} + 22))" "sleep 1200"; look asks-button
+  is "so does the red button" says "Don't save"; keys "press escape" "sleep 500"
+  osascript -e 'tell application "Scarlet" to quit' 2>&1; sleep 1.2; look asks-dock
+  is "and so does the Dock" says "Don't save"; is "nothing is lost" runs "$pid"
   keys "press escape" "sleep 500" "press cmd+z" "press cmd+z" "sleep 300"
   echo "Memory: $(footprint -p "$pid" 2> /dev/null | grep -m1 -i footprint)"
   quit first
@@ -311,6 +327,29 @@ keys_() {
   is "the key is in no file of the app or the project" no grep -rqFf "$at/key" "$APPDATA" "$two" "$pictures"
   security delete-generic-password -s Scarlet -a "$name" > /dev/null 2>&1
   export APPDATA="$kept"
+}
+# Nothing is set and nothing runs: opened by a file, as with two clicks in the Finder. Then what it keeps lies where it does for everybody.
+cold() {
+  [ -n "${CI:-}" ] || { echo "only on the workflow's computer"; return; }
+  local kept="$APPDATA" own="$HOME/Library/Application Support/Scarlet"; unset APPDATA
+  [ "$pid" != 0 ] && runs "$pid" && quit first
+  before=$(pgrep -x Scarlet | tr '\n' ' ')
+  env -i HOME="$HOME" USER="$(id -un)" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -a "$app" --stderr "$pictures/errors-cold.txt" "$one/hello.txt"
+  if until_ 20 newcomer && until_ 30 where > /dev/null; then
+    sleep 3; look cold
+    is "a file opens Scarlet, with its folder" says "README.md"
+    is "its own files lie in the Library" until_ 5 has "$own/last" "/first folder"
+    is "and nobody else may look into them" [ "$(stat -f %Lp "$own")" = 700 ]
+    ls -la "$own"; quit cold
+  else say 1 "a file opens Scarlet"; fi
+  export APPDATA="$at/app-cold"
+  # A Mac takes both for the same folder. What is kept, and what others change, goes by its own name.
+  if start capitals "$at/FIRST FOLDER"; then
+    sleep 1; is "in other capitals it is the same folder" until_ 5 has "$APPDATA/Scarlet/last" "/first folder"
+    printf x > "$one/seen.txt"; is "and what others change there is seen" until_ 6 says "seen.txt"; rm "$one/seen.txt"
+    quit capitals
+  fi
+  rm -rf "$own"; export APPDATA="$kept"
 }
 # As most people have it: their shell is zsh, what they added to PATH stands in its files, and Scarlet is started from the Finder, which knows
 # nothing of it. It changes the account, so only where nobody lives.
@@ -374,6 +413,84 @@ names() {
   fi
   export APPDATA="$kept"
 }
+# The person's own folders: macOS asks before a program may read there, and the window has to live on meanwhile.
+documents() {
+  [ -n "${CI:-}" ] || { echo "only on the workflow's computer"; return; }
+  local mine="$HOME/Documents/scarlet try" kept="$APPDATA"; mkdir -p "$mine"; printf one > "$mine/letter.txt"; export APPDATA="$at/app-documents"
+  if start documents "$mine"; then
+    look documents
+    osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to get value of every static text of window 1' 2>&1
+    keys "press cmd+," "sleep 1000"; look documents-alive; is "the window answers while macOS asks" says "Add a service"; keys "press escape"
+    osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1; sleep 2
+    look documents-open; is "a folder in Documents is opened" until_ 5 says letter.txt
+    quit documents
+  fi
+  rm -rf "$mine"; export APPDATA="$kept"
+}
+large() {
+  local many="$at/many" kept="$APPDATA"; export APPDATA="$at/app-large"
+  python3 -I - "$many" <<'P'
+import os, sys
+for d in range(400):
+    os.makedirs(f"{sys.argv[1]}/part {d}/in")
+    for n in range(50): open(f"{sys.argv[1]}/part {d}/in/file{d}_{n}.txt", "w").write(f"{d} {n}\n")
+P
+  if start large "$many"; then
+    keys "press cmd+p" "type file399_49" "sleep 1500" "press enter" "sleep 1500"; look large
+    keys "press cmd+down" "type seen" "press cmd+s" "sleep 800"
+    is "one of 20,000 files is found, opened and saved" file_is "$many/part 399/in/file399_49.txt" $'399 49\nseen'
+    printf 'from outside' > "$many/part 399/in/file399_49.txt"; sleep 3
+    keys "press cmd+down" "type !" "press cmd+s" "sleep 800"
+    is "and is watched" file_is "$many/part 399/in/file399_49.txt" 'from outside!'
+    echo "Memory: $(footprint -p "$pid" 2> /dev/null | grep -m1 -i footprint)"
+    quit large
+  fi
+  rm -rf "$many"; export APPDATA="$kept"
+}
+# Files that aren't text. A second Scarlet reads them, which has no window and no sign in the Dock.
+eyes() { pgrep -f -- 'Contents/MacOS/Scarlet --sight'; }
+seen() { screencapture -x -t bmp "$at/seen.bmp"; python3 -I "$tools/mac-pixels.py" "$at/seen.bmp" "$@"; }
+# A picture in this colour: pixels R G B, and how many there have to be.
+shows() { local words=$1 c; shift; c=$(seen "$1" "$2" "$3"); say "$([ "$c" -gt 30000 ]; echo $?)" "$words ($c pixels of its colour)"; }
+open_file() { keys "press cmd+p" "type $1" "sleep 600" "press enter" "sleep 1500"; }
+sights() {
+  local three="$at/looks at things" kept="$APPDATA" old; mkdir -p "$three"; export APPDATA="$at/app-sights"
+  python3 -I "$tools/mac-pixels.py" make "$three"
+  sips -s format jpeg "$three/blue.png" --out "$three/blue.jpg" > /dev/null; rm "$three/blue.png"
+  head -c 60 "$three/green.png" > "$three/torn.png"; cp /usr/bin/true "$three/tool"
+  printf '# A title\n\nSome **words** and a list:\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n' > "$three/notes.md"
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700"><rect width="900" height="700" fill="#aa00ff"/></svg>' > "$three/violet.svg"
+  if start sights "$three"; then
+    open_file green.png; look sight-png; shows "a PNG is seen" 0 200 83
+    open_file blue.jpg; shows "a JPEG is seen" 41 98 255
+    open_file moves.gif; look sight-gif
+    local i reds=0 greens=0; for i in $(seq 12); do [ "$(seen 255 60 60)" -gt 30000 ] && reds=$((reds + 1)); [ "$(seen 60 160 60)" -gt 30000 ] && greens=$((greens + 1)); sleep 0.3; done
+    is "a GIF moves: seen red $reds times, green $greens times" [ "$reds" -gt 0 -a "$greens" -gt 0 ]
+    is "another process reads the files: $(eyes | tr '\n' ' ')" eyes
+    for i in $(eyes); do is "it has no window" no "$hand" "window $i"; done
+    lsappinfo list | grep -i scarlet
+    is "to the system there is one Scarlet, with one sign in the Dock" [ "$(osascript -e 'tell application "System Events" to count (every process whose name is "Scarlet")')" = "$(pgrep -x Scarlet | grep -vxF "$(eyes)" | wc -l | tr -d ' ')" ]
+    for i in $(eyes); do kill -9 "$i"; done; sleep 1
+    is "it is ended from outside, and the window stays" runs "$pid"; look sight-killed
+    open_file green.png; shows "and a picture is seen again" 0 200 83
+    open_file violet.svg; look sight-svg-text
+    keys "press cmd+shift+v" "sleep 1500"; look sight-svg; shows "⌘⇧V: an SVG is seen" 170 0 255
+    open_file torn.png; look sight-torn; is "half a picture does no harm" runs "$pid"
+    open_file tool; look sight-bytes; is "a program is shown as bytes, and isn't started" no pgrep -x tool
+    open_file notes.md; keys "press cmd+shift+v" "sleep 1500"; look sight-markdown
+    is "⌘⇧V: a Markdown text has its look beside it" says "A title"
+    open_file green.png; command_ "Show it in its folder" 2500; look sight-in-finder
+    is "the Finder shows where it lies" [ "$(osascript -e 'tell application "Finder" to get name of front window')" = "looks at things" ]
+    osascript -e 'tell application "Finder" to close front window' -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
+    command_ "Open in its own program" 4000; look sight-preview
+    is "and its own program opens it" pgrep -x Preview; osascript -e 'tell application "Preview" to quit'; sleep 1
+    osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
+    echo "Memory: $(footprint -p "$pid" 2> /dev/null | grep -m1 -i footprint)"
+    old=$(eyes | tr '\n' ' '); quit sights
+    is "after ⌘Q none of them is left (there were: $old)" until_ 5 no eyes
+  fi
+  export APPDATA="$kept"
+}
 # Other keyboards: what is held with ⌘ goes by the letter on the key, and not by its place.
 keyboards() {
   open_first || return
@@ -390,6 +507,10 @@ keyboards() {
   fi
   if "$hand" "keyboard com.apple.inputmethod.SCIM.ITABC"; then
     sleep 1
+    # What Apple's own program makes of the same keys on this computer: the keyboard may need a while, or something from the network.
+    : > "$at/theirs.txt"; /usr/bin/open -e "$at/theirs.txt"; sleep 3
+    keys "press n" "press i" "press h" "press a" "press o" "sleep 1500"; look pinyin-textedit; keys "press space" "sleep 800" "press cmd+s" "sleep 800"; xxd "$at/theirs.txt"
+    osascript -e 'tell application "TextEdit" to quit' -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1.5
     keys "press cmd+a" "press n" "press i" "press h" "press a" "press o" "sleep 1500"; look pinyin; keys "press space" "sleep 800" "press cmd+s" "sleep 600"
     xxd "$one/hello.txt"
     is "你好 is written with a Chinese keyboard" until_ 5 has "$one/hello.txt" 你好

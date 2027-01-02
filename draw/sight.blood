@@ -1,0 +1,212 @@
+/// Files that aren't text: a thin row with what it is and how large it is shown, and below it the thing itself on the light.
+namespace scarlet
+
+fn draw_sight(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
+    let .Some(x) = t.sight else { return }
+    let g = s.glass()
+    if x.view() is .Prose {
+        draw_prose_alone(mut v, look, s, t, x)
+        return
+    }
+    let slow = s.opens_slowly()
+    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+        v.col("sight", ui.Box { h: .Fill }) { v =>
+            draw_sight_row(mut v, look, s, t, x, g)
+            v.stack("thing", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+                match x.view() {
+                    .Plane => draw_plane(mut v, look, s, x, g)
+                    // HOOK pages: draw_pages(mut v, look, s, t, x, g) over the plane. HOOK sheets: .Table => draw_sheets(mut v, look, s, t, x, g)
+                    .Bytes => draw_bytes(mut v, look, s, x, g)
+                    _ => {}
+                }
+                if slow { let _ = v.paint_text(look.said("Opening"), ui.PaintText { at: ui.Rect { x: 0.0, y: std.f32.floor(g.h.to_f32() / g.k * 0.45), w: s.mid_w(), h: 22.0 }, color: look.ink(DIM), font: ui.Font.aligned(14.0, REGULAR, .Center) }) }
+            }
+        }
+        // The keyboard is where it is in every tab, and the pointer on everything that isn't a button.
+        unseen(mut v, look, "keys", "${sight_said(look, t, x, g)}${if slow { ", ${look.said("Opening")}" } else { "" }}", ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
+        holds(mut v, sight_holds(x))
+        let held = s.sights.grip.is_some()
+        let mac = s.mac
+        v.on_input { move e => sight_input(if mac { from_mac(e) } else { e }, held) }
+        draw_sight_deeds(mut v, look, s, t, x, g)
+    }
+}
+
+/// What a screen reader says about it, and the row shows: "chart.png, PNG, 1920 × 1080, 340 KB".
+priv fn sight_said(look: Look, t: Tab, x: Sight, _g: Glass) -> str { "${t.name}, ${std.text.join(sight_facts(look, x), ", ")}" }
+priv fn sight_facts(look: Look, x: Sight) -> Vec<str> {
+    let out: Vec<str> = []
+    if x.stand is .Broke(why) {
+        // The sentence says which kind it is, but for the one that is about many.
+        if x.kind.is_unread() { out.push(look.said(x.kind.name())) }
+        out.push(look.said(why))
+    } else { out.push(look.said(x.kind.name())) }
+    if x.info is .Some(o) { for l in o.line { out.push(if has_words(l) { look.said(l) } else { l.clone() }) } }
+    out.push(size_of(x.len))
+    if x.view() is .Bytes && x.len > 0 {
+        let (a, z) = x.hex.chosen()
+        let at = ""
+        push_hex(mut at, a, x.way(Glass { w: 1.0, h: 1.0, k: 1.0 }).digits)
+        out.push(look.about("at {}", at))
+        if z - a > 1 { out.push(look.about("{} bytes chosen", thousands(z - a))) }
+    }
+    out
+}
+/// For a screen reader: the sixteen bytes around the chosen one, and their letters.
+priv fn sight_holds(x: Sight) -> str {
+    if !(x.view() is .Bytes) { return "" }
+    let (out, letters) = ("", "")
+    for b in x.hex.row(x.hex.caret - x.hex.caret % 16, 16, x.len) { if b is .Some(b) {
+        push_hex(mut out, b.to_u64(), 2)
+        out.push(" ")
+        letters.push(letter_of(b))
+    } }
+    "$out $letters"
+}
+
+/// Numbers stay as they are.
+priv fn has_words(l: str) -> bool {
+    for i in 0..l.len() { if (l.byte(i) | 32) >= 'a' && (l.byte(i) | 32) <= 'z' { return true } }
+    false
+}
+
+priv fn draw_sight_row(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Sight, _g: Glass) {
+    v.row("row", ui.Box { h: px(SIGHT_ROW), align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+        let room = std.f32.max(s.mid_w() - 32.0 - sight_deeds_w(t, x), 40.0)
+        // Whole facts from the left, as many as there is room for. A letter of this size is at most about this wide in the middle.
+        let facts = sight_facts(look, x)
+        while facts.len() > 1 && std.text.join(facts, " · ").len().to_f32() * 6.8 > room { facts.truncate(facts.len() - 1) }
+        line(mut v, look, "facts", std.text.join(facts, " · "), px(room), look.type_of(13.0, REGULAR, DIM), AS_IS)
+    }
+}
+/// Room for what can be pressed in the row.
+priv fn sight_deeds_w(_t: Tab, x: Sight) -> f32 { (if x.view() is .Plane { 190.0 } else { 0.0f32 }) + (if x.kind.view() is .Bytes { 0.0 } else { 70.0f32 }) + if x.parts_to_choose() { 130.0 } else { 0.0 } }
+
+priv fn draw_sight_deeds(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Sight, g: Glass) {
+    let w = sight_deeds_w(t, x)
+    v.row("sight-deeds", ui.Box { h: px(SIGHT_ROW), align: .Center, justify: .End, gap: 2.0, pad: ui.Insets { left: std.f32.max(s.mid_w() - w - 12.0, 0.0), top: 0.0, right: 12.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { v =>
+        if x.view() is .Plane { if x.plane(g) is .Some(p) {
+            if x.parts_to_choose() { if x.info is .Some(o) {
+                let name = look.said(if o.parts[x.part].name.is_empty() { "Choose" } else { o.parts[x.part].name })
+                tiny(mut v, look, "part", name, "Choose another one", .MenuOpen { x: s.width_of(.Files) + s.mid_w() - w - 12.0, y: TABS_H + SIGHT_ROW - 4.0, of: .Parts })
+                v.spacer("g", px(8.0), px(1.0))
+            } }
+            if x.info is .Some(o) { if o.frames > 1 { icon(mut v, look, "still", if x.still { .Play } else { .Stop }, if x.still { "Let it move" } else { "Hold it" }, .Sight(.Still)) } }
+            icon(mut v, look, "less", .Minus, "Show it smaller (Ctrl+−)", .Sight(.Zoom(.Smaller)))
+            size_button(mut v, look, p)
+            icon(mut v, look, "more", .Plus, "Show it larger (Ctrl++)", .Sight(.Zoom(.Larger)))
+            icon(mut v, look, "fit", .Fit, "Fit it into the window", .Sight(.Fit), 28.0, 16.0, x.zoom.is_none())
+        } }
+    }
+}
+/// How large it is shown. Pressed, it is shown as large as it is.
+priv fn size_button(mut v: ui.View<Msg>, look: Look, p: Plane) {
+    let hot = v.hover_within(v.scope_id().child("size"))
+    v.row("size", ui.Box { w: px(52.0), h: px(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(clear()), hover_bg: .Some(white(0.09)), pressed_bg: .Some(white(0.16)) }) }) { v =>
+        v.on_click(.Sight(.Zoom(.Same)))
+        word(mut v, look, "n", "${p.percent()} %", look.type_of(12.5, MEDIUM, if hot { TEXT } else { DIM }), AS_IS)
+    }
+    called_out(mut v, look, look.about("{} %. Show it as large as it is (Ctrl+0)", "${p.percent()}"), AS_IS)
+    tip(mut v, "Show it as large as it is (Ctrl+0)", hot)
+}
+
+/// The pieces that are there, each in its place: first those of the size before, stretched, and over them those of this one.
+priv fn draw_plane(mut v: ui.View<Msg>, look: Look, s: State, x: Sight, g: Glass) {
+    let .Some(p) = x.plane(g) else { return }
+    let .Some(o) = x.info else { return }
+    let _ = s
+    let k = g.k
+    let (a, z) = x.seen_parts(p, g)
+    // Paper, until what stands on it is there.
+    if !(o.full > 0.0) { for i in a..z {
+        let l = x.lies(p, g, i)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: l.x.to_f32() / k, y: l.y.to_f32() / k, w: l.w.to_f32() / k, h: l.h.to_f32() / k }, fill: look.ink(0xffffff) })
+    } }
+    if o.frames > 1 {
+        let l = x.lies(p, g, 0)
+        for q in x.now { if q.id is .Some(id) { piece(mut v, "now", id, l.x, l.y, l.w, l.h, k) } }
+        return
+    }
+    draw_pieces(mut v, "old", x.old, x, p, g, a, z)
+    draw_pieces(mut v, "now", x.now, x, p, g, a, z)
+}
+priv fn draw_pieces(mut v: ui.View<Msg>, name: str, all: Vec<Piece>, x: Sight, p: Plane, g: Glass, a: u64, z: u64) {
+    for i in 0..all.len() {
+        let q = all[i]
+        let .Some(id) = q.id else { continue }
+        if q.part.to_u64() < a || q.part.to_u64() >= z { continue }
+        let l = x.lies(p, g, q.part.to_u64())
+        let f = p.z.to_f64() / q.scale.to_f64()
+        piece(mut v, "$name$i", id, l.x + q.x.to_f64() * f, l.y + q.y.to_f64() * f, q.w.to_f64() * f, q.h.to_f64() * f, g.k)
+    }
+}
+/// A picture with its corner at `x`, `y`, in pixels of the screen. What is left of the place or above it hangs out of a box that ends where it does.
+priv fn piece(mut v: ui.View<Msg>, key: str, id: ui.ImageId, x: f64, y: f64, w: f64, h: f64, k: f32) {
+    let (px_, py_) = (x.to_f32() / k, y.to_f32() / k)
+    let (w, h) = (w.to_f32() / k, h.to_f32() / k)
+    if px_ + w <= 0.0 || py_ + h <= 0.0 { return }
+    let (left, up) = (std.f32.max(px_, 0.0), std.f32.max(py_, 0.0))
+    v.col(key, ui.Box { w: px(px_ + w), h: px(py_ + h), pad: ui.Insets { left, top: up, right: 0.0, bottom: 0.0 }, justify: if py_ < 0.0 { .End } else { .Start } }) { v =>
+        v.decorative()
+        v.row("r", ui.Box { w: .Fill, h: px(h), justify: if px_ < 0.0 { .End } else { .Start } }) { v => v.image("i", ui.Size { w, h }, id) }
+    }
+}
+
+/// What the menu of such a tab offers.
+fn sight_choices(s: State) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if !s.has_tab() { return out }
+    let t = s.tabs[s.at]
+    let .Some(x) = t.sight else { return out }
+    if x.can_open() { out.push(Choice { label: if x.stand is .Broke(_) { "Read it once more" } else if x.bytes { "Show what it is" } else { "Show its bytes" }, msg: .Sight(.Bytes), sign: .Some(.Code) }) }
+    if t.page is .Text { out.push(Choice { label: "Show its text", msg: .Sight(.Turn), sign: .Some(.File) }) }
+    if x.view() is .Bytes {
+        out.push(Choice { label: "Copy as hex", msg: .Sight(.CopyAs { text: false }), sign: .Some(.Copy), line: !out.is_empty() })
+        out.push(Choice { label: "Copy as text", msg: .Sight(.CopyAs { text: true }) })
+    }
+    if sight.may_open(x.kind, t.name) { out.push(Choice { label: "Open in its own program", msg: .Sight(.Outside { place: false }), line: !out.is_empty() }) }
+    out.push(Choice { label: "Show it in its folder", msg: .Sight(.Outside { place: true }), sign: .Some(.Folder), line: !out.is_empty() && !sight.may_open(x.kind, t.name) })
+    out
+}
+/// The sizes of an icon, to choose one.
+fn part_choices(s: State) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if s.has_tab() { if s.tabs[s.at].sight is .Some(x) { if x.info is .Some(o) { for i in 0..std.num.min(o.parts.len(), 40) {
+        out.push(Choice { label: o.parts[i].name.clone(), msg: .Sight(.Part(i)), sign: if i == x.part { .Some(.Check) } else { .None } })
+    } } } }
+    out
+}
+
+priv fn sight_input(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
+    let word = e.mods.cmd || e.mods.ctrl
+    let keep = e.mods.shift
+    let y = e.y - SIGHT_ROW
+    match e.kind {
+        .Focus => .Send(.Typing(true))
+        .Blur => .Send(.Typing(false))
+        .Key { key, .. } if e.mods.opt => .Pass
+        .Key { key, .. } => match key {
+            .Left => .Send(.Sight(.Go(.Left, keep)))
+            .Right => .Send(.Sight(.Go(.Right, keep)))
+            .Up => .Send(.Sight(.Go(.Up, keep)))
+            .Down => .Send(.Sight(.Go(.Down, keep)))
+            .PageUp => .Send(.Sight(.Go(.PageUp, keep)))
+            .PageDown => .Send(.Sight(.Go(.PageDown, keep)))
+            .Space => if word { .Pass } else { .Send(.Sight(.Go(if keep { .PageUp } else { .PageDown }, false))) }
+            .Home => .Send(.Sight(.Go(if word { .Top } else { .Start }, keep)))
+            .End => .Send(.Sight(.Go(if word { .Bottom } else { .End }, keep)))
+            .Char { ch } if word => match ch {
+                97 => .Send(.Sight(.All))
+                99 => .Send(.Sight(.Copy))
+                _ => .Pass
+            }
+            _ => .Pass
+        }
+        .Down { button: .Right, .. } => .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Sight })
+        .Down { button: .Left, clicks } => if y < 0.0 { .Pass } else if clicks == 2 { .Send(.Sight(.Fit)) } else { .Send(.Sight(.Hold { x: e.x, y, keep })) }
+        .Move if held => .Send(.Sight(.Pull { x: e.x, y }))
+        .Up { button: .Left } | .Cancel if held => .Send(.Sight(.LetGo))
+        .Wheel { dx, dy, .. } => .Send(.Sight(if keep && dx == 0.0 { .Wheel { x: e.x, y, dx: dy, dy: 0.0, zoom: word } } else { .Wheel { x: e.x, y, dx, dy, zoom: word } }))
+        _ => .Pass
+    }
+}

@@ -1,6 +1,6 @@
 // mac-hand STEP...: a hand for `tools/try-mac.sh`. It presses keys and the mouse as a person would, through the system and not
 // through the program that is tried.      clang -O2 -Wall -framework ApplicationServices -framework Carbon -o mac-hand tools/mac-hand.c
-//   "press cmd+shift+p"  "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "pull DY [DX]": two fingers
+//   "press cmd+shift+p"  "hold a 9" "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "pull DY [DX]": two fingers
 //   "sleep MS"     "keyboard com.apple.keylayout.German"
 //   "window PID"   says where the largest window of that program is: its number, X, Y, width, height
 //   "on PID TEXT"  clicks in the middle of what a screen reader finds with that in its name ("=TEXT": that is its name); "names PID" says all that it finds
@@ -46,6 +46,22 @@ static int press(char *what) {
     }
     for (size_t i = 4; i-- > 0;) if (f & HELD[i].flag) { f &= ~HELD[i].flag; key(HELD[i].code, false, f); }
     return found;
+}
+// Held down until it has come so many times more.
+static int hold(const char *name, int times) {
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++) if (strcmp(name, KEYS[i].name) == 0) {
+        key(KEYS[i].code, true, 0);
+        usleep(600000);
+        for (int j = 0; j < times; j++) {
+            CGEventRef e = CGEventCreateKeyboardEvent(NULL, KEYS[i].code, true);
+            CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, 1);
+            post(e);
+            usleep(60000);
+        }
+        key(KEYS[i].code, false, 0);
+        return 1;
+    }
+    return 0;
 }
 static void type(const char *words) {
     CFStringRef s = CFStringCreateWithCString(NULL, words, kCFStringEncodingUTF8);
@@ -148,7 +164,9 @@ int main(int n, char **v) {
     for (int i = 1; i < n; i++) {
         double a = 0, b = 0, c = 0, d = 0;
         int k = 1, ok = 1;
+        char name[40];
         if (strncmp(v[i], "press ", 6) == 0) ok = press(v[i] + 6);
+        else if (sscanf(v[i], "hold %39s %d", name, &k) == 2) ok = hold(name, k);
         else if (strncmp(v[i], "type ", 5) == 0) type(v[i] + 5);
         else if (sscanf(v[i], "sleep %lf", &a) == 1) usleep((useconds_t)(a * 1000));
         else if (sscanf(v[i], "window %lf", &a) == 1) ok = window((int)a);

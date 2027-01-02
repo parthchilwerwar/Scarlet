@@ -1,0 +1,714 @@
+/// Files that aren't text, shown as what they are: pictures, pages, tables, facts, bytes. The file itself is read by a child (`scarlet --sight`).
+///
+/// How to add a kind of file:
+/// 1. `sight/kinds.blood`: what its first bytes look like (`kind_of`), what people call it, and how it is shown (`View`).
+/// 2. An engine in `sight/…`, pure: bytes in, plain data out, and for everything that can go wrong a `sight.Sorry` with one sentence.
+/// 3. `sight_child.blood`: a case in `Shown`, one in `sight_open`, which answers an `Opening`, and one where errands are done (`Paint`, `Rows`, `Words`, `Find`).
+/// 4. What is shown as a `Plane` is done then: pages and pictures are scrolled, zoomed, painted in pieces and let go of here and in `draw/sight.blood`.
+///    `Opening { full: 0.0 }` says that the units are points of a page; `parts` has the size of each; `most` how far it may be zoomed.
+/// 5. Something of its own to draw over the plane, or another view, has its own file: `draw/pages.blood` and `app/pages.blood`, `draw/sheets.blood` and
+///    `app/sheets.blood`. Look for HOOK here and in `draw/sight.blood`. What it asks goes through `Sight.ask`, what comes back through `State.heard_sight`.
+/// 6. A scene in `app/pretend.blood` and its name in `app/voice_tests.blood`; `python3 tools/words.py` when words were added.
+namespace scarlet
+
+/// So many tabs keep what they have open, each in a thread and a child of its own. The one that wasn't looked at for the longest time gives its place away.
+pub const SEATS: u64 = 3
+/// The row above, in points.
+pub const SIGHT_ROW: f32 = 40.0
+/// So many pieces are on their way at once: one is painted while the one before is being sent.
+priv const ON_THE_WAY: u64 = 2
+
+pub enum EyeAsk {
+    /// Another file, or the same again. What was open before is closed. `live` is its text as it stands in the tab.
+    Open { no: u64, path: str, name: str, kind: sight.Kind, live: Option<str> }
+    Do { no: u64, seq: u64, what: sight.Errand }
+    /// Bytes, read without a child.
+    Look { no: u64, seq: u64, path: str, at: u64, len: u64 }
+    Close
+}
+/// What came. `no` says for which opening of a file, and `seq` for which errand; whatever isn't awaited any more is dropped.
+pub struct EyeNews { pub no: u64, pub seq: u64, pub what: EyeWord }
+pub enum EyeWord {
+    Heard { what: sight.Answer, load: Vec<u8> }
+    Bytes { at: u64, of: u64, data: Vec<u8> }
+    /// The child ended, hung or said something that makes no sense.
+    Broke(str)
+}
+
+pub enum SightMsg {
+    Heard(EyeNews)
+    /// In points from the corner of the place under the row. With `zoom` it makes larger or smaller what is under the pointer.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Zoom(ZoomStep)
+    Fit
+    Hold { x: f32, y: f32, keep: bool }
+    Pull { x: f32, y: f32 }
+    LetGo
+    Go(SightGo, bool)
+    Part(u64)
+    All
+    /// What is chosen, as it was chosen, or as the one or the other.
+    Copy
+    CopyAs { text: bool }
+    /// In its own program, or where it lies.
+    Outside { place: bool }
+    /// A moving one stands still, or goes on.
+    Still
+    Tick
+    /// The other view: what it looks like, or its text.
+    Turn
+    Bytes
+    /// What a text looks like is scrolled to there by itself.
+    Roll(f32)
+}
+@derive(Copy, Eq, Show)
+pub enum SightGo { Up, Down, Left, Right, PageUp, PageDown, Start, End, Top, Bottom }
+
+/// What all tabs share.
+pub struct Sights {
+    pub asks: Vec<(u64, EyeAsk)> = []
+    /// The tab that each thread works for; 0 for none.
+    pub seats: Vec<Seat> = [Seat {}, Seat {}, Seat {}]
+    pub no: u64 = 0
+    /// Counts up, to know which tab was looked at last.
+    pub round: u64 = 0
+    /// The pictures that the window holds for us.
+    pub hung: Vec<ui.ImageId> = []
+    /// Where the plane was taken hold of, and where it was then.
+    pub grip: Option<(f32, f32, f64, f64)> = .None
+    /// Files that the system shall show: in their own program, or (`true`) where they lie.
+    pub outside: Vec<(str, bool)> = []
+    /// Numbers for the parts of what texts look like, far from those of the chat.
+    pub parts: u64 = 1_099_511_627_776
+}
+@derive(Copy, Eq, Show)
+pub struct Seat { pub tab: u64 = 0, pub used: u64 = 0 }
+
+@derive(Eq, Show)
+pub enum SightStand { Waiting, Ready, Broke(str) }
+
+/// A tab that shows what its file is.
+pub struct Sight {
+    pub kind: sight.Kind
+    pub len: u64 = 0
+    /// It lies over the text of a file that is text, too.
+    pub over: bool = false
+    /// Its bytes are shown, and not what they mean.
+    pub bytes: bool = false
+    pub stand: SightStand = .Waiting
+    /// The opening that answers are awaited for; 0 before the first. `asked` says that a child was told to open it, and `open` that it has.
+    pub no: u64 = 0
+    pub seat: Option<u64> = .None
+    pub asked: bool = false
+    pub open: bool = false
+    /// Since when it is being opened.
+    pub since: u64 = 0
+    /// The state of the text that it was opened from, where it is one.
+    pub rev: u64 = 0
+    /// Errands are numbered, and these are on their way.
+    pub seq: u64 = 0
+    pub out: Vec<u64> = []
+    pub info: Option<sight.Opening> = .None
+    /// How high the parts before each one are together, in their units.
+    pub rise: Vec<f64> = []
+    /// Of several that are the same in other sizes, the chosen one.
+    pub part: u64 = 0
+    /// 1 is 100 %; None fits into the window.
+    pub zoom: Option<f32> = .None
+    /// The corner that is seen, in pixels of the screen.
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    /// What is painted at the size that is shown, whether that is all that can be seen, and what was there before and lies beneath until it is.
+    pub now: Vec<Piece> = []
+    pub whole: bool = false
+    pub old: Vec<Piece> = []
+    /// The picture of a moving one that is shown, until when, and the one after it.
+    pub due: u64 = 0
+    pub still: bool = false
+    pub next: Option<Piece> = .None
+    pub hex: Hex = Hex {}
+    pub prose: Prose = Prose {}
+}
+
+/// A piece of a part, painted at `scale` pixels of the screen for one unit.
+pub struct Piece {
+    pub part: u32, pub scale: f32, pub x: u32, pub y: u32, pub w: u32, pub h: u32
+    pub frame: u32 = 0
+    pub seq: u64 = 0
+    /// It came. Its pixels wait here only until the window has them, and only then it can be shown.
+    pub came: bool = false
+    pub rgba: Vec<u8> = []
+    pub id: Option<ui.ImageId> = .None
+    pub wait: u32 = 0
+    pub last: bool = false
+}
+
+/// The place that it is seen through: as large as so many pixels of the screen, `k` of them for a point.
+@derive(Copy, Eq, Show)
+pub struct Glass { pub w: f64, pub h: f64, pub k: f32 }
+
+/// How everything lies at the size that is shown: `z` pixels for one unit, with `rim` around it and `gap` between two parts. `w` and `h` is all of it.
+@derive(Copy, Eq, Show)
+pub struct Plane { pub z: f32, pub full: f32, pub w: f64, pub h: f64, pub rim: f64, pub gap: f64 }
+/// Where a part lies, in pixels from the corner that is seen.
+@derive(Copy, Eq, Show)
+pub struct Lies { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn Sight.new(kind: sight.Kind, len: u64) -> Sight {
+    let bytes = kind.view() is .Bytes
+    Sight { kind, len, bytes, stand: if kind.is_unread() { .Broke("Pictures of this kind can't be shown here, so here are its bytes.") } else if bytes || kind.view() is .Prose { .Ready } else { .Waiting } }
+}
+
+/// There is a reader for it here.
+pub fn Sight.can_open(x: Sight) -> bool { !(x.kind.view() is .Bytes | .Prose) && !x.kind.is_unread() }
+
+/// There are several of the same in it, as in an icon.
+pub fn Sight.parts_to_choose(x: Sight) -> bool { if x.info is .Some(o) { o.choice && o.parts.len() > 1 } else { false } }
+/// How it is shown right now.
+pub fn Sight.view(x: Sight) -> sight.View { if x.bytes { .Bytes } else if x.info is .Some(o) { o.view } else { x.kind.view() } }
+
+pub fn Tab.shows_sight(t: Tab) -> bool { if t.sight is .Some(x) { t.page is .Binary(_) || x.over } else { false } }
+
+pub fn State.glass(s: State) -> Glass {
+    let k = s.scale * s.zoom().to_f32() / 100.0
+    Glass { w: std.f32.floor(s.mid_w() * k).to_f64(), h: std.f32.floor(std.f32.max(s.code_h() - SIGHT_ROW, 1.0) * k).to_f64(), k }
+}
+
+/// The parts that lie on the plane: all of them, or the chosen one.
+pub fn Sight.shown_parts(x: Sight) -> (u64, u64) {
+    let .Some(o) = x.info else { return (0, 0) }
+    if o.choice { (x.part, std.num.min(x.part + 1, o.parts.len())) } else { (0, o.parts.len()) }
+}
+
+pub fn Sight.plane(x: Sight, g: Glass) -> Option<Plane> {
+    let .Some(o) = x.info else { return .None }
+    let (a, z) = x.shown_parts()
+    if a >= z || !(o.view is .Plane) { return .None }
+    let (w, h) = (0.0f32, 0.0f32)
+    for i in a..z {
+        w = std.f32.max(w, o.parts[i].w)
+        h += o.parts[i].h
+    }
+    if !(w > 0.0) || !(h > 0.0) { return .None }
+    let full = if o.full > 0.0 { o.full } else { g.k * 96.0 / 72.0 }
+    let rim = std.f64.round(20.0 * g.k.to_f64())
+    let gap = std.f64.round(14.0 * g.k.to_f64())
+    let many = z - a > 1
+    let size = if x.zoom is .Some(f) { f * full } else {
+        // Never larger than it is. Of many pages only the width has to fit.
+        let fits = (std.f64.max(g.w - rim * 2.0, 16.0) / w.to_f64()).to_f32()
+        let high = (std.f64.max(g.h - rim * 2.0, 16.0) / h.to_f64()).to_f32()
+        std.f32.min(full, if many { fits } else { std.f32.min(fits, high) })
+    }
+    let tall = if many { std.f64.floor(h.to_f64() * size.to_f64()) + gap * (z - a - 1).to_f64() } else { sight.shown_size(h, size).to_f64() }
+    .Some(Plane { z: size, full, w: sight.shown_size(w, size).to_f64() + rim * 2.0, h: tall + rim * 2.0, rim, gap })
+}
+/// How large it is shown, where 100 is as large as it is.
+pub fn Plane.percent(p: Plane) -> u64 { std.num.max(1, std.f32.round(p.z / p.full * 100.0).to_u64()) }
+
+pub fn Sight.lies(x: Sight, p: Plane, g: Glass, i: u64) -> Lies {
+    let .Some(o) = x.info else { return Lies { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let (w, h) = (sight.shown_size(o.parts[i].w, p.z).to_f64(), sight.shown_size(o.parts[i].h, p.z).to_f64())
+    let (first, _) = x.shown_parts()
+    let down = if o.choice { 0.0 } else { std.f64.floor(x.rise[i] * p.z.to_f64()) + p.gap * (i - first).to_f64() }
+    Lies {
+        x: if p.w <= g.w { std.f64.floor((g.w - w) / 2.0) } else { std.f64.floor((p.w - w) / 2.0) - x.left }
+        y: (if p.h <= g.h { std.f64.floor((g.h - p.h) / 2.0) } else { 0.0 - x.top }) + p.rim + down
+        w, h
+    }
+}
+/// The first part that can be seen, and the one after the last.
+pub fn Sight.seen_parts(x: Sight, p: Plane, g: Glass) -> (u64, u64) {
+    let (a, z) = x.shown_parts()
+    let (lo, hi) = (a, z)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let l = x.lies(p, g, mid)
+        if l.y + l.h <= 0.0 { lo = mid + 1 } else { hi = mid }
+    }
+    let end = lo
+    while end < z && x.lies(p, g, end).y < g.h { end += 1 }
+    (lo, end)
+}
+
+/// Keeps the corner where there is something to see.
+fn Sight.keep_in(mut x: Sight, g: Glass) {
+    let .Some(p) = x.plane(g) else { return }
+    x.left = std.f64.round(std.f64.clamp(x.left, 0.0, std.f64.max(0.0, p.w - g.w)))
+    x.top = std.f64.round(std.f64.clamp(x.top, 0.0, std.f64.max(0.0, p.h - g.h)))
+}
+
+/// Shows it `to` times as large as it is, and what is at `px`, `py` of the screen stays there.
+fn Sight.zoom_to(mut x: Sight, to: Option<f32>, g: Glass, px: f64, py: f64) {
+    let .Some(p) = x.plane(g) else { return }
+    let (a, z) = x.seen_parts(p, g)
+    let i = a
+    while i + 1 < z && x.lies(p, g, i + 1).y <= py { i += 1 }
+    let (first, end) = x.shown_parts()
+    i = std.num.clamp(i, first, end - 1)
+    let l = x.lies(p, g, i)
+    let (u, v) = ((px - l.x) / p.z.to_f64(), (py - l.y) / p.z.to_f64())
+    x.zoom = to
+    let .Some(q) = x.plane(g) else { return }
+    x.left = 0.0
+    x.top = 0.0
+    let m = x.lies(q, g, i)
+    if q.w > g.w { x.left = m.x + u * q.z.to_f64() - px }
+    if q.h > g.h { x.top = m.y + v * q.z.to_f64() - py }
+    x.keep_in(g)
+}
+
+priv const SIZES_SHOWN: [f32; 21] = [0.02, 0.05, 0.1, 0.17, 0.25, 0.33, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0]
+/// The next size above or below.
+priv fn next_size(now: f32, up: bool, most: f32) -> f32 {
+    let out = if up { most } else { SIZES_SHOWN[0] }
+    for f in SIZES_SHOWN { if up && f > now * 1.01 && f < out { out = f } else if !up && f < now * 0.99 && f > out { out = f } }
+    if up { std.f32.max(std.f32.min(out, most), now) } else { std.f32.min(out, now) }
+}
+priv fn Sight.most(x: Sight) -> f32 { if x.info is .Some(o) { o.most } else { 1.0 } }
+
+/// One errand for the child.
+fn Sight.ask(mut x: Sight, move what: sight.Errand, mut out: Vec<(u64, EyeAsk)>) -> u64 {
+    let .Some(seat) = x.seat else { return 0 }
+    x.seq += 1
+    x.out.push(x.seq)
+    out.push((seat, .Do { no: x.no, seq: x.seq, what }))
+    x.seq
+}
+
+/// The keys that make everything larger mean the thing in front while that has them.
+pub fn State.zooms_sight(s: State) -> bool { if !s.settings.open && !s.chat.writing && !s.shells.typing && s.has_tab() && s.tabs[s.at].shows_sight() && s.tabs[s.at].sight is .Some(x) { x.view() is .Plane } else { false } }
+
+/// What is missing at the size that is shown, what can be seen first. And what is there and isn't needed any more goes.
+fn Sight.tend(mut x: Sight, g: Glass, clock: u64, mut out: Vec<(u64, EyeAsk)>) {
+    let .Some(o) = x.info else { return }
+    let .Some(p) = x.plane(g) else { return }
+    if o.frames > 1 {
+        x.tend_moving(p, g, clock, mut out)
+        return
+    }
+    if !x.now.is_empty() && (x.now[0].scale != p.z || (o.choice && x.now[0].part.to_u64() != x.part)) {
+        let was = std.mem.replace(mut x.now, [])
+        if x.whole { x.old = was }
+        x.whole = false
+    }
+    let side = if g.w * g.h > 4_000_000.0 { 1024u32 } else { 512 }
+    let (a, z) = x.seen_parts(p, g)
+    let (seen, near): (Vec<Piece>, Vec<Piece>) = ([], [])
+    for i in a..z {
+        let l = x.lies(p, g, i)
+        let (w, h) = (l.w.to_u32(), l.h.to_u32())
+        // The pieces that can be seen, and one more on each side.
+        let (x0, x1) = (tile(0.0 - l.x, side), tile(std.f64.min(g.w - l.x, l.w) - 1.0, side))
+        let (y0, y1) = (tile(0.0 - l.y, side), tile(std.f64.min(g.h - l.y, l.h) - 1.0, side))
+        for ty in std.num.max(y0, 1) - 1..y1 + 2 { for tx in std.num.max(x0, 1) - 1..x1 + 2 {
+            if tx * side >= w || ty * side >= h { continue }
+            let q = Piece { part: i.to_u32(), scale: p.z, x: tx * side, y: ty * side, w: std.num.min(side, w - tx * side), h: std.num.min(side, h - ty * side) }
+            if tx >= x0 && tx <= x1 && ty >= y0 && ty <= y1 { seen.push(q) } else { near.push(q) }
+        } }
+    }
+    let kept: Vec<Piece> = []
+    for q in move std.mem.replace(mut x.now, []) { if seen.any({ r => r.same(q) }) || near.any({ r => r.same(q) }) { kept.push(move q) } }
+    x.now = kept
+    x.whole = seen.all { r => x.now.any { q => q.same(r) && q.is_there() } }
+    if x.whole { x.old = [] }
+    if !x.open { return }
+    for r in move seen { x.want(move r, mut out) }
+    // What can't be seen yet only once the rest is there.
+    if x.whole { for r in move near { x.want(move r, mut out) } }
+}
+priv fn Piece.is_there(q: Piece) -> bool { q.came && q.rgba.is_empty() }
+priv fn tile(at: f64, side: u32) -> u32 { (std.f64.max(at, 0.0) / side.to_f64()).to_u32() }
+priv fn Piece.same(p: Piece, q: Piece) -> bool { p.part == q.part && p.x == q.x && p.y == q.y && p.scale == q.scale && p.frame == q.frame && p.w == q.w && p.h == q.h }
+priv fn Sight.want(mut x: Sight, move q: Piece, mut out: Vec<(u64, EyeAsk)>) {
+    if x.out.len() >= ON_THE_WAY || x.now.any({ r => r.same(q) }) { return }
+    q.seq = x.ask(q.errand(), mut out)
+    x.now.push(move q)
+}
+priv fn Piece.errand(q: Piece) -> sight.Errand { .Paint { part: q.part, scale: q.scale, x: q.x, y: q.y, w: q.w, h: q.h, frame: q.frame } }
+
+/// A moving one is painted as a whole, one picture after the other, and the next is always there before its time has come. Where that would be too much it is
+/// painted as large as it is, and the window makes it larger.
+priv fn Sight.tend_moving(mut x: Sight, p: Plane, g: Glass, clock: u64, mut out: Vec<(u64, EyeAsk)>) {
+    let .Some(o) = x.info else { return }
+    let l = x.lies(p, g, 0)
+    let scale = if p.z > 1.0 && l.w * l.h > 4_000_000.0 { 1.0f32 } else { p.z }
+    // Its time is over, and the one after it has come.
+    if x.next is .Some(n) { if n.is_there() && !x.still && clock >= x.due { if std.mem.take(mut x.next) is .Some(n) {
+        x.due = (if x.due == 0 || clock > x.due + 250_000_000 { clock } else { x.due }) + n.wait.to_u64() * 1_000_000
+        x.now = [n]
+    } } }
+    x.old = []
+    if !x.open || !x.out.is_empty() { return }
+    // It came, and the window takes it in before the next picture of itself.
+    if x.next is .Some(n) { if n.came && !n.is_there() { return } }
+    let (frame, there) = if x.now.is_empty() { (0u32, false) } else { (x.now[0].frame, x.now[0].scale == scale) }
+    let q = Piece { part: 0, scale, x: 0, y: 0, w: sight.shown_size(o.parts[0].w, scale), h: sight.shown_size(o.parts[0].h, scale), frame }
+    if !there {
+        // Shown in another size than it was painted in until this one is there.
+        q.seq = x.ask(q.errand(), mut out)
+        x.next = .Some(q)
+        x.due = clock
+        return
+    }
+    if x.still || x.next.is_some() { return }
+    q.frame = if x.now[0].last { 0 } else { frame + 1 }
+    q.seq = x.ask(q.errand(), mut out)
+    x.next = .Some(q)
+}
+/// When the next picture of a moving one has to be shown, or a long text be read again.
+pub fn State.sight_due(s: State) -> Option<u64> {
+    if !s.has_tab() || !s.tabs[s.at].shows_sight() { return .None }
+    let .Some(x) = s.tabs[s.at].sight else { return .None }
+    if x.view() is .Prose { return if x.prose.rev == .Some(s.tabs[s.at].doc.rev()) { .None } else { .Some(x.prose.due) } }
+    if x.next is .Some(n) { if n.is_there() && !x.still && !x.bytes { return .Some(x.due) } }
+    if x.waits() && s.clock < x.since + SLOW_NS { return .Some(x.since + SLOW_NS) }
+    .None
+}
+/// What takes longer than this to open says that it is being opened. Before that it would only flicker.
+priv const SLOW_NS: u64 = 300_000_000
+/// Nothing of it can be seen yet.
+priv fn Sight.waits(x: Sight) -> bool { !x.bytes && x.asked && (x.stand is .Waiting || (x.view() is .Plane && x.old.is_empty() && !x.now.any({ q => q.is_there() }))) }
+pub fn State.opens_slowly(s: State) -> bool { if s.has_tab() && s.tabs[s.at].shows_sight() && s.tabs[s.at].sight is .Some(x) { x.waits() && s.clock >= x.since + SLOW_NS } else { false } }
+
+/// After every message: the tab in front has a thread, its file is open, and what is missing is asked for.
+fn State.tend_sight(mut s: State) {
+    for i in 0..SEATS { if s.sights.seats[i].tab != 0 && s.tab_of(s.sights.seats[i].tab).is_none() {
+        s.sights.seats[i] = Seat {}
+        s.sights.asks.push((i, .Close))
+    } }
+    if !s.has_tab() || !s.tabs[s.at].shows_sight() { return }
+    let at = s.at
+    // It was given another name, and with that it is another thing. Or so much was written that it can't be followed any more.
+    if s.tabs[at].page is .Text && s.tabs[at].sight is .Some(x) { if x.kind != sight.kind_named(s.tabs[at].name) || (x.view() is .Prose && s.tabs[at].doc.buf.len() > PROSE_MOST) {
+        s.free_seat(x.seat)
+        s.tabs[at].sight = .None
+        return
+    } }
+    let g = s.glass()
+    let .Some(x) = std.mem.take(mut s.tabs[at].sight) else { return }
+    if s.tabs[at].page is .Text && x.no != 0 && x.rev != s.tabs[at].doc.rev() {
+        x.no = 0
+        if x.stand is .Broke(_) {
+            x.stand = .Waiting
+            x.bytes = false
+        }
+    }
+    if x.view() is .Prose {
+        // The window reads this by itself.
+        x.prose.tend(s.tabs[at], s.clock, mut s.sights.parts)
+        s.tabs[at].sight = .Some(x)
+        return
+    }
+    if x.seat.is_none() {
+        // A free place, or the one of the tab that was seen longest ago.
+        let k = 0u64
+        for i in 1..SEATS { if (s.sights.seats[k].tab != 0) && (s.sights.seats[i].tab == 0 || s.sights.seats[i].used < s.sights.seats[k].used) { k = i } }
+        if s.tab_of(s.sights.seats[k].tab) is .Some(j) {
+            s.tabs[j].leave_seat(s.sights.hung.len() > MANY)
+            s.sights.asks.push((k, .Close))
+        }
+        x.seat = .Some(k)
+        x.open = false
+        x.out = []
+        s.sights.seats[k] = Seat { tab: s.tabs[at].id }
+        x.no = 0
+    }
+    // Every opening has a number of its own.
+    if x.no == 0 {
+        s.sights.no += 1
+        x.no = s.sights.no
+        x.out = []
+        x.asked = false
+        x.open = false
+        x.hex.looks = []
+        x.hex.copying = .None
+    }
+    if x.seat is .Some(k) { if s.sights.seats[k].used != s.sights.round || s.sights.round == 0 {
+        s.sights.round += 1
+        s.sights.seats[k].used = s.sights.round
+    } }
+    if !x.bytes && !x.asked {
+        x.asked = true
+        x.since = s.clock
+        x.rev = s.tabs[at].doc.rev()
+        let t = s.tabs[at]
+        if x.seat is .Some(k) { s.sights.asks.push((k, .Open { no: x.no, path: t.path.clone(), name: t.name.clone(), kind: x.kind, live: if t.page is .Text { .Some(t.doc.text()) } else { .None } })) }
+    }
+    if !x.bytes {
+        x.keep_in(g)
+        x.tend(g, s.clock, mut s.sights.asks)
+    } else { x.tend_bytes(s.tabs[at].path, g, mut s.sights.asks) }
+    // HOOK pages, sheets: what they need besides.
+    s.tabs[at].sight = .Some(x)
+}
+/// The window holds 256 pictures at most, and the signs are some of them.
+priv const MANY: u64 = 120
+/// Another tab got its thread. What it shows stays as it is, unless the window has `many` already, and is asked for again when it is looked at.
+priv fn Tab.leave_seat(mut t: Tab, many: bool) {
+    let .Some(x) = std.mem.take(mut t.sight) else { return }
+    x.seat = .None
+    x.open = false
+    x.out = []
+    x.next = .None
+    let kept: Vec<Piece> = []
+    for q in move std.mem.replace(mut x.now, []) { if q.came && !many { kept.push(move q) } }
+    x.now = kept
+    x.old = []
+    t.sight = .Some(x)
+}
+
+fn State.on_sight(mut s: State, move m: SightMsg, mut c: ui.Cmds<Msg>) {
+    let m = match move m {
+        .Heard(n) => {
+            s.heard_sight(move n)
+            return
+        }
+        other => other
+    }
+    if !s.has_tab() { return }
+    let (at, g) = (s.at, s.glass())
+    if m is .Turn {
+        s.turn_sight()
+        c.focus(code_id())
+        return
+    }
+    let .Some(x) = std.mem.take(mut s.tabs[at].sight) else { return }
+    let (k, mid_x, mid_y, bytes) = (g.k.to_f64(), g.w / 2.0, g.h / 2.0, x.view() is .Bytes)
+    match m {
+        .Wheel { x: px, y: py, dx, dy, zoom } => if zoom {
+            if x.plane(g) is .Some(p) {
+                let now = p.z / p.full
+                let to = std.f32.clamp(now * std.f32.pow(2.0, 0.0 - dy / 160.0), std.f32.min(SIZES_SHOWN[0], now), std.f32.max(x.most(), now))
+                x.zoom_to(.Some(to), g, px.to_f64() * k, py.to_f64() * k)
+            }
+        } else if bytes { x.hex.top += (dy / HEX_ROW).to_f64() } else {
+            x.left += dx.to_f64() * k
+            x.top += dy.to_f64() * k
+        }
+        .Zoom(way) => if x.plane(g) is .Some(p) {
+            let now = p.z / p.full
+            x.zoom_to(.Some(match way { .Larger => next_size(now, true, x.most()), .Smaller => next_size(now, false, x.most()), .Same => 1.0 }), g, mid_x, mid_y)
+        }
+        .Fit => x.zoom_to(.None, g, mid_x, mid_y)
+        .Hold { x: px, y: py, keep } => {
+            if bytes { x.hold_bytes(px, py, keep, g) }
+            s.sights.grip = .Some((px, py, x.left, x.top))
+            c.focus(code_id())
+        }
+        .Pull { x: px, y: py } => if s.sights.grip is .Some((hx, hy, left, top)) {
+            if bytes { x.pull_bytes(px, py, g) }
+            x.left = left + (hx - px).to_f64() * k
+            x.top = top + (hy - py).to_f64() * k
+        }
+        .LetGo => s.sights.grip = .None
+        .Go(way, keep) => if bytes { x.go_bytes(way, keep, g) } else {
+            let (step, page) = (60.0 * k, std.f64.max(g.h - 60.0 * k, 60.0 * k))
+            match way {
+                .Up => x.top -= step
+                .Down => x.top += step
+                .Left => x.left -= step
+                .Right => x.left += step
+                .PageUp => x.top -= page
+                .PageDown => x.top += page
+                .Top | .Start => x.top = 0.0
+                .Bottom | .End => x.top = 1.0e15
+            }
+        }
+        .Part(i) => if x.info is .Some(o) { if o.choice && i < o.parts.len() && i != x.part {
+            x.part = i
+            x.zoom = .None
+            x.left = 0.0
+            x.top = 0.0
+        } }
+        .Still => {
+            x.still = !x.still
+            x.due = s.clock
+        }
+        // After its reader ended it is read once more.
+        .Bytes => if x.stand is .Broke(_) && x.can_open() {
+            x.no = 0
+            x.stand = .Waiting
+            x.bytes = false
+        } else { x.bytes = !x.bytes || x.kind.view() is .Bytes || x.stand is .Broke(_) }
+        .All => if bytes && x.len > 0 {
+            x.hex.mark = 0
+            x.hex.caret = x.len - 1
+        }
+        .Copy => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), x.hex.letters) }
+        .CopyAs { text: as_text } => if bytes { s.copy_bytes(mut x, s.tabs[at].path.clone(), as_text) }
+        .Outside { place } => if place || sight.may_open(x.kind, s.tabs[at].name) { s.sights.outside.push((s.tabs[at].path.clone(), place)) }
+        .Roll(to) => {
+            x.prose.top = .Some(to)
+            x.prose.was = s.tabs[at].top
+        }
+        .Heard(_) | .Turn | .Tick => {}
+    }
+    if !x.bytes { x.keep_in(g) }
+    s.menu = .None
+    s.tabs[at].sight = .Some(x)
+}
+
+/// From the text to what it looks like, and back.
+fn State.turn_sight(mut s: State) {
+    let at = s.at
+    if s.other_look().is_none() { return }
+    let kind = sight.kind_named(s.tabs[at].name)
+    if kind is .Markdown && s.tabs[at].doc.buf.len() > PROSE_MOST && !s.tabs[at].shows_sight() {
+        s.tell("This text is too long for that", "What it looks like is shown for Markdown of up to ${size_of(PROSE_MOST)}.", [size_of(PROSE_MOST)])
+        return
+    }
+    if std.mem.take(mut s.tabs[at].sight) is .Some(x) {
+        x.over = !x.over
+        // Meanwhile somebody may have written in it.
+        if x.over {
+            x.no = 0
+            x.stand = Sight.new(x.kind, x.len).stand
+            x.bytes = false
+        } else {
+            // Nobody sees it, so nobody has to hold it.
+            s.free_seat(x.seat)
+            x = Sight { kind: x.kind, len: x.len, zoom: x.zoom, left: x.left, top: x.top, still: x.still, ..Sight.new(x.kind, x.len) }
+        }
+        s.tabs[at].sight = .Some(x)
+    } else if kind != .Other { s.tabs[at].sight = .Some(Sight { over: true, ..Sight.new(kind, s.tabs[at].doc.buf.len()) }) }
+}
+
+/// The thread is free for another tab.
+priv fn State.free_seat(mut s: State, seat: Option<u64>) { if seat is .Some(k) {
+    s.sights.seats[k] = Seat {}
+    s.sights.asks.push((k, .Close))
+} }
+
+/// What a thread has to say. The tab may be closed, or may show something else by now.
+fn State.heard_sight(mut s: State, move n: EyeNews) {
+    let at = s.tabs.len()
+    for i in 0..s.tabs.len() { if s.tabs[i].sight is .Some(x) { if x.no == n.no && x.seat.is_some() { at = i } } }
+    if at == s.tabs.len() || n.no == 0 { return }
+    let .Some(x) = std.mem.take(mut s.tabs[at].sight) else { return }
+    x.out = x.out.filter { q => q != n.seq }
+    match move n.what {
+        .Heard { what: .Opened(o), .. } => x.opened(o)
+        .Heard { what: .Painted { w, h, wait, last }, load } => x.painted(n.seq, w, h, wait, last, move load)
+        .Heard { what: .Sorry(why), .. } => if x.open { x.failed(n.seq) } else { x.broke(why) }
+        // HOOK pages, sheets: .Rows, .Words, .Found, .FoundNot
+        .Heard { .. } => {}
+        .Bytes { at: from, of, data } => if x.heard_bytes(n.seq, from, of, move data) is .Some(words) { s.wishes.push(.Copy(words)) }
+        .Broke(why) => x.broke(why)
+    }
+    s.tabs[at].sight = .Some(x)
+}
+priv fn Sight.broke(mut x: Sight, why: str) {
+    x.stand = .Broke(why.clone())
+    x.open = false
+    x.bytes = true
+    x.out = []
+    x.now = []
+    x.old = []
+    x.next = .None
+}
+priv fn Sight.opened(mut x: Sight, o: sight.Opening) {
+    let same = if x.info is .Some(was) { was.parts.len() == o.parts.len() } else { false }
+    x.rise = []
+    let up = 0.0f64
+    for p in o.parts {
+        x.rise.push(up)
+        up += p.h.to_f64()
+    }
+    if !same { x.part = o.first.to_u64() }
+    x.info = .Some(o.clone())
+    x.stand = .Ready
+    x.open = true
+    if o.view is .Bytes { x.bytes = true }
+    // It may be another picture than before. The one before stays until this one is there.
+    let was = std.mem.replace(mut x.now, [])
+    if x.whole || x.old.is_empty() { x.old = was }
+    if o.frames > 1 { x.now = std.mem.replace(mut x.old, []) }
+    for i in 0..x.now.len() { x.now[i].scale = 0.0 - 1.0 }
+    x.whole = false
+    x.next = .None
+}
+priv fn Sight.painted(mut x: Sight, seq: u64, w: u32, h: u32, wait: u32, last: bool, move load: Vec<u8>) {
+    if x.next is .Some(_) { if std.mem.take(mut x.next) is .Some(q) {
+        if q.seq == seq {
+            q.came = true
+            q.w = w
+            q.h = h
+            q.wait = wait
+            q.last = last
+            q.rgba = move load
+            x.next = .Some(q)
+            return
+        }
+        x.next = .Some(q)
+    } }
+    for i in 0..x.now.len() { if x.now[i].seq == seq && !x.now[i].came && x.now[i].w == w && x.now[i].h == h {
+        x.now[i].came = true
+        x.now[i].rgba = move load
+        return
+    } }
+}
+/// A piece that can't be painted isn't asked for again.
+priv fn Sight.failed(mut x: Sight, seq: u64) {
+    for i in 0..x.now.len() { if x.now[i].seq == seq { x.now[i].came = true } }
+    if x.next is .Some(q) { if q.seq == seq {
+        x.next = .None
+        x.still = true
+    } }
+}
+
+/// The file holds something else now. What is seen stays until the new one is there, at the same place.
+fn State.sight_again(mut s: State, i: u64, kind: sight.Kind, len: u64) {
+    if std.mem.take(mut s.tabs[i].sight) is .Some(x) { if x.kind == kind {
+        x.len = len
+        x.no = 0
+        if x.stand is .Broke(_) {
+            let new = Sight.new(kind, len)
+            x.stand = new.stand
+            x.bytes = new.bytes
+        }
+        s.tabs[i].sight = .Some(x)
+        return
+    } }
+    s.tabs[i].sight = .Some(Sight.new(kind, len))
+}
+
+/// Gives the window the pixels that came, and takes back what nobody shows any more. Answers whether there is something new to see.
+pub fn State.hang(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let new = false
+    for i in 0..s.tabs.len() {
+        let .Some(x) = std.mem.take(mut s.tabs[i].sight) else { continue }
+        for j in 0..x.now.len() { if x.now[j].hang(mut w, mut s.sights.hung) { new = true } }
+        if std.mem.take(mut x.next) is .Some(q) {
+            if q.hang(mut w, mut s.sights.hung) { new = true }
+            x.next = .Some(q)
+        }
+        s.tabs[i].sight = .Some(x)
+    }
+    for id in s.let_go() { w.release_image(id) }
+    new
+}
+priv fn Piece.hang(mut q: Piece, mut w: ui.Window, mut hung: Vec<ui.ImageId>) -> bool needs { ui.WindowHost } {
+    if q.rgba.is_empty() { return false }
+    let id = w.upload_image(q.rgba, q.w.to_u64(), q.h.to_u64())
+    q.rgba = []
+    if !id.is_none() {
+        q.id = .Some(id)
+        hung.push(id)
+    }
+    true
+}
+/// The pictures that the window holds and that nobody shows any more.
+fn State.let_go(mut s: State) -> Vec<ui.ImageId> {
+    if s.sights.hung.is_empty() { return [] }
+    let used: Vec<ui.ImageId> = []
+    for t in s.tabs { if t.sight is .Some(x) {
+        for q in x.now { if q.id is .Some(id) { used.push(id) } }
+        for q in x.old { if q.id is .Some(id) { used.push(id) } }
+        if x.next is .Some(q) { if q.id is .Some(id) { used.push(id) } }
+    } }
+    let (kept, out): (Vec<ui.ImageId>, Vec<ui.ImageId>) = ([], [])
+    for id in s.sights.hung { if used.contains(id) { kept.push(id) } else { out.push(id) } }
+    s.sights.hung = kept
+    out
+}

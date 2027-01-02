@@ -99,3 +99,36 @@ test "notify-send gets one of our sentences and no key, and without it nothing h
         }?
     }
 }
+
+/// Ends when the file is there, or after so many hundredths of a second.
+priv fn waits_for(path: str, most: u64) -> std.sys.Command {
+    let c = std.sys.command("sh")
+    c.args = ["-c", "i=0; until [ -e \"$$1\" ] || [ $$i -ge $most ]; do sleep 0.01; i=$$((i+1)); done", "sh", path.clone()]
+    c
+}
+
+test "a file is given to the system's own program, or its folder, and one in the project that is called like that program is never started" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("scarlet") { d =>
+            let tool = "$d/xdg-open"
+            std.sys.Fs.write(tool, std.bytes.of_str("#!/bin/sh\nprintf '%s|' \"$$@\" > \"$${0%/*}/new\"\nmv \"$${0%/*}/new\" \"$${0%/*}/called\"\n"))?
+            let c = std.sys.command("chmod")
+            c.args = ["+x", tool.clone()]
+            std.sys.Process.run(c)?
+            let tools = std.sync.Shared.new_mutex(project.Tools { roots: .Some([]), all: [("xdg-open", [tool.clone()])] })
+            defer std.sync.Shared.release_mutex(move tools)
+            for (place, given) in [(false, "$d/a b;c.png|"), (true, "$d|")] {
+                show_outside("$d/a b;c.png", place, tools, ["PATH=/usr/bin:/bin"])
+                // Nobody waits for it, so the test does.
+                std.sys.Process.run(waits_for("$d/called", 500))?
+                assert std.sys.Fs.read_text("$d/called")? == given
+                std.sys.Fs.remove("$d/called")?
+            }
+            tools.with_mutex { mut t => t.roots = .Some([d.clone()]) }
+            show_outside("$d/a b;c.png", false, tools, ["PATH=/usr/bin:/bin"])
+            std.sys.Process.run(waits_for("$d/called", 20))?
+            assert !std.sys.Fs.exists("$d/called")?
+        }?
+    }
+}

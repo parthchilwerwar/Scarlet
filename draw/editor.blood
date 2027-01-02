@@ -27,9 +27,9 @@ const BAND_HERE: f32 = 0.055
 struct Row { words: str, spans: Vec<syntax.Span>, y: f32, col: f32 = 0.0 }
 
 fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
-    let (w, h) = (s.mid_w(), s.code_h())
+    let (w, h) = (s.text_w(), s.code_h())
     let b = t.doc.buf
-    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+    v.stack("code", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
         let sel = t.doc.sel
         let here = b.line_of(sel.caret)
         let first = t.line_at(0.0)
@@ -97,9 +97,10 @@ fn draw_editor(mut v: ui.View<Msg>, look: Look, s: State, t: Tab) {
         let rim = if t.blocks.is_empty() { 0.0 } else { left - 18.0 }
         let over = s.remarks.over.is_some()
         let mac = s.mac
+        let other = s.other_look().is_some()
         v.on_input { move e0 =>
             let e = if mac { from_mac(e0) } else { e0 }
-            if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else { code_input(e, held, served) }
+            if beside(e, rim, over) is .Some(m) { .Send(.Remark(m)) } else if other && turns_look(e) { .Pass } else { code_input(e, held, served) }
         }
         draw_spotted(mut v, look, signs)
         draw_hunk_deeds(mut v, look, t, w, h)

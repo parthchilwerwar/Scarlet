@@ -1,0 +1,42 @@
+/// The threads that look into files, with children that do everything wrong.
+namespace scarlet
+
+/// Asks a reader `asks` with `program` as its child, and answers what it told. `most_ms` is the time it has for an answer.
+priv fn looked(program: Vec<str>, asks: Vec<EyeAsk>, want: u64, most_ms: u64 = 20_000) -> Vec<EyeNews> needs { Bell, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let todo: std.sync.Channel<EyeAsk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move todo)
+    let news: std.sync.Channel<EyeNews> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let window = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move window) }
+    let out: Vec<EyeNews> = []
+    scope {
+        let eye = fork { eye_on(todo, news, program, most_ms * 1_000_000, ["PATH=/usr/bin:/bin"], window) }
+        for a in asks { let _ = todo.try_send(a.clone()) }
+        for _ in 0..want { if news.recv_timeout(30_000_000_000).ok() is .Some(n) { out.push(move n) } else { break } }
+        std.sync.Channel.close(todo)
+        let _ = eye.join()
+    }
+    out
+}
+priv fn opens(no: u64, path: str = "/nowhere") -> EyeAsk { .Open { no, path: path.clone(), name: "a.png", kind: .Png, live: .None } }
+priv fn eye_said(n: EyeNews) -> str { match n.what { .Broke(w) => w.clone(), .Heard { what: .Sorry(w), .. } => "sorry: $w", .Heard { what: .Opened(o), .. } => "opened ${o.parts.len()}", .Heard { what: .Painted { w, h, .. }, load } => "painted $w $h ${load.len()}", .Bytes { at, of, data } => "bytes $at $of ${data.len()}", _ => "other" } }
+
+test "a reader that ends, is not there, talks nonsense or never answers costs one sentence, and the next file is read" {
+    if std.os.windows() { return }
+    provide { Bell, std.sys.Host, std.tasks.PoolTasks } {
+        for way in ["exit 1", "kill -9 $$$$", "head -c 200 /dev/zero", "echo Hello, here is more than twenty bytes of nonsense", "head -c 100000 /dev/urandom", "exec 1>&-; cat > /dev/null", "printf '\\377\\377\\377\\377\\377\\377\\377\\377'; cat > /dev/null"] {
+            let all = looked(["/bin/sh", "-c", "$way"], [opens(4)], 1)
+            assert all.len() == 1 && all[0].no == 4
+            assert eye_said(all[0]) == ENDED
+        }
+        let slow = looked(["/bin/sh", "-c", "sleep 100"], [opens(6)], 1, 300)
+        assert slow.len() == 1 && eye_said(slow[0]) == SLOW
+        assert looked(["/no/such/program"], [opens(7)], 1)[0].what is .Broke(_)
+        // Whoever closes the tab, or opens another file, doesn't wait for a silent one.
+        let t = std.time.Timer.start()
+        let none = looked(["/bin/sh", "-c", "sleep 100"], [opens(8), .Close, .Look { no: 9, seq: 3, path: "/bin/sh", at: 1, len: 3 }], 1)
+        assert none.len() == 1 && none[0].no == 9 && none[0].seq == 3 && t.elapsed_ns() < 5_000_000_000
+        if none[0].what is .Bytes { at, data, .. } { assert at == 1 && data == ['E', 'L', 'F'] } else { assert false }
+    }
+}

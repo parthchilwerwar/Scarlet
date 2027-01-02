@@ -47,6 +47,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .Speech(x) => s.on_speech(x, mut c)
         .Look(x) => s.on_look(x)
         .Ear(x) => s.on_ear(x, mut c)
+        .Sight(x) => s.on_sight(move x, mut c)
         .Card(x) => s.on_card(x)
         other => s.on_rest(other, mut c)
     }
@@ -92,6 +93,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
     s.tend_speech()
     s.tend_shells()
     s.tend_ear()
+    s.tend_sight()
 }
 priv fn State.on_rest(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     match m {
@@ -244,7 +246,7 @@ fn State.beats_on(s: State) -> bool { s.focused && ((s.typing && s.has_tab()) ||
 
 /// Keeps what is known about the open text right: how far it scrolls, its colours, and what was found in it.
 priv fn State.settle(mut s: State, mut c: ui.Cmds<Msg>) {
-    let (w, h) = (s.mid_w(), s.code_h())
+    let (w, h) = (s.text_w(), s.code_h())
     if !settle_tab(mut s.tabs[s.at], w, h, s.settings.prefs.wrap) { c.after(std.time.millis(1), .Colour) }
     let new: Vec<str> = []
     let t = s.tabs[s.at]
@@ -305,6 +307,8 @@ priv fn State.look(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
     if !s.has_tab() { return }
     let sel = s.tabs[s.at].doc.sel
     if m is .FindOpen {
+        s.uncover()
+        if s.tabs[s.at].page is .Binary(_) { return }
         let (q, swap) = if s.find is .Some(f) { (f.query.clone(), f.swap) } else { (text.Query { text: "" }, false) }
         // What is chosen, if it is a word or a few, is what is looked for. But only once, or the words that were
         // typed since would be gone, and not what the bar chose itself: of "self" it may have found only "se".
@@ -362,7 +366,8 @@ fn State.find_next(mut s: State, past: bool, back: bool) {
 /// Scrolls so that the caret is seen, with a line of the text above and below it.
 pub fn State.reveal(mut s: State) {
     if !s.has_tab() { return }
-    let (w, h) = (s.mid_w(), s.code_h())
+    s.uncover()
+    let (w, h) = (s.text_w(), s.code_h())
     let i = s.at
     s.tabs[i].follow()
     if s.settings.prefs.wrap || s.tabs[i].doc.wraps() {
@@ -394,7 +399,7 @@ priv fn State.hand_on(mut s: State, m: Msg) {
             // Nothing is there to point at yet, and nobody would hear that the button was let go.
             if !s.has_text() { return }
             s.hand = Spot { x, y }
-            if x > s.mid_w() - BAR_W {
+            if x > s.text_w() - BAR_W {
                 if s.tabs[i].thumb(h) is .Some((at, long)) {
                     // Beside the thumb its middle comes to the pointer.
                     let grip = if y >= at && y <= at + long { y - at } else { long * 0.5 }

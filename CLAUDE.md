@@ -22,7 +22,7 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 ## Fixed decisions
 - Blood is pinned to 0.0.26. Do not upgrade unless asked; releases break code.
 - Dependencies: Blood's own packages only (`ui`, `ui.app`, `syntax`, `diff`, `fuzzy`, `git`, `watch`, `pty`,
-  `ui.terminal`, `jsonrpc`, `md`). Ask before anything else.
+  `ui.terminal`, `jsonrpc`, `md`, `image`, `svg`, `bind`). Ask before anything else.
 - Speech: Scarlet may fetch TinyASR's files and our own small program `voice/`, which listens (allowed by the person for this one thing). Both are no part of
   the app and are only fetched when the person asks for it; the app stays under 10 MB without them.
 - Target: a release program under 10 MB with its fonts. Say so when a change adds more than 500 KB.
@@ -41,6 +41,7 @@ Architecture follows ideas from Zed and VS Code. The look follows Bloodify.
 | `text/` | buffer, edits, undo, cursors, positions | pure: no files, no window |
 | `project/` | open folder, file tree, open files, saving, search | files only through `std.sys.Fs`, so tests use `MemFs` |
 | `agent/` | chat, context, proposed edits | network only through one service, so tests use a fake |
+| `sight/` | readers for files that aren't text: pictures, PDF, tables | pure, and run in a process of their own (`scarlet --sight`), so that a broken or hostile file never stops the window |
 | `app/` | `State`, `Msg`, `on` | `on` changes state and sends work out; it never waits |
 | `draw/` | `kit.blood` and one file per screen part | reads state, changes nothing |
 
@@ -87,6 +88,8 @@ Read `~/refs/bloodify/app/bloodify/draw/kit.blood`, `sidebar.blood`, `over.blood
   after our rules, can't lift one, and can't set an address, a key, a model's price or an allowed command.
 - A guest such as Claude Code is the person's own installed program with its own login. It follows its own rules, and the panel says so.
   "Nothing changes before Accept" is promised for Scarlet's own agent only.
+- A file that isn't text is only looked at. Scarlet starts none, and hands one to another program only when the person asks for it and its ending stands in
+  `sight.may_open`; what can run never stands there.
 - `.env`, key files and anything ignored by Git are never sent unless the person attaches them.
 - API keys are never put in a command line, a log, the project folder or a commit.
 - Blood's own TLS is unaudited. HTTPS goes through the system's `curl`, with the key passed on its standard input.

@@ -1,0 +1,126 @@
+/// A Markdown file as it looks: what the replies in the chat are drawn with, in a column as wide as is good to read.
+namespace scarlet
+
+priv const PROSE_W: f32 = 720.0
+priv const PROSE_TOP: f32 = 16.0
+/// Where it stands: how far it is scrolled, how far it can be, and the column.
+struct Stands { top: f32, most: f32, h: f32, left: f32, room: f32, all: f32 }
+
+/// The free room over part `k`.
+priv fn gap_over(ps: agent.Parts, k: u64) -> f32 {
+    if k == 0 { return 0.0 }
+    match ps.all[k].kind { .Heading(n) => if n < 3 { 24.0 } else { 18.0 }, _ => if ps.all[k].near && !(ps.all[k - 1].kind is .Code(_) | .Table(_)) { 4.0 } else { 11.0 } }
+}
+
+fn prose_stands(mut v: ui.View<Msg>, look: Look, t: Tab, p: Prose, w: f32, h: f32) -> Stands {
+    let room = std.f32.max(std.f32.min(w - 48.0, PROSE_W), 40.0)
+    let all = look.flows.sum(p.parts.all, room, p.rev ?? 0, { k => gap_over(p.parts, k) + height_of(mut v, look, p.parts.all[k], room) })
+    let most = std.f32.max(all + PROSE_TOP + 40.0 - h, 0.0)
+    let top = match p.top {
+        .Some(y) => y
+        .None => {
+            let (i, far) = p.place_of(t)
+            let y = 0.0f32
+            for k in 0..i { y += gap_over(p.parts, k) + height_of(mut v, look, p.parts.all[k], room) }
+            if p.parts.all.is_empty() || (i == 0 && far == 0.0) { y } else { y + gap_over(p.parts, i) + PROSE_TOP - 6.0 + far * height_of(mut v, look, p.parts.all[i], room) }
+        }
+    }
+    Stands { top: std.f32.clamp(top, 0.0, most), most, h, left: std.f32.max(std.f32.floor((w - room) * 0.5), 24.0), room, all: all + PROSE_TOP + 40.0 }
+}
+
+fn draw_prose(mut v: ui.View<Msg>, look: Look, p: Prose, at: Stands, w: f32) {
+    if p.parts.all.is_empty() {
+        let _ = v.paint_text(look.said("There is nothing to show yet."), ui.PaintText { at: ui.Rect { x: at.left, y: PROSE_TOP, w: at.room, h: SAY_ROW }, color: look.ink(DIM), font: ui.Font.sized(SAY, REGULAR) })
+        return
+    }
+    let y = PROSE_TOP - at.top
+    for k in 0..p.parts.all.len() {
+        if y > at.h { break }
+        let x = p.parts.all[k]
+        y += gap_over(p.parts, k)
+        let tall = height_of(mut v, look, x, at.room)
+        if y + tall > 0.0 {
+            if x.kind is .Code(lang) {
+                let in_ = x.depth.to_f32() * 18.0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.left + in_, y, w: at.room - in_, h: tall }, fill: look.ink(RAISED), radius: 10.0 })
+                if !lang.is_empty() { let _ = v.paint_text(lang, ui.PaintText { at: ui.Rect { x: at.left + in_ + 12.0, y: y + 6.0, w: at.room - in_ - 24.0, h: 18.0 }, color: look.ink(FAINT), font: ui.Font.sized(12.0, MEDIUM) }) }
+            }
+            paint_flow(mut v, look, x, at.left, y, at.h)
+        }
+        y += tall
+    }
+    if at.most > 0.0 { thumb(mut v, w, at.h, at.top, at.all) }
+}
+/// What of it is in sight, for a screen reader.
+fn prose_said(mut v: ui.View<Msg>, look: Look, p: Prose, at: Stands) -> str {
+    let (out, y) = ("", PROSE_TOP - at.top)
+    for k in 0..p.parts.all.len() {
+        if y > at.h || out.len() > 1000 { break }
+        y += gap_over(p.parts, k) + height_of(mut v, look, p.parts.all[k], at.room)
+        if y <= 0.0 { continue }
+        for r in p.parts.all[k].runs { out.push(r.text) }
+        if p.parts.all[k].kind is .Table(rows) { for row in rows { for cell in row {
+            for r in cell { out.push(r.text) }
+            out.push(" ")
+        } } }
+        out.push("\n")
+    }
+    out
+}
+/// `alone`: it stands in the place of the text, and has the keyboard as that had.
+fn prose_input(e: ui.InputEvent, at: Stands, alone: bool) -> ui.Reply<Msg> {
+    let word = e.mods.cmd || e.mods.ctrl
+    let by: f32 = match e.kind {
+        .Wheel { dy, .. } if !word => dy
+        .Key { key, .. } if !e.mods.opt => match key {
+            .Up => 0.0 - 60.0
+            .Down => 60.0
+            .PageUp => 60.0 - at.h
+            .PageDown => at.h - 60.0
+            .Space if !word => if e.mods.shift { 60.0 - at.h } else { at.h - 60.0 }
+            .Home => 0.0 - at.top
+            .End => at.most
+            _ => return .Pass
+        }
+        .Down { button: .Right, .. } => return .Send(.MenuOpen { x: e.rect.x + e.x, y: e.rect.y + e.y, of: .Sight })
+        .Focus if alone => return .Send(.Typing(true))
+        .Blur if alone => return .Send(.Typing(false))
+        _ => return .Pass
+    }
+    .Send(.Sight(.Roll(std.f32.clamp(at.top + by, 0.0, at.most))))
+}
+
+/// Ctrl+Shift+V. In a text that has no other look it puts in what was copied, as ever.
+fn turns_look(e: ui.InputEvent) -> bool { (e.mods.cmd || e.mods.ctrl) && e.mods.shift && !e.mods.opt && e.kind is .Key { key: .Char { ch: 118 }, .. } }
+
+/// Beside the text, which keeps the keyboard.
+fn draw_beside(mut v: ui.View<Msg>, look: Look, s: State) {
+    let t = s.tabs[s.at]
+    let .Some(x) = t.sight else { return }
+    let (left, w, h) = (s.width_of(.Files) + s.text_w(), s.mid_w() - s.text_w(), s.code_h())
+    let at = prose_stands(mut v, look, t, x.prose, w, h)
+    let words = prose_said(mut v, look, x.prose, at)
+    v.col("beside", ui.Box { w: px(left + w), h: px(TABS_H + h), pad: ui.Insets { left, top: TABS_H, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+        v.stack("prose", ui.Box { h: px(h), style: v.style(ui.Style { bg: .Some(clear()), clip_children: true, blocks_input: true }) }) { v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h }, fill: white(0.08) })
+            draw_prose(mut v, look, x.prose, at, w)
+            let mac = s.mac
+            v.on_input { move e => prose_input(if mac { from_mac(e) } else { e }, at, false) }
+        }
+        called_out(mut v, look, look.about("Preview of {}", t.name), AS_IS)
+        holds(mut v, words)
+    }
+}
+/// In the place of the text, where there is no room for both.
+fn draw_prose_alone(mut v: ui.View<Msg>, look: Look, s: State, t: Tab, x: Sight) {
+    let (w, h) = (s.mid_w(), s.code_h())
+    let at = prose_stands(mut v, look, t, x.prose, w, h)
+    let words = prose_said(mut v, look, x.prose, at)
+    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(clear()), clip_children: true }) }) { v =>
+        draw_prose(mut v, look, x.prose, at, w)
+        unseen(mut v, look, "keys", look.about("Preview of {}", t.name), ui.Style { bg: .Some(clear()), hover_bg: .Some(clear()), pressed_bg: .Some(clear()) }, .Focus, AS_IS)
+        holds(mut v, words)
+        let mac = s.mac
+        v.on_input { move e => prose_input(if mac { from_mac(e) } else { e }, at, true) }
+    }
+}

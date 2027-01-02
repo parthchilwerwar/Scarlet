@@ -8,11 +8,35 @@ shareable extern service WinNotice { fn flash() -> i32 = "scarlet_notice_flash" 
 /// One that hangs is ended, for the program can't close before it.
 const NOTICE_NS: u64 = 3_000_000_000
 
+/// What the thread has to do: say something, or have the system show a file, in its own program or where it lies. `sight.may_open` was asked before.
+pub enum Telling { Say(Notice), Show { path: str, place: bool } }
+
 /// The thread that tells. `env` is what the program gets to see: `env_without_key`.
-fn notice_on(notices: std.sync.Channel<Notice>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, MacSystem, std.sys.Process, std.sys.Fs } {
+fn notice_on(notices: std.sync.Channel<Telling>, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, MacSystem, std.sys.Process, std.sys.Fs } {
     loop {
         let .Some(n) = std.Result.ok(try notices.recv()) else { return }
-        give_notice(n, tools, env)
+        match n {
+            .Say(n) => give_notice(n, tools, env)
+            .Show { path, place } => show_outside(path, place, tools, env)
+        }
+    }
+}
+/// The program is given the path as one piece and is not waited for.
+fn show_outside(path: str, place: bool, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let (name, args): (str, Vec<str>) = match std.os.target() {
+        .Windows => ("explorer", if place { ["/select,", path.clone()] } else { [path.clone()] })
+        .MacOs => ("open", if place { ["-R", path.clone()] } else { [path.clone()] })
+        _ => ("xdg-open", [if place { (project.dir_of(path) ?? path.clone()) } else { path.clone() }])
+    }
+    let .Some(tool) = tools.with_mutex({ mut t => t.clone() }).place(name) else { return }
+    let cmd = std.sys.command(tool)
+    cmd.args = args
+    cmd.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let .Some(child) = (try std.sys.spawn_io(cmd, how)).ok() else { return }
+    match child.detach() {
+        .Ok { .. } => {}
+        .Err { error: std.sys.IoDetachError { child: still, error: _ } } => still.abort()
     }
 }
 fn give_notice(n: Notice, tools: std.sync.Shared<std.sync.Mutex<project.Tools>>, env: Vec<str>) needs { WinNotice, MacSystem, std.sys.Process, std.sys.Fs } {

@@ -1,0 +1,244 @@
+/// Pictures, made here with the package's own encoders, and whole lots of broken ones.
+namespace scarlet.sight
+
+/// A picture of `w` by `h` in which every pixel says where it is: red grows to the right, green downwards.
+priv fn graded(w: u32, h: u32, a: u8 = 255) -> image.Image {
+    let out: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        out.push((x * 255 / std.num.max(1, w - 1)).to_u8())
+        out.push((y * 255 / std.num.max(1, h - 1)).to_u8())
+        out.push(40)
+        out.push(a)
+    } }
+    image.Image { w, h, pixels: out }
+}
+priv fn bytes_of(move v: Vec<u8>) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(move v) }
+priv fn at(p: Painted, x: u32, y: u32) -> (u8, u8, u8, u8) {
+    let i = (y * p.w + x).to_u64() * 4
+    (p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3])
+}
+priv fn near(a: (u8, u8, u8, u8), b: (u8, u8, u8, u8), by: i32) -> bool {
+    (a.0.to_i32() - b.0.to_i32()).abs() <= by && (a.1.to_i32() - b.1.to_i32()).abs() <= by && (a.2.to_i32() - b.2.to_i32()).abs() <= by && (a.3.to_i32() - b.3.to_i32()).abs() <= by
+}
+priv fn words_of(r: Result<Painted, Sorry>) -> str { match r { .Ok(_) => "(painted)", .Err(e) => e.words.clone() } }
+
+test "every kind that the package can write is opened, and painted pixel for pixel at 100 %" {
+    let a = graded(40, 30)
+    for (name, kind, data, by) in [
+        ("a.png", Kind.Png, image.png_encode(a)?, 0i32), ("a.jpg", .Jpeg, image.jpeg_encode(a, 95)?, 24), ("a.tga", .Tga, image.tga_encode(a)?, 0),
+        ("a.tif", .Tiff, image.tiff_encode(a)?, 0), ("a.ppm", .Ppm, image.ppm_encode(a)?, 0),
+    ] {
+        assert kind_of(name, data) == kind
+        let p = Picture.open(kind, bytes_of(data.clone()))?
+        let o = p.opening()
+        assert o.view == .Plane && o.line == ["40 × 30"] && o.parts.len() == 1 && o.parts[0].w == 40.0 && !o.clear
+        let all = p.paint(0, 1.0, 0, 0, 512, 512, 0)?
+        assert all.w == 40 && all.h == 30
+        for (x, y) in [(0u32, 0u32), (39, 0), (0, 29), (39, 29), (17, 11)] { assert near(at(all, x, y), ((x * 255 / 39).to_u8(), (y * 255 / 29).to_u8(), 40, 255), by) }
+    }
+}
+
+test "pieces that lie beside each other are the whole, at every size and however the camera was held" (seed: u64, mut t: std.Tape) {
+    let p = Picture.open(.Png, bytes_of(image.png_encode(graded(17, 13))?))?
+    for _ in 0u64..3 {
+        let turn = 1 + t.pick(8)
+        p.turn = turn
+        p.opening.parts = [if turn >= 5 { Part { w: 13.0, h: 17.0 } } else { Part { w: 17.0, h: 13.0 } }]
+        for scale in [0.2f32, 1.0, 0.1 + t.pick(300).to_f32() / 100.0] {
+            let all = p.paint(0, scale, 0, 0, 4096, 4096, 0)?
+            let (x, y) = (t.pick(all.w.to_u64()).to_u32(), t.pick(all.h.to_u64()).to_u32())
+            let one = p.paint(0, scale, x, y, 5, 4, 0)?
+            for i in 0..one.w { for j in 0..one.h { assert at(one, i, j) == at(all, x + i, y + j) } }
+        }
+    }
+}
+
+test "a picture is turned as the camera was held" {
+    let p = Picture.open(.Png, bytes_of(image.png_encode(graded(3, 2))?))?
+    // Where the first pixel of the file, which is black but for its blue, and the last of its first row, which is red, are then.
+    for (turn, first, second) in [(1u64, (0u32, 0u32), (2u32, 0u32)), (2, (2, 0), (0, 0)), (3, (2, 1), (0, 1)), (4, (0, 1), (2, 1)), (5, (0, 0), (0, 2)), (6, (1, 0), (1, 2)), (7, (1, 2), (1, 0)), (8, (0, 2), (0, 0))] {
+        p.turn = turn
+        p.opening.parts = [if turn >= 5 { Part { w: 2.0, h: 3.0 } } else { Part { w: 3.0, h: 2.0 } }]
+        let all = p.paint(0, 1.0, 0, 0, 9, 9, 0)?
+        assert at(all, first.0, first.1) == (0, 0, 40, 255)
+        assert at(all, second.0, second.1) == (255, 0, 40, 255)
+    }
+}
+
+/// A photo as a phone writes it that was held in the direction `turn`: an upright one has a red corner at the upper left, a green one at the lower right.
+priv fn held(turn: u64) -> Vec<u8> fails { image.Error } {
+    let (w, h) = if turn >= 5 { (32u32, 48u32) } else { (48u32, 32u32) }
+    let px: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        // Where this pixel of the file stands when the photo is upright.
+        let (u, v) = match turn { 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (h - 1 - y, x), 7 => (h - 1 - y, w - 1 - x), 8 => (y, w - 1 - x), _ => (x, y) }
+        px.push_bytes(if u < 16 && v < 16 { [255u8, 0, 0, 255] } else if u >= 32 && v >= 16 { [0, 255, 0, 255] } else { [0, 0, 60, 255] })
+    } }
+    let jpg = image.jpeg_encode(image.Image { w, h, pixels: px }, 95)?
+    let out: Vec<u8> = [0xff, 0xd8]
+    out.push_bytes([0xffu8, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, turn.to_u8(), 0, 0, 0, 0, 0, 0])
+    out.push_bytes(jpg[2..])
+    out
+}
+
+test "a photo stands upright, whichever of the eight ways the camera was held" {
+    for turn in 1u64..9 {
+        let p = Picture.open(.Jpeg, bytes_of(held(turn)?))?
+        assert p.turn == turn && p.opening().line == ["48 × 32"]
+        let all = p.paint(0, 1.0, 0, 0, 99, 99, 0)?
+        let (a, b, c, d) = (at(all, 7, 7), at(all, 40, 24), at(all, 40, 5), at(all, 7, 26))
+        assert all.w == 48 && all.h == 32
+        assert a.0 > 200 && a.1 < 50
+        assert b.1 > 200 && b.0 < 50
+        assert c.0 < 50 && c.1 < 50 && d.0 < 50 && d.1 < 50
+    }
+}
+
+test "smaller is the middle of what is there, and what is clear gives no colour" {
+    // Left half red, right half clear but black underneath, as most programs write it.
+    let out: Vec<u8> = []
+    for _ in 0u64..16 { for x in 0u64..16 { out.push_bytes(if x < 7 { [255u8, 0, 0, 255] } else { [0, 0, 0, 0] }) } }
+    let p = Picture.open(.Png, bytes_of(image.png_encode(image.Image { w: 16, h: 16, pixels: out })?))?
+    assert p.opening().clear
+    let small = p.paint(0, 0.125, 0, 0, 9, 9, 0)?
+    assert small.w == 2 && near(at(small, 0, 0), (255, 0, 0, 223), 1) && at(small, 1, 0).3 == 0
+}
+
+test "what is clear lies on grey squares, and what isn't stays as it is" {
+    // Four rows of 40: clear, half clear white, solid, nearly solid.
+    let d: Vec<u8> = []
+    for a in [0u8, 128, 255, 254] { for _ in 0u64..40 { d.push_bytes([255, 0, 255, a]) } }
+    let out = d.clone()
+    chequered(mut out, 8, 15, 40)
+    for i in 0..d.len() / 4 { assert out[i * 4 + 3] == 255 }
+    assert out[0..3] == [0x6c, 0x6c, 0x6c] && out[8 * 4..8 * 4 + 3] == [0x5e, 0x5e, 0x5e]
+    // The next row of squares begins with the second row.
+    assert out[40 * 4] > 170 && out[40 * 4] < 190 && out[40 * 4 + 1] > 42 && out[40 * 4 + 1] < 50
+    assert out[80 * 4..120 * 4] == d[80 * 4..120 * 4]
+    assert out[120 * 4] >= 253 && out[120 * 4 + 1] <= 1
+}
+
+test "large pixels stay square when a picture is shown large" {
+    let p = Picture.open(.Png, bytes_of(image.png_encode(graded(4, 4))?))?
+    let all = p.paint(0, 8.0, 0, 0, 99, 99, 0)?
+    assert all.w == 32 && at(all, 0, 0) == at(all, 7, 7) && at(all, 7, 0) != at(all, 8, 0) && at(all, 8, 0) == (85, 0, 40, 255)
+}
+
+/// An icon with two sizes: a small one with colours from a list, the larger one as PNG.
+fn two_sizes() -> Vec<u8> {
+    let small: Vec<u8> = []
+    for n in [40u32, 2, 4] { for i in 0u32..4 { small.push(((n >> (i * 8)) & 255).to_u8()) } }
+    // One plane, 1 bit for each pixel.
+    small.push_bytes([1, 0, 1, 0])
+    for _ in 0u64..24 { small.push(0) }
+    // The colours: blue and white. Then the rows from below, and which pixels are clear.
+    small.push_bytes([255, 0, 0, 0, 255, 255, 255, 0])
+    small.push_bytes([0x40, 0, 0, 0, 0x80, 0, 0, 0])
+    small.push_bytes([0, 0, 0, 0, 0x40, 0, 0, 0])
+    let png = image.png_encode(graded(20, 20)) ?? []
+    let out: Vec<u8> = [0, 0, 1, 0, 2, 0]
+    let at = 38u64
+    for (w, n) in [(2u8, small.len()), (20, png.len())] {
+        out.push_bytes([w, w, 0, 0, 1, 0, 1, 0])
+        for v in [n, at] { for i in 0u64..4 { out.push(((v >> (i * 8)) & 255).to_u8()) } }
+        at += n
+    }
+    out.push_bytes(small)
+    out.push_bytes(png)
+    out
+}
+
+test "an icon shows its largest size first, and the others can be chosen" {
+    let d = two_sizes()
+    assert kind_of("a.ico", d) == .Ico
+    let p = Picture.open(.Ico, bytes_of(d))?
+    assert p.opening().choice && p.opening().parts.map({ x => x.name.clone() }) == ["20 × 20, 32 bit", "2 × 2, 1 bit"] && p.opening().line == ["2 sizes"]
+    let large = p.paint(0, 1.0, 0, 0, 99, 99, 0)?
+    assert large.w == 20 && at(large, 19, 0) == (255, 0, 40, 255)
+    let small = p.paint(1, 1.0, 0, 0, 99, 99, 0)?
+    assert small.w == 2 && at(small, 0, 0) == (255, 255, 255, 255) && at(small, 1, 0).3 == 0 && at(small, 0, 1) == (0, 0, 255, 255) && at(small, 1, 1) == (255, 255, 255, 255)
+}
+
+/// A GIF of two pictures with one pixel each: red for 50 ms, then green for 200.
+fn two_pictures() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"GIF89a")
+    out.push_bytes([1, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 255, 0])
+    for (wait, which) in [(5u8, 0x44u8), (20, 0x4c)] {
+        out.push_bytes([0x21, 0xf9, 4, 0, wait, 0, 0, 0])
+        out.push_bytes([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, which, 1, 0])
+    }
+    out.push(0x3b)
+    out
+}
+
+test "a moving one has its pictures in order, each with its time, and starts again" {
+    let p = Picture.open(.Gif, bytes_of(two_pictures()))?
+    assert p.opening().frames == 2 && p.opening().line == ["1 × 1", "2 pictures"]
+    let a = p.paint(0, 1.0, 0, 0, 9, 9, 0)?
+    assert at(a, 0, 0) == (255, 0, 0, 255) && a.wait == 50 && !a.last
+    let b = p.paint(0, 1.0, 0, 0, 9, 9, 1)?
+    assert at(b, 0, 0) == (0, 255, 0, 255)
+    assert b.wait == 200
+    assert b.last
+    let again = p.paint(0, 1.0, 0, 0, 9, 9, 0)?
+    assert at(again, 0, 0) == (255, 0, 0, 255) && again.wait == 50
+}
+
+test "a very large one that moves stands still" {
+    // The same two pictures on a ground of 5000 by 4000.
+    let d = two_pictures()
+    for (i, x) in [(6u64, 0x88u8), (7, 0x13), (8, 0xa0), (9, 0x0f)] { d[i] = x }
+    let p = Picture.open(.Gif, bytes_of(d))?
+    assert p.opening().frames == 0 && p.opening().line == ["5000 × 4000", "the first of its moving pictures"]
+    assert at(p.paint(0, 1.0, 0, 0, 9, 9, 0)?, 0, 0) == (255, 0, 0, 255)
+}
+
+test "an SVG is drawn sharply at every size, piece by piece" {
+    let doc = "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' viewBox='0 0 40 20'><rect x='20' y='0' width='20' height='20' fill='#00f'/></svg>"
+    let p = Picture.open(.Svg, bytes_of(std.bytes.of_str(doc)))?
+    assert p.opening().line == ["20 × 10"]
+    let all = p.paint(0, 10.0, 0, 0, 512, 512, 0)?
+    assert all.w == 200 && all.h == 100 && at(all, 99, 50).3 == 0 && at(all, 100, 50) == (0, 0, 255, 255)
+    let one = p.paint(0, 10.0, 96, 40, 8, 8, 0)?
+    for i in 0u32..8 { assert at(one, i, 3) == at(all, 96 + i, 43) }
+}
+
+test "a picture that says it is enormous, or that is none at all, gives a sentence" {
+    let huge = image.png_encode(graded(2, 2))?
+    // 100,000 by 100,000, with the sum over the head that belongs to it.
+    let size = [0u8, 1, 0x86, 0xa0, 0, 1, 0x86, 0xa0]
+    for i in 0u64..8 { huge[16 + i] = size[i] }
+    let sum = std.hash.crc32(huge[12..29])
+    for i in 0u64..4 { huge[29 + i] = ((sum >> (24 - i * 8).to_u32()) & 255).to_u8() }
+    let e = (try Picture.open(.Png, bytes_of(huge))).err()
+    assert e is .Some(_)
+    if e is .Some(x) { assert x.words == "This picture has 100000 × 100000 pixels, which is more than can be shown." }
+    for k in [Kind.Png, .Jpeg, .Gif, .Webp, .Bmp, .Tiff, .Tga, .Qoi, .Ppm, .Ico, .Cur] {
+        for d in ["", "x", "nothing of the kind is in here, only words"] { assert (try Picture.open(k, bytes_of(std.bytes.of_str(d)))).err() is .Some(_) }
+    }
+}
+
+/// Made by chance, but each time the same: the tape of a test would run this a hundred times slower.
+struct Dice { n: u64 }
+fn Dice.pick(mut d: Dice, of: u64) -> u64 {
+    d.n = d.n * 48271 % 2147483647
+    d.n % of
+}
+/// `good` with some bytes changed, and now and then cut off.
+fn Dice.broken(mut d: Dice, good: Vec<u8>) -> Vec<u8> {
+    let x = good.clone()
+    for _ in 0..1 + d.pick(6) { x[d.pick(x.len())] = d.pick(256).to_u8() }
+    if d.pick(4) == 0 { x[0..d.pick(x.len())].to_vec() } else { x }
+}
+
+test "broken pictures never end the program" {
+    let a = graded(24, 18)
+    let good = [(Kind.Png, image.png_encode(a)?), (.Jpeg, image.jpeg_encode(a, 80)?), (.Tga, image.tga_encode(a)?), (.Tiff, image.tiff_encode(a)?), (.Ico, two_sizes()), (.Gif, two_pictures()), (.Svg, std.bytes.of_str("<svg width='9' height='9' viewBox='0 0 9 9'><path d='M0 0 L9 9 Z' fill='red'/><g opacity='.5'><circle r='3'/></g></svg>"))]
+    let d = Dice { n: 77 }
+    for _ in 0u64..200 { for (k, x) in good {
+        if (try Picture.open(k, bytes_of(d.broken(x)))).ok() is .Some(p) {
+            for i in 0..std.num.min(p.opening().parts.len(), 3) { let _ = words_of(try p.paint(i.to_u32(), 0.5 + d.pick(4).to_f32(), 0, 0, 64, 64, d.pick(3).to_u32())) }
+        }
+    } }
+}

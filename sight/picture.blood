@@ -1,0 +1,453 @@
+/// Pictures: opened once, then painted piece by piece at the size that is shown, so that a large one is never sent or kept as a whole by the window.
+namespace scarlet.sight
+
+/// What is opened at most: as many pixels as Blood's package decodes at all. The blocks of a file are bounded by its length.
+priv const CAPS: image.Caps = image.Caps { max_pixels: 67_108_864, max_chunks: 16_777_216 }
+
+/// A larger one that moves stands still, for it takes the room of two: what is shown, and what the next one is drawn on.
+priv const MOVES_MOST: u64 = 16_777_216
+
+priv enum From {
+    /// All of it is in `levels`.
+    Still
+    Sizes(Vec<IconSize>)
+    /// A TIFF with several pages: where the list of each begins.
+    Pages(Vec<u64>)
+    Moving
+    Drawn
+}
+
+pub struct Picture {
+    priv kind: Kind,
+    priv data: std.bytes.Bytes,
+    priv opening: Opening,
+    priv from: From,
+    /// How a camera was held: 1 is upright, as EXIF counts.
+    priv turn: u64,
+    /// The part that `levels` holds, and the same again at half the size, and so on, each made when it is asked for.
+    priv at: Option<u32>,
+    priv levels: Vec<image.Image>,
+    priv gif: Option<image.GifReader>,
+    /// The picture of a moving one that `gif` stands at, and how long it is shown.
+    priv frame: u32,
+    priv wait: u32,
+}
+
+pub fn Picture.opening(p: Picture) -> Opening { p.opening.clone() }
+/// Something can be seen through it.
+pub fn Picture.is_clear(p: Picture) -> bool { p.opening.clear }
+
+pub fn Picture.open(kind: Kind, move data: std.bytes.Bytes) -> Picture fails { Sorry } {
+    let p = Picture { kind, data, opening: Opening {}, from: .Still, turn: 1, at: .None, levels: [], gif: .None, frame: 0, wait: 0 }
+    match kind {
+        .Svg => p.open_drawn()?
+        .Ico | .Cur => p.open_icon()?
+        .Gif => p.open_gif()?
+        .Tiff => p.open_pages()?
+        _ => p.open_still()?
+    }
+    p
+}
+
+priv fn Picture.open_still(mut p: Picture) fails { Sorry } {
+    let d = p.data.view_of()
+    p.turn = match p.kind { .Jpeg => jpeg_turn(d), .Webp => webp_turn(d), _ => 1 }
+    p.fill(0)?
+    let (w, h) = p.size_now()
+    p.opening.line = ["$w × $h"]
+    if (p.kind is .Webp && webp_moves(d)) || (p.kind is .Png && png_moves(d)) { p.opening.line.push("the first of its moving pictures") }
+    p.opening.parts = [Part { w: w.to_f32(), h: h.to_f32() }]
+    p.opening.clear = p.kind != .Jpeg && !solid(p.levels[0])
+}
+priv fn Picture.size_now(p: Picture) -> (u32, u32) { if p.turn >= 5 { (p.levels[0].h, p.levels[0].w) } else { (p.levels[0].w, p.levels[0].h) } }
+
+priv fn Picture.open_icon(mut p: Picture) fails { Sorry } {
+    let all = icon_sizes(p.data.view_of())
+    if all.is_empty() { fail Sorry { words: "This icon is damaged or cut off, so it can't be shown." } }
+    p.opening.line = [if all.len() == 1 { "${all[0].w} × ${all[0].h}" } else { "${all.len()} sizes" }]
+    p.opening.parts = all.map { s => Part { name: if s.bits > 0 { "${s.w} × ${s.h}, ${s.bits} bit" } else { "${s.w} × ${s.h}" }, w: s.w.to_f32(), h: s.h.to_f32() } }
+    p.opening.choice = true
+    p.opening.clear = true
+    p.from = .Sizes(all)
+}
+
+priv fn Picture.open_gif(mut p: Picture) fails { Sorry } {
+    let n = gif_frames(p.data.view_of())
+    p.fill(0)?
+    let (w, h) = p.size_now()
+    p.opening.line = ["$w × $h"]
+    if n > 1 && w.to_u64() * h.to_u64() > MOVES_MOST {
+        p.opening.line.push("the first of its moving pictures")
+        p.gif = .None
+    } else if n > 1 {
+        p.opening.line.push("$n pictures")
+        p.opening.frames = n
+        p.from = .Moving
+    }
+    p.opening.parts = [Part { w: w.to_f32(), h: h.to_f32() }]
+    p.opening.clear = !solid(p.levels[0])
+}
+
+priv fn Picture.open_pages(mut p: Picture) fails { Sorry } {
+    let d = p.data.view_of()
+    let (all, parts): (Vec<u64>, Vec<Part>) = ([], [])
+    for at in tiff_pages(d) { if tiff_size(d, at) is .Some((w, h)) {
+        all.push(at)
+        parts.push(Part { w: w.to_f32(), h: h.to_f32() })
+    } }
+    if all.len() < 2 {
+        p.turn = tiff_turn(d, le_or_be(d, 4, 4))
+        p.open_still()?
+        return
+    }
+    p.opening.line = ["${all.len()} pages"]
+    p.opening.parts = parts
+    p.opening.clear = true
+    p.from = .Pages(all)
+}
+
+priv fn Picture.open_drawn(mut p: Picture) fails { Sorry } {
+    let d = p.data.view_of()
+    let v = svg_frame(d)?
+    p.opening.line = ["${v.width} × ${v.height}"]
+    if svg_lacks(d) { p.opening.line.push("parts of it can't be drawn here") }
+    p.opening.parts = [Part { w: v.width.to_f32(), h: v.height.to_f32() }]
+    p.opening.clear = true
+    p.from = .Drawn
+}
+
+/// Puts the pixels of `part` into `levels`.
+priv fn Picture.fill(mut p: Picture, part: u32) fails { Sorry } {
+    if p.at == .Some(part) { return }
+    p.at = .None
+    p.levels = []
+    let d = p.data.view_of()
+    let one = match p.from {
+        .Sizes(all) => {
+            let s = all[part.to_u64()]
+            icon_pixels(d[s.at..s.at + s.len])?
+        }
+        .Pages(all) => {
+            p.turn = tiff_turn(d, all[part.to_u64()])
+            let own = d.to_vec()
+            let to = all[part.to_u64()]
+            // The package decodes the first page. So the page that is wanted becomes the first.
+            for i in 0u64..4 { own[4 + i] = ((to >> (if d[0] == 'I' { i * 8 } else { 24 - i * 8 }).to_u32()) & 255).to_u8() }
+            decoded(p.kind, own)?
+        }
+        .Still | .Moving | .Drawn => if p.kind is .Gif {
+            p.rewind()?
+            match p.gif { .Some(g) => { let f = g.frame(); image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() } }, .None => fail Sorry { words: damaged(p.kind) } }
+        } else { decoded(p.kind, d)? }
+    }
+    p.levels = [one]
+    p.at = .Some(part)
+}
+
+/// A moving one back at its first picture.
+priv fn Picture.rewind(mut p: Picture) fails { Sorry } {
+    let d = p.data.view_of()
+    let g = match move (try image.gif_open(d, CAPS)) { .Ok(x) => x, .Err(e) => fail sorry_for(p.kind, e) }
+    match move (try image.gif_next(d, mut g)) {
+        .Ok(.Some(f)) => p.wait = f.delay_ms
+        .Ok(.None) => fail Sorry { words: damaged(p.kind) }
+        .Err(e) => fail sorry_for(p.kind, e)
+    }
+    p.gif = .Some(g)
+    p.frame = 0
+    p.at = .None
+}
+/// A moving one at the picture `frame`, or at the last one that there is.
+priv fn Picture.go_to(mut p: Picture, frame: u32) fails { Sorry } {
+    if p.gif.is_none() || frame < p.frame { p.rewind()? }
+    let d = p.data.view_of()
+    while p.frame < frame {
+        let .Some(g) = std.mem.take(mut p.gif) else { break }
+        let next = (try image.gif_next(d, mut g)).ok()
+        p.gif = .Some(g)
+        let .Some(.Some(f)) = next else { break }
+        p.wait = f.delay_ms
+        p.frame += 1
+        p.at = .None
+    }
+    if p.at is .None { if p.gif is .Some(g) {
+        let f = g.frame()
+        p.levels = [image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() }]
+        p.at = .Some(0)
+    } }
+}
+
+/// A piece of a part as it is shown `scale` times as large, from `x`, `y` there.
+pub fn Picture.paint(mut p: Picture, part: u32, scale: f32, x: u32, y: u32, w: u32, h: u32, frame: u32) -> Painted fails { Sorry } {
+    if part.to_u64() >= p.opening.parts.len() || !scale.is_finite() || scale <= 0.0 || w == 0 || h == 0 || w > 8192 || h > 8192 || w * h > 16_777_216 { fail Sorry { words: "There is no such piece of it." } }
+    let (pw, ph) = (p.opening.parts[part.to_u64()].w, p.opening.parts[part.to_u64()].h)
+    let (all_w, all_h) = (shown_size(pw, scale), shown_size(ph, scale))
+    if x >= all_w || y >= all_h { fail Sorry { words: "There is no such piece of it." } }
+    let (w, h) = (std.num.min(w, all_w - x), std.num.min(h, all_h - y))
+    if p.from is .Drawn { return drawn_piece(p.data.view_of(), scale, x, y, w, h)? }
+    if p.from is .Moving { p.go_to(frame)? } else { p.fill(part)? }
+    // The coarsest level that is still at least as fine as what is shown.
+    let (level, left) = (0u64, scale)
+    while left <= 0.5 && p.half(level + 1) {
+        level += 1
+        left *= 2.0
+    }
+    let rgba = sampled(p.levels[level], p.turn, all_w, all_h, x, y, w, h, scale >= 2.0)
+    Painted { w, h, rgba, wait: if p.opening.frames > 1 { shown_for(p.wait) } else { 0 }, last: p.opening.frames > 1 && p.frame + 1 >= p.opening.frames }
+}
+/// What lets light through lies on two greys in squares, neither of which hides black or white. `x`, `y` is the corner of the piece, `w` how wide it is.
+pub fn chequered(mut rgba: Vec<u8>, x: u32, y: u32, w: u32) {
+    for i in 0..rgba.len() / 4 {
+        let p = std.bytes.load_u32_le(rgba.view_of(), i * 4)
+        let a = p >> 24
+        if a == 255 { continue }
+        let (at, down) = (x.to_u64() + i % w.to_u64(), y.to_u64() + i / w.to_u64())
+        let ground = if (at / 16 + down / 16) % 2 == 0 { 0xff6c6c6c } else { 0xff5e5e5e }
+        // 256 parts, as `between` counts them.
+        std.bytes.store_u32_le_slice(mut rgba, i * 4, between(ground, p, a + (a >> 7)) | 0xff000000)
+    }
+}
+/// How many screen pixels `units` take.
+pub fn shown_size(units: f32, scale: f32) -> u32 { std.num.max(1, std.num.min(std.f32.round(units * scale), 4_000_000.0).to_u32()) }
+/// Browsers show a picture that asks for hardly any time for a tenth of a second, and so old files count on it.
+priv fn shown_for(ms: u32) -> u32 { if ms <= 10 { 100 } else { ms } }
+
+/// Makes sure that `levels` has the level `n`. Answers whether there is one.
+priv fn Picture.half(mut p: Picture, n: u64) -> bool {
+    while p.levels.len() <= n {
+        let last = p.levels.len() - 1
+        if p.levels[last].w <= 1 && p.levels[last].h <= 1 { return false }
+        let x = halved(p.levels[last])
+        p.levels.push(x)
+    }
+    true
+}
+/// Half as wide and half as high: each pixel is the middle of four. What is clear has no colour to give.
+fn halved(a: image.Image) -> image.Image {
+    let (aw, ah) = (a.w.to_u64(), a.h.to_u64())
+    let (w, h) = ((aw + 1) / 2, (ah + 1) / 2)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let d = a.pixels.view_of()
+    for y in 0..h {
+        let (r0, r1) = (y * 2 * aw * 4, std.num.min(y * 2 + 1, ah - 1) * aw * 4)
+        for x in 0..w {
+            let (c0, c1) = (x * 8, std.num.min(x * 2 + 1, aw - 1) * 4)
+            let (p, q, r, s) = (std.bytes.load_u32_le(d, r0 + c0), std.bytes.load_u32_le(d, r0 + c1), std.bytes.load_u32_le(d, r1 + c0), std.bytes.load_u32_le(d, r1 + c1))
+            let one = if (p & q & r & s) >> 24 == 255 {
+                let even = (p & 0xff00ff) + (q & 0xff00ff) + (r & 0xff00ff) + (s & 0xff00ff) + 0x20002
+                let odd = ((p >> 8) & 0xff) + ((q >> 8) & 0xff) + ((r >> 8) & 0xff) + ((s >> 8) & 0xff) + 2
+                ((even >> 2) & 0xff00ff) | ((odd >> 2) << 8) | 0xff000000
+            } else { mixed([p, q, r, s], [1, 1, 1, 1], 4) }
+            std.bytes.store_u32_le_slice(mut out, (y * w + x) * 4, one)
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+}
+/// The middle of four colours, each as heavy as its weight and as it is solid. `all` is what the weights add up to.
+priv fn mixed(p: [u32; 4], weight: [u32; 4], all: u32) -> u32 {
+    let (r, g, b, a) = (0u32, 0u32, 0u32, 0u32)
+    for i in 0u64..4 {
+        let k = (p[i] >> 24) * weight[i]
+        r += (p[i] & 255) * k
+        g += ((p[i] >> 8) & 255) * k
+        b += ((p[i] >> 16) & 255) * k
+        a += k
+    }
+    if a == 0 { return 0 }
+    ((r + a / 2) / a) | (((g + a / 2) / a) << 8) | (((b + a / 2) / a) << 16) | (((a + all / 2) / all) << 24)
+}
+
+/// Where a row or column of the screen is taken from: two places in the bytes, and how much of the second, in 256ths.
+priv struct Stop { a: u64, b: u64, f: u32 }
+/// The places for `n` pixels of the screen from `from` on, when `all` of them show `len` pixels of the picture, each `step` bytes from the next.
+priv fn stops(from: u32, n: u32, all: u32, len: u32, step: u64, backwards: bool, hard: bool) -> Vec<Stop> {
+    let out: Vec<Stop> = Vec.with_capacity(n.to_u64())
+    for i in 0..n {
+        let at = from + i
+        let at = (if backwards { all - 1 - at } else { at }).to_i64()
+        let (a, b, f) = if hard {
+            let c = (at * 2 + 1) * len.to_i64() / (all.to_i64() * 2)
+            (c, c, 0i64)
+        } else {
+            let c = std.num.max(0i64, (at * 2 + 1) * len.to_i64() * 128 / all.to_i64() - 128)
+            (c >> 8, (c >> 8) + 1, c & 255)
+        }
+        let most = len.to_i64() - 1
+        out.push(Stop { a: std.num.min(a, most).to_u64() * step, b: std.num.min(b, most).to_u64() * step, f: f.to_u32() })
+    }
+    out
+}
+
+priv fn sampled(a: image.Image, turn: u64, all_w: u32, all_h: u32, x: u32, y: u32, w: u32, h: u32, hard: bool) -> Vec<u8> {
+    let line = a.w.to_u64() * 4
+    // What goes along a row of the screen goes along a row of the picture, or along a column if the camera was held upright.
+    let (xs, ys) = if turn >= 5 {
+        (stops(x, w, all_w, a.h, line, turn is 6 | 7, hard), stops(y, h, all_h, a.w, 4, turn is 7 | 8, hard))
+    } else {
+        (stops(x, w, all_w, a.w, 4, turn is 2 | 3, hard), stops(y, h, all_h, a.h, line, turn is 3 | 4, hard))
+    }
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let d = a.pixels.view_of()
+    let to = 0u64
+    for v in ys {
+        for u in xs {
+            let one = if u.f == 0 && v.f == 0 { std.bytes.load_u32_le(d, u.a + v.a) } else {
+                let (p, q, r, s) = (std.bytes.load_u32_le(d, u.a + v.a), std.bytes.load_u32_le(d, u.b + v.a), std.bytes.load_u32_le(d, u.a + v.b), std.bytes.load_u32_le(d, u.b + v.b))
+                if (p & q & r & s) >> 24 == 255 { between(between(p, q, u.f), between(r, s, u.f), v.f) | 0xff000000 } else {
+                    let (e, g) = (256 - u.f, 256 - v.f)
+                    mixed([p, q, r, s], [(e * g) >> 8, (u.f * g) >> 8, (e * v.f) >> 8, (u.f * v.f) >> 8], 256)
+                }
+            }
+            std.bytes.store_u32_le_slice(mut out, to, one)
+            to += 4
+        }
+    }
+    out
+}
+/// From `a` to `b` by `f` 256ths, for red, green and blue.
+@inline
+priv fn between(a: u32, b: u32, f: u32) -> u32 {
+    let e = 256 - f
+    let even = ((a & 0xff00ff) * e + (b & 0xff00ff) * f) >> 8
+    let odd = (((a >> 8) & 255) * e + ((b >> 8) & 255) * f) >> 8
+    (even & 0xff00ff) | (odd << 8)
+}
+
+/// Whether nothing can be seen through it.
+priv fn solid(a: image.Image) -> bool {
+    let d = a.pixels.view_of()
+    for i in 0..d.len() / 4 { if d[i * 4 + 3] != 255 { return false } }
+    true
+}
+
+fn damaged(k: Kind) -> str { "This ${k.name()} is damaged or cut off, so it can't be shown." }
+fn sorry_for(k: Kind, e: image.Error) -> Sorry {
+    Sorry { words: match e {
+        .Malformed => damaged(k)
+        .Unsupported => "This kind of ${k.name()} can't be shown."
+        .PixelLimit { w, h } => "This picture has $w × $h pixels, which is more than can be shown."
+    } }
+}
+priv fn decoded(k: Kind, d: [u8]) -> image.Image fails { Sorry } {
+    match move (try { if k is .Tga { image.tga_decode(d, CAPS)? } else { image.decode(d, CAPS)? } }) {
+        .Ok(x) => x
+        .Err(e) => fail sorry_for(k, e)
+    }
+}
+
+/// How many pictures a GIF has, by going from block to block. What is cut off counts as far as it goes.
+fn gif_frames(d: [u8]) -> u32 {
+    if d.len() < 13 { return 0 }
+    let at = 13 + if d[10] & 0x80 != 0 { 3u64 << ((d[10] & 7) + 1).to_u32() } else { 0 }
+    let n = 0u32
+    while at < d.len() && n < 1_000_000 {
+        match d[at] {
+            0x21 => at += 2
+            0x2c => {
+                if at + 10 > d.len() { break }
+                n += 1
+                at += 11 + if d[at + 9] & 0x80 != 0 { 3u64 << ((d[at + 9] & 7) + 1).to_u32() } else { 0 }
+            }
+            _ => break
+        }
+        while at < d.len() && d[at] != 0 { at += 1 + d[at].to_u64() }
+        at += 1
+    }
+    n
+}
+
+priv fn png_moves(d: [u8]) -> bool {
+    let at = 8u64
+    for _ in 0u64..64 {
+        if at + 8 > d.len() { return false }
+        if has(d, at + 4, b"acTL") { return true }
+        if has(d, at + 4, b"IDAT") { return false }
+        at += 12 + be32(d, at)
+    }
+    false
+}
+priv fn webp_moves(d: [u8]) -> bool { has(d, 12, b"VP8X") && d.len() > 20 && d[20] & 2 != 0 }
+
+// How the camera was held stands in a small TIFF, which JPEG and WebP have in a block of its own.
+priv fn jpeg_turn(d: [u8]) -> u64 {
+    let at = 2u64
+    for _ in 0u64..64 {
+        if at + 4 > d.len() || d[at] != 0xff { return 1 }
+        let (mark, len) = (d[at + 1], be16(d, at + 2))
+        if mark is 0xda | 0xd9 || len < 2 { return 1 }
+        if mark == 0xe1 && has(d, at + 4, ['E', 'x', 'i', 'f', 0, 0]) && at + 2 + len <= d.len() && len > 16 {
+            let x = d[at + 10..at + 2 + len]
+            return tiff_turn(x, le_or_be(x, 4, 4))
+        }
+        at += 2 + len
+    }
+    1
+}
+priv fn webp_turn(d: [u8]) -> u64 {
+    let at = 12u64
+    for _ in 0u64..64 {
+        if at + 8 > d.len() { return 1 }
+        let len = le32(d, at + 4)
+        if has(d, at, b"EXIF") {
+            let from = at + 8 + if has(d, at + 8, ['E', 'x', 'i', 'f', 0, 0]) { 6 } else { 0 }
+            if from >= d.len() { return 1 }
+            return tiff_turn(d[from..], le_or_be(d[from..], 4, 4))
+        }
+        at += 8 + len + len % 2
+    }
+    1
+}
+/// A number of `n` bytes in a TIFF, which says in its first letters which end comes first.
+fn le_or_be(d: [u8], at: u64, n: u64) -> u64 { match (starts(d, b"MM"), n) { (true, 2) => be16(d, at), (true, _) => be32(d, at), (false, 2) => le16(d, at), _ => le32(d, at) } }
+/// What the list at `dir` says under `tag`, if it is one whole number.
+fn tiff_tag(d: [u8], dir: u64, tag: u64) -> Option<u64> {
+    for i in 0..std.num.min(le_or_be(d, dir, 2), 512) {
+        let e = dir + 2 + i * 12
+        if e + 12 > d.len() { return .None }
+        if le_or_be(d, e, 2) == tag { return .Some(le_or_be(d, e + 8, if le_or_be(d, e + 2, 2) == 3 { 2 } else { 4 })) }
+    }
+    .None
+}
+priv fn tiff_turn(d: [u8], dir: u64) -> u64 {
+    let n = tiff_tag(d, dir, 274) ?? 1
+    if n >= 1 && n <= 8 { n } else { 1 }
+}
+/// Where the list of each page begins, in the order of the file. Small pictures of the same that cameras put beside it aren't pages.
+fn tiff_pages(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = le_or_be(d, 4, 4)
+    while at >= 8 && at + 2 <= d.len() && out.len() < 2000 && !out.contains(at) {
+        if out.is_empty() || (tiff_tag(d, at, 254) ?? 0) & 1 == 0 { out.push(at) }
+        at = le_or_be(d, at + 2 + le_or_be(d, at, 2) * 12, 4)
+    }
+    out
+}
+priv fn tiff_size(d: [u8], dir: u64) -> Option<(u64, u64)> {
+    let (w, h) = (tiff_tag(d, dir, 256)?, tiff_tag(d, dir, 257)?)
+    if w == 0 || h == 0 || w > 1_000_000 || h > 1_000_000 { return .None }
+    .Some(if tiff_turn(d, dir) >= 5 { (h, w) } else { (w, h) })
+}
+
+/// How large it is drawn at 100 %, and where its own units go. One that says it is larger than can be drawn is shown smaller.
+priv fn svg_frame(d: [u8]) -> svg.Viewport fails { Sorry } {
+    let v = match move (try svg.probe_svg_viewport(d, 0, 0)) {
+        .Err(.CanvasTooLarge { .. }) => try svg.probe_svg_viewport(d, 1024, 0)
+        x => x
+    }
+    match move v { .Ok(x) => x, .Err(_) => fail Sorry { words: "This SVG doesn't say how large it is, so it can't be shown." } }
+}
+/// What Blood's package leaves out when it draws.
+priv fn svg_lacks(d: [u8]) -> bool {
+    for x in ["<text", "<image", "<radialGradient", "<pattern", "<filter", "<mask", "<clipPath", "<style", "<foreignObject"] { if std.bytes.find(d, 0, d.len(), std.bytes.of_str(x)) < d.len() { return true } }
+    false
+}
+priv fn drawn_piece(d: [u8], scale: f32, x: u32, y: u32, w: u32, h: u32) -> Painted fails { Sorry } {
+    let all = svg_frame(d)?
+    let canvas = match move (try svg.canvas_try_new(w.to_u64(), h.to_u64())) { .Ok(x) => x, .Err(_) => fail Sorry { words: damaged(.Svg) } }
+    let k = scale.to_f64()
+    all.root_tf = svg.tf_mul(svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: 0.0 - x.to_f64(), f: 0.0 - y.to_f64() }, all.root_tf)
+    let ctx = svg.svg_context_new()
+    svg.render_svg_into(d, all, 0, false, mut canvas, mut ctx)
+    let out = svg.canvas_into_surface(move canvas)
+    Painted { w, h, rgba: out.pixels.clone() }
+}

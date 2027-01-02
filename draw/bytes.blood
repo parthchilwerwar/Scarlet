@@ -1,0 +1,57 @@
+/// The bytes of a file: where each row begins, its bytes, and the letters that they would be.
+namespace scarlet
+
+fn draw_bytes(mut v: ui.View<Msg>, look: Look, s: State, x: Sight, g: Glass) {
+    let (w, h) = (s.mid_w(), g.h.to_f32() / g.k)
+    let y = hex_way(x.len, w, h)
+    if x.len == 0 {
+        let _ = v.paint_text(look.said("This file is empty."), ui.PaintText { at: ui.Rect { x: 20.0, y: 0.0, w: w - 40.0, h: HEX_ROW }, color: look.ink(DIM), font: ui.Font.sized(13.0, REGULAR) })
+        return
+    }
+    let (font, rows) = (ui.Font.sized(HEX_PT, MONO), y.rows(x.len))
+    let (a, z) = x.hex.chosen()
+    let first = x.hex.top.to_u64()
+    for r in first..std.num.min(first + y.seen().to_u64() + 2, rows) {
+        let from = r * y.n
+        let at = ((r.to_f64() - x.hex.top) * HEX_ROW.to_f64()).to_f32()
+        // What is chosen, on both sides. The side that it was chosen on is the stronger one.
+        let (p, q) = (std.num.max(a, from), std.num.min(z, from + y.n))
+        if p < q {
+            let (i, j) = (p - from, q - from - 1)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: y.x_of(i) - 3.0, y: at + 1.0, w: y.x_of(j) + y.cell * 2.0 + 6.0 - y.x_of(i), h: HEX_ROW - 2.0 }, fill: white(if x.hex.letters { 0.08 } else { 0.18 }), radius: 4.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: y.letters + i.to_f32() * y.cell - 1.0, y: at + 1.0, w: (j + 1 - i).to_f32() * y.cell + 2.0, h: HEX_ROW - 2.0 }, fill: white(if x.hex.letters { 0.18 } else { 0.08 }), radius: 4.0 })
+        }
+        let (place, figures, letters, none) = ("", "", "", "")
+        push_hex(mut place, from, y.digits)
+        let bytes = x.hex.row(from, y.n, x.len)
+        for i in 0..bytes.len() {
+            if i > 0 { figures.push(if i % 8 == 0 { "  " } else { " " }) }
+            match bytes[i] {
+                .Some(b) => {
+                    push_hex(mut figures, b.to_u64(), 2)
+                    let shown = b >= 32 && b < 127
+                    letters.push(if shown { letter_of(b) } else { " " })
+                    none.push(if shown { " " } else { "·" })
+                }
+                .None => {
+                    figures.push("  ")
+                    letters.push(" ")
+                    none.push(" ")
+                }
+            }
+        }
+        for (words, left, color) in [(place, 20.0f32, NUMBERS), (figures, y.hex, TEXT), (letters, y.letters, DIM), (none, y.letters, FAINT)] {
+            if !words.trim().is_empty() { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left, y: at, w: words.len().to_f32() * y.cell + 20.0, h: HEX_ROW }, color: look.ink(color), font }) }
+        }
+    }
+    let all = (rows + 1).to_f64() * HEX_ROW.to_f64()
+    if all > h.to_f64() { thumb(mut v, w, h, (x.hex.top * HEX_ROW.to_f64()).to_f32(), all.to_f32()) }
+}
+
+/// A byte as the letter that it would be, a dot where there is none.
+fn letter_of(b: u8) -> str { if b >= 32 && b < 127 { std.text.from_scalar(b.to_u32()) } else { "·" } }
+/// How far down it is, at the right edge: `h` points are seen of `all`.
+fn thumb(mut v: ui.View<Msg>, w: f32, h: f32, top: f32, all: f32) {
+    let long = std.f32.clamp(h * h / all, 28.0, h)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 7.0, y: std.f32.min(top / std.f32.max(all - h, 1.0), 1.0) * (h - long) + 2.0, w: 4.0, h: long - 4.0 }, fill: white(0.24), radius: 2.0 })
+}

@@ -1,0 +1,150 @@
+/// What the window and `scarlet --sight` say to each other. The second is a process of its own that reads a file and answers with pixels and rows, so that
+/// a file that breaks it takes only the file's view with it.
+///
+/// A message goes over the pipe as the length of its head, the length of its load (each 4 bytes, the small end first), the head (`bind.Pack`) and the load:
+/// pixels, or the text of a tab that isn't saved yet.
+namespace scarlet.sight
+
+/// Why a file can't be shown: one plain sentence for the person.
+@derive(Eq, Show)
+pub struct Sorry { pub words: str }
+
+/// One errand. The number comes back with the answer.
+@derive(bind.Pack)
+pub struct Plea { pub no: u64, pub what: Errand }
+
+@derive(Eq, Show, bind.Pack)
+pub enum Errand {
+    /// The first one: what to open. With `live` the load is what stands there, and the file isn't read.
+    Open { path: str, name: str, kind: Kind, live: bool }
+    /// A piece of a part, `scale` screen pixels for one of its units, from `x`, `y` in screen pixels. Of something that moves it is the picture `frame`.
+    Paint { part: u32, scale: f32, x: u32, y: u32, w: u32, h: u32, frame: u32 }
+    /// Rows of a table.
+    Rows { part: u32, from: u64, count: u32 }
+    /// The words of a page, for choosing, copying and finding.
+    Words { part: u32 }
+    /// Where a table or a book says `text`: the next place from there on.
+    Find { text: str, part: u32, at: u64, back: bool }
+}
+
+@derive(bind.Pack)
+pub struct Reply { pub no: u64, pub what: Answer }
+
+@derive(Eq, Show, bind.Pack)
+pub enum Answer {
+    Opened(Opening)
+    /// The load has `w` × `h` pixels of four bytes: red, green, blue, and how solid it is, which the colours are not multiplied with. `wait` is how many
+    /// milliseconds this one is shown if it moves, and `last` whether it starts again after it.
+    Painted { w: u32, h: u32, wait: u32, last: bool }
+    Rows(Vec<Vec<Cell>>)
+    Words(Vec<Word>)
+    Found { part: u32, at: u64 }
+    FoundNot
+    Sorry(str)
+}
+
+/// What is known once a file is open.
+@derive(Eq, Show, bind.Pack)
+pub struct Opening {
+    pub view: View = .Plane
+    /// What the row above says after the kind: "1920 × 1080", "12 pages".
+    pub line: Vec<str> = []
+    pub parts: Vec<Part> = []
+    /// Which part is shown first.
+    pub first: u32 = 0
+    /// The parts are ways to see the same, and one is chosen: the sizes of an icon, the sheets of a workbook. Else they stand below each other: pages.
+    pub choice: bool = false
+    /// Screen pixels for one unit at 100 %: 1 for a picture. 0 says that the units are points of a page, 72 to the inch.
+    pub full: f32 = 1.0
+    /// How many times as large as it is it may be shown.
+    pub most: f32 = 32.0
+    /// What is behind it may be seen through it.
+    pub clear: bool = false
+    /// So many pictures one after the other, if it moves.
+    pub frames: u32 = 0
+}
+
+/// A page, a size of an icon, a sheet.
+@derive(Eq, Show, bind.Pack)
+pub struct Part { pub name: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub rows: u64 = 0, pub cols: u64 = 0 }
+
+@derive(Eq, Show, bind.Pack)
+pub struct Cell { pub text: str = "", pub kind: CellKind = .Text, pub right: bool = false, pub bold: bool = false }
+@derive(Copy, Eq, Show, bind.Pack)
+pub enum CellKind { Empty, Text, Number, Date, Truth, Mistake }
+
+/// A word of a page, in the units of the part.
+@derive(Eq, Show, bind.Pack)
+pub struct Word { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0, pub text: str = "" }
+
+/// Pixels as they are shown.
+pub struct Painted { pub w: u32, pub h: u32, pub rgba: Vec<u8>, pub wait: u32 = 0, pub last: bool = false }
+
+/// A piece of a whole page that was painted, for engines that paint pages only as a whole.
+pub fn Painted.piece(p: Painted, x: u32, y: u32, w: u32, h: u32) -> Painted {
+    let (x1, y1) = (std.num.min(p.w, x.saturating_add(w)), std.num.min(p.h, y.saturating_add(h)))
+    if x >= x1 || y >= y1 { return Painted { w: 0, h: 0, rgba: [] } }
+    let out: Vec<u8> = Vec.with_capacity((x1 - x).to_u64() * (y1 - y).to_u64() * 4)
+    for row in y..y1 {
+        let at = (row.to_u64() * p.w.to_u64() + x.to_u64()) * 4
+        out.push_bytes(p.rgba[at..at + (x1 - x).to_u64() * 4])
+    }
+    Painted { w: x1 - x, h: y1 - y, rgba: out, wait: p.wait, last: p.last }
+}
+
+/// No head is longer, and no load. A piece of the screen has at most 16 megapixels.
+pub const HEAD_MOST: u64 = 33_554_432
+pub const LOAD_MOST: u64 = 67_108_864
+/// The two lengths at the beginning.
+pub const LENGTHS: u64 = 8
+
+/// How long an answer may take, in nanoseconds. Opening reads the whole file.
+pub fn Errand.patience(e: Errand) -> u64 { if e is .Open { .. } | .Find { .. } { 30_000_000_000 } else { 15_000_000_000 } }
+
+/// A message as it goes over the pipe, without its load, which is sent right after it.
+pub fn wrapped_plea(p: Plea, load: u64) -> Vec<u8> {
+    let head: buf<u8> = std.buf.new<u8>()
+    bind.Pack.pack(p, mut head)
+    wrapped(head.slice_u8(0, head.len()), load)
+}
+pub fn wrapped_reply(r: Reply, load: u64) -> Vec<u8> {
+    let head: buf<u8> = std.buf.new<u8>()
+    bind.Pack.pack(r, mut head)
+    wrapped(head.slice_u8(0, head.len()), load)
+}
+priv fn wrapped(head: [u8], load: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in [head.len(), load] { for i in 0u64..4 { out.push(((n >> (i * 8)) & 255).to_u8()) } }
+    out.push_bytes(head)
+    out
+}
+
+/// The lengths of head and load. `None`: this isn't from our program.
+pub fn lengths(b: [u8]) -> Option<(u64, u64)> {
+    if b.len() < LENGTHS { return .None }
+    let (head, load) = (le32(b, 0), le32(b, 4))
+    if head == 0 || head > HEAD_MOST || load > LOAD_MOST { return .None }
+    .Some((head, load))
+}
+pub fn plea_in(head: [u8]) -> Option<Plea> {
+    (try {
+        let r = bind.reader_with_limit(head, HEAD_MOST)?
+        let out: Plea = bind.Pack.unpack(head, mut r)?
+        bind.finished(head, r)?
+        out
+    }).ok()
+}
+/// An answer, if it is one, and if the load is as large as it says.
+pub fn reply_in(head: [u8], load: u64) -> Option<Reply> {
+    let out: Reply = (try {
+        let r = bind.reader_with_limit(head, HEAD_MOST)?
+        let x: Reply = bind.Pack.unpack(head, mut r)?
+        bind.finished(head, r)?
+        x
+    }).ok()?
+    let right = match out.what {
+        .Painted { w, h, .. } => w > 0 && h > 0 && w <= 16384 && h <= 16384 && load == w.to_u64() * h.to_u64() * 4
+        _ => load == 0
+    }
+    if right { .Some(out) } else { .None }
+}
