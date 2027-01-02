@@ -13,7 +13,7 @@
 // The toolkit's.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 void *blood_mac_nswindow(uint64_t host);
-enum { EV_DOWN = 4, EV_UP = 5, EV_KEY = 7, CMD = 1, SHIFT = 2, OPT = 4, CTRL = 8, RIGHT_BUTTON = 1 << 16 };
+enum { EV_TICK = 1, EV_DOWN = 4, EV_UP = 5, EV_KEY = 7, CMD = 1, SHIFT = 2, OPT = 4, CTRL = 8, RIGHT_BUTTON = 1 << 16 };
 
 static uint64_t g_host;
 static NSWindow *g_window;
@@ -69,8 +69,12 @@ static NSMenuItem *line_for(NSString *title, long code, unsigned long mods, long
     i.keyEquivalentModifierMask = (mods & CMD ? NSEventModifierFlagCommand : 0) | (mods & SHIFT ? NSEventModifierFlagShift : 0) | (mods & OPT ? NSEventModifierFlagOption : 0) | (mods & CTRL ? NSEventModifierFlagControl : 0);
     return i;
 }
+// By its name in English, which its line in the bar keeps when the menu is called something else. The first one is the program's, and macOS names it.
 static NSMenu *menu_named(NSString *name) {
-    for (NSMenuItem *i in NSApp.mainMenu.itemArray) if ([i.submenu.title isEqualToString:name]) return i.submenu;
+    for (NSMenuItem *i in NSApp.mainMenu.itemArray) {
+        if (i.representedObject == nil) i.representedObject = i.submenu.title;
+        if ([i.representedObject isEqual:name]) return i.submenu;
+    }
     return nil;
 }
 // Each line of `text`: the menu's name, what it is called, the line's name, its key, and what is held with it; see `State.mac_bar`.
@@ -105,9 +109,11 @@ void scarlet_mac_bar(const uint8_t *s, size_t n, int64_t f1) {
                 m = [[NSMenu alloc] initWithTitle:w[0]];
                 NSMenuItem *top = [[NSMenuItem alloc] init];
                 top.submenu = m;
+                top.representedObject = w[0];
                 [bar insertItem:top atIndex:[w[0] isEqualToString:@"File"] ? 1 : bar.numberOfItems - 1];
                 [g_ours addObject:top];
             }
+            if (m != app && w[1].length > 0) m.title = w[1];
             if ([w[0] isEqualToString:@"Edit"] && at[w[0]] == nil) {
                 at[w[0]] = @(m.numberOfItems);
                 // macOS puts lines of its own at the end of this one.
@@ -166,7 +172,7 @@ static void lay_lights(void) {
 static void open_urls(id self, SEL _cmd, NSApplication *a, NSArray<NSURL *> *urls) {
     (void)self; (void)_cmd; (void)a;
     for (NSURL *u in urls) if (u.isFileURL) [g_opened addObject:u.path];
-    if (g_host) blood_ui_post_event(g_host, 1, 0, 0, 0);
+    if (g_host) blood_ui_post_event(g_host, EV_TICK, 0, 0, 0);
 }
 // Before the window is open, or the first of them would be missed.
 void scarlet_mac_start(void) {
@@ -203,6 +209,9 @@ void scarlet_mac_window(uint64_t host, double strip) {
             }
             for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification])
                 [NSNotificationCenter.defaultCenter addObserverForName:n object:w queue:nil usingBlock:^(NSNotification *x) { (void)x; lay_lights(); }];
+            // Nothing else would wake the program when these have come back or gone, and our words would lie under them.
+            for (NSNotificationName n in @[NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
+                [NSNotificationCenter.defaultCenter addObserverForName:n object:w queue:nil usingBlock:^(NSNotification *x) { (void)x; lay_lights(); blood_ui_post_event(g_host, EV_TICK, 0, 0, 0); }];
         }
         lay_lights();
     }

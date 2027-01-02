@@ -5,6 +5,7 @@ namespace scarlet
 
 /// The listening program for this system, or None where there is none.
 fn listener() -> Option<Pack> {
+    if std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 { return .Some(Pack { file: "scarlet-voice-macos-arm64", size: 497_124, sum: "27e711bb2b399276785ef970053c2a4454d911bd1bfb2ea88657407663aeb03b" }) }
     if !(std.os.host_cpu() is .X86_64) { return .None }
     match std.os.target() {
         .Windows => .Some(Pack { file: "scarlet-voice-windows-x86_64.exe", size: 636_997, sum: "ba70999ac1b6be94e6b7c09f41313e44e64e41b0074f6e8fada06f7736384840" })
@@ -15,6 +16,9 @@ fn listener() -> Option<Pack> {
 /// One commit, so that nobody can put another file there. See `voice/bin/README.md`.
 const LISTENER_AT: str = "https://raw.githubusercontent.com/parthchilwerwar/Scarlet/76d78bd2c7ceb4a67d958c9c13a9a38283a0f570/voice/bin/"
 
+/// The one for a Mac came later.
+const MAC_LISTENER_AT: str = "https://raw.githubusercontent.com/parthchilwerwar/Scarlet/47a5b055a3752c1c10ef925592a5e4e2a8b60271/voice/bin/"
+
 /// What it is called where it is kept. Another version has another name, so an old one is never taken for it.
 fn Pack.kept_as(p: Pack) -> str {
     let n = p.sum[0..std.num.min(8, p.sum.len())]
@@ -23,7 +27,7 @@ fn Pack.kept_as(p: Pack) -> str {
 /// Everything that one language needs.
 fn packs_for(code: str) -> Vec<(str, Pack)> {
     let out: Vec<(str, Pack)> = []
-    if listener() is .Some(p) { out.push((LISTENER_AT.clone(), p)) }
+    if listener() is .Some(p) { out.push((if std.os.target() is .MacOs { MAC_LISTENER_AT.clone() } else { LISTENER_AT.clone() }, p)) }
     out.push((PACKS_AT.clone(), VAD))
     for (c, _, i) in HEARD { if c == code { out.push((PACKS_AT.clone(), PACKS[i].clone())) } }
     out

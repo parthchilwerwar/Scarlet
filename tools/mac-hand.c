@@ -1,8 +1,11 @@
 // mac-hand STEP...: a hand for `tools/try-mac.sh`. It presses keys and the mouse as a person would, through the system and not
-// through the program that is tried.      clang -O2 -Wall -framework ApplicationServices -o mac-hand tools/mac-hand.c
-//   "press cmd+shift+p"  "type some words"  "move X Y"  "click X Y [TIMES]"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "sleep MS"
+// through the program that is tried.      clang -O2 -Wall -framework ApplicationServices -framework Carbon -o mac-hand tools/mac-hand.c
+//   "press cmd+shift+p"  "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"
+//   "sleep MS"     "keyboard com.apple.keylayout.German"
 //   "window PID"   says where the largest window of that program is: its number, X, Y, width, height
+//   "on PID TEXT"  clicks in the middle of what a screen reader finds with that in its name ("=TEXT": that is its name); "names PID" says all that it finds
 #include <ApplicationServices/ApplicationServices.h>
+#include <Carbon/Carbon.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -61,11 +64,57 @@ static void type(const char *words) {
     }
     if (s != NULL) CFRelease(s);
 }
+static CGEventFlags g_held;
 static void mouse(CGEventType t, double x, double y, CGMouseButton b, int nth) {
     CGEventRef e = CGEventCreateMouseEvent(NULL, t, CGPointMake(x, y), b);
     if (nth > 0) CGEventSetIntegerValueField(e, kCGMouseEventClickState, nth);
-    CGEventSetFlags(e, 0);
+    CGEventSetFlags(e, g_held);
     post(e);
+}
+static void click(double x, double y, int times) {
+    mouse(kCGEventMouseMoved, x, y, kCGMouseButtonLeft, 0);
+    for (int j = 1; j <= times; j++) { mouse(kCGEventLeftMouseDown, x, y, kCGMouseButtonLeft, j); mouse(kCGEventLeftMouseUp, x, y, kCGMouseButtonLeft, j); }
+}
+// Chooses another keyboard, as in the menu at the top of the screen.
+static int keyboard(const char *name) {
+    CFStringRef id = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    const void *k[] = {kTISPropertyInputSourceID}, *v[] = {id};
+    CFDictionaryRef want = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFArrayRef all = TISCreateInputSourceList(want, true);
+    if (all == NULL || CFArrayGetCount(all) == 0) return 0;
+    TISInputSourceRef s = (TISInputSourceRef)CFArrayGetValueAtIndex(all, 0);
+    TISEnableInputSource(s);
+    return TISSelectInputSource(s) == noErr;
+}
+static CFTypeRef part_of(AXUIElementRef e, CFStringRef what) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, what, &v) == kAXErrorSuccess ? v : NULL; }
+static int words_of(AXUIElementRef e, CFStringRef what, char *out, size_t n) {
+    CFTypeRef v = part_of(e, what);
+    int ok = v != NULL && CFGetTypeID(v) == CFStringGetTypeID() && CFStringGetLength(v) > 0 && CFStringGetCString(v, out, (CFIndex)n, kCFStringEncodingUTF8);
+    if (v != NULL) CFRelease(v);
+    return ok;
+}
+// `want` NULL: says all. Otherwise it clicks the first with that in its name; 1 when there was one.
+static int look_for(AXUIElementRef e, const char *want, int deep) {
+    char role[200] = "", name[4000] = "";
+    words_of(e, kAXRoleAttribute, role, sizeof role);
+    if (!words_of(e, kAXTitleAttribute, name, sizeof name) && !words_of(e, kAXDescriptionAttribute, name, sizeof name)) words_of(e, kAXValueAttribute, name, sizeof name);
+    if (want == NULL && name[0]) printf("%*s%s: %.150s\n", deep * 2, "", role, name);
+    if (want != NULL && (want[0] == '=' ? strcmp(name, want + 1) == 0 : strstr(name, want) != NULL) && strcmp(role, "AXWindow") != 0) {
+        CFTypeRef p = part_of(e, kAXPositionAttribute), s = part_of(e, kAXSizeAttribute);
+        CGPoint at; CGSize size;
+        if (p != NULL && s != NULL && AXValueGetValue(p, kAXValueTypeCGPoint, &at) && AXValueGetValue(s, kAXValueTypeCGSize, &size) && size.width > 0) { click(at.x + size.width / 2, at.y + size.height / 2, 1); return 1; }
+    }
+    CFTypeRef all = deep < 40 ? part_of(e, kAXChildrenAttribute) : NULL;
+    int found = 0;
+    for (CFIndex i = 0; all != NULL && !found && i < CFArrayGetCount(all); i++) found = look_for(CFArrayGetValueAtIndex(all, i), want, deep + 1);
+    return found;
+}
+static int reader(int pid, const char *want) {
+    AXUIElementRef a = AXUIElementCreateApplication(pid);
+    CFTypeRef all = part_of(a, kAXWindowsAttribute);
+    int found = 0;
+    for (CFIndex i = 0; all != NULL && !found && i < CFArrayGetCount(all); i++) found = look_for(CFArrayGetValueAtIndex(all, i), want, 0);
+    return found || want == NULL;
 }
 static int window(int pid) {
     CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
@@ -96,9 +145,17 @@ int main(int n, char **v) {
         else if (sscanf(v[i], "window %lf", &a) == 1) ok = window((int)a);
         else if (sscanf(v[i], "move %lf %lf", &a, &b) == 2) mouse(kCGEventMouseMoved, a, b, kCGMouseButtonLeft, 0);
         else if (sscanf(v[i], "click %lf %lf %d", &a, &b, &k) >= 2) {
-            mouse(kCGEventMouseMoved, a, b, kCGMouseButtonLeft, 0);
-            for (int j = 1; j <= k; j++) { mouse(kCGEventLeftMouseDown, a, b, kCGMouseButtonLeft, j); mouse(kCGEventLeftMouseUp, a, b, kCGMouseButtonLeft, j); }
-        } else if (sscanf(v[i], "right %lf %lf", &a, &b) == 2) {
+            click(a, b, k);
+        } else if (sscanf(v[i], "cmd-click %lf %lf", &a, &b) == 2) {
+            g_held = kCGEventFlagMaskCommand;
+            key(55, true, g_held);
+            click(a, b, 1);
+            g_held = 0;
+            key(55, false, 0);
+        } else if (strncmp(v[i], "keyboard ", 9) == 0) ok = keyboard(v[i] + 9);
+        else if (sscanf(v[i], "names %lf", &a) == 1) ok = reader((int)a, NULL);
+        else if (strncmp(v[i], "on ", 3) == 0 && sscanf(v[i], "on %lf %n", &a, &k) == 1) ok = reader((int)a, v[i] + k);
+        else if (sscanf(v[i], "right %lf %lf", &a, &b) == 2) {
             mouse(kCGEventMouseMoved, a, b, kCGMouseButtonLeft, 0);
             mouse(kCGEventRightMouseDown, a, b, kCGMouseButtonRight, 1);
             mouse(kCGEventRightMouseUp, a, b, kCGMouseButtonRight, 1);

@@ -3,12 +3,12 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip code agent hands folder keys close"}
+parts=${*:-"first menus strip lights terminal code agent hands folder keys close finder names keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
 hand="$at/mac-hand"
-clang -O2 -Wall -framework ApplicationServices -o "$hand" "$tools/mac-hand.c" || exit 1
+clang -O2 -Wall -framework ApplicationServices -framework Carbon -o "$hand" "$tools/mac-hand.c" || exit 1
 
 say() { # say OK? WORDS
   local line; if [ "$1" = 0 ]; then line="ok     $2"; else line="FAILED $2"; bad=$((bad + 1)); fi
@@ -31,6 +31,12 @@ command_() { keys "press cmd+shift+p" "sleep 300" "type $1" "sleep 400" "press e
 talk() { find "$APPDATA/Scarlet/chats" -name '*.jsonl' -print0 2> /dev/null | xargs -0 ls -t 2> /dev/null | head -1 | while read -r f; do cat "$f"; done; }
 talk_has() { talk | grep -qF -- "$1"; }
 where() { "$hand" "window $pid" 2> /dev/null; }
+# A command to the window by the system: to this one, for there may be two with that name.
+window_() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to $1" 2>&1; }
+size_() { window_ "set size of window 1 to {$1, $2}"; sleep 1; }
+menu_() { window_ "click menu item \"$2\" of menu 1 of menu bar item \"$1\" of menu bar 1" > /dev/null; sleep 1; }
+# The strip over the files, letter for letter.
+strip_as() { local x y; read -r _ x y _ _ < <(where); screencapture -x -t bmp -R "${x%.*},$((${y%.*} + 2)),150,36" "$at/$1.bmp"; }
 # Starts it as the Finder does, with no more surroundings than that gives it.
 start() { # start NAME PATH [VARIABLE=VALUE...]
   local name=$1 path=$2; shift 2
@@ -55,6 +61,8 @@ mkdir -p "$one/src" "$two"
 printf one > "$one/hello.txt"; printf two > "$two/other.txt"
 rust=$'// नमस्ते 👋 你好\nfn main() {\n    for i in 0..files.len() - 1 {\n        show(i);\n    }\n    Ok(())\n}\n'
 printf %s "$rust" > "$one/src/main.rs"; printf 'files\n' > "$one/README.md"
+typescript=$'function greet(name: string): string {\n    return name;\n}\nconst x = greet("a");\nconsole.log(x);\n'
+printf %s "$typescript" > "$one/src/hey.ts"; echo '{"compilerOptions":{"strict":true}}' > "$one/tsconfig.json"
 git -C "$one" init -q -b main; git -C "$one" add .
 git -C "$one" -c user.name=Try -c user.email=try@example.invalid commit -q -m start
 export APPDATA="$at/app"
@@ -104,9 +112,12 @@ strip() {
   echo "from $x $y to $x2 $y2"
   is "the window is pulled by its strip" [ "$y2" != "$y" ]
   keys "press cmd+b" "sleep 600"; look no-files; keys "press cmd+b" "sleep 400"
+  "$hand" "move 400 500"; strip_as strip-before
   keys "press ctrl+cmd+f" "sleep 3000"; look full-screen
   read -r _ _ _ w3 h3 < <(where); echo "full: $w3 $h3, before: $w $h"
   keys "press ctrl+cmd+f" "sleep 3000"; look no-full-screen
+  strip_as strip-after
+  is "after the full screen the three round buttons lie on nothing of ours" cmp -s "$at/strip-before.bmp" "$at/strip-after.bmp"
   keys "press cmd+m" "sleep 2000"
   is "⌘M puts the window away" no where
   osascript -e 'tell application "Scarlet" to activate' -e 'tell application "System Events" to tell process "Scarlet" to set value of attribute "AXMinimized" of window 1 to false' > /dev/null 2>&1; sleep 2
@@ -115,11 +126,43 @@ strip() {
   osascript -e 'tell application "Scarlet" to activate' > /dev/null 2>&1; sleep 1.5; is "and it comes back" where
   look back
 }
+lights() {
+  open_first || return
+  read -r _ _ _ w h < <(where)
+  size_ 900 600; where; look small
+  keys "press cmd+b" "sleep 600"; look small-no-files
+  osascript -e 'tell application "Finder" to activate'; sleep 1; look behind
+  osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true"; sleep 1
+  keys "press cmd+b" "sleep 600"; look small-again
+  size_ "${w%.*}" "${h%.*}"
+}
+terminal() {
+  open_first || return
+  local x y h; rm -f "$one"/by-*.txt
+  menu_ View Terminals; sleep 2
+  keys "type echo menu > by-menu.txt" "press enter" "sleep 600"
+  is "the menu opens the terminals" until_ 5 test -e "$one/by-menu.txt"
+  keys "type clear; echo zebra-crossing" "press enter" "sleep 600"
+  read -r _ x y _ h < <(where); printf nothing | pbcopy
+  keys "click $((${x%.*} + 275)) $((${y%.*} + ${h%.*} - 239)) 2" "sleep 300"; look chosen
+  keys "press cmd+c"
+  case "$(pbpaste)" in zebra*) say 0 "⌘C copies what is chosen in the terminal: $(pbpaste)";; *) say 1 "⌘C copies what is chosen in the terminal: $(pbpaste)";; esac
+  printf 'echo pasted > by-paste.txt' | pbcopy
+  keys "press cmd+v" "sleep 300" "press enter"
+  is "⌘V pastes into it" until_ 5 test -e "$one/by-paste.txt"
+  keys "press cmd+j" "sleep 400" "press cmd+j" "sleep 400" "type echo j > by-j.txt" "press enter"
+  is "⌘J hides the terminals and brings them back" until_ 5 test -e "$one/by-j.txt"
+  keys "press cmd+j" "press cmd+=" "press cmd+=" "sleep 500"; look larger
+  keys "press cmd+-" "press cmd+-" "press cmd+-" "sleep 500"; look smaller
+  keys "press cmd+0" "sleep 500"; look usual
+  rm -f "$one"/by-*.txt
+}
 code() {
   open_first || return
   keys "press cmd+p" "type main" "sleep 500" "press enter" "sleep 1000"; look code
   keys "press cmd+f" "type show" "sleep 500"; look find; keys "press escape"
   keys "press ctrl+g" "sleep 300" "type 4" "press enter" "sleep 400"
+  keys "right 500 300" "sleep 500"; look right; keys "press escape"
   keys "press ctrl+shift+g" "sleep 2500"; look git; keys "press ctrl+shift+g"
 }
 agent() {
@@ -127,10 +170,17 @@ agent() {
   keys "press cmd+p" "type main" "sleep 500" "press enter" "sleep 800"
   keys "press cmd+l" "type Fix the loop" "press enter" "sleep 6000"; look agent
   is "the agent alone changes nothing on the disk" file_is "$one/src/main.rs" "$rust"
-  keys "press cmd+p" "type main" "sleep 400" "press enter" "sleep 800" "press f7" "sleep 300" "press cmd+opt+y" "sleep 800"; look accepted
+  echo "before:"; xxd "$one/src/main.rs"
+  keys "press cmd+p" "type main" "sleep 400" "press enter" "sleep 800" "press cmd+up" "press f7" "sleep 300" "press cmd+opt+y" "sleep 800"; look accepted
   is "Accept alone changes nothing on the disk" file_is "$one/src/main.rs" "$rust"
   keys "press cmd+s" "sleep 1000"
-  is "one accepted change, saved, is in the file, and only that" until_ 5 file_is "$one/src/main.rs" "${rust/len() - 1/len()}"
+  local first="${rust/len() - 1/len()}"
+  is "one accepted change, saved, is in the file, and only that" until_ 5 file_is "$one/src/main.rs" "$first"
+  echo "after the first:"; xxd "$one/src/main.rs"
+  keys "press f7" "sleep 300" "press cmd+opt+y" "sleep 500" "press cmd+s" "sleep 1000"
+  local line=$'    println!("{} files", files.len());\n    Ok(())'
+  is "and with the second both are" until_ 5 file_is "$one/src/main.rs" "${first/    Ok(())/$line}"
+  echo "after the second:"; xxd "$one/src/main.rs"; look both
 }
 hands() {
   open_first || return
@@ -209,6 +259,100 @@ keys_() {
   security delete-generic-password -s Scarlet -a "$name" > /dev/null 2>&1
   export APPDATA="$kept"
 }
+# As most people have it: their shell is zsh, what they added to PATH stands in its files, and Scarlet is started from the Finder, which knows
+# nothing of it. It changes the account, so only where nobody lives.
+finder() {
+  [ -n "${CI:-}" ] || { echo "only on the workflow's computer"; return; }
+  local me was kept="$APPDATA" mine="$HOME/added by me"; me=$(id -un); was=$(dscl . -read "/Users/$me" UserShell | awk '{ print $2 }')
+  mkdir -p "$mine" "$HOME/added-later"; printf '#!/bin/sh\necho mine\n' > "$mine/only-mine"; printf '#!/bin/sh\necho later\n' > "$HOME/added-later/only-later"; chmod +x "$mine/only-mine" "$HOME/added-later/only-later"
+  for f in .zprofile .zshrc; do [ -e "$HOME/$f" ] && cp "$HOME/$f" "$at/$f"; done
+  printf '%s\n' 'export PATH="$HOME/added by me:$PATH"' > "$HOME/.zprofile"; printf '%s\n' 'echo "welcome, this is .zshrc"' 'export PATH="$PATH:$HOME/added-later"' > "$HOME/.zshrc"
+  sudo dscl . -create "/Users/$me" UserShell /bin/zsh
+  [ "$pid" != 0 ] && runs "$pid" && quit first
+  export APPDATA="$at/app-finder"
+  if start finder "$one" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
+    echo "PATH as it is kept: $(cat "$APPDATA/Scarlet/path")"
+    keys "press cmd+j" "sleep 3000" "type (ps -o command= -p \$\$; which only-mine only-later git node tsc rust-analyzer; only-mine) > by-zsh.txt 2>&1" "press enter" "sleep 1000"; look zsh; cat "$one/by-zsh.txt"
+    is "the terminal is zsh, as a login shell" has "$one/by-zsh.txt" "-zsh"
+    for f in only-mine only-later /opt/homebrew/bin/git /opt/homebrew/bin/node /opt/homebrew/bin/tsc; do is "$f is found in the terminal" has "$one/by-zsh.txt" "$f"; done
+    keys "press cmd+j" "press cmd+p" "type hey" "sleep 500" "press enter" "sleep 1500"; look server-asks
+    "$hand" "on $pid =Start"; sleep 6; look server
+    is "a language server from Homebrew's folder runs, and not because of a shell" pgrep -f "tsc.*--lsp"
+    # `greet` in the fourth line, as it is drawn at 100 percent.
+    local x y; read -r _ x y _ _ < <(where)
+    keys "cmd-click $((${x%.*} + 403)) $((${y%.*} + 65 + 66))" "sleep 1500"; look definition
+    keys "type Z" "press cmd+s" "sleep 800"
+    is "⌘ and a click go to the definition" until_ 5 has "$one/src/hey.ts" "function Zgreet"
+    printf %s "$typescript" > "$one/src/hey.ts"
+    # What a command of the agent finds.
+    keys "press cmd+l" "type Write a note" "press enter" "sleep 4000"; command_ "save and run" 3000
+    quit finder
+    is "what was started is gone with it" no pgrep -f "tsc.*--lsp"
+  fi
+  rm -f "$one/by-zsh.txt"; export APPDATA="$kept"
+  for f in .zprofile .zshrc; do rm -f "$HOME/$f"; [ -e "$at/$f" ] && cp "$at/$f" "$HOME/$f"; done; rm -rf "$mine" "$HOME/added-later"
+  sudo dscl . -create "/Users/$me" UserShell "$was"
+}
+# A Mac keeps "ü" in two ways: as one letter, and as u with two dots after it, which is what many programs write. Git's list has the first.
+names() {
+  local three="$at/Übungen" kept="$APPDATA"; mkdir -p "$three"
+  printf one > "$three/"$'Gru\xcc\x88\xc3\x9fe.txt'; printf two > "$three/"$'caf\xc3\xa9.txt'; printf three > "$three/plain.txt"
+  git -C "$three" init -q -b main; git -C "$three" add .; git -C "$three" -c user.name=Try -c user.email=try@example.invalid commit -q -m start
+  git -C "$three" ls-files -z | xxd; ls "$three" | xxd; git -C "$three" status --short
+  export APPDATA="$at/app-names"
+  if start names "$three" SCARLET_AI_URL=http://127.0.0.1:18765/v1 SCARLET_AI_MODEL=helper; then
+    look names
+    keys "press cmd+p" "type grüße" "sleep 600"; look names-found
+    keys "press enter" "sleep 800" "type x" "press cmd+s" "sleep 1500"; look names-changed
+    is "a name with its dots apart is found, opened and saved" file_is "$three/"$'Gru\xcc\x88\xc3\x9fe.txt' xone
+    is "and there is no second file with that name" [ "$(ls "$three" | wc -l)" -eq 3 ]
+    keys "press ctrl+shift+g" "sleep 1500"; look names-git
+    keys "press cmd+l" "type @grü" "sleep 800"; look names-mention
+    keys "press escape" "press cmd+a" "press backspace"
+    quit names
+  fi
+  export APPDATA="$kept"
+}
+# Other keyboards: what is held with ⌘ goes by the letter on the key, and not by its place.
+keyboards() {
+  open_first || return
+  printf one > "$one/hello.txt"
+  keys "press cmd+p" "type hello" "sleep 500" "press enter" "sleep 800" "press cmd+a" "type abc " "press cmd+s" "sleep 500"
+  if "$hand" "keyboard com.apple.keylayout.German"; then
+    sleep 1
+    # The key that is called y on ours is a Z there.
+    keys "type def" "press cmd+y" "press cmd+s" "sleep 600"
+    is "on a German keyboard its Z with ⌘ undoes" until_ 5 file_is "$one/hello.txt" "abc "
+    # Ö, and the two dots over the letter that comes next.
+    keys "press ;" "press =" "press e" "press opt+l" "press cmd+s" "sleep 600"; look german; xxd "$one/hello.txt"
+    is "and its own letters come, also of two keys and with ⌥" until_ 5 file_is "$one/hello.txt" "abc öé@"
+  fi
+  if "$hand" "keyboard com.apple.inputmethod.SCIM.ITABC"; then
+    sleep 1
+    keys "press cmd+a" "press n" "press i" "press h" "press a" "press o" "sleep 1500"; look pinyin; keys "press space" "sleep 800" "press cmd+s" "sleep 600"
+    xxd "$one/hello.txt"
+    is "你好 is written with a Chinese keyboard" until_ 5 has "$one/hello.txt" 你好
+  else echo "no Chinese keyboard here"; fi
+  "$hand" "keyboard com.apple.keylayout.ABC" || "$hand" "keyboard com.apple.keylayout.US"
+  printf one > "$one/hello.txt"
+}
+speech() {
+  open_first || return
+  keys "press cmd+shift+m" "sleep 2000"; look speech
+  "$hand" "on $pid Download " || { "$hand" "names $pid" | head -80; say 1 "the page for speech has its button"; return; }
+  sleep 3; look fetching
+  is "the files for speech come" until_ 120 has_speech; sleep 2; look fetched
+  keys "press escape" "press cmd+shift+m" "sleep 4000"; look may-listen
+  # macOS asks in the name of whoever started the listening program.
+  osascript -e 'tell application "System Events" to get name of every button of every window of every process whose name contains "UserNotificationCenter"' 2>&1
+  osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to get value of every static text of window 1' 2>&1
+  osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1 || osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "OK" of window 1' 2>&1
+  sleep 3; look listening
+  is "it listens" pgrep -f scarlet-voice
+  keys "press cmd+shift+m" "sleep 2000"; look listened
+  is "and has ended" no pgrep -f scarlet-voice
+}
+has_speech() { [ "$(ls "$APPDATA/Scarlet/voice" 2> /dev/null | grep -cv -e '\.gz' -e '\.part')" -ge 3 ]; }
 for part in $parts; do echo "== $part"; if [ "$part" = keys ]; then keys_; else "$part"; fi; done
 [ "$pid" != 0 ] && runs "$pid" && kill "$pid"
 kill "$ai" 2> /dev/null

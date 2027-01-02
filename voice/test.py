@@ -1,11 +1,12 @@
 """Starts the real scarlet-voice and talks to it as Scarlet does. `test.sh` prepares everything and calls this.
 
-    python3 -I voice/test.py PROGRAM FOLDER [--pulse] [--no-microphone]
+    python3 -I voice/test.py PROGRAM FOLDER [--pulse] [--no-microphone | --quiet-microphone]
 
 FOLDER holds en-ru-uk.tzf, silero_vad.onnx and clips: en-*.wav, each with its text in en-*.txt. Other clips (hi-1.wav) are taken if their language's
 file is there too (hi-mr-ur.tzf).
 --pulse: a PulseAudio server runs whose default microphone hears what is played on the sink "pretend".
 --no-microphone: this computer has none, and the program has to say so.
+--quiet-microphone: this computer has one that may be used, and nobody speaks there.
 """
 import array
 import json
@@ -400,6 +401,21 @@ check("names that may come up", names)
 
 if "--no-microphone" in flags:
     check("no microphone", trouble("no-microphone"))
+
+if "--quiet-microphone" in flags:
+    def quiet():
+        v = Voice()
+        v.until("listening")
+        while len([a for a in v.seen if a["is"] == "level"]) < 20:
+            assert v.next(10), v.seen
+        said = time.monotonic() - v.start
+        v.say({"do": "stop"})
+        done = v.end(0)
+        assert done["why"] == "stop", done
+        levels = [a["of"] for a in v.seen if a["is"] == "level"]
+        return f"opened after {v.seen[0]['at']:.2f} s, {len(levels)} levels up to {max(levels)}, answered {done['at'] - said:.2f} s after stop: {done['text']!r}"
+
+    check("a microphone where nobody speaks", quiet)
 
 if sys.platform == "linux" and not windows:
     (work / "empty").mkdir()
