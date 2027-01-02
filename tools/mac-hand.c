@@ -7,6 +7,7 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <Carbon/Carbon.h>
 #include <stdio.h>
+#include <time.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -145,7 +146,7 @@ static int reader(int pid, const char *want) {
     for (CFIndex i = 0; all != NULL && !found && i < CFArrayGetCount(all); i++) found = look_for(CFArrayGetValueAtIndex(all, i), want, 0);
     return found || want == NULL;
 }
-static int window(int pid) {
+static CGRect bounds(int pid, int *number) {
     CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
     CGRect best = CGRectZero;
     int id = 0;
@@ -159,9 +160,26 @@ static int window(int pid) {
         if (p != pid || layer != 0 || !CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(w, kCGWindowBounds), &r)) continue;
         if (r.size.width * r.size.height > best.size.width * best.size.height) { best = r; id = n; }
     }
-    if (id == 0) return 0;
-    printf("%d %g %g %g %g\n", id, best.origin.x, best.origin.y, best.size.width, best.size.height);
-    return 1;
+    if (all != NULL) CFRelease(all);
+    *number = id;
+    return best;
+}
+static int window(int pid) {
+    int id = 0;
+    CGRect r = bounds(pid, &id);
+    if (id != 0) printf("%d %g %g %g %g\n", id, r.origin.x, r.origin.y, r.size.width, r.size.height);
+    return id != 0;
+}
+// Each place and size that the window has in so many milliseconds, and when.
+static void course(int pid, int ms) {
+    CGRect was = CGRectNull;
+    uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), now = from;
+    for (int id = 0; now - from < (uint64_t)ms * 1000000; usleep(5000), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) {
+        CGRect r = bounds(pid, &id);
+        if (id == 0 || CGRectEqualToRect(r, was)) continue;
+        was = r;
+        printf("%llu: %g %g %g %g\n", (unsigned long long)((now - from) / 1000000), r.origin.x, r.origin.y, r.size.width, r.size.height);
+    }
 }
 
 int main(int n, char **v) {
@@ -174,6 +192,7 @@ int main(int n, char **v) {
         else if (strncmp(v[i], "type ", 5) == 0) type(v[i] + 5);
         else if (sscanf(v[i], "sleep %lf", &a) == 1) usleep((useconds_t)(a * 1000));
         else if (sscanf(v[i], "window %lf", &a) == 1) ok = window((int)a);
+        else if (sscanf(v[i], "course %lf %lf", &a, &b) == 2) course((int)a, (int)b);
         else if (sscanf(v[i], "move %lf %lf", &a, &b) == 2) mouse(kCGEventMouseMoved, a, b, kCGMouseButtonLeft, 0);
         else if (sscanf(v[i], "click %lf %lf %d %lf", &a, &b, &k, &c) >= 2) {
             click(a, b, k, (int)c);

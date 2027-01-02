@@ -114,28 +114,32 @@ menus() {
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu bar item "File" of menu bar 1' > /dev/null 2>&1; sleep 1; look menu; keys "press escape"
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu item "Go to File" of menu 1 of menu bar item "Go" of menu bar 1' 2>&1; sleep 1; look menu-go; keys "press escape"
 }
-# Two clicks on the strip, many times: as large as the screen, in its corner, and back. Pulled there by a hand before, pressed for so many
-# milliseconds, and the second half on a computer that has a lot to do.
+# Two clicks on the strip, each time soon after the start and after the hand pulled the window: as large as the screen, in its corner, and back,
+# and how long that takes.
 twice() {
-  open_first || return
-  local ms i x y w h wrong=0 rounds=0 was load=""
-  for i in 1 2 3 4 5 6; do for ms in 0 40 90; do
-    [ "$i $ms" = "4 0" ] && { for x in 1 2 3 4 5 6; do yes > /dev/null & load="$load $!"; done; echo "now with a load"; }
-    rounds=$((rounds + 1))
+  local i x y w h wrong=0 was want late all=""
+  [ "$pid" != 0 ] && runs "$pid" && quit first
+  for i in 1 2 3 4 5 6 7 8; do
+    pid=0; open_first || return
     window_ "set position of window 1 to {0, 25}" > /dev/null; window_ "set size of window 1 to {1024, 681}" > /dev/null; sleep 0.5
     read -r _ x y w h < <(where)
     "$hand" "drag $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) $((${x%.*} + ${w%.*} / 2 + 100)) $((${y%.*} + 46))" "sleep 800"
+    keys "press cmd+b" "sleep 600" "press cmd+b" "sleep 400"
     size_ 800 560 > /dev/null; was=$(where)
     for want in large back; do
       read -r _ x y w h < <(where)
-      "$hand" "click $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) 2 $ms" "sleep 1500"
-      if [ $want = large ]; then case "$(where)" in *" 0 25 1024 "*) continue;; esac; else [ "$(where)" = "$was" ] && continue; fi
-      wrong=$((wrong + 1)); echo "$ms ms, $i, $want: was $was, is $(where)"
-      [ $wrong -le 3 ] && { sample "$pid" 1 -mayDie -file "$at/sample.txt" > /dev/null 2>&1; echo "and then: $(where)"; look "twice-$want"; sed -n '/Call graph/,/Total number/p' "$at/sample.txt" | head -70 | cut -c1-170; }
+      : > "$at/sample.txt"; [ $((i % 2)) = 0 ] && { sample "$pid" 2 1 -mayDie -file "$at/sample.txt" > /dev/null 2>&1 & sleep 0.3; }
+      "$hand" "click $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) 2" "course $pid 2500" > "$at/course.txt"
+      late=$(tail -1 "$at/course.txt" | cut -d: -f1); all="$all $late"
+      case "$want $(where)" in "large "*" 0 25 1024 "*) ;; "back $was") ;; *) late=9999;; esac
+      [ "$late" -lt 1000 ] && continue
+      wrong=$((wrong + 1)); echo "$i, $want: was $was, is $(where)"; cat "$at/course.txt"
+      [ $wrong -le 3 ] && { look "twice-$want"; sleep 2; sed -n '/Call graph/,/Total number/p' "$at/sample.txt" | head -90 | cut -c1-170; }
     done
-  done; done
-  [ -n "$load" ] && { kill $load; wait $load 2> /dev/null; }
-  is "two clicks on the strip: $rounds times as large as the screen and back ($wrong times not)" [ $wrong = 0 ]
+    quit first > "$at/quit.txt"; grep FAILED "$at/quit.txt"
+  done
+  pid=0; echo "ms until it has its size:$all"
+  is "two clicks on the strip: 8 times as large as the screen and back, in less than a second ($wrong times not)" [ $wrong = 0 ]
 }
 strip() {
   open_first || return
