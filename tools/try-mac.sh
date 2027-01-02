@@ -3,7 +3,7 @@
 # computer: it takes the keyboard, so don't run it while working.      bash tools/try-mac.sh dist/Scarlet.app pictures [PART...]
 set -uo pipefail
 app=$(cd "$1" && pwd) || exit 1; mkdir -p "$2"; pictures=$(cd "$2" && pwd); shift 2
-parts=${*:-"first menus strip lights zoom terminal code wheel outside agent hands folder window keys close cold nap finder names documents large sights keyboards speech"}
+parts=${*:-"first menus strip twice lights zoom terminal code wheel outside agent hands folder window keys close cold nap finder names documents large sights keyboards speech"}
 tools=$(cd "$(dirname "$0")" && pwd)
 at=$(mktemp -d /tmp/scarlet-try.XXXXXX); at=$(cd "$at" && pwd -P)
 bad=0; n=0; pid=0; ai=0
@@ -113,6 +113,22 @@ menus() {
   for m in Scarlet File Edit View Go Agent Window; do echo "$m: $(osascript -e "tell application \"System Events\" to tell process \"Scarlet\" to get name of every menu item of menu 1 of menu bar item \"$m\" of menu bar 1" 2>&1)"; done
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu bar item "File" of menu bar 1' > /dev/null 2>&1; sleep 1; look menu; keys "press escape"
   osascript -e 'tell application "System Events" to tell process "Scarlet" to click menu item "Go to File" of menu 1 of menu bar item "Go" of menu bar 1' 2>&1; sleep 1; look menu-go; keys "press escape"
+}
+# Two clicks on the strip, many times and pressed for so many milliseconds: as large as the screen, in its corner, and back.
+twice() {
+  open_first || return
+  local ms i x y w h wrong=0 was
+  for ms in 0 15 40 90; do for i in 1 2 3 4; do
+    window_ "set position of window 1 to {60, 27}" > /dev/null; size_ 900 600 > /dev/null; was=$(where)
+    for want in large back; do
+      read -r _ x y w h < <(where)
+      "$hand" "click $((${x%.*} + ${w%.*} / 2 + 60)) $((${y%.*} + 6)) 2 $ms" "sleep 1200"
+      if [ $want = large ]; then case "$(where)" in *" 0 25 1024 "*) continue;; esac; else [ "$(where)" = "$was" ] && continue; fi
+      wrong=$((wrong + 1)); echo "$ms ms, $i, $want: was $was, is $(where)"
+      [ $wrong -le 3 ] && { look "twice-$want"; sample "$pid" 1 -mayDie -file "$at/sample.txt" > /dev/null 2>&1; sed -n '/Call graph/,/Total number/p' "$at/sample.txt" | head -60 | cut -c1-170; echo "and then: $(where)"; }
+    done
+  done; done
+  is "two clicks on the strip: 16 times as large as the screen and back ($wrong times not)" [ $wrong = 0 ]
 }
 strip() {
   open_first || return

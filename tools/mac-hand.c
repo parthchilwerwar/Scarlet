@@ -1,6 +1,6 @@
 // mac-hand STEP...: a hand for `tools/try-mac.sh`. It presses keys and the mouse as a person would, through the system and not
 // through the program that is tried.      clang -O2 -Wall -framework ApplicationServices -framework Carbon -o mac-hand tools/mac-hand.c
-//   "press cmd+shift+p"  "hold a 9" "type some words"  "move X Y"  "click X Y [TIMES]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "pull DY [DX]": two fingers
+//   "press cmd+shift+p"  "hold a 9" "type some words"  "move X Y"  "click X Y [TIMES [MS]]"  "cmd-click X Y"  "right X Y"  "drag X Y TO_X TO_Y"  "wheel DY [DX]"  "pull DY [DX]": two fingers
 //   "sleep MS"     "keyboard com.apple.keylayout.German"
 //   "window PID"   says where the largest window of that program is: its number, X, Y, width, height
 //   "on PID TEXT"  clicks in the middle of what a screen reader finds with that in its name ("=TEXT": that is its name); "names PID" says all that it finds
@@ -87,9 +87,13 @@ static void mouse(CGEventType t, double x, double y, CGMouseButton b, int nth) {
     CGEventSetFlags(e, g_held);
     post(e);
 }
-static void click(double x, double y, int times) {
+// `rest`: for how many milliseconds more the button stays down, and up before the next.
+static void click(double x, double y, int times, int rest) {
     mouse(kCGEventMouseMoved, x, y, kCGMouseButtonLeft, 0);
-    for (int j = 1; j <= times; j++) { mouse(kCGEventLeftMouseDown, x, y, kCGMouseButtonLeft, j); mouse(kCGEventLeftMouseUp, x, y, kCGMouseButtonLeft, j); }
+    for (int j = 1; j <= times; j++) {
+        mouse(kCGEventLeftMouseDown, x, y, kCGMouseButtonLeft, j); usleep((useconds_t)rest * 1000);
+        mouse(kCGEventLeftMouseUp, x, y, kCGMouseButtonLeft, j); usleep((useconds_t)rest * 1000);
+    }
 }
 // Chooses another keyboard, as in the menu at the top of the screen. One that is a part of another program for writing needs that, too.
 static int keyboard(const char *name) {
@@ -171,12 +175,12 @@ int main(int n, char **v) {
         else if (sscanf(v[i], "sleep %lf", &a) == 1) usleep((useconds_t)(a * 1000));
         else if (sscanf(v[i], "window %lf", &a) == 1) ok = window((int)a);
         else if (sscanf(v[i], "move %lf %lf", &a, &b) == 2) mouse(kCGEventMouseMoved, a, b, kCGMouseButtonLeft, 0);
-        else if (sscanf(v[i], "click %lf %lf %d", &a, &b, &k) >= 2) {
-            click(a, b, k);
+        else if (sscanf(v[i], "click %lf %lf %d %lf", &a, &b, &k, &c) >= 2) {
+            click(a, b, k, (int)c);
         } else if (sscanf(v[i], "cmd-click %lf %lf", &a, &b) == 2) {
             g_held = kCGEventFlagMaskCommand;
             key(55, true, g_held);
-            click(a, b, 1);
+            click(a, b, 1, 0);
             g_held = 0;
             key(55, false, 0);
         } else if (strncmp(v[i], "keyboard ", 9) == 0) ok = keyboard(v[i] + 9);
